@@ -82,7 +82,7 @@ def rollover(root):
     show("b starts, January", book.summary()["cash"])
     show("c", book.reserve(api("c", run="run-3")))
     book.advance("2026-02-01T00:00:00Z")
-    show("b never reported back", book.attempt("b"))
+    show("b never reported back", "%(state)s, holding %(committed)s" % book.attempt("b"))
     show("February", book.summary()["cash"])
     show("c", book.reserve(api("c", run="run-3")))
     show("d", book.reserve(api("d", run="run-4")))

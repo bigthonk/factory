@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from providers.budget import replay
-from providers.budget.guard import budgeted
+from providers.budget.guard import attempt_key, budgeted
 from providers.budget.ledger import Ledger, Proposal
 from providers.budget.policy import parse_policy
 from providers.budget.replay import api, ledger, policy, spend
@@ -242,6 +242,10 @@ class ReconciliationTests(LedgerCase):
         self.refused(book.start("waiting"), "already_expired")
         self.assertEqual(book.attempt("ran")["state"], "uncertain")
         self.assertEqual(self.cash(book), 50)
+        with self.assertRaises(ValueError):
+            book.settle("ran", {})
+        # The operator checks that the process is gone, then a final statement releases the hold.
+        self.assertEqual(book.finish("ran"), "uncertain")
         self.assertEqual(book.settle("ran", {}), "settled")
         self.assertEqual(self.cash(book), 0)
 
@@ -320,6 +324,9 @@ class ReconciliationTests(LedgerCase):
         self.assertEqual(book.settle("a", {"cash": 90}), "uncertain")
         self.assertEqual(self.cash(book), 90)
         book.charge("bill", "a", "cash", 60)
+        self.assertEqual(book.settle("a", {"cash": 60}), "uncertain")
+        self.assertEqual(self.cash(book), 90)
+        book.review("a")
         self.assertEqual(book.settle("a", {"cash": 60}), "settled")
         self.assertEqual(self.cash(book), 60)
 
@@ -334,16 +341,30 @@ class ReconciliationTests(LedgerCase):
                 self.assertEqual(book.attempt("a")["flag"], "unexpected_funding")
                 self.refused(book.reserve(replace(proposal, key="b")), "needs_review")
 
-    def test_a_worker_that_outlives_its_settlement_reopens_it(self):
-        book = self.book()
+    def test_a_worker_past_its_deadline_keeps_its_hold(self):
+        book = self.book(limits={"cash": {"per_run_cents": 50, "monthly_cents": 50}})
         self.start(book, api("a"))
         book.advance("2026-01-31T23:01:00Z")
+        with self.assertRaises(ValueError):  # it may still be running
+            book.settle("a", {})
+        self.refused(book.reserve(api("b", run="run-2")), "over_monthly_limit")
+        book.finish("a")
         self.assertEqual(book.settle("a", {}), "settled")
-        self.assertEqual(book.finish("a"), "uncertain")
+        self.assertTrue(book.reserve(api("b", run="run-2")))
+
+    def test_an_older_statement_does_not_settle_a_newer_one(self):
+        book = self.book()
+        self.start(book, api("a"))
+        book.finish("a")
+        for total in (20, 35, 35):  # a rising or repeated statement is not a dispute
+            self.assertEqual(book.settle("a", {"cash": total}), "uncertain")
+        self.assertIsNone(book.attempt("a")["flag"])
+        book.charge("bill", "a", "cash", 20)
+        self.assertEqual(book.settle("a", {"cash": 20}), "uncertain")
+        self.assertEqual(book.attempt("a")["flag"], "statement_lowered")
         self.assertEqual(self.cash(book), 50)
-        self.assertEqual(book.attempt("a")["flag"], "ran_past_settlement")
-        book.settle("a", {})
-        self.assertEqual(book.finish("a"), "settled")  # a repeated report changes nothing
+        book.review("a")
+        self.assertEqual(book.settle("a", {"cash": 20}), "settled")
 
 
 class ConcurrencyTests(LedgerCase):
@@ -425,7 +446,7 @@ class SelectionTests(LedgerCase):
         book = self.book()
         result, calls = self.play(book, {"claude-api": ("cash", 50)})
         self.assertEqual((result.state, result.route, calls["claude-api"]), ("succeeded", "claude-api", 1))
-        self.assertEqual(book.attempt("run-E/implement-E/2")["state"], "uncertain")
+        self.assertEqual(book.attempt(attempt_key("run-E", "implement-E", 2))["state"], "uncertain")
         self.assertEqual(self.cash(book), 50)  # the client reported 30, which is not a bill
         # Rerunning the same request cannot repeat an attempt.
         result, calls = self.play(book, {"claude-api": ("cash", 50)})
@@ -441,14 +462,66 @@ class SelectionTests(LedgerCase):
                     "exit_code": 0, "seconds": 40, "stdout": json.dumps(row)})
                 self.assertEqual(result.reason, "unexpected_billing")
                 self.assertEqual(self.cash(book), held)
-                self.assertEqual(book.attempt("run-E/implement-E/1")["flag"], "unexpected_billing")
+                self.assertEqual(book.attempt(attempt_key("run-E", "implement-E", 1))["flag"], "unexpected_billing")
                 self.refused(book.reserve(api("next")), "needs_review")
 
     def test_a_client_that_raises_leaves_its_hold(self):
         book = self.book()
         with mock.patch("clients.FakeClaude.invoke", side_effect=OSError), self.assertRaises(OSError):
             self.play(book, {})
-        self.assertEqual(book.attempt("run-E/implement-E/1")["state"], "started")
+        self.assertEqual(book.attempt(attempt_key("run-E", "implement-E", 1))["state"], "started")
+
+    def two_metered(self, book, spend_cents, first_cost, limits, request_id="implement-E"):
+        """Claude's API times out or fails, and the policy allows a second metered route."""
+        row = fixture("operator.json")
+        row["allow_metered_api"] = True
+        row["routes"]["codex-api"] = dict(row["routes"]["claude-api"], provider="codex", model="codex-example")
+        row["policies"]["implement"] = {
+            "primary": "claude-api", "alternatives": ["codex-api"], "fallback_on": ["failed"]}
+        config = parse_config(row)
+        rules = json.loads(policy(limits=limits))
+        rules["routes"]["codex-api"] = {"access": "metered_api", "funding": {"cash": 50}}
+        book.configure(json.dumps(rules))
+        failed = {"status": "error", "code": "failed", "cost_cents": first_cost}
+        done = dict(json.loads(replay.API_DONE), model="codex-example")
+        clients = fake_clients(config, {
+            "claude-api": [{"exit_code": 1, "seconds": 5, "stdout": json.dumps(failed)}],
+            "codex-api": [{"exit_code": 0, "seconds": 5, "stdout": json.dumps(done)}]})
+        request = implement("E")
+        request = replace(request, id=request_id, budget=replace(request.budget, spend_cents=spend_cents))
+        guarded = budgeted(config, clients, book, "run-E", {"claude-api": ("cash", 50), "codex-api": ("cash", 50)})
+        return run(config, request, available(config), guarded), len(clients["codex-api"].invocations)
+
+    def test_fallbacks_share_the_spending_limit_of_their_request(self):
+        limits = {"cash": {"per_run_cents": 100, "monthly_cents": 100}}
+        for first_cost in (0, 10):
+            with self.subTest(first_cost=first_cost), TemporaryDirectory() as root:
+                book = ledger(root)
+                # #10 alone sees at least 50 cents left after subtracting the reported cost.
+                result, calls = self.two_metered(book, 50 + first_cost, first_cost, limits)
+                self.assertEqual(result.outcome.output, {"budget": "over_request_limit"})
+                self.assertEqual((calls, self.cash(book)), (0, 50))
+        result, calls = self.two_metered(self.book(), 100, 0, limits)
+        self.assertEqual((result.state, calls), ("succeeded", 1))
+
+    def test_any_request_id_works(self):
+        limits = {"cash": {"per_run_cents": 1000, "monthly_cents": 1000}}
+        book = self.book()
+        for name in ("review issue 48", "a/1", "\u00e9" * 500):
+            with self.subTest(name=name):
+                result, _ = self.two_metered(book, 100, 0, limits, request_id=name)
+                self.assertEqual(result.state, "succeeded")
+        self.assertNotEqual(attempt_key("a", "b/1", 1), attempt_key("a/b", "1", 1))
+
+    def test_credit_must_outlast_the_whole_request(self):
+        # The plan attempt uses a second that the ledger's clock does not see.
+        book = self.book(now="2026-02-14T23:59:00Z")
+        rules = json.loads(policy())
+        rules["grants"]["claude-window"]["expires"] = "2026-03-01T00:00:00Z"
+        book.configure(json.dumps(rules))
+        result, calls = self.play(book, {"claude-api": ("launch-credit", 50)})
+        self.assertEqual(result.outcome.output, {"budget": "grant_expires_too_soon"})
+        self.assertEqual(calls["claude-api"], 0)
 
     def test_maximum_must_match_the_operator_file(self):
         with self.assertRaises(ValueError):
