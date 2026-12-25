@@ -17,7 +17,7 @@ from integrations.exograph.client.model import (
 from integrations.exograph.preflight import Brief, Status, retrieve
 from integrations.exograph.preflight.__main__ import CATALOG, HISTORY, QUERY, Fixture
 from workers.leases import LEASE_MINUTES, Leases
-from workers.memory import _KINDS, Limits, State, Supervisor
+from workers.memory import _KINDS, _ownership, Call, Limits, State, Supervisor
 from workers.memory.__main__ import ISSUE, NOTE, Reads, Writes, main
 
 GOOD = Brief(Status.OK, "evidence\n")
@@ -426,6 +426,16 @@ class PostflightTests(Case):
         callback.assert_not_called()
         approved.assert_not_called()
 
+    def test_a_late_second_ownership_check_starts_nothing(self):
+        self.supervisor = self.build(postflight_seconds=0.05)
+        handoff = Mock(return_value="verified")
+        owns = Mock(side_effect=lambda _: owns.call_count == 1 or self.release.wait())
+        self.check(self.after(handoff, owns=owns), "degraded", "timeout", 0)
+        self.release.set()
+        self.drained(self.supervisor._after)
+        self.assertEqual(owns.call_count, 2)
+        handoff.assert_not_called()
+
     def test_a_late_handoff_does_not_renew_the_lease(self):
         self.supervisor = self.build(postflight_seconds=0.1)
         owns = Mock(return_value=True)
@@ -433,7 +443,14 @@ class PostflightTests(Case):
         self.check(report, "uncertain", "timeout", 1, None)
         self.release.set()
         self.drained(self.supervisor._after)
-        self.assertEqual(owns.call_count, 1)
+        self.assertEqual(owns.call_count, 2)
+
+    def test_time_running_out_between_tries_is_still_an_outage(self):
+        session = self.session()
+        call = Call(self.supervisor._changed, session, 0, 0)
+        self.assertIsNone(_ownership(session, call).outage)
+        call.calls = 1
+        self.assertTrue(_ownership(session, call).outage)
 
     def test_a_late_approval_starts_nothing(self):
         self.supervisor = self.build(postflight_seconds=0.05)
@@ -497,7 +514,7 @@ class AttemptTests(Case):
             session._owns = owns
             report = session.postflight(cancelled_midway, current)
             self.check(report, "cancelled", "cancelled", 1, None)
-            self.assertEqual((requests, stopped, owns.call_count), ([], [True], 1))
+            self.assertEqual((requests, stopped, owns.call_count), ([], [True], 2))
 
     def test_an_adapter_that_obeys_a_cancellation_causes_no_cooldown(self):
         session = self.session()
@@ -570,9 +587,18 @@ class AttemptTests(Case):
     def test_an_attempt_superseded_during_its_handoff_says_what_was_written(self):
         for answer, written in (("verified", True), ("review", None)):
             self.supervisor = self.build()
-            owns = Mock(side_effect=[True, False])
+            owns = Mock(side_effect=[True, True, False])
             self.check(self.after(lambda call: answer, owns=owns),
                        "superseded", "superseded", 1, written)
+
+    def test_an_attempt_superseded_during_the_approval_lookup_writes_nothing(self):
+        with TemporaryDirectory() as root:
+            leases, handoff = Leases(Path(root)), Mock()
+            attempt = leases.claim("A")
+            session = self.supervisor.session(attempt.attempt_id, leases.heartbeat)
+            report = session.postflight(handoff, lambda _: leases.advance(LEASE_MINUTES) or True)
+            self.check(report, "superseded", "superseded", 0)
+            handoff.assert_not_called()
 
     def test_unclear_ownership_stops_memory_but_not_the_task(self):
         callback = Mock()
@@ -584,7 +610,7 @@ class AttemptTests(Case):
 
     def test_a_stuck_last_ownership_check_keeps_the_result(self):
         self.supervisor = self.build(postflight_seconds=0.2)
-        owns = Mock(side_effect=lambda _: owns.call_count == 1 or self.release.wait())
+        owns = Mock(side_effect=lambda _: owns.call_count <= 2 or self.release.wait())
         self.check(self.after(lambda call: "verified", owns=owns), "ready", "verified", 1, True)
 
     def test_a_second_thread_cannot_repeat_a_running_handoff(self):
@@ -602,6 +628,26 @@ class AttemptTests(Case):
         self.check(reports[0], "ready", "verified", 1, True)
         self.assertEqual(handoff.call_count, 1)
 
+    def test_nobody_gets_in_between_a_result_and_its_report(self):
+        # The handoff has ended, but the thread that waits for it has not run yet.
+        session, late = self.session(), []
+        handoff = Mock(side_effect=UncertainWrite("timeout", "note_append"))
+        wait_for = self.supervisor._changed.wait_for
+
+        def interleaved(*args):
+            wait_for(*args)
+            if not late:
+                late.append(None)
+                late[:] = session.postflight(handoff, current), self.after(handoff)
+
+        with patch.object(self.supervisor._changed, "wait_for", interleaved):
+            report = session.postflight(handoff, current)
+        self.check(report, "uncertain", "unconfirmed", 1, None)
+        self.check(late[0], "degraded", "busy", 0, None)
+        self.check(late[1], "degraded", "busy", 0)
+        self.assertEqual(handoff.call_count, 1)
+        self.check(self.after(handoff), "degraded", "cooldown", 0)
+
 
 class ResourceTests(Case):
     def test_stuck_callbacks_leave_at_most_one_thread_per_phase(self):
@@ -617,8 +663,9 @@ class ResourceTests(Case):
         close, active = self.supervisor._close, []
 
         def observed(phase, *args):
-            active.append(phase.call._active())
-            return close(phase, *args)
+            report = close(phase, *args)
+            active.append(phase.call._active())  # Still under the lock.
+            return report
 
         with patch.object(self.supervisor, "_close", observed):
             self.check(self.before(lambda call: GOOD), "ready", "ok", 1)

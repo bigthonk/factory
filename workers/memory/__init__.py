@@ -197,8 +197,9 @@ class Call:
                 self._outcome = outcome
 
     def _active(self):
+        """Whether its result is still open, or anything it started still runs."""
         alive = self._thread is not None and self._thread.is_alive()
-        return self._transfers > 0 or (self._running and alive)
+        return not self._over or self._transfers > 0 or (self._running and alive)
 
 
 class _Phase:
@@ -273,8 +274,9 @@ class Supervisor:
                 call = phase.call if writing else None
                 in_doubt = call is not None and call._session is session and not call._over
                 return _report(phase, replace(refused, written=None if in_doubt else False), 0)
-            call = phase.call = Call(self._changed, session, seconds, self._generation)
+            call = Call(self._changed, session, seconds, self._generation)
             try:
+                phase.call = call
                 call._thread = Thread(target=run, name="memory-" + phase.name, daemon=True)
                 call._thread.start()
                 self._changed.wait_for(lambda: call._done or session._cancelled, call.remaining)
@@ -362,17 +364,11 @@ class Supervisor:
         return replace(outcome, pause=self._learn(call, error))
 
     def _deliver(self, session, call, handoff, approved):
-        stop = _ownership(session, call)
+        # Ownership comes last as well, because the lookup may outlast the lease.
+        stop = (_ownership(session, call) or _approval(session, call, approved)
+                or _ownership(session, call))
         if stop:
             return stop
-        if call._ended:  # The check took too long, so ask nobody for an approval.
-            return replace(_TIMEOUT, outage=None)
-        try:
-            granted = approved(session.attempt_id) is True
-        except BaseException:
-            granted = False
-        if not granted:
-            return _Outcome(State.DENIED, "no_approval")
         if not call._start():
             return replace(_TIMEOUT, outage=None)
         outcome = self._write(call, handoff)
@@ -427,7 +423,7 @@ class Session:
                    approved: Callable[[str], bool]) -> Report:
         """Hand off the result, calling `handoff` at most once.
 
-        `approved(attempt_id)` is asked just before that and only True counts. After a write
+        `approved(attempt_id)` is asked shortly before that and only True counts. After a write
         that landed or may have landed, this returns the same report without any call.
         """
         owner = self._supervisor
@@ -454,12 +450,23 @@ def _ownership(session, call):
     """None while the attempt is current. Anything unclear stops the memory phase. An ended
     phase asks nothing, because `owns` may renew a lease."""
     if call._ended:
-        return _Outcome(State.DEGRADED, "timeout")
+        return replace(_TIMEOUT, outage=True if call.calls else None)
     try:
         current = session._owns(session.attempt_id)
     except BaseException:
         return _Outcome(State.DEGRADED, "ownership_unknown")
     return None if current is True else _Outcome(State.SUPERSEDED, "superseded")
+
+
+def _approval(session, call, approved):
+    """None if the handoff is approved now. An ended phase asks nobody."""
+    if call._ended:
+        return replace(_TIMEOUT, outage=None)
+    try:
+        granted = approved(session.attempt_id) is True
+    except BaseException:
+        granted = False
+    return None if granted else _Outcome(State.DENIED, "no_approval")
 
 
 def _explain(error):

@@ -190,6 +190,9 @@ def stuck(factory):
     for number in range(3):
         yield factory.task("stuck-%d" % number)
         factory.now += 3600
+    for thread in set(threads()) - before:
+        if thread.name == "memory-preflight":  # It has given up and is about to end.
+            thread.join(1)
     yield dict(extra_threads=len(set(threads()) - before), requests=factory.memory.requests)
     release.set()
     while set(threads()) - before:  # They still use the temporary directory.

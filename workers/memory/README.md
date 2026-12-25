@@ -17,7 +17,7 @@ python3 -m unittest discover -s workers
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 49, 56 and 4 tests and each prints `OK`. The first command runs
+The suites run 53, 60 and 4 tests and each prints `OK`. The first command runs
 fictional tasks and prints exactly this.
 
 ```text
@@ -76,7 +76,7 @@ if before.continue_task:
 | `owns(attempt_id)` | Returns `True` while the attempt is current. `Leases.heartbeat` fits and also renews the lease. Call `complete` after the handoff, because it ends the lease. |
 | `retrieve_brief(call)` | Returns the `Brief` of [preflight](../../integrations/exograph/preflight/README.md) or raises. It only reads and may run again. |
 | `hand_off(call)` | Returns `verified`, `denied` or `review`, as `Coordinator.commit` does, or raises. It runs at most once per phase. Once its write is sent, it must return `review` or raise `UncertainWrite` for anything it cannot confirm. |
-| `approved(attempt_id)` | Looks up the approval now. Only `True` counts. It is asked just before the handoff, and the answer is never kept. The callback must still check that the approval covers the exact content, as the coordinator does. |
+| `approved(attempt_id)` | Looks up the approval now. Only `True` counts. It is asked shortly before the handoff, and the answer is never kept. The callback must still check that the approval covers the exact content, as the coordinator does. |
 
 Callbacks may raise the built-in `TimeoutError`, `ConnectionError` and
 `PermissionError`, or a `ClientError` of the
@@ -117,7 +117,7 @@ approval again. Nothing is queued, so no old approval is used later.
 | `Limits` field | Default | Effect |
 | --- | --- | --- |
 | `preflight_seconds`, `postflight_seconds` | 5, 45 | Deadline of each whole phase, with all checks, tries and waits |
-| `preflight_tries` | 2 | Reads after a timeout, disconnect or rate limit. Only one during recovery |
+| `preflight_tries` | 2 | Most reads in one phase. Only a timeout, disconnect or rate limit is tried again, and recovery starts with a single read |
 | `backoff_seconds` | 0.25 | Wait before the second try, with jitter. It doubles for each further try |
 | `cooldown_seconds` | 30 | Skips a phase after it failed. It doubles with each failure in a row |
 | `max_cooldown_seconds` | 900 | Longest cooldown, and the longest `retry_after` that is honored |
@@ -133,8 +133,10 @@ approval again. Nothing is queued, so no old approval is used later.
   without knowledge of earlier handoffs. Make one session per attempt, and use
   the coordinator's journal to protect writes across restarts.
 - `session.cancel()` ends a phase from any thread. Ownership is checked before
-  every read and before and after the handoff. An attempt that is superseded
-  between two checks is caught by the next one, or by `leases.complete`.
+  every read, before and after the approval lookup, and after the handoff. An
+  attempt that is superseded between two checks is caught by the next one, or by
+  `leases.complete`. To also stop between two appends of one handoff, check
+  ownership in the approval lookup of the coordinator.
 
 ## Possible next steps
 
