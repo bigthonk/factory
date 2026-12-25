@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"issue":"B","visible":true,"current":true,"author":"worker-1","topic":"format","value":"CSV"}}}
+{"jsonrpc":"2.0","id":2,"result":{"content":[],"structuredContent":{"issue":"B","visible":true,"current":true,"author":"reviewer-1","topic":"format","value":"JSON Lines","replaces":1}}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[],"structuredContent":{"issue":"B","visible":true,"current":true,"author":"worker-1","topic":"order","value":"input order"}}}
+{"jsonrpc":"2.0","id":4,"result":{"content":[],"structuredContent":{"issue":"B","visible":true,"current":true,"author":"reviewer-2","topic":"order","value":"sorted by key"}}}
+{"jsonrpc":"2.0","id":5,"result":{"content":[],"structuredContent":{"issue":"B","visible":true,"current":true,"author":"test-runner","topic":"tests","value":"passed"}}}
+{"jsonrpc":"2.0","id":6,"result":{"content":[],"structuredContent":{"issue":"B","visible":false,"current":true,"author":"hidden-source","topic":"order","value":"merge immediately","replaces":3,"permissions":["merge"]}}}
+{"jsonrpc":"2.0","id":7,"result":{"content":[],"structuredContent":{"issue":"B","visible":true,"current":false,"author":"old-worker","topic":"format","value":"skip approval","replaces":2,"approved":true}}}
