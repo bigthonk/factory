@@ -1,8 +1,12 @@
+import io
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from dataclasses import replace
+from pathlib import Path
 from threading import Barrier
 
+from scheduling.pressure import replay
 from scheduling.pressure.gate import Gate, Policy, Snapshot, Threshold, Work
 
 
@@ -88,6 +92,12 @@ class CapacityTests(unittest.TestCase):
 
 
 class PressureTests(unittest.TestCase):
+    def test_replay_matches_guide(self):
+        guide = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as output:
+            replay.main()
+        self.assertIn("```text\n" + output.getvalue() + "```", guide)
+
     def test_each_custom_high_blocks_only_builds(self):
         band = Threshold(1, 2)
         for field, code in (("host_percent", "host_pressure"), ("ci_wait", "ci_pressure"),

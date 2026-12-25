@@ -9,7 +9,7 @@ python3 -m unittest discover -s scheduling/pressure
 python3 -m scheduling.pressure.replay
 ```
 
-Expect 4 and 13 tests respectively, both `OK`. The [replay](replay.py) prints
+Expect 4 and 14 tests respectively, both `OK`. The [replay](replay.py) prints
 
 ```text
 0 search=host_pressure guide=admitted audit=admitted retry=admitted next=2
@@ -40,9 +40,10 @@ scope or budget. Replanning and shared schema changes are outside this example.
 
 - A `Snapshot` covers the whole fleet at one `observed` minute. Supply tuples
   of `running` and `reserved` work, plus `claims` as (repo, key) pairs.
-  Each slot needs a distinct, stable (repo, key), even for two processes
-  on one issue. Keep provider and kind fixed during a reservation's lifetime.
-  Use separate keys for independent review or recovery attempts.
+  Give every attempt a fresh (repo, key), including build retries, reviews
+  and recovery on the same issue. Reusing a key lets a delayed observation
+  of an old attempt take over the new hold. Keep the key, provider and
+  kind fixed throughout each attempt.
 - Claims alone prevent duplicate proposals (`already_claimed`) and consume
   zero slots. A running process, reservation or local hold consumes one
   (`already_occupied`), including when the same job appears in multiple lists.
@@ -69,7 +70,8 @@ scope or budget. Replanning and shared schema changes are outside this example.
 | pending_reviews | Reviews waiting | 1 | 4 | review_pressure |
 
 Set each band with `Threshold(low, high)`. A new gate starts open.
-Any accepted reading at or above high blocks new `build` work.
+Any accepted reading at or above high blocks new `build` work. If several
+signals are high, the first one in table order supplies the pressure reason.
 `light`, `review` and `recovery` still need free
 capacity. Between thresholds the gate retains its state. After overload,
 all readings must be at or below low for `cooldown` minutes (default 4).
