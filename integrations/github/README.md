@@ -41,7 +41,9 @@ Each issue is counted once, however many pull requests it took. `landed` does no
 
 **Stacked merges.** A pull request merged into another branch lands when a pull request that contains its merge commit lands. `landing.via` names that pull request. One merged into a branch that had already landed stays `not_on_default`.
 
-**Associations.** `confirmed` means GitHub closed the issue with a commit of that pull request. `stated` means its description has a closing keyword. `uncertain` means a plain mention, or a closing commit that several pull requests hold or might hold. An uncertain association never makes an issue `landed`. `unidentified_links` counts links made by hand, because GitHub's issue events do not name the other side. `unidentified_commits` lists closing commits that belong to no known pull request.
+**Times.** `landing.at` and `landed_at` are given only when no gap could hide an earlier landing. Otherwise they are null, and `landing.not_before` is the earliest time the evidence leaves open. Removing evidence can turn an answer into `unknown` or drop a time, but should never change it to a different answer. A randomized test checks this.
+
+**Associations.** `confirmed` means GitHub closed the issue with a commit of that pull request. `stated` means its description has a closing keyword. `uncertain` means a plain mention, or a closing commit that several pull requests hold or might hold. An uncertain association never makes an issue `landed`. `unidentified_links` counts links made by hand, because GitHub's issue events do not name the other side. `unidentified_commits` lists closing commits not found in any pull request that was read.
 
 A `stated` association also counts for a pull request into another branch. GitHub ignores the keyword there, so the issue can be `landed` while `github_state` is still `open`.
 
@@ -62,6 +64,7 @@ A `stated` association also counts for a pull request into another branch. GitHu
 ## Limits
 
 - It reads check runs, not the older commit statuses, and does not know which checks a branch requires.
+- It finds references with simple rules, not GitHub's own Markdown parser.
 - GitHub often names no commit when it closes an issue, so expect `stated` more often than `confirmed`.
 - It cannot see a head revision that a force push removed.
 - A stacked merge that was later rebased has a new commit, so it can show as `merged_elsewhere`.

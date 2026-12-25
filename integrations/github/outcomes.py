@@ -42,91 +42,77 @@ def _checks(pull, snapshot):
 
 
 def _landings(pulls, snapshot):
-    """Decide for each merged pull request whether and when it reached the default branch."""
+    """Decide for each merged pull request whether and when it reached the default branch.
+
+    Two times are tracked. `dated` is the earliest landing the evidence proves. `possible` is
+    the earliest one it leaves open. A date is reported only when they agree.
+    """
     default = snapshot[""]["items"]["default_branch"]
     history = snapshot["commits"]
     merged = [pull for pull in pulls.values() if pull["state"] == "merged"]
     commits = {pull["number"]: snapshot["pulls/%d/commits" % pull["number"]] for pull in merged}
-
-    def on_default(pull):
-        if pull["merge_commit"] in history["items"]:
-            return True
-        return False if history["complete"] else None
-
-    def later(pull):
-        return [other for other in merged
-                if other is not pull and other["merged_at"] >= pull["merged_at"]]
-
-    def carriers(pull):
-        return [other["number"] for other in later(pull)
-                if pull["merge_commit"] in commits[other["number"]]["items"]]
-
-    found = {}
+    present, carriers, suspects = {}, {}, {}
     for pull in merged:
-        present, direct = on_default(pull), pull["base"] == default
-        if direct and present is False:
-            found[pull["number"]] = dict(state="unknown", at=None, via=None,
-                                         evidence="merged into the default branch but absent from its history")
-        elif direct and present:
-            found[pull["number"]] = dict(state="landed", at=pull["merged_at"], via=pull["number"],
-                                         evidence="merge commit on the default branch")
-        elif present:
-            found[pull["number"]] = dict(state="landed", at=None, via=None,
-                                         evidence="merge commit on the default branch; landing time unknown")
+        number, commit = pull["number"], pull["merge_commit"]
+        present[number] = True if commit in history["items"] else False if history["complete"] else None
+        later = [other["number"] for other in merged
+                 if other is not pull and other["merged_at"] >= pull["merged_at"]]
+        carriers[number] = [other for other in later if commit in commits[other]["items"]]
+        suspects[number] = [other for other in later
+                            if other in carriers[number] or not commits[other]["complete"]]
+    direct = {pull["number"] for pull in merged if pull["base"] == default}
+    stacked = [pull["number"] for pull in merged if pull["number"] not in direct]
+    merged_at = {pull["number"]: pull["merged_at"] for pull in merged}
 
     # A stacked merge lands when a pull request that contains it lands. Repeat for deep stacks.
+    landed = {number for number in present if present[number]}
+    dated = {number: (merged_at[number], number) for number in direct & landed}
     changed = True
     while changed:
         changed = False
-        for pull in merged:
-            number = pull["number"]
-            if pull["base"] == default:  # Only the branch history can confirm these.
-                continue
-            landed = [found[other] for other in carriers(pull)
-                      if found.get(other, {}).get("state") == "landed"]
-            if not landed:
-                continue
-            at, via = min(((row["at"], row["via"]) for row in landed if row["at"]), default=(None, None))
-            if number not in found or found[number]["at"] != at:
-                found[number] = dict(state="landed", at=at, via=via,
-                                     evidence="merge commit contained in a pull request that landed")
+        for number in stacked:
+            if number not in landed and landed.intersection(carriers[number]):
+                landed.add(number)
+                changed = True
+            best = min((dated[other] for other in carriers[number] if other in dated), default=None)
+            if best and (number not in dated or best < dated[number]):
+                dated[number] = best
                 changed = True
 
-    # What is left did not land, unless a gap in the evidence could be hiding it.
+    possible = {number: merged_at[number] for number in present
+                if number in direct or (present[number] is not False and number not in dated)}
     changed = True
     while changed:
         changed = False
-        for pull in merged:
-            if pull["number"] in found:
-                continue
-            hidden = any(found.get(other["number"], {}).get("state") in ("landed", "unknown")
-                         and (not commits[other["number"]]["complete"] or other["number"] in carriers(pull))
-                         for other in later(pull))
-            if on_default(pull) is None or hidden:
-                found[pull["number"]] = dict(state="unknown", at=None, via=None,
-                                             evidence="branch history or a possible carrier is incomplete")
+        for number in stacked:
+            first = min((possible[other] for other in suspects[number] if other in possible), default=None)
+            if first and (number not in possible or first < possible[number]):
+                possible[number] = first
                 changed = True
 
-    # A date holds only if nothing unread, undated or unclear could have carried the merge earlier.
-    undated = []
-    for pull in merged:
-        row = found.get(pull["number"])
-        if not row or not row["at"] or pull["base"] == default:
-            continue
-        for other in later(pull):
-            rival = found.get(other["number"], {})
-            if (rival.get("state") in ("landed", "unknown")
-                    and (not commits[other["number"]]["complete"] or other["number"] in carriers(pull))
-                    and (rival["at"] or other["merged_at"]) < row["at"]):
-                undated.append(row)
-                break
-    for row in undated:
-        row.update(at=None, via=None, evidence="contained in a pull request that landed; landing time unknown")
+    result = {}
     for pull in pulls.values():
-        found.setdefault(pull["number"], dict(
-            state="not_on_default" if pull["state"] == "merged" else "not_merged", at=None, via=None,
-            evidence="merged into %s only" % pull["base"] if pull["state"] == "merged" else None))
-    return found
+        number = pull["number"]
+        at = via = None
+        if pull["state"] != "merged":
+            state, evidence = "not_merged", None
+        elif number in landed:
+            state = "landed"
+            evidence = ("merge commit on the default branch" if present[number]
+                        else "merge commit contained in a pull request that landed")
+            if number in dated and dated[number][0] == possible[number]:
+                at, via = dated[number]
+            else:
+                evidence += "; landing time unknown"
+        elif number in possible:
+            state = "unknown"
+            evidence = ("merged into the default branch but absent from its history"
+                        if number in direct and present[number] is False
+                        else "branch history or a possible carrier is incomplete or unclear")
+        else:
+            state, evidence = "not_on_default", "merged into %s only" % pull["base"]
+        result[number] = dict(state=state, at=at, not_before=possible.get(number), via=via, evidence=evidence)
+    return result
 
 
 def _associations(number, pulls, events, snapshot):
@@ -137,59 +123,76 @@ def _associations(number, pulls, events, snapshot):
             ties[pull["number"]] = ("stated", "closing keyword in the pull request")
         elif number in pull["mentions"] + pull["replaces"]:
             ties[pull["number"]] = ("uncertain", "mentioned without a closing keyword")
-    orphans = []
+    orphans, unresolved = [], []
     merged = [pull for pull in pulls.values() if pull["state"] == "merged"]
     whole = all(snapshot["pulls/%d/commits" % pull["number"]]["complete"] for pull in merged)
-    for commit in [event["commit"] for event in events if event["event"] == "closed" and event["commit"]]:
-        exact = [pull["number"] for pull in pulls.values() if pull["merge_commit"] == commit]
+    for event in events:
+        commit = event["commit"]
+        if event["event"] != "closed" or not commit:
+            continue
+        exact = [pull["number"] for pull in merged if pull["merge_commit"] == commit]
         holders = exact or [pull["number"] for pull in merged
                             if commit in snapshot["pulls/%d/commits" % pull["number"]]["items"]]
         if len(holders) == 1 and (exact or whole):
             ties[holders[0]] = ("confirmed", "GitHub closed the issue with a commit of this pull request")
+            continue
+        unresolved.append(event["at"])
         for holder in holders:
             ties.setdefault(holder, ("uncertain", "holds the closing commit, but others do or might too"))
         if not holders:
             orphans.append(commit)
-    return [dict(pull=pull, strength=ties[pull][0], basis=ties[pull][1]) for pull in sorted(ties)], orphans
+    rows = [dict(pull=pull, strength=ties[pull][0], basis=ties[pull][1]) for pull in sorted(ties)]
+    return rows, orphans, unresolved
 
 
-def _issue(issue, ties, orphans, events, pulls, landings):
+def _issue(issue, ties, orphans, unresolved, events, pulls, landings, default):
+    """Judge one issue. `unresolved` holds the times of closing commits with no certain owner."""
     reopened = [event["at"] for event in events if event["event"] == "reopened"]
+    last_reopen = max(reopened, default="")
     links = Counter(event["event"] for event in events)
     unidentified = max(0, links["connected"] - links["disconnected"])
     firm = [tie["pull"] for tie in ties if tie["strength"] != "uncertain"]
     loose = [tie["pull"] for tie in ties if tie["strength"] == "uncertain"]
-    landed = [pull for pull in firm if landings[pull]["state"] == "landed"]
     is_open = issue["state"] == "open"
-    unclear = any(landings[pull]["state"] == "unknown" for pull in firm)
-    status, reason, landed_at = None, None, None
+
+    landed = [landings[pull] for pull in firm if landings[pull]["state"] == "landed"]
+    unclear = [landings[pull] for pull in firm if landings[pull]["state"] == "unknown"]
+    undated = [row for row in landed if not row["at"]]
+    since = [row["at"] for row in landed if row["at"] and row["at"] > last_reopen]
 
     # Signs that a closed issue may have been delivered by something other than a firm association.
     hint = None
-    if orphans:
-        hint = "closed by a commit that belongs to no known pull request"
-    elif any(landings[pull]["state"] in ("landed", "unknown") for pull in loose):
+    if any(landings[pull]["state"] in ("landed", "unknown") for pull in loose):
         hint = "only an uncertain association may have landed"
     elif unidentified:
         hint = "linked by hand to a pull request that the events do not name"
 
-    if landed:
-        times = [landings[pull]["at"] for pull in landed]
-        since = [at for at in times if at and (not reopened or at > max(reopened))]
-        if since or not reopened:
-            status = "landed"
-            if None in times:
-                reason = "a landing has no known time, so the first landing is unknown"
-            else:
-                landed_at = min(since)
-        elif None in times or unclear:
-            status, reason = "unknown", "cannot tell whether a landing followed the last reopen"
-        elif is_open:
-            status = "reopened"
+    status, reason, landed_at = None, None, None
+    if since or any(row["not_before"] > last_reopen for row in undated):
+        status = "landed"
+        first = min(since, default=None)
+        # A merge straight into the default branch lands at once or not at all, so one from
+        # before the last reopen says nothing about when work landed after it.
+        earlier = [landings[pull]["not_before"] for pull in firm
+                   if landings[pull]["state"] in ("landed", "unknown") and not landings[pull]["at"]
+                   and (pulls[pull]["base"] != default or landings[pull]["not_before"] > last_reopen)]
+        earlier += [at for at in unresolved if at > last_reopen]
+        if first and not any(at < first for at in earlier):
+            landed_at = first
         else:
-            status, reason = "unknown", "closed again after a reopen without a new landing"
-    elif unclear:
-        status, reason = "unknown", "cannot tell whether a merged pull request reached the default branch"
+            reason = "the first landing has no certain time"
+    elif undated or unclear:
+        status = "unknown"
+        reason = ("cannot tell whether a landing followed the last reopen" if reopened
+                  else "cannot tell whether a merged pull request reached the default branch")
+    elif unresolved:
+        status = "unknown"
+        reason = ("closed by a commit not found in any pull request that was read" if orphans
+                  else "closed by a commit that several pull requests hold or might hold")
+    elif landed and is_open:
+        status = "reopened"
+    elif landed:
+        status, reason = "unknown", "closed again after a reopen without a new landing"
     elif is_open and any(pulls[pull]["state"] == "open" for pull in firm):
         status = "in_progress"
     elif hint and not is_open and issue["state_reason"] not in ("not_planned", "duplicate"):
@@ -232,11 +235,12 @@ def reconstruct(snapshot):
     events = list(snapshot["issues/events"]["items"].values())
     landings = _landings(pulls, snapshot)
     replaced = _replacements(pulls, issues)
+    default = snapshot[""]["items"]["default_branch"]
     issue_rows, pull_rows = {}, {}
     for number, issue in sorted(issues.items()):
         own = [event for event in events if event["issue"] == number]
-        ties, orphans = _associations(number, pulls, own, snapshot)
-        issue_rows[number] = _issue(issue, ties, orphans, own, pulls, landings)
+        ties, orphans, unresolved = _associations(number, pulls, own, snapshot)
+        issue_rows[number] = _issue(issue, ties, orphans, unresolved, own, pulls, landings, default)
     for number, pull in sorted(pulls.items()):
         known = set(pulls) | set(issues)
         pull_rows[number] = {
@@ -246,7 +250,7 @@ def reconstruct(snapshot):
                 set(pull["closes"] + pull["mentions"] + pull["replaces"]) - known),
         }
     return {
-        "default_branch": snapshot[""]["items"]["default_branch"],
+        "default_branch": default,
         "summary": dict(sorted(Counter(row["status"] for row in issue_rows.values()).items())),
         "issues": issue_rows,
         "pulls": pull_rows,

@@ -234,6 +234,8 @@ class ReferenceTests(unittest.TestCase):
         self.check("```\r\nCloses #3\r\n```\r\nCloses #4", closes=[4])
         self.check("Closes `the bug` #5", mentions=[5])
         self.check("```x``` is fixed.\nCloses #1", closes=[1])
+        self.check("- ```sh\n  Closes #2\n  ```\n\nCloses #1", closes=[1])
+        self.check("> ~~~\n> Closes #2\n> ~~~\n\nCloses #1", closes=[1])
 
 
 class OfflineTests(ReaderCase):
