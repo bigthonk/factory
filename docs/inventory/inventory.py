@@ -38,6 +38,9 @@ def table(lines, number, header):
             for n, line in lines if line.startswith("|")]
     if len(rows) < 2 or rows[0][1] != header or set("".join(rows[1][1])) != {"-"}:
         raise WorksheetError(number, "section needs its original table header")
+    first, last = rows[0][0], rows[-1][0]
+    if last - first != len(rows) - 1 or any(n == last + 1 for n, _ in lines):
+        raise WorksheetError(number, "start every table row with | and leave a blank line after the table")
     for n, cells in rows:
         if len(cells) != len(header):
             raise WorksheetError(n, f"table row needs {len(header)} cells")

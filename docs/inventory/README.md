@@ -34,7 +34,7 @@ The repository ignores `.local/`, so a copy there stays out of ordinary commits.
 
 ```sh
 mkdir -p .local
-cp docs/inventory/worksheet.md .local/inventory.md
+test -e .local/inventory.md || cp docs/inventory/worksheet.md .local/inventory.md
 python3 docs/inventory/inventory.py check .local/inventory.md
 ```
 
@@ -54,7 +54,7 @@ Fill in the copy by hand from records you already have. The tool never connects 
 | `unknown` | Neither side is known |
 | `compare by hand` | Both sides say `other`, so read the notes |
 
-A match covers only the tasks and window you recorded.
+A match covers only the tasks and window you recorded. The tool checks that you cited a record, but only you can judge whether the record supports the answer.
 
 ## What the redacted export contains
 
@@ -78,10 +78,10 @@ These are local proposals. Nothing outside this directory depends on them.
 
 **Export format.** `factory-inventory-draft-1` is the JSON shown in `example-export.json`. The name should change if the transitions or allowed answers change.
 
-**Events.** The example needs more than the starter replay records. It keeps `id`, `issue`, `minute` and `kind`, then adds `actor`, `attempt`, `worktree`, `client`, `change`, `revision`, `base`, `into`, `result`, `by` and `needs` where they apply. It also adds event kinds, so `examples/replay/replay.py` does not accept this file. For example, this event shows a stacked change merging into its prerequisite instead of the default branch.
+**Events.** The example needs more than the starter replay records. It keeps `id`, `issue`, `minute` and `kind`, then adds `actor`, `attempt`, `expires`, `worktree`, `client`, `client_rule`, `change`, `revision`, `approval`, `base`, `into`, `result`, `by` and `needs` where they apply. It also adds event kinds, so `examples/replay/replay.py` does not accept this file. For example, this event shows a stacked change merging into its prerequisite instead of the default branch.
 
 ```json
-{"id":"e24","minute":58,"issue":"L-3","kind":"merged","actor":"person","change":"C-3","revision":"c3r1","into":"C-2","result":"c2r3"}
+{"id":"e25","minute":58,"issue":"L-3","kind":"merged","actor":"person","change":"C-3","revision":"c3r1","into":"C-2","result":"c2r3"}
 ```
 
 A consumer should count L-3 as landed at minute 70, when C-2 merges into `main`.

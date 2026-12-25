@@ -293,7 +293,7 @@ Open question: not yet investigated
 
 **in review → approved.** Which revision does an approval cover?
 
-Choices: `exact revision` `any later revision` `not recorded`
+Choices: `exact revision` `later revisions too` `not recorded`
 
 Look for the approved revision against the revision that landed.
 

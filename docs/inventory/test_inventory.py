@@ -88,6 +88,25 @@ class ExampleTests(unittest.TestCase):
                     checked += 1
         self.assertGreater(checked, 0)
 
+    def test_only_the_stalled_claim_outlived_its_expiry(self):
+        expires, late = {}, []
+        for event in EVENTS:
+            issue, minute = event["issue"], event["minute"]
+            if issue in expires and minute > expires[issue]:
+                late.append(event["kind"])
+            if event["kind"] in ("claimed", "heartbeat"):
+                self.assertEqual(event["expires"], minute + 15)
+                expires[issue] = event["expires"]
+            elif event["kind"] in ("opened", "released"):
+                expires.pop(issue)
+        self.assertEqual(late, ["stall reported", "released"])
+        self.assertGreater(expires["L-1"], 95)
+
+    def test_readme_shows_a_real_example_event(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        shown = [json.loads(line) for line in readme.splitlines() if line.startswith("{")]
+        self.assertEqual(shown, [self.one("L-3", "merged")])
+
     def test_stalled_worker_was_released_by_hand(self):
         last = max(event["minute"] for event in EVENTS
                    if event["kind"] == "heartbeat" and event["issue"] == "L-1" and event["attempt"] == 1)
@@ -104,7 +123,9 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(landed["minute"] - self.one("L-3", "closed")["minute"], 12)
         self.assertNotEqual(self.one("L-2", "approved")["revision"], landed["revision"])
         self.assertEqual(finding(self.result, "merge.complete"), ("matches", "differs"))
-        self.assertEqual(finding(self.result, "review.bind"), ("differs", "differs"))
+        accepted = self.one("L-2", "approval accepted")
+        self.assertEqual((accepted["approval"], accepted["revision"]), ("c2r2", landed["revision"]))
+        self.assertEqual(finding(self.result, "review.bind"), ("matches", "differs"))
 
     def test_merging_does_not_show_permission(self):
         self.assertEqual(finding(self.result, "merge.approve"), ("not observed", "not observed"))
@@ -224,6 +245,9 @@ class ValidationTests(unittest.TestCase):
         self.rejected("needs 4 cells", self.ROW, "| Observed | worker | heartbeat |")
         self.rejected("cite listed", self.ROW, "| Observed | worker | heartbeat | E99 |")
         self.rejected("unique ID", "| E7 | event log |", "| E6 | event log |")
+        for lost in (self.ROW + "\nObserved | person | heartbeat | E6 |", self.ROW + "\nObserved",
+                     "\n" + self.ROW, "Observed | worker | heartbeat | E6"):
+            self.rejected("start every table row", self.ROW, lost)
         self.rejected("comments", self.ROW, f"<!-- {self.ROW} -->")
 
 

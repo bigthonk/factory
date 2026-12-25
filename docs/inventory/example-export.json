@@ -344,15 +344,15 @@
       },
       "observed": [
         {
-          "owner": "person",
-          "action": "any later revision",
+          "owner": "code host",
+          "action": "later revisions too",
           "evidence": [
             "code host record"
           ]
         }
       ],
       "finding": {
-        "owner": "differs",
+        "owner": "matches",
         "action": "differs"
       }
     },
