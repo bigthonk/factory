@@ -50,8 +50,8 @@ scope or budget. Replanning and shared schema changes are outside this example.
 - Each `admitted` proposal holds a slot immediately. Concurrent calls serialize
   in lock order. Use one batch for reproducible tie breaking. Call
   `gate.cancel(work)` once if work is abandoned or finishes before it appears
-  in a snapshot. Once a valid sample
-  reports it running or reserved, the snapshot takes over and omission from
+  in a snapshot. Once a valid sample reports it running or reserved,
+  the snapshot takes over and omission from
   a later valid sample releases it. Supply complete snapshots and ordered
   cancellations. Holds have no automatic timeout or cross-process persistence.
 - `global_cap` stops every kind when full. By default keep one slot each for
@@ -69,8 +69,8 @@ scope or budget. Replanning and shared schema changes are outside this example.
 | pending_reviews | Reviews waiting | 1 | 4 | review_pressure |
 
 Set each band with `Threshold(low, high)`. A new gate starts open.
-Any reading at or above high
-blocks new `build` work. `light`, `review` and `recovery` still need free
+Any accepted reading at or above high blocks new `build` work.
+`light`, `review` and `recovery` still need free
 capacity. Between thresholds the gate retains its state. After overload,
 all readings must be at or below low for `cooldown` minutes (default 4).
 A reading above low (`above_low` or a high reason), invalid sample or gap
@@ -80,12 +80,14 @@ Only observation time advances `cooldown`. Repeated polls cannot establish recov
 
 A `stale_sample` (age greater than `max_age`, default 3), `future_sample`
 or `older_sample` than the last accepted reading defers every proposal.
-Reuse the identical snapshot within a timestamp. A changed snapshot
+Reuse the identical snapshot, including row order, within a timestamp.
+A changed snapshot
 (`conflicting_sample`) or inconsistent work for one occupied key
 (`conflicting_work`) requires a newer, consistent observation. If a route
 changed, cancel the abandoned local hold before reporting its replacement.
-These failures keep holds and request a retry in one minute. Malformed values such as negative
-counts or a backwards simulation clock raise `ValueError`.
+These failures keep holds, discard the sample's readings, reset any cooldown
+in progress and request a retry in one minute. Malformed values such as
+negative counts or a backwards simulation clock raise `ValueError`.
 
 Otherwise poll after `poll_interval` minutes (default 2), sooner if the
 sample reaches its age limit or cooldown is due. The next evaluation is
