@@ -26,7 +26,7 @@ DISALLOWED = re.compile(r"""
     | \bbearer\s+\S{8}
     | (?:passw(?:or)?d|secret|token|credential|api[_-]?key|authorization)["']?\s*[:=]\s*\S
     | (?=[a-z+=]*\d)(?=[\d+=]*[a-z])[a-z0-9+=]{20}       # opaque tokens
-    | ^(?:user|human|assistant|system|ai)\s*:            # chat turns
+    | ^\s*(?:user|human|assistant|system|ai)\s*:         # chat turns
     | \d{4}-\d\d-\d\d[t\s]\d\d:\d\d                      # log timestamps
     """, re.IGNORECASE | re.VERBOSE)
 
@@ -104,8 +104,9 @@ class Decision:
 
     def __post_init__(self):
         _require(ID, self.id, self.issue, self.revision, self.actor)
-        if type(self.rejected) is not tuple:
-            raise ValueError("rejected must be a tuple")
+        if type(self.rejected) is not tuple or any(
+                type(text) is not str for text in (self.chosen, *self.rejected)):
+            raise ValueError("expected a text choice and a tuple of rejected texts")
 
 
 @dataclass(frozen=True)
@@ -271,8 +272,8 @@ def _cite(value, name, catalog, reasons):
         where = f"{name}.evidence[{index}]"
         if type(locator) is not str:
             raise _Invalid(f"malformed:{where}")
-        kind = locator.partition(":")[0]
-        if kind in EXCLUDED:
+        kind, colon, _ = locator.partition(":")
+        if colon and kind in EXCLUDED:
             reasons.append(f"excluded:{where}")
         elif locator in catalog:
             support[locator], decision = catalog[locator]

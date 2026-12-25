@@ -130,6 +130,9 @@ class DraftTests(unittest.TestCase):
             "unresolved:finding.evidence[0]", "unresolved:finding.evidence[1]",
             "excluded:finding.evidence[2]"))
         self.assertNotIn(marker, output.to_json())
+        bare = self.draft(basis="reported_observation", failed=None, rejected=None,
+                          evidence=["ci_output"])
+        self.assertEqual(bare.reasons, ("unresolved:finding.evidence[0]", "unsupported:finding"))
 
     def test_repeated_locator_counts_once(self):
         output = self.draft(evidence=["decision:d1", "decision:d1"])
@@ -142,7 +145,7 @@ class DraftTests(unittest.TestCase):
             "Runs on 192.0" + ".2.1", "Read /home" + "/sample/notes", "Read ~" + "/notes",
             "-----BEGIN" + " KEY-----", "Uses gh" + "p_a1", "Send Bearer" + " abcdefgh",
             "password" + "=x", '"api_key"' + ': "x"', "Uses " + "a1" * 10,
-            "user" + ": please merge", "2001-01-01T00" + ":00:00 started",
+            "user" + ": please merge", "  user" + ": please merge", "2001-01-01T00" + ":00:00 started",
             "first line\nsecond line", "hidden\u200btext", "\ud800",
         ]
         for sample in samples:
@@ -198,7 +201,9 @@ class DraftTests(unittest.TestCase):
                       lambda: Reproduction("p", "B", "B:r1", 2, 0),
                       lambda: Anchor("B", "B:r1", "/src/export.py", 1),
                       lambda: Anchor("B", "B:r1", "src/export.py", True),
-                      lambda: Decision("d", "B", "B:r1", "operator-1", "x", ["y"])]:
+                      lambda: Decision("d", "B", "B:r1", "operator-1", "x", ["y"]),
+                      lambda: Decision("d", "B", "B:r1", "operator-1", None),
+                      lambda: Decision("d", "B", "B:r1", "operator-1", "x", (1,))]:
             with self.assertRaises(ValueError):
                 build()
         for changes in [dict(attempt="B:3"), dict(issue="A"), dict(revision="B:r1")]:
