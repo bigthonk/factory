@@ -32,7 +32,7 @@ def markdown(result):
          f"{line['billed']} {line['currency']}", line["basis"],
          f"{line['amount']} {line['currency']}", divided(line),
          ", ".join(f"{name} {share}" for name, share in line["shares"].items()) or "-",
-         line["report_charges"] or "-", line["difference"] or "-"] for line in result["lines"]])
+         reported(line), line["difference"] or "-"] for line in result["lines"]])
     out += ["## Attempts", "", "List value is not a charge. Do not add the two.", ""]
     out += table(["Attempt", "Charged", "List value", "Reports", "Without list value"], [
         [row["attempt"], "; ".join(f"{name} {sums(found)}" for name, found in
@@ -43,14 +43,14 @@ def markdown(result):
             "The ratio appears only when both sides cover the same usage.", ""]
     out += table(["Provider", "Funding", "Charged", "List value", "At stale rates", "Reports",
                   "Without list value", "Ratio", "Why there is no ratio"], [
-        [row["provider"], row["funding"], sums(row["charged"]), sums(row["list_value"]),
-         sums(row["list_value_at_stale_rates"], "-"), row["reports"],
+        [row["provider"], row["funding"] or "unknown", sums(row["charged"]),
+         sums(row["list_value"]), sums(row["list_value_at_stale_rates"], "-"), row["reports"],
          row["reports_without_list_value"], row["list_value_per_unit_charged"] or "-",
          words(row["not_comparable"])] for row in result["comparisons"]])
     windows = result["windows"]
     out += ["## Measured and estimated time", ""]
-    out += table(["Feed", "Measured days", "Unmeasured days"], [
-        [row["feed"], row["measured_days"], row["unmeasured_days"]] for row in windows["feeds"]])
+    out += table(["Feed", "Measured", "Unmeasured"], [
+        [row["feed"], row["measured"], row["unmeasured"]] for row in windows["feeds"]])
     out += table(["Session time", "Sessions", "Attempt minutes", "Clock minutes"], [
         [name, row["sessions"], row["attempt_minutes"], row["clock_minutes"]]
         for name, row in windows["sessions"].items() if name != "unknown_sessions"])
@@ -69,12 +69,14 @@ def scenario(plan):
     out += [f"- {fee['provider']} subscription costs {fee['amount']} {fee['currency']}."
             for fee in given["subscriptions"]]
     out += [f"- {rate['provider'] or 'all'} {rate['category']} repeats {rate['amount']} "
-            f"{rate['currency']} per {observed(rate)} and "
+            f"{rate['currency']} per {rate['time']} and "
             f"{'scales with volume' if rate['scales_with_volume'] else 'ignores volume'}."
             for rate in given["charge_rates"]]
     out += [f"- {rate['provider']} {rate['funding'] or 'unknown funding'} usage repeats a list "
-            f"value of {rate['amount']} {rate['currency']} per {observed(rate, 'measured ')} and "
+            f"value of {rate['amount']} {rate['currency']} per measured {rate['time']} and "
             "scales with volume." for rate in given["list_value_rates"]]
+    out += [f"- {row['provider'] or 'all'} {row['category']} cost is known only in part, so its "
+            "estimate is a lower bound." for row in given["charges_known_only_in_part"]]
     out += [f"- {given['reports_without_list_value']} reports have no current list value and are "
             "left out.",
             "- Known charges may be incomplete: "
@@ -82,7 +84,8 @@ def scenario(plan):
     names = list(plan["cases"][0]["charged"])
     out += table(["Case", "Volume", *names, "Total charged"], [
         [case["case"], case["volume"], *(sums(case["charged"][name], "-") for name in names),
-         sums(case["total_charged"])] for case in plan["cases"]])
+         ("at least " if case["total_is_a_lower_bound"] else "") + sums(case["total_charged"])]
+        for case in plan["cases"]])
     out += ["List value of the same usage, which is not a charge:", ""]
     if given["list_value_rates"]:
         out += table(["Case", *(f"{row['provider']} {row['funding'] or 'unknown funding'}"
@@ -94,11 +97,9 @@ def scenario(plan):
     return out
 
 
-def observed(rate, kind=""):
-    """Print the observed time exactly, in days when two places are enough."""
-    if int(rate["seconds"]) % 864 == 0:
-        return f"{rate['days']} {kind}days"
-    return f"{rate['seconds']} {kind}seconds"
+def reported(line):
+    missing = line["reports_without_charge"]
+    return (line["report_charges"] or "-") + (f" ({missing} without a charge)" if missing else "")
 
 
 def divided(line):

@@ -7,7 +7,7 @@ From the repository root, with Python 3.9 or newer and no other packages, run
 ```sh
 python3 metrics/economics/reconcile.py                  # prints fixtures/statement.md
 python3 metrics/economics/reconcile.py --format json    # prints fixtures/statement.json
-python3 -m unittest discover -s metrics/economics       # 50 tests, OK
+python3 -m unittest discover -s metrics/economics       # 56 tests, OK
 python3 -m unittest discover -s examples/replay         # 4 tests, OK
 ```
 
@@ -25,7 +25,7 @@ A statement covers one stated period. Each charge is in one category, and only c
 | `api` | Metered invoices, and reported charges that no invoice includes |
 | `compute`, `ci` | Bills for machines and checks |
 
-An API invoice replaces the reported charges inside its period, so nothing is paid twice. `report_charges` and `difference` compare the two. A list value is never added to a charge, and currencies are never mixed.
+An API invoice replaces the reported charges inside its period, so nothing is paid twice. `report_charges` and `difference` compare the two. A charge with no funding label still counts as credits or API use, because it shows what paid. A list value is never added to a charge, and currencies are never mixed.
 
 ## Shared costs
 
@@ -37,7 +37,7 @@ Each bill is divided among attempts once, by the `denominator` written in the le
 | `attempt_minutes` | Its session time. Attempts running side by side each count their own time. |
 | `list_value` | The list value of its usage |
 
-A provider's bill goes to attempts whose usage it paid for. Compute and CI go to every attempt that was active. Credits always follow the credits used. Shares add up to the amount exactly. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes, days and ratios are shown to two places, and the JSON has exact seconds beside each denominator and scenario rate.
+A provider's bill goes to attempts whose usage it paid for. Compute and CI go to every attempt with a session or usage snapshot in the bill's period. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to three digits. The JSON has exact seconds beside each denominator and scenario rate.
 
 ## List value
 
@@ -67,9 +67,9 @@ A reset is found only when a count falls. A counter that restarts and passes its
 
 `measured` lists when each feed was recorded completely. Everything else is unmeasured, and no usage is assumed there.
 
-A session with both ends is measured. If its end is missing, it is estimated to end at the attempt's last usage before its next session, which is the earliest possible end. Attempt minutes add up attempts that overlap, and clock minutes count shared time once. Estimated rows show only what measured sessions do not already cover.
+Only sessions that touch the `sessions` feed's measured time are counted. A session with both ends is measured. If its end is missing, it is estimated to end at the attempt's last usage before its next session, which is the earliest possible end. Attempt minutes add up attempts that overlap, and clock minutes count shared time once. Estimated rows show only what measured sessions do not already cover.
 
-The scenario repeats daily rates over the stated days. It takes subscriptions, volumes and which categories scale from [scenario.json](fixtures/scenario.json), and prints each rate with the days behind it. Its steps are rounded to cents. **It is an estimate. It is not a quota forecast or guarantee**, because past usage does not show what a plan will allow.
+The scenario repeats daily rates over the stated days. It takes subscriptions, volumes and which categories scale from [scenario.json](fixtures/scenario.json), and prints each rate with the time behind it. That time is every period with a bill, plus measured time that no missing bill covers. A total is marked "at least" when some usage in it has no known cost. **It is an estimate. It is not a quota forecast or guarantee**, because past usage does not show what a plan will allow.
 
 ## Files
 
@@ -96,12 +96,13 @@ Use local pseudonyms for every label.
 - Claude's large request is priced above the tier. In millionths, 50000×8 + 200000×0.8 + 4000×10 + 6000×16 + 5000×40 = 896000, or 0.896. The other report is worth 128, so the plan's ratio is 128.896/90 = 1.43.
 - `A-1` ran for 120 minutes and `B-1` for 60 inside them. The plan splits 60 and 30 over 180 attempt minutes, though only 120 clock minutes passed.
 - Codex was measured for 10 of 30 days, so its plan is not divided and has no ratio.
-- The 30-day estimate at the same volume is 150 + 3 + 15 + 12.92 + 45 + 10.50×30/20 = 241.67.
+- The 30-day estimate at the same volume is 150 + 3 + 15 + 12.92 + 45 + 10.50×30/20 = 241.67. It is a lower bound because one Gemini request has no known cost.
 
 ## Limits
 
 - Taxes, cache storage, tool fees and discounts are missing from list values. They appear in charges only if the bill includes them.
 - Reports do not say which of two plans or accounts they used. Overlapping plans from one provider are each divided over all of that provider's included usage.
+- A report counts at the times it was observed. Use before its first snapshot could be older.
 - A cumulative report that crosses the statement's edge is rejected, because its tokens cannot be cut.
 
 ## Proposed interface extensions

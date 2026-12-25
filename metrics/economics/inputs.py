@@ -23,6 +23,14 @@ def rounded(value, digits):
     return Fraction(round(value * 10**digits), 10**digits)
 
 
+def places(value):
+    """Count the decimal places of an amount, and use at least six."""
+    digits = 6
+    while (value * 10**digits).denominator != 1:
+        digits += 1
+    return digits
+
+
 def plain(value):
     """Print an exact decimal value."""
     with localcontext() as context:
@@ -43,11 +51,15 @@ def number(value):
     return plain(rounded(value, 2))
 
 
+def duration(seconds):
+    """Print a time exactly, in days when two places are enough."""
+    days = Fraction(seconds) / DAY
+    return f"{number(days)} days" if rounded(days, 2) == days else f"{plain(seconds)} seconds"
+
+
 def split(total, weights):
     """Divide a total by weight so that the shares add up to it exactly."""
-    digits = 6
-    while (total * 10**digits).denominator != 1:
-        digits += 1
+    digits = places(total)
     units, whole_weight = int(total * 10**digits), sum(weights.values())
     exact = {name: units * weight / whole_weight for name, weight in weights.items()}
     shares = {name: int(value) for name, value in exact.items()}
@@ -72,6 +84,13 @@ def union(spans):
 def overlap(some, others):
     return union((max(a, c), min(b, d)) for a, b in some for c, d in others
                  if max(a, c) < min(b, d))
+
+
+def without(spans, holes):
+    for start, end in union(holes):
+        spans = [piece for a, b in spans for piece in ((a, min(b, start)), (max(a, end), b))
+                 if piece[0] < piece[1]]
+    return union(spans)
 
 
 def length(spans):

@@ -21,9 +21,9 @@ Each amount is this statement's part of the bill.
 
 | Bill | Category | Provider | Billed | Basis | Amount | Divided by | Shares | In reports | Difference |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| claude-plan | subscription | claude | 90 USD | 30 of 30 days | 90 USD | 180 attempt minutes | A-1 60, B-1 30 | - | - |
-| codex-plan-1 | subscription | codex | 60 USD | 20 of 30 days | 40 USD | not divided: unmeasured time | - | - | - |
-| codex-plan-2 | subscription | codex | 60 USD | 10 of 30 days | 20 USD | not divided: unmeasured time | - | - | - |
+| claude-plan | subscription | claude | 90 USD | 30 days of 30 days | 90 USD | 180 attempt minutes | A-1 60, B-1 30 | - | - |
+| codex-plan-1 | subscription | codex | 60 USD | 20 days of 30 days | 40 USD | not divided: unmeasured time | - | - | - |
+| codex-plan-2 | subscription | codex | 60 USD | 10 days of 30 days | 20 USD | not divided: unmeasured time | - | - | - |
 | gemini-credits | credits | gemini | 10 USD | 300 of 1000 credits | 3 USD | 300 credits | D-1 3 | - | - |
 | claude-extra | overage | claude | 15 USD | billed | 15 USD | 10 list value | A-2 9, B-2 6 | - | - |
 | grok-api | api | grok | 12.5 USD | billed | 12.5 USD | 12 list value | E-1 7.5, E-2 5 | 12 | 0.5 |
@@ -54,7 +54,7 @@ The ratio appears only when both sides cover the same usage.
 | Provider | Funding | Charged | List value | At stale rates | Reports | Without list value | Ratio | Why there is no ratio |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | claude | allowance | 90 USD | 128.896 USD | - | 2 | 0 | 1.43 | - |
-| claude | credits | 15 USD | 10 USD | - | 2 | 0 | 0.67 | - |
+| claude | credits | 15 USD | 10 USD | - | 2 | 0 | 0.667 | - |
 | codex | allowance | 60 USD | 0.73 USD | - | 4 | 3 | - | counter reset, unknown split, unknown tier, unmeasured time |
 | gemini | credits | 3 USD | none known | 0.8 USD | 1 | 1 | - | nothing to compare, stale rate |
 | gemini | api | 0.42 USD | none known | 0.58 USD | 2 | 2 | - | missing bill, nothing to compare, stale rate |
@@ -62,13 +62,13 @@ The ratio appears only when both sides cover the same usage.
 
 ## Measured and estimated time
 
-| Feed | Measured days | Unmeasured days |
+| Feed | Measured | Unmeasured |
 | --- | --- | --- |
-| claude | 30 | 0 |
-| codex | 10 | 20 |
-| gemini | 30 | 0 |
-| grok | 30 | 0 |
-| sessions | 30 | 0 |
+| claude | 30 days | 0 days |
+| codex | 10 days | 20 days |
+| gemini | 30 days | 0 days |
+| grok | 30 days | 0 days |
+| sessions | 30 days | 0 days |
 
 | Session time | Sessions | Attempt minutes | Clock minutes |
 | --- | --- | --- | --- |
@@ -103,27 +103,28 @@ Assumptions:
 - codex subscription costs 60 USD.
 - gemini credits repeats 3 USD per 30 days and scales with volume.
 - claude overage repeats 15 USD per 30 days and scales with volume.
+- gemini api repeats 0.42 USD per 30 days and scales with volume.
 - grok api repeats 12.5 USD per 30 days and scales with volume.
 - all compute repeats 45 USD per 30 days and ignores volume.
 - all ci repeats 10.5 USD per 20 days and scales with volume.
-- gemini api repeats 0.42 USD per 30 days and scales with volume.
-- claude allowance usage repeats a list value of 128.896 USD per 30 measured days and scales with volume.
-- claude credits usage repeats a list value of 10 USD per 30 measured days and scales with volume.
-- codex allowance usage repeats a list value of 0.73 USD per 10 measured days and scales with volume.
-- grok api usage repeats a list value of 12 USD per 30 measured days and scales with volume.
+- claude allowance usage repeats a list value of 128.896 USD per measured 30 days and scales with volume.
+- claude credits usage repeats a list value of 10 USD per measured 30 days and scales with volume.
+- codex allowance usage repeats a list value of 0.73 USD per measured 10 days and scales with volume.
+- grok api usage repeats a list value of 12 USD per measured 30 days and scales with volume.
+- gemini api cost is known only in part, so its estimate is a lower bound.
 - 6 reports have no current list value and are left out.
 - Known charges may be incomplete: missing bill, unmeasured time.
 
 | Case | Volume | subscription | credits | overage | api | compute | ci | Total charged |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| low | 0.5 | 150 USD | 1.5 USD | 7.5 USD | 6.46 USD | 45 USD | 7.88 USD | 218.34 USD |
-| same | 1 | 150 USD | 3 USD | 15 USD | 12.92 USD | 45 USD | 15.75 USD | 241.67 USD |
-| high | 1.5 | 150 USD | 4.5 USD | 22.5 USD | 19.38 USD | 45 USD | 23.62 USD | 265 USD |
+| low | 0.5 | 150 USD | 1.5 USD | 7.5 USD | 6.46 USD | 45 USD | 7.875 USD | at least 218.335 USD |
+| same | 1 | 150 USD | 3 USD | 15 USD | 12.92 USD | 45 USD | 15.75 USD | at least 241.67 USD |
+| high | 1.5 | 150 USD | 4.5 USD | 22.5 USD | 19.38 USD | 45 USD | 23.625 USD | at least 265.005 USD |
 
 List value of the same usage, which is not a charge:
 
 | Case | claude allowance | claude credits | codex allowance | grok api |
 | --- | --- | --- | --- | --- |
-| low | 64.45 USD | 5 USD | 1.1 USD | 6 USD |
-| same | 128.9 USD | 10 USD | 2.19 USD | 12 USD |
-| high | 193.34 USD | 15 USD | 3.28 USD | 18 USD |
+| low | 64.448 USD | 5 USD | 1.095 USD | 6 USD |
+| same | 128.896 USD | 10 USD | 2.19 USD | 12 USD |
+| high | 193.344 USD | 15 USD | 3.285 USD | 18 USD |

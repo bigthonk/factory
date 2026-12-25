@@ -55,7 +55,7 @@
       "allocated": {
         "USD": "45"
       },
-      "days_without_a_bill": "0"
+      "time_without_a_bill": "0 days"
     },
     "ci": {
       "known": {
@@ -66,7 +66,7 @@
       "allocated": {
         "USD": "10.5"
       },
-      "days_without_a_bill": "0"
+      "time_without_a_bill": "0 days"
     }
   },
   "total_charged": {
@@ -84,13 +84,14 @@
       "category": "subscription",
       "provider": "claude",
       "currency": "USD",
-      "basis": "30 of 30 days",
+      "basis": "30 days of 30 days",
       "denominator": {
         "unit": "attempt_minutes",
         "total": "180",
         "seconds": "10800",
         "estimated": "0"
       },
+      "reports_without_charge": null,
       "billed": "90",
       "amount": "90",
       "report_charges": null,
@@ -106,8 +107,9 @@
       "category": "subscription",
       "provider": "codex",
       "currency": "USD",
-      "basis": "20 of 30 days",
+      "basis": "20 days of 30 days",
       "denominator": null,
+      "reports_without_charge": null,
       "billed": "60",
       "amount": "40",
       "report_charges": null,
@@ -120,8 +122,9 @@
       "category": "subscription",
       "provider": "codex",
       "currency": "USD",
-      "basis": "10 of 30 days",
+      "basis": "10 days of 30 days",
       "denominator": null,
+      "reports_without_charge": null,
       "billed": "60",
       "amount": "20",
       "report_charges": null,
@@ -139,6 +142,7 @@
         "unit": "credits",
         "total": "300"
       },
+      "reports_without_charge": null,
       "billed": "10",
       "amount": "3",
       "report_charges": null,
@@ -158,6 +162,7 @@
         "unit": "list_value",
         "total": "10"
       },
+      "reports_without_charge": null,
       "billed": "15",
       "amount": "15",
       "report_charges": null,
@@ -178,6 +183,7 @@
         "unit": "list_value",
         "total": "12"
       },
+      "reports_without_charge": 0,
       "billed": "12.5",
       "amount": "12.5",
       "report_charges": "12",
@@ -200,6 +206,7 @@
         "seconds": "32400",
         "estimated": "30"
       },
+      "reports_without_charge": null,
       "billed": "45",
       "amount": "45",
       "report_charges": null,
@@ -227,6 +234,7 @@
         "unit": "attempts",
         "total": "7"
       },
+      "reports_without_charge": null,
       "billed": "10.5",
       "amount": "10.5",
       "report_charges": null,
@@ -249,6 +257,7 @@
       "currency": "USD",
       "basis": "billed",
       "denominator": null,
+      "reports_without_charge": null,
       "billed": "0.42",
       "amount": "0.42",
       "report_charges": null,
@@ -447,7 +456,7 @@
       },
       "list_value_at_stale_rates": {},
       "reports_without_list_value": 0,
-      "list_value_per_unit_charged": "0.67",
+      "list_value_per_unit_charged": "0.667",
       "not_comparable": []
     },
     {
@@ -529,28 +538,28 @@
     "feeds": [
       {
         "feed": "claude",
-        "measured_days": "30",
-        "unmeasured_days": "0"
+        "measured": "30 days",
+        "unmeasured": "0 days"
       },
       {
         "feed": "codex",
-        "measured_days": "10",
-        "unmeasured_days": "20"
+        "measured": "10 days",
+        "unmeasured": "20 days"
       },
       {
         "feed": "gemini",
-        "measured_days": "30",
-        "unmeasured_days": "0"
+        "measured": "30 days",
+        "unmeasured": "0 days"
       },
       {
         "feed": "grok",
-        "measured_days": "30",
-        "unmeasured_days": "0"
+        "measured": "30 days",
+        "unmeasured": "0 days"
       },
       {
         "feed": "sessions",
-        "measured_days": "30",
-        "unmeasured_days": "0"
+        "measured": "30 days",
+        "unmeasured": "0 days"
       }
     ],
     "sessions": {
@@ -649,7 +658,7 @@
           "seconds": "2592000",
           "amount": "3",
           "scales_with_volume": true,
-          "days": "30"
+          "time": "30 days"
         },
         {
           "category": "overage",
@@ -658,34 +667,7 @@
           "seconds": "2592000",
           "amount": "15",
           "scales_with_volume": true,
-          "days": "30"
-        },
-        {
-          "category": "api",
-          "provider": "grok",
-          "currency": "USD",
-          "seconds": "2592000",
-          "amount": "12.5",
-          "scales_with_volume": true,
-          "days": "30"
-        },
-        {
-          "category": "compute",
-          "provider": null,
-          "currency": "USD",
-          "seconds": "2592000",
-          "amount": "45",
-          "scales_with_volume": false,
-          "days": "30"
-        },
-        {
-          "category": "ci",
-          "provider": null,
-          "currency": "USD",
-          "seconds": "1728000",
-          "amount": "10.5",
-          "scales_with_volume": true,
-          "days": "20"
+          "time": "30 days"
         },
         {
           "category": "api",
@@ -694,7 +676,40 @@
           "seconds": "2592000",
           "amount": "0.42",
           "scales_with_volume": true,
-          "days": "30"
+          "time": "30 days"
+        },
+        {
+          "category": "api",
+          "provider": "grok",
+          "currency": "USD",
+          "seconds": "2592000",
+          "amount": "12.5",
+          "scales_with_volume": true,
+          "time": "30 days"
+        },
+        {
+          "category": "compute",
+          "provider": null,
+          "currency": "USD",
+          "seconds": "2592000",
+          "amount": "45",
+          "scales_with_volume": false,
+          "time": "30 days"
+        },
+        {
+          "category": "ci",
+          "provider": null,
+          "currency": "USD",
+          "seconds": "1728000",
+          "amount": "10.5",
+          "scales_with_volume": true,
+          "time": "20 days"
+        }
+      ],
+      "charges_known_only_in_part": [
+        {
+          "category": "api",
+          "provider": "gemini"
         }
       ],
       "list_value_rates": [
@@ -704,7 +719,7 @@
           "currency": "USD",
           "amount": "128.896",
           "seconds": "2592000",
-          "days": "30"
+          "time": "30 days"
         },
         {
           "provider": "claude",
@@ -712,7 +727,7 @@
           "currency": "USD",
           "amount": "10",
           "seconds": "2592000",
-          "days": "30"
+          "time": "30 days"
         },
         {
           "provider": "codex",
@@ -720,7 +735,7 @@
           "currency": "USD",
           "amount": "0.73",
           "seconds": "864000",
-          "days": "10"
+          "time": "10 days"
         },
         {
           "provider": "grok",
@@ -728,7 +743,7 @@
           "currency": "USD",
           "amount": "12",
           "seconds": "2592000",
-          "days": "30"
+          "time": "30 days"
         }
       ],
       "reports_without_list_value": 6,
@@ -758,18 +773,19 @@
             "USD": "45"
           },
           "ci": {
-            "USD": "7.88"
+            "USD": "7.875"
           }
         },
         "total_charged": {
-          "USD": "218.34"
+          "USD": "218.335"
         },
+        "total_is_a_lower_bound": true,
         "list_value": [
           {
             "provider": "claude",
             "funding": "allowance",
             "amount": {
-              "USD": "64.45"
+              "USD": "64.448"
             }
           },
           {
@@ -783,7 +799,7 @@
             "provider": "codex",
             "funding": "allowance",
             "amount": {
-              "USD": "1.1"
+              "USD": "1.095"
             }
           },
           {
@@ -821,12 +837,13 @@
         "total_charged": {
           "USD": "241.67"
         },
+        "total_is_a_lower_bound": true,
         "list_value": [
           {
             "provider": "claude",
             "funding": "allowance",
             "amount": {
-              "USD": "128.9"
+              "USD": "128.896"
             }
           },
           {
@@ -872,18 +889,19 @@
             "USD": "45"
           },
           "ci": {
-            "USD": "23.62"
+            "USD": "23.625"
           }
         },
         "total_charged": {
-          "USD": "265"
+          "USD": "265.005"
         },
+        "total_is_a_lower_bound": true,
         "list_value": [
           {
             "provider": "claude",
             "funding": "allowance",
             "amount": {
-              "USD": "193.34"
+              "USD": "193.344"
             }
           },
           {
@@ -897,7 +915,7 @@
             "provider": "codex",
             "funding": "allowance",
             "amount": {
-              "USD": "3.28"
+              "USD": "3.285"
             }
           },
           {

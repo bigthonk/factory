@@ -74,6 +74,7 @@ def read_reports(rows, rates, activity, max_age):
         report = dict(key=key, provider=key[0], attempt=record["attempt"],
                       funding=record["funding"], first=times[key][0], last=times[key][-1],
                       times=times[key], value=None, currency=None, stale=False, flags=set(),
+                      uncosted=False,
                       billed=record["billed"], credits=record["credits"])
         rate = rate_at(rates, record, report["last"])
         if rate and report["last"] - rate["checked"] > max_age:
