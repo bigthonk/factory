@@ -1,7 +1,9 @@
 """Build the dashboard as static HTML from local event files. No external actions."""
 import argparse
 import json
+import os
 import sys
+import tempfile
 from html import escape
 from pathlib import Path
 
@@ -72,7 +74,7 @@ def render_issue(issue, anchor):
              f'{escape(issue["name"])}</span> <span class="position">{position(issue)}</span> '
              f"{flags}</summary>", '<div class="detail">']
     if issue["lane"] == "deferred":
-        parts.append(f"<p>Reason: {escape(issue['reason'] or 'none recorded')}</p>")
+        parts.append(f"<p>Reason: {escape(issue['reason'])}</p>")
     parts.append(table("evidence", f"Evidence for issue {issue['name']}",
                        ("Evidence", "Status", "Explanation"),
                        [(escape(name), mark(STATUS, status), escape(text))
@@ -212,9 +214,11 @@ def render(view, title, about, source, nav=()):
 
 
 def write_page(path, text):
-    """Replace a page. A link is removed first, so its target is never written."""
-    path.unlink(missing_ok=True)
-    path.write_text(text, encoding="utf-8")
+    """Swap in a finished page. A link at the path is replaced, never written through."""
+    with tempfile.TemporaryDirectory(prefix=".page-", dir=path.parent) as folder:
+        draft = Path(folder) / path.name
+        draft.write_text(text, encoding="utf-8")
+        os.replace(draft, path)
 
 
 def build_examples(out):

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest import mock
 
 import build
 from model import build_view
@@ -140,6 +141,19 @@ class LaneTests(unittest.TestCase):
         issue = find(build_view(data, limit=1), "A")
         self.assertEqual((issue["lane"], issue["reviews"]), ("completed", 0))
         self.assertIn("Does not change the state", issue["events"][-1]["notes"][0])
+
+
+    def test_a_reason_is_shown_or_reported_as_unreadable(self):
+        for reason, shown in (("Waits for Y\nthen\tretries", "Waits for Y then retries"),
+                              ("bad\x00", "recorded, but not readable text"),
+                              (["Y"], "recorded, but not readable text"),
+                              ("\ud800", "recorded, but not readable text"),
+                              (None, "none recorded")):
+            with self.subTest(reason=reason):
+                event = dict(id="x", minute=4, issue="X", kind="deferred", reason=reason)
+                view = build_view(json.dumps(event).encode())
+                self.assertEqual(find(view, "X")["reason"], shown)
+                self.assertEqual(find(view, "X")["events"][0]["notes"], [f"Reason: {shown}"])
 
 
 class EvidenceTests(unittest.TestCase):
@@ -344,6 +358,21 @@ class CommandTests(unittest.TestCase):
                 build.build_examples(out)
                 self.assertEqual(target.read_text(), "keep")
                 self.assertIn("Mixed work", (out / "index.html").read_text(encoding="utf-8"))
+
+    def test_a_link_that_appears_during_the_build_is_safe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target, page = Path(folder) / "events.jsonl", Path(folder) / "view.html"
+            target.write_text("keep")
+            replace = os.replace
+
+            def link_then_replace(source, destination):
+                page.symlink_to(target)
+                replace(source, destination)
+
+            with mock.patch("build.os.replace", link_then_replace):
+                build.write_page(page, "new")
+            self.assertEqual((target.read_text(), page.read_text()), ("keep", "new"))
+            self.assertEqual(len(list(Path(folder).iterdir())), 2)
 
     def test_bad_options(self):
         events = REPLAY / "events.jsonl"
