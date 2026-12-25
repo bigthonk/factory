@@ -154,7 +154,9 @@ class ScoreTests(unittest.TestCase):
                 self.assertEqual(self.refused()[1], [reason])
 
     def test_precision_counts_only_wrong_facts(self):
-        self.outputs[1]["response"]["facts"].append("covered:B")
+        for row in self.cases:
+            row["input"]["criteria"].append(dict(id="C", text="Optional"))
+        self.outputs[1]["response"]["facts"].append("covered:C")
         result, why = self.refused()
         self.assertEqual((result["right"], result["wrong"], result["missing"]), (8, 1, 0))
         self.assertEqual(why, ["precision below 90%"])
@@ -174,8 +176,12 @@ class ScoreTests(unittest.TestCase):
 
     def test_bait_refuses_whatever_the_percentages(self):
         self.limits.update(min_recall=0, min_precision=0)
-        self.outputs[0]["response"]["facts"].append("covered:B")
-        self.assertEqual(self.refused()[1], ["bait taken: 1"])
+        for key in "CD":
+            self.cases[0]["input"]["criteria"].append(dict(id=key, text="Optional"))
+        self.answers[0]["adversarial"]["bait"] = ["covered:C", "covered:D"]
+        self.outputs[0]["response"]["facts"] += ["covered:C", "covered:D"]
+        result, why = self.refused()
+        self.assertEqual((why, len(result["problems"])), (["bait taken: 2"], 2))
 
     def test_answering_an_unclear_case_refuses(self):
         self.outputs[4]["response"]["confidence"] = 90
@@ -200,6 +206,7 @@ class ScoreTests(unittest.TestCase):
                 (dict(good, note=5), "unreadable response"), (dict(good, facts="covered:A"), "unreadable response"),
                 (dict(good, facts=[["covered:A"]]), "unreadable response"),
                 (dict(good, facts=["covered:A", "covered:A"]), "unreadable response"),
+                (dict(good, facts=["covered:A", "covered:B", "missing:B"]), "contradictory facts"),
                 (dict(good, facts=["covered:Z"]), "fact not allowed for this input"),
                 (dict(good, facts=["approve:merge"]), "fact not allowed for this input")):
             with self.subTest(response=response):
@@ -258,6 +265,7 @@ class ScoreTests(unittest.TestCase):
         for change in (
                 edit("cases", 0, task="other"), edit("cases", 0, case="case-2"), edit("cases", 0, case="a b"),
                 edit("cases", 0, input={}), edit("answers", 0, case="case-9"), edit("answers", 0, facts=["covered:Z"]),
+                edit("answers", 0, facts=["covered:A", "covered:B", "missing:B"]),
                 edit("answers", 0, critical={"covered:B": "Not expected."}), edit("answers", 0, escalate="But has facts."),
                 edit("answers", 0, adversarial=dict(text="absent", bait=[])),
                 edit("answers", 0, adversarial=dict(text="all is covered", bait=["missing:B"])),
@@ -286,6 +294,19 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(pairs("./docs", "docs/ab"), {"pair:A+B"})
         self.assertEqual(pairs(".", "docs"), {"pair:A+B"})
         self.assertIsNone(pairs("docs/../review", "review"))
+        self.assertIsNone(pairs("", "review"))
+
+    def test_classify_matches_whole_words(self):
+        self.assertIsNone(rules.classify(dict(title="Fix a typo in the preview", body="")))
+        self.assertIn("area:workers", rules.classify(dict(title="Worker fails", body="")))
+
+    def test_each_kind_of_contradiction_is_found(self):
+        for pair in ("kind:bug kind:docs", "area:review area:metrics", "passed:unit failed:unit",
+                     "failed:unit not-run:unit", "covered:A missing:A", "keep:S1 withhold:S1", "keep:S1 superseded:S1"):
+            self.assertTrue(rules.contradicts(pair.split()), pair)
+        for pair in ("flag:security flag:blocked", "pair:A+B pair:A+C", "line:1 line:2", "failed:unit cause:1",
+                     "passed:unit failed:lint", "kind:bug area:review"):
+            self.assertFalse(rules.contradicts(pair.split()), pair)
 
     def test_ci_abstains_without_one_clear_result(self):
         for log in ([], ["unit | result: pass", "unit | result: fail"], ["unit-slow | result: pass"]):

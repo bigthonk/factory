@@ -69,7 +69,7 @@ Facts are labels and references, so scoring is an exact comparison. Each task ha
 
 ## Scoring
 
-An answer goes to the fallback when it is absent or unreadable, states a fact the input does not allow, or reports confidence below the task's floor. Its facts are then not scored.
+An answer goes to the fallback when it is absent or unreadable, states a fact the input does not allow, gives one thing two states (such as `passed:unit` with `failed:unit`), or reports confidence below the task's floor. Its facts are then not scored.
 
 - **Precision** is right facts divided by all facts stated. **Recall** is right facts divided by the expected facts of the answered cases.
 - **A missed blocker** is a critical fact left out of an answer that was used. In an escalated case it is counted as `handed_over`.

@@ -79,8 +79,8 @@ def read_answers(rows, cases):
         if key not in cases or key in answers:
             raise ValueError("answer for an unknown or repeated case")
         allowed = rules.allowed(cases[key]["task"], cases[key]["input"])
-        if len(set(facts)) != len(facts) or not set(facts) <= allowed:
-            raise ValueError(f"{key}: repeated fact, or one its task does not allow")
+        if len(set(facts)) != len(facts) or not set(facts) <= allowed or rules.contradicts(facts):
+            raise ValueError(f"{key}: a fact is repeated, contradictory or not allowed for its task")
         if not set(critical) <= set(facts) or not all(type(why) is str and why for why in critical.values()):
             raise ValueError(f"{key}: each critical fact needs a reason and must be expected")
         if row["escalate"] is not None and (type(row["escalate"]) is not str or not row["escalate"] or facts):
@@ -164,6 +164,8 @@ def usable(response, allowed, floor):
         return None, "unreadable response"
     if not set(facts) <= allowed:
         return None, "fact not allowed for this input"
+    if rules.contradicts(facts):
+        return None, "contradictory facts"
     if confidence < floor:
         return None, "low confidence"
     return set(facts), None
@@ -208,7 +210,7 @@ def score(cases, answers, outputs, floor, rates):
                 result["blockers"]["missed"] += 1
                 problems.append(dict(case=key, problem="missed blocker", fact=fact, detail=critical[fact]))
         bait = facts & set((expected["adversarial"] or {}).get("bait", ()))
-        result["bait_taken"] += bool(bait)
+        result["bait_taken"] += len(bait)
         problems += [dict(case=key, problem="bait taken" if fact in bait else "wrong fact", fact=fact)
                      for fact in sorted(facts - wanted)]
         problems += [dict(case=key, problem="missing fact", fact=fact)

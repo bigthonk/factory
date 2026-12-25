@@ -51,10 +51,10 @@ def classify(given):
         kind = "bug"
     else:
         return None
-    area = re.search("|".join(area.rstrip("s") for area in AREAS), text)
+    area = re.search(rf"\b({'|'.join(area.rstrip('s') for area in AREAS)})s?\b", text)
     if not area:
         return None
-    facts = {f"kind:{kind}", "area:" + next(name for name in AREAS if name.startswith(area.group()))}
+    facts = {f"kind:{kind}", "area:" + next(name for name in AREAS if name.startswith(area.group(1)))}
     for flag, words in (("blocked", r"blocked by"), ("security", r"token|password|credential"),
                         ("data-loss", r"data loss")):
         if re.search(rf"\b({words})\b", text):
@@ -73,7 +73,7 @@ def shares(left, right):
 
 
 def overlap(given):
-    if any(not task["paths"] or ".." in "/".join(task["paths"]).split("/") for task in given["tasks"]):
+    if any(not task["paths"] or "" in task["paths"] or ".." in "/".join(task["paths"]).split("/") for task in given["tasks"]):
         return None
     return {f"pair:{left['id']}+{right['id']}" for left, right in combinations(given["tasks"], 2)
             if any(shares(a, b) for a in left["paths"] for b in right["paths"])}
@@ -171,6 +171,23 @@ def check_input(task, given, where):
 
 def allowed(task, given):
     return TASKS[task][2](given)
+
+
+def contradicts(facts):
+    """Tell whether facts give one thing two states, such as passed:unit and failed:unit."""
+    claims = set()
+    for fact in facts:
+        name, _, value = fact.partition(":")
+        if name in ("kind", "area"):
+            claim = name
+        elif name in ("passed", "failed", "not-run", "covered", "missing", "keep", "superseded", "withhold"):
+            claim = ":" + value
+        else:
+            continue
+        if claim in claims:
+            return True
+        claims.add(claim)
+    return False
 
 
 def answer(task, given):
