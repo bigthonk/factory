@@ -44,10 +44,11 @@ When several apply, the order is landed, a missing decision at the limit, failed
 
 **Findings.** `unresolved` holds open, in-scope blockers and should-fix findings. Nits and out-of-scope suggestions have their own lists and hold nothing up. Each review also sorts its findings into newly reproduced blockers, other new findings, duplicates, repeats of closed findings and new out-of-scope suggestions.
 
-- A blocker counts as reproduced when it comes with a command and the observed result. Without them it stays unresolved but is not listed as reproduced. Evidence given while the finding was less severe or out of scope does not count.
-- A repeat can raise a finding's severity or bring it into scope, never the reverse. A review that omits a finding does not close it.
-- Closing a finding as fixed takes evidence on the current revision from someone who has not authored any revision of the change.
-- A fixed finding reopens if it is reproduced on the revision that fixed it or a later one. A dismissed finding reopens with evidence the adjudicator has not seen. Either also reopens if a repeat raises its severity or brings it into scope. Other repeats leave it closed and appear under `already_closed`.
+- A blocker counts as reproduced when a report rates it an in-scope blocker and gives a command and the observed result. Without them it stays unresolved but is not listed as reproduced.
+- A repeat can raise an open finding's severity or bring it into scope, never the reverse. A review that omits a finding does not close it.
+- Closing a finding as fixed takes evidence on the current revision from someone who has not authored any revision of the change. The current revision must be newer than the last one the finding was reported on. If reviewers disagree about the same revision, the adjudicator decides.
+- A closed finding reopens only for a report that would itself be unresolved, and takes that report's severity. The report must raise the finding's severity, bring it into scope or give evidence. For a fixed finding, the evidence must come from the revision that fixed it or a later one. For a dismissed finding, it must be new to the adjudicator.
+- Other repeats of a closed finding leave it closed and appear under `already_closed`.
 
 **The limit.** Every review counts, including reviews of older revisions, and a new revision or author does not reset the count. At the limit an adjudicator must decide even if only nits remain. After it, new findings are still recorded, but only an adjudicator can close them.
 
@@ -67,7 +68,7 @@ These extend the [starter replay](../examples/replay/events.jsonl) locally. The 
 
 - A finding has `id`, `severity` (`blocker`, `should-fix` or `nit`), `scope` (`in` or `out`), `claim` and optional `evidence`.
 - A `fixed` entry has `id` and `evidence`.
-- A decision has `id`, `decision` (`uphold`, `dismiss` or `fixed`), `reason`, and `evidence` when the decision is `fixed`.
+- A decision has `id`, `decision` (`uphold`, `dismiss` or `fixed`), `reason` and `evidence`, which is optional unless the decision is `fixed`.
 - Evidence has `command` and `observed`.
 
 Malformed input stops the replay with an error.

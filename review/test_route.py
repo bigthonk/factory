@@ -137,12 +137,27 @@ class FindingTests(unittest.TestCase):
 
     def test_raising_a_closed_finding_reopens_it(self):
         for lesser in (finding(severity="nit"), finding(scope="out")):
-            fixed = Stream().review(lesser).review(fixed=["F"]).review(finding(evidence=None)).row()
+            stream = Stream().review(lesser).revise().review(revision="r2", fixed=["F"])
+            self.assertEqual(ids(stream.row()["closed"]), ["F"])
+            fixed = stream.review(finding(evidence=None), revision="r2").row()
             self.assertEqual(ids(fixed["unresolved"]), ["F"])
             dismissed = Stream().review(lesser).decide(decision("F", "dismiss"))
             row = dismissed.review(finding(evidence=None)).row(1)
             self.assertEqual(ids(row["unresolved"]), ["F"])
             self.assertEqual(row["recommendation"], "adjudicate")
+
+    def test_a_reviewer_cannot_clear_a_finding_on_the_revision_that_shows_it(self):
+        stream = Stream().review(finding()).review(by="reviewer-2", fixed=["F"]).add("passed", revision="r1")
+        row = stream.row()
+        self.assertEqual((ids(row["unresolved"]), row["recommendation"]), (["F"], "fix"))
+        self.assertIn("newer revision", row["rejected"][0]["reason"])
+        self.assertEqual(stream.decide(decision("F", "dismiss")).row(2)["recommendation"], "operator decision")
+
+    def test_lesser_evidence_is_not_a_reproduced_blocker(self):
+        stream = Stream().review(finding(evidence=None)).review(finding(severity="nit")).review(finding())
+        reviews = stream.row()["reviews"]
+        self.assertEqual(reviews[1]["other_new"], ["F"])
+        self.assertEqual(reviews[2]["newly_reproduced_blockers"], ["F"])
 
     def test_unproven_repeat_of_a_fixed_blocker_is_listed_separately(self):
         stream = Stream().review(finding()).revise().review(revision="r2", fixed=["F"]).revise("r3")
@@ -216,6 +231,27 @@ class AdjudicationTests(unittest.TestCase):
         row = stream.review(finding(evidence=dict(RAN, command="tool --other"))).row(1)
         self.assertEqual(row["recommendation"], "adjudicate")
         self.assertEqual(ids(row["unresolved"]), ["F"])
+
+    def test_minor_advice_does_not_reopen_a_dismissed_blocker(self):
+        other = dict(RAN, observed="label slightly off")
+        stream = Stream().review(finding()).decide(decision("F", "dismiss")).add("passed", revision="r1")
+        for minor in (finding(severity="nit", evidence=other), finding(scope="out", evidence=other)):
+            row = stream.review(minor).row(1)
+            self.assertEqual(row["recommendation"], "operator decision")
+            self.assertEqual(row["reviews"][-1]["already_closed"], ["F"])
+        # The adjudicator never weighed that evidence, so a report that would hold the change reopens it.
+        row = stream.review(finding(severity="should-fix", evidence=other)).row(1)
+        self.assertEqual(row["recommendation"], "adjudicate")
+        self.assertEqual(row["unresolved"][0]["severity"], "should-fix")
+        self.assertEqual(row["reviews"][-1]["other_new"], ["F"])
+
+    def test_upholding_a_fixed_finding_reopens_it(self):
+        stream = Stream().review(finding()).revise().review(revision="r2", fixed=["F"])
+        row = stream.decide(decision(evidence=RAN), revision="r2").row(2)
+        self.assertEqual(ids(row["unresolved"]), ["F"])
+        self.assertEqual(row["adjudications"][0]["decisions"][0]["evidence"], RAN)
+        row = stream.review(finding(), revision="r2").row(2)
+        self.assertEqual(row["reviews"][-1]["newly_reproduced_blockers"], ["F"])
 
     def test_late_blocker_after_a_decision_needs_another(self):
         stream = Stream().review().decide().add("passed", revision="r1")
