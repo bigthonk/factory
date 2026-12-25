@@ -24,7 +24,7 @@ ATTEMPT = {"minutes": int, "cents": object, "response": object}
 REVIEW = {"by": str, "check_minutes": int, "redo_minutes": int, "blockers": [str], "response": object}
 RISKS = ("low", "elevated", "unknown")
 OPERATOR, BILLING, FAILURES, BLOCKER = "operator stop", "billing surprise", "repeated failures", "missed blocker"
-STOP, ANSWER, REVIEWED, ARRIVE = range(4)  # the order of events within one minute; a stop comes first
+STOP, REVIEWED, ANSWER, ARRIVE = range(4)  # the order within one minute, so that a rollback comes before new work
 
 
 def read_settings(row):
@@ -125,13 +125,15 @@ class Trial:
 
     def run(self):
         while self.events:
-            self.minute, kind, _, case = heapq.heappop(self.events)
+            minute, kind, _, case = heapq.heappop(self.events)
+            self.minute = minute
             self.ledger.advance(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(self.start + 60 * self.minute)))
             if kind == STOP:
                 self.rollback(self.routes, OPERATOR)
             else:
                 {ANSWER: self.answer, REVIEWED: self.reviewed, ARRIVE: self.arrive}[kind](case)
-            self.call_next()
+            if not self.events or self.events[0][0] > minute:  # a call starts only once its minute holds no more news
+                self.call_next()
         return self
 
     # Before a call
@@ -225,10 +227,10 @@ class Trial:
         self.ledger.finish(key)
         if cents:
             self.ledger.charge(f"bill/{key}", key, self.settings["funding"], cents)
-        if cents is not None:
-            self.ledger.settle(key, {self.settings["funding"]: cents})
-        if self.ledger.attempt(key)["flag"]:
+        if self.ledger.attempt(key)["flag"]:  # it cannot settle until a person has looked
             self.rollback(self.routes, BILLING)
+        elif cents is not None:
+            self.ledger.settle(key, {self.settings["funding"]: cents})
 
     def failure(self, case, task, reason):
         self.failed.add(case)

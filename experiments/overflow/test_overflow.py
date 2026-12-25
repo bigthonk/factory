@@ -60,16 +60,18 @@ class TrialCase(unittest.TestCase):
         self.assertEqual(set(trial.results), {item["case"] for item in data["work"]})
         self.assertEqual(report["cash_cents"], 0)
         task = {item["case"]: item["task"] for item in data["work"]}
-        closed, holds, starts = {}, {}, {}
+        closed, holds, starts, last_start = {}, {}, {}, {}
         for minute, case, text in trial.log:
             if case is None:
                 names, _, _ = text.partition("rolled back ")[2].partition(" (")
                 closed.update((name, minute) for name in names.split(", "))
+                self.assertTrue(all(last_start.get(name, -1) < minute for name in names.split(", ")))
             elif text.startswith("reserved"):
                 self.assertNotIn(task[case], closed)
                 holds[case] = holds.get(case, 0) + 1
             elif text == "started":
                 self.assertNotIn(task[case], closed)
+                last_start[task[case]] = minute
                 starts[case] = starts.get(case, 0) + 1
                 self.assertLessEqual(starts[case], holds[case])
         for case, count in starts.items():
@@ -229,7 +231,7 @@ class CompareTests(TrialCase):
         self.assertNotIn("overlap", trial.stopped)
         entry = report["tasks"]["overlap"]
         self.assertEqual(entry["verdict"], REJECT)
-        self.assertIn("accepted a blocker miss that baseline avoids", entry["reasons"])
+        self.assertIn("accepted results add a missed blocker", entry["reasons"])
         self.assertIn("fewer correct results than baseline", entry["reasons"])
 
     def test_a_caught_blocker_does_not_offset_a_new_miss(self):
@@ -239,7 +241,27 @@ class CompareTests(TrialCase):
         saved["review"].update(blockers=[], response=dict(facts=[], confidence=95))
         entry = result(data)[1]["tasks"]["overlap"]
         self.assertEqual(entry["accepted"]["blockers"]["missed"], entry["baseline"]["blockers"]["missed"])
-        self.assertIn("accepted a blocker miss that baseline avoids", entry["reasons"])
+        self.assertIn("accepted results add a missed blocker", entry["reasons"])
+
+    def test_a_new_missed_escalation_is_not_offset_either(self):
+        data = given()
+        row(data, "tape", "overlap-5")["frontier"]["response"]["facts"] = ["pair:A+B"]
+        row(data, "tape", "overlap-4")["review"]["response"]["confidence"] = 95
+        entry = result(data)[1]["tasks"]["overlap"]
+        self.assertEqual(entry["accepted"]["correct"], entry["baseline"]["correct"])
+        self.assertEqual((entry["verdict"], entry["reasons"]), (REJECT, ["accepted results add a missed escalation"]))
+
+    def test_accepted_results_must_meet_the_thresholds_that_baseline_meets(self):
+        data = given()
+        for case in ("overlap-1", "overlap-5"):
+            row(data, "tape", case)["review"]["response"]["facts"] = ["pair:A+B"]
+        entry = result(data)[1]["tasks"]["overlap"]
+        self.assertIn("accepted results: precision below 80%", entry["reasons"])
+
+    def test_scores_leave_out_what_was_not_measured(self):
+        entry = run("funded")[1]["tasks"]["overlap"]
+        for name in ("baseline", "accepted", "route"):
+            self.assertFalse({"latency_ms", "estimated_cost_usd"} & set(entry[name]))
 
     def test_no_saving_is_rejected(self):
         data = given()
@@ -271,6 +293,13 @@ class FundingTests(TrialCase):
         starts = [minute for minute, _, text in trial.log if text == "started"]
         self.assertLessEqual(max(starts), 25 - 15)  # an attempt may take 15 minutes
         self.assertEqual(report["cash_cents"], 0)
+
+    def test_cash_counts_every_month_of_the_run(self):
+        data = given("overlap-1", "overlap-2")
+        data["settings"]["funding"] = "cash"
+        row(data, "work", "overlap-2")["minute"] = 43200
+        _, report = result(data)
+        self.assertEqual((report["cash_cents"], report["totals"]["billed_cents"]), (2, 2))
 
     def test_no_funds_makes_no_call_and_never_turns_to_cash(self):
         trial, report = run("no_funds")
@@ -337,6 +366,16 @@ class RollbackTests(TrialCase):
         self.assertEqual(trial.stopped, {"acceptance": {"minute": 30, "cause": "missed blocker"}})
         self.assertEqual(set(trial.budget["routes"]), {"small-example/overlap", "medium-example/classify"})
 
+    def test_no_call_starts_in_the_minute_of_a_rollback(self):
+        data = given("acceptance-3", "acceptance-4", "acceptance-5")
+        for item in data["work"]:
+            item["minute"] = 0
+        row(data, "tape", "acceptance-4")["attempts"][0]["minutes"] = 8  # ends as the review of acceptance-3 does
+        trial, report = result(data)
+        self.assertEqual(trial.stopped["acceptance"]["minute"], 10)
+        self.assertEqual((len(trial.started), report["totals"]["billed_cents"]), (2, 2))
+        self.assertEqual(trial.results["acceptance-5"]["reason"], "rolled back")
+
     def test_repeated_failures_close_the_route(self):
         trial, report = run("retries")
         self.assertEqual(trial.stopped["overlap"]["cause"], "repeated failures")
@@ -345,12 +384,14 @@ class RollbackTests(TrialCase):
         self.assertEqual(report["tasks"]["overlap"]["verdict"], REJECT)
 
     def test_a_bill_above_the_maximum_closes_every_route(self):
-        data = given()
-        row(data, "tape", "overlap-1")["attempts"][0]["cents"] = 4
-        trial, report = result(data)
-        self.assertEqual(trial.started, ["overlap-1/1"])
-        self.assertEqual({entry["cause"] for entry in trial.stopped.values()}, {"billing surprise"})
-        self.assertEqual(report["tasks"]["overlap"]["verdict"], INCONCLUSIVE)
+        for cents in (4, 10**18 + 1):  # the ledger records the second but cannot settle it
+            data = given()
+            row(data, "tape", "overlap-1")["attempts"][0]["cents"] = cents
+            trial, report = result(data)
+            self.assertEqual(trial.started, ["overlap-1/1"])
+            self.assertEqual({entry["cause"] for entry in trial.stopped.values()}, {"billing surprise"})
+            self.assertEqual(report["tasks"]["overlap"]["verdict"], INCONCLUSIVE)
+            self.assertEqual(report["totals"]["billed_cents"], cents)
 
 
 class InputTests(TrialCase):

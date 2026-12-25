@@ -15,7 +15,7 @@ python3 -m experiments.overflow.replay
 python3 -m experiments.overflow.replay --scenario rollback
 ```
 
-Expect 4 and 34 passing tests. The third command prints [expected.txt](expected.txt). The last one prints every step of one scenario. Add `--json` for the full comparison as data. The replay writes only a temporary ledger file.
+Expect 4 and 39 passing tests. The third command prints [expected.txt](expected.txt). The last one prints every step of one scenario. Add `--json` for the full comparison as data. The replay writes only a temporary ledger file.
 
 ## Results
 
@@ -64,7 +64,7 @@ With enough credit, each of the three routes gets a different verdict:
 
 ## Rollback
 
-A rollback removes routes from the ledger's policy, so nothing on them can start. In the same minute, waiting holds are released and unfinished cases go to the frontier model. A call that is already running keeps its hold until it is billed, and its answer is discarded. Reviews already under way finish, because the reviewer decides those.
+A rollback removes routes from the ledger's policy, so nothing on them can start, not even in that minute. At once, waiting holds are released and unfinished cases go to the frontier model. A call that is already running keeps its hold until it is billed, and its answer is discarded. Reviews already under way finish, because the reviewer decides those.
 
 | Trigger | Closes |
 | --- | --- |
@@ -91,11 +91,11 @@ Nothing reopens a route during a run. A new run applies the budget file again, s
 
 - **Frontier time saved** is the baseline's minutes minus the trial's. The trial's minutes include every check, all rework and every case that went back to the frontier model.
 - **Cost** is what was billed plus what is still held. Frontier use has no price here, because the ledger never converts a subscription allowance into cents.
-- **Verified quality** compares the accepted results and the baseline with an answer key. It also scores the route's own answers before review, using the benchmark's thresholds for that task. The router never reads the key.
+- **Verified quality** compares the accepted results and the baseline with an answer key. It also scores the route's own answers before review. Both use the benchmark's quality thresholds for that task, but not its latency and token cost limits, which this trial does not measure. The router never reads the key.
 
 | Verdict | When |
 | --- | --- |
-| `reject` | The route misses a quality threshold, its accepted results are worse than the baseline, or it was closed for a missed blocker or repeated failures |
+| `reject` | The route misses a quality threshold, or its accepted results miss one that the baseline meets. Also if they have fewer correct cases, or add a missed blocker, wrong fact planted by adversarial text or missed escalation that the baseline avoids. Also if the route was closed for a missed blocker or repeated failures |
 | `inconclusive` | Otherwise, if there are too few cases or blockers, a bill is missing, or the operator or a billing problem stopped the route |
 | `reject` | Otherwise, if it saves no frontier time or costs more than 30 cents per hour saved |
 | `continue trial` | None of these |
