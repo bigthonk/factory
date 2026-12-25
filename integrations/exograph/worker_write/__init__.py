@@ -90,6 +90,7 @@ class Writer:
         try:
             if writing and self.decision(task) is None:
                 return Outcome("needs_approval", ("approval_required",), plan.key)
+            self._revision()
             worker = self.settings.workers[task.attempt.actor]
             remote = Remote(self.connect(self.settings.client, worker.secret), worker,
                             task.attempt.repository, task.issue, io, cancel)
@@ -230,8 +231,10 @@ class Writer:
         now = latest[0]
         if now.record is None or now.outcome.status == "unresolved":
             # The decision, the revision or the vault changed on the way.
-            written = now.outcome.written
-            return replace(now.outcome, written=None if remote.in_doubt else written)
+            if remote.in_doubt and not now.outcome.written:
+                return replace(outcome, status="unresolved", reasons=now.outcome.reasons,
+                               written=None)
+            return now.outcome
         reason = remote.error.reason if remote.error else "not_confirmed"
         written = None if answer == "review" or remote.in_doubt else outcome.written
         return replace(outcome, status="denied" if answer == "denied" else "unresolved",
@@ -291,11 +294,16 @@ def postflight(session, writer: Writer, task: Task, result, notify: Callable[[Ou
     if writer.settings.enabled:
         try:
             report = session.postflight(handoff, approved)
+            known = list(seen)
         finally:
             over.cancel()  # Nobody waits for a preview that is still being prepared.
-        outcome = seen[-1] if seen else Outcome(
-            "unresolved" if report.written is None else "not_attempted", (report.reason,),
-            handoff_key(asdict(task.attempt)), written=report.written)
+        status = {None: "unresolved", True: "saved", False: "not_attempted"}[report.written]
+        outcome = Outcome(status, (report.reason,), handoff_key(asdict(task.attempt)),
+                          written=report.written)
+        # A phase that ran out of time cancels its requests, and what the callback makes of
+        # that says less than the report.
+        if known and not (report.written is None and known[-1].written is False):
+            outcome = known[-1]
     else:
         report = Report("postflight", State.DISABLED, "disabled", 0)
         outcome = Outcome("disabled")

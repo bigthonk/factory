@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/worker_write
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 42 and 4 tests and each prints `OK`. The demonstration takes two invented tasks through real processes and a disposable HTTP service on loopback. It prints exactly this:
+The suites run 44 and 4 tests and each prints `OK`. The demonstration takes two invented tasks through real processes and a disposable HTTP service on loopback. It prints exactly this:
 
 ```text
 {"step": "preview the first handoff", "status": "needs_approval", "reasons": ["approval_required"], "records": [], "appends": 0}

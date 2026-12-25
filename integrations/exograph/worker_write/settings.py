@@ -1,13 +1,14 @@
 """The operator's settings and decisions. A worker must not be able to write either file."""
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 from integrations.exograph.client.hosted import ClientConfig, secret_from_env, secret_from_file
 from integrations.exograph.worker_write.record import canonical, sha256
-from integrations.exograph.worker_write.task import decode, load_json
+from integrations.exograph.worker_write.task import decode
 
 NAME = r"[a-z0-9][a-z0-9-]{0,62}"
 SLUG = r"[a-z0-9][a-z0-9_-]{0,62}"
@@ -49,22 +50,25 @@ def _names(value, pattern, name):
     return frozenset(value)
 
 
-def _guarded(path, name):
-    """Refuse a file that other accounts can change."""
-    _need(os.name != "posix" or not os.stat(path).st_mode & 0o022, name + " is writable by others")
+def _read(path):
+    """The text of a file, and whether only its owner can change it."""
+    with open(path, encoding="utf-8") as file:
+        mode = os.fstat(file.fileno()).st_mode
+        return file.read(), stat.S_ISREG(mode) and not (os.name == "posix" and mode & 0o022)
 
 
 def load_settings(path):
     """Read the operator's file. Unless it says `"enabled": true`, nothing else counts."""
     path = Path(path).absolute()
     try:
-        data = load_json(path)
+        text, guarded = _read(path)
+        data = decode(text)
     except (OSError, ValueError):
         raise SettingsError("settings file") from None
     _need(type(data) is dict, "settings file")
     if data.get("enabled") is not True:
         return Settings()
-    _guarded(path, "settings file")
+    _need(guarded, "settings file is writable by others")
     required = {"version", "enabled", "endpoint", "journal", "approvals", "owners", "approvers",
                 "workers"}
     _need(required <= data.keys() <= required | {"allow_loopback_http", "ca_file"}, "fields")
@@ -103,11 +107,11 @@ def latest_decision(settings, handoff):
     """The operator's last word on one handoff, or None. Raise `ValueError` if any line of
     the file cannot be read, because that line may be a refusal."""
     try:
-        with open(settings.approvals, encoding="utf-8") as file:
-            _guarded(settings.approvals, "approvals file")
-            lines = file.read().split("\n")
+        text, guarded = _read(settings.approvals)
     except FileNotFoundError:
         return None
+    _need(guarded, "approvals file is writable by others")
+    lines = text.split("\n")
     if lines.pop():
         raise ValueError("unfinished decision")
     found = None

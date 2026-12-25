@@ -6,8 +6,9 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Condition, Event
 
+from integrations.exograph.client.model import Unavailable
 from integrations.exograph.worker_write import Writer, postflight
 from integrations.exograph.worker_write import __main__ as cli, demo
 from integrations.exograph.worker_write.demo import FIXTURES, example, hypothesis
@@ -17,7 +18,7 @@ from integrations.exograph.worker_write.settings import (
     Settings, SettingsError, decide, latest_decision, load_settings)
 from integrations.exograph.worker_write.task import load_task
 from workers.leases import LEASE_MINUTES, Leases
-from workers.memory import Limits, Supervisor
+from workers.memory import Call, Limits, Report, State, Supervisor
 
 NOTE = note_path("sample/export", 7)
 REVISION = "7a" * 20
@@ -416,6 +417,17 @@ class DeliveryTests(ServiceTest):
         self.check(self.commit(), "rejected", "operator_rejected")
         self.assertEqual(self.saved(), [])
 
+    def test_approval_withdrawn_while_a_write_is_in_doubt(self):
+        outcome = self.approve()
+
+        def lose():
+            self.decide(outcome, approve=False)
+            raise ConnectionError("synthetic")  # The request may still be on its way.
+
+        self.relay.before = lose
+        self.check(self.commit(), "unresolved", "operator_rejected", written=None)
+        self.assertEqual(self.saved(), [])
+
     def test_credential_revoked_between_read_and_append(self):
         self.approve()
         self.relay.before = lambda: self.service.tokens.update({"agent:writer-a": "revoked"})
@@ -558,6 +570,8 @@ class HookTests(ServiceTest):
         self.decide(outcome)
         self.assertEqual((hand_off().state.value, self.relay.appends), ("ready", 1))
         self.check(self.told[-1], "saved", written=True)
+        self.assertEqual((hand_off().state.value, self.relay.appends), ("ready", 1))
+        self.check(self.told[-1], "saved", "verified", written=True)
 
     def test_a_stopped_handoff_reaches_the_operator_and_blocks_no_later_one(self):
         hand_off, task = self.hand_off()
@@ -591,6 +605,23 @@ class HookTests(ServiceTest):
         thread = self.supervisor._after.call._thread
         thread.join(3)
         self.assertFalse(thread.is_alive())
+
+    def test_the_operator_never_hears_less_doubt_than_the_report(self):
+        class Late:
+            """A session whose phase ends just after the cancelled callback does."""
+
+            def postflight(self, handoff, approved):
+                self.assertTrue(approved(task["attempt"]["attempt"]))
+                with self.assertRaises(Unavailable):
+                    handoff(Call(Condition(), type("Session", (), dict(_cancelled=True)), 1, 0))
+                return Report("postflight", State.UNCERTAIN, "timeout", 1, None)
+
+            assertTrue, assertRaises = self.assertTrue, self.assertRaises
+
+        task = self.task
+        self.approve()
+        postflight(Late(), self.writer(), load_task(task), self.result, self.told.append)
+        self.check(self.told[-1], "unresolved", "timeout", written=None)
 
     def test_checks_decide_whatever_memory_does(self):
         def broken(outcome):
@@ -663,7 +694,8 @@ class HookTests(ServiceTest):
         report, landed = self.launch(
             meanwhile=lambda: setattr(self.service.memory, "tool_search", slow))
         self.assertTrue(stuck.is_set() and landed)
-        self.assertEqual(report.reason, "timeout")
+        self.assertEqual((report.reason, report.written), ("timeout", None))
+        self.check(self.told[-1], "unresolved", "timeout", written=None)
         release.set()
         phase = self.supervisor._after.call
         phase._thread.join(5)
@@ -719,6 +751,9 @@ class CommandTests(ServiceTest):
         (self.folder / "result").write_text('{"outcome": "secret words", "outcome": 1}')
         self.assertEqual(self.run_cli("commit", *files),
                          (2, dict(status="unusable", reasons=["cannot read the result"])))
+        self.files()
+        self.assertEqual(self.run_cli("commit", *files[:-1], "main")[0], 2)
+        self.assertEqual(self.relay.requests, 0)
         (self.folder / "settings.json").unlink()
         self.assertEqual(self.run_cli("commit", *files)[0], 2)
 

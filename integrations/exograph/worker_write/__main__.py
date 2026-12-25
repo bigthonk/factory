@@ -9,7 +9,7 @@ import sys
 
 from integrations.exograph.worker_write import Writer
 from integrations.exograph.worker_write.settings import SettingsError, decide, load_settings
-from integrations.exograph.worker_write.task import load_json, load_task
+from integrations.exograph.worker_write.task import COMMIT, load_json, load_task
 
 SETTLED = ("disabled", "no_record", "needs_approval", "approved", "rejected", "duplicate", "saved")
 
@@ -29,6 +29,8 @@ def run(options):
         entry = decide(settings, read(options.preview, "preview"), options.approver, options.approve)
         return dict(status="recorded", decision=entry["decision"], handoff=entry["handoff"],
                     digest=entry["digest"])
+    if not COMMIT.fullmatch(options.current_revision):
+        raise ValueError("the current revision is not a full commit ID")
     writer = Writer(settings, lambda: options.current_revision)
     task, result = load_task(read(options.task, "task")), read(options.result, "result")
     if options.command == "commit":

@@ -140,7 +140,8 @@ class LocalTeam(LocalExograph):
 class Relay:
     """Passes requests on to a loopback service and counts the appends.
 
-    `before` and `after` are each called once, around the next append. `after` runs when the
+    `before` and `after` are each called once, around the next append. If `before` raises, the
+    append is lost on the way and the caller gets no answer. `after` runs when the
     service has acted, and the caller then gets no answer. `down` refuses everything, and
     searches wait for the event in `hold`.
     """
@@ -150,6 +151,7 @@ class Relay:
         self.appends, self.requests = 0, 0
         self.before = self.after = None
         self.down, self.hold = False, None
+        self.lock = threading.Lock()
         relay = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -181,12 +183,14 @@ class Relay:
         self.thread.join()
 
     def _once(self, name):
-        action = getattr(self, name)
-        setattr(self, name, None)
+        with self.lock:
+            action = getattr(self, name)
+            setattr(self, name, None)
         return action
 
     def answer(self, handler, body):
-        self.requests += 1
+        with self.lock:
+            self.requests += 1
         if self.down:
             handler.send_error(503)
             return
@@ -197,7 +201,8 @@ class Relay:
             before = self._once("before")
             if before is not None:
                 before()
-            self.appends += 1
+            with self.lock:
+                self.appends += 1
         headers = {name: value for name, value in handler.headers.items()
                    if name.lower() not in ("host", "connection", "content-length")}
         upstream = http.client.HTTPConnection(self.target.hostname, self.target.port, timeout=30)
