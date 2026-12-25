@@ -2,7 +2,9 @@
 
 `connect(endpoint, secret)` returns a session with `info()`, `search`, `read`,
 `links`, `append` and `close()`. `append` raises `Rejected` only when the server
-refused before changing anything. Any other error leaves the result unclear. This module has no network client of its own.
+refused before changing anything. Any other error leaves the result unclear.
+The secret is cleared before `close()`, which may block and cannot use it. This
+module has no network client of its own.
 """
 import hashlib
 import json
@@ -30,6 +32,10 @@ from providers.memory.settings import (
 BRIEF_BYTES = 16 * 1024
 PROPOSAL_BYTES = 16 * 1024
 APPROVER = re.compile(r"person:[a-z0-9][a-z0-9._-]*")
+
+# Every adapter in this process uses this one, so a credential that one of them
+# received is recognized by all the others, whatever their mode or settings.
+ISSUED = Fingerprints()
 
 
 @dataclass(frozen=True)
@@ -124,7 +130,7 @@ class MemoryAdapter:
         self.system = system
         self._live, self._lock, self._closed = {}, threading.Lock(), False
         self._sent = set()  # kept when an attempt is closed and opened again
-        self._issued = Fingerprints()  # shared, so one attempt cannot leak into another
+        self._issued = ISSUED
 
     def open(self, attempt, checkout, home, host=Host()):
         if type(attempt) is not Attempt or self._issued.found_in(*asdict(attempt).values()):
@@ -152,8 +158,9 @@ class MemoryAdapter:
     def close(self):
         with self._lock:
             self._closed, live = True, list(self._live.values())
-        for access in live:
-            access._stop("cancelled")
+        # Every credential first, because closing one session may block.
+        for access in [access for access in live if access._revoke("cancelled")]:
+            access._hang_up()
 
     def build_environment(self, ambient, pass_names=()):
         """For builds and tests that Factory starts. Never holds a memory credential."""
@@ -184,6 +191,7 @@ class Access:
 
     def __init__(self, adapter, attempt):
         self._adapter, self.attempt = adapter, attempt
+        self._config = adapter.config  # fixed here, whatever the adapter is given later
         self.state, self.reason = "opening", None
         self.path, self.path_reasons = "none", ()
         self.verified = False  # the server confirmed the configured identity
@@ -206,20 +214,31 @@ class Access:
         self._stop(None)
 
     def _stop(self, state):
+        if not self._revoke(state):
+            return False
+        self._hang_up()
+        return True
+
+    def _revoke(self, state):
+        """End access and clear its credentials, without waiting for a callback."""
         with self._lock:
             if self._closed:
                 return False
             self._closed = True
             if state:
                 self.state, self.reason, self._brief = state, state, None
-            secrets, self._secret, self._lent = (self._secret, self._lent), None, None
+            for secret in (self._secret, self._lent):
+                if secret:
+                    secret.clear()  # also useless to a callback that is still running
+            self._secret = self._lent = None
+        return True
+
+    def _hang_up(self):
+        """Close the session, which may block, and free the attempt's name."""
+        with self._lock:
             session, self._session = self._session, None
-        for secret in secrets:
-            if secret:
-                secret.clear()  # also useless to a callback that is still running
         _close_quietly(session)
         self._adapter._forget(self)
-        return True
 
     def _settle(self, state, reason=None, path="none"):
         with self._lock:
@@ -227,7 +246,7 @@ class Access:
                 self.state, self.reason, self.path = state, reason, path
 
     def _start(self, checkout, home, host):
-        config, provider = self._adapter.config, self.attempt.provider
+        config, provider = self._config, self.attempt.provider
         self._arguments, self._settings = launch.isolation(provider)
         # Absolute, because a relative path would mean another place to the worker.
         checkout, home = Path(checkout).resolve(), Path(home).resolve()
@@ -243,9 +262,9 @@ class Access:
         if config.mode == "approved_write":
             # A client that holds a writing credential can skip the approval.
             path, reasons = "handoff", reasons + ("writes_stay_with_factory",)
-        brief = secret = None
+        brief = None
         try:
-            with self._connected() as (session, info, live):
+            with self._connected() as (session, info, secret):
                 if path == "direct" and (info.write_vaults or set(info.vaults) != {config.vault}):
                     # The client could use everything the credential allows.
                     path, reasons = "handoff", ("credential_too_broad",)
@@ -260,17 +279,15 @@ class Access:
                     with self._lock:
                         if self._closed:
                             raise Problem("cancelled")
-                        secret = live.copy()
+                        self._secret = secret.copy()  # a cancellation can clear it
         except Problem as problem:
             return self._settle("degraded", problem.reason)
         with self._lock:
             if self._closed:
-                if secret:
-                    secret.clear()
                 return
             if path == "direct":
                 self._arguments, self._settings = launch.direct(provider, config.endpoint)
-            self._secret, self._brief, self.path_reasons = secret, brief, reasons
+            self._brief, self.path_reasons = brief, reasons
             self.state, self.path = "ready", path
 
     def _call(self, function, *args, otherwise="memory_unavailable"):
@@ -294,7 +311,7 @@ class Access:
         with self._turn:
             if self._closed:  # possibly while waiting for the turn
                 raise Problem("cancelled")
-            config, adapter = self._adapter.config, self._adapter
+            config, adapter = self._config, self._adapter
             secret = resolve_secret(config, adapter.broker, adapter.clock, adapter._issued)
             session, shared = None, False
             try:
@@ -323,17 +340,17 @@ class Access:
             finally:
                 with self._lock:
                     self._lent = None
+                    secret.clear()  # before the close, which may block
                     if shared:  # None if a cancellation already took it
                         session, self._session = self._session, None
                 _close_quietly(session)
-                secret.clear()
 
     def _connect(self, secret):
         if self._closed:
             raise Problem("cancelled")
         problem = None
         try:
-            session = self._adapter.connect(self._adapter.config.endpoint, secret)
+            session = self._adapter.connect(self._config.endpoint, secret)
         except Problem as error:
             problem = error.reason
         except Exception:
@@ -381,7 +398,7 @@ class Access:
         return result
 
     def redact(self, text):
-        """Remove every credential this adapter handled from client output.
+        """Remove every credential any adapter in this process handled from client output.
 
         Works after closing too, so late output can still be cleaned.
         """
@@ -394,7 +411,7 @@ class Access:
 
     def record(self):
         """What a log may hold. No endpoint, credential reference or brief."""
-        config = self._adapter.config
+        config = self._config
 
         def clean(row):
             return {name: self.redact(text) for name, text in row.items()}
@@ -411,7 +428,7 @@ class Access:
 
     def propose(self, note, lines):
         """Describe a write. Nothing is sent, and the vault and identity are not choices."""
-        config = self._adapter.config
+        config = self._config
         if config.mode != "approved_write":
             raise PermissionError("this memory mode does not write")
         if isinstance(lines, list):
@@ -420,7 +437,7 @@ class Access:
 
     def commit(self, proposal):
         """Send an approved proposal at most once. An unclear result is never repeated."""
-        config = self._adapter.config
+        config = self._config
         if config.mode != "approved_write":
             raise PermissionError("this memory mode does not write")
         if type(proposal) is not Proposal:
