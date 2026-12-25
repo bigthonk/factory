@@ -1,0 +1,10 @@
+{"id": "p1", "snapshot": "demo-1", "minute": 1, "issue": "A", "kind": "assign", "worker": "worker-1", "policy": "independent review", "budget": 20, "evidence": ["ready-A"]}
+{"id": "p2", "snapshot": "demo-1", "minute": 1, "issue": "B", "kind": "defer", "reason": "blocked", "evidence": ["blocker-A"]}
+{"id": "p3", "snapshot": "demo-1", "minute": 1, "issue": "C", "kind": "defer", "reason": "claimed", "evidence": ["claim-C"]}
+{"id": "p4", "snapshot": "demo-1", "minute": 2, "issue": "D", "kind": "assign", "worker": "worker-3", "policy": "independent review", "budget": 20, "evidence": ["ready-D"]}
+{"id": "p5", "snapshot": "demo-1", "minute": 2, "issue": "E", "kind": "assign", "worker": "worker-4", "policy": "independent review", "budget": 20, "evidence": ["ready-E"]}
+{"id": "p6", "snapshot": "demo-1", "minute": 2, "issue": "F", "kind": "assign", "worker": "worker-5", "policy": "independent review", "budget": 20, "evidence": ["ready-F"]}
+{"id": "p7", "snapshot": "demo-1", "minute": 3, "issue": "G", "kind": "assign", "worker": "worker-6", "policy": "independent review", "budget": 20, "evidence": ["ready-G"]}
+{"id": "p8", "snapshot": "demo-1", "minute": 3, "issue": "H", "kind": "assign", "worker": "worker-7", "policy": "independent review", "budget": 20, "evidence": ["ready-H"]}
+{"id": "p9", "snapshot": "demo-1", "minute": 3, "issue": "I", "kind": "assign", "worker": "worker-8", "policy": "independent review", "budget": 20, "evidence": ["ready-I"]}
+{"id": "p10", "snapshot": "demo-1", "minute": 4, "issue": "J", "kind": "defer", "reason": "capacity", "evidence": ["ready-J"]}

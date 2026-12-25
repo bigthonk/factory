@@ -1,0 +1,85 @@
+{
+  "snapshot": "demo-1",
+  "tolerance": 0,
+  "issues": 10,
+  "matching": [
+    "A",
+    "H",
+    "I"
+  ],
+  "undecided": [],
+  "differences": [
+    {
+      "issue": "B",
+      "category": "eligibility",
+      "existing": "defer: blocked",
+      "proposed": "assign"
+    },
+    {
+      "issue": "C",
+      "category": "eligibility",
+      "existing": "defer: claimed",
+      "proposed": "assign"
+    },
+    {
+      "issue": "D",
+      "category": "ownership",
+      "existing": "worker-3",
+      "proposed": "worker-11"
+    },
+    {
+      "issue": "E",
+      "category": "policy",
+      "existing": "independent review",
+      "proposed": "self review"
+    },
+    {
+      "issue": "F",
+      "category": "budget",
+      "existing": 20,
+      "proposed": 35
+    },
+    {
+      "issue": "G",
+      "category": "timing",
+      "existing": 3,
+      "proposed": 8
+    },
+    {
+      "issue": "J",
+      "category": "eligibility",
+      "existing": "defer: capacity",
+      "proposed": "no decision"
+    }
+  ],
+  "flags": [
+    {
+      "issue": "B",
+      "stream": "proposed",
+      "flag": "missed blocker",
+      "decision": "p2",
+      "detail": "blocked by A"
+    },
+    {
+      "issue": "C",
+      "stream": "proposed",
+      "flag": "duplicate claim",
+      "decision": "p3",
+      "detail": "snapshot claim by worker-2"
+    },
+    {
+      "issue": "H",
+      "stream": "proposed",
+      "flag": "absent evidence",
+      "decision": "p7",
+      "detail": "nothing cited"
+    },
+    {
+      "issue": "I",
+      "stream": "proposed",
+      "flag": "duplicate claim",
+      "decision": "p9",
+      "detail": "already assigned by p8"
+    }
+  ]
+}
