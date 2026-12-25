@@ -180,7 +180,7 @@ class CostTest(unittest.TestCase):
             row = find(view, 0, repository)
             self.assertIsNone(row["cost"]["billed"])
             self.assertEqual(row["cost"]["problems"], ["there is no cost statement"])
-            self.assertIn("Unknown", build.show_billed(row, view["periods"][0]["costs"]))
+            self.assertIn("Unknown", build.show_billed(row["cost"], row["cost"]["problems"]))
         self.assertEqual(find(view, 0)["accepted"], 3)
         build.render(view)
 
@@ -214,11 +214,10 @@ class CostTest(unittest.TestCase):
         sessions = data["periods"][0]["activity"]["sessions"]
         next(s for s in sessions if s["attempt"] == "api-1-a")["end"] = None
         view = report.build(data)
-        costs = view["periods"][0]["costs"]
         for repository, marked in ((None, False), (API, True), (WEB, True)):
             row = find(view, 0, repository)
             self.assertIsNotNone(row["cost"]["per_usd"])
-            for text in (build.show_rate(row), build.show_billed(row, costs)):
+            for text in (build.show_rate(row), build.show_billed(row["cost"], [])):
                 self.assertEqual(build.ESTIMATED in text, marked)
 
         for event in data["events"]:
@@ -262,6 +261,24 @@ class CostTest(unittest.TestCase):
         self.assertIn("<td>9 USD</td><td>7.5 USD<small>covers 1 of 1 usage report</small></td>",
                       build.render(view))
         self.assertTrue(any("Attempt web-1-b" in note for note in view["notes"]))
+
+    def test_unattributed_spend_keeps_its_billing_gaps(self):
+        data = inputs()
+        for event in data["events"]:
+            if event.get("attempt") == "web-3-a":
+                event["attempt"] = "renamed"
+        self.assertIn('<th scope="row">No known repository</th>'
+                      "<td>6 USD known<small>missing bill</small></td>",
+                      build.render(report.build(data)))
+
+    def test_replacement_value_is_partial_when_usage_was_not_measured(self):
+        data = inputs()
+        for period in data["periods"]:
+            for feed in period["activity"]["measured"]:
+                if feed["feed"] == "claude":
+                    feed["start"] = "2026-02-02T09:00:00Z"
+        self.assertIn("51.5 USD known<small>covers 4 of 4 usage reports</small>"
+                      "<small>unmeasured time</small>", build.render(report.build(data)))
 
     def test_an_attempt_name_shared_by_two_issues_has_no_repository(self):
         data = inputs()
@@ -377,6 +394,11 @@ class ReopenTest(unittest.TestCase):
                     and s["stage"] == "ci_queue")
         del span["start_ms"]
         self.assertTrue(issue(report.build(data), API, 2)["waits"]["fully_timed"])
+        # An estimate made earlier is a plan. It does not mean that the attempt had begun.
+        place = next(n for n, e in enumerate(data["events"]) if e["minute"] > 5000)
+        data["events"].insert(place, dict(id="x1", minute=5000, issue="example/api#2", kind="cost",
+                                          attempt="api-2-b", basis="estimated", usd="1"))
+        self.assertTrue(issue(report.build(data), API, 2)["waits"]["fully_timed"])
 
     def test_an_unexplained_landing_after_the_window_is_unclear_rework(self):
         data = inputs()
@@ -386,6 +408,15 @@ class ReopenTest(unittest.TestCase):
         row = find(view, 0, WEB)
         self.assertEqual((row["windows"]["clean"], row["rework"]["unclear"]), (1, 1))
         self.assertTrue(any("web#1: pull request 24 landed after" in n for n in view["notes"]))
+        landing = data["outcomes"][1]["outcomes"]["pulls"]["24"]["landing"]
+        usual = dict(landing)
+        landing.update(state="unknown", at=None)
+        view = report.build(data)
+        self.assertEqual(find(view, 0, WEB)["rework"]["unclear"], 1)
+        self.assertTrue(any("pull request 24 may have landed" in n for n in view["notes"]))
+        landing.update(state="not_on_default")
+        self.assertEqual(find(report.build(data), 0, WEB)["rework"]["unclear"], 0)
+        landing.update(usual)
         data["log"].append(dict(id="x1", repository=WEB, kind="follow_up", issue=1, pull=24,
                                 at="2026-02-17T18:00:00Z", recorded_at="2026-02-17T18:00:00Z"))
         rework = find(report.build(data), 0, WEB)["rework"]
@@ -560,9 +591,10 @@ class SettingsTest(unittest.TestCase):
 
     def test_malformed_github_status_is_refused(self):
         data = inputs()
-        data["outcomes"][0]["outcomes"]["issues"]["1"]["status"] = None
-        with self.assertRaisesRegex(ValueError, "no valid status"):
-            report.build(data)
+        for status in (None, "landde"):
+            data["outcomes"][0]["outcomes"]["issues"]["1"]["status"] = status
+            with self.assertRaisesRegex(ValueError, "no valid status"):
+                report.build(data)
 
     def test_a_bad_file_writes_no_page(self):
         with tempfile.TemporaryDirectory() as folder:

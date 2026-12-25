@@ -10,6 +10,9 @@ from metrics.timeline import timeline
 from metrics.usage.usage import read_rows
 from metrics.verified import report as verified
 
+# What integrations/github says about an issue.
+STATUSES = ("landed", "reopened", "merged_elsewhere", "in_progress", "open",
+            "closed_without_landing", "unknown")
 WAITS = [stage for stage, kind in timeline.STAGES.items() if kind == "wait"]
 FILES = ("outcomes", "log", "events", "spans", "prices")
 TOP = {"note", "as_of", "minute_zero", "events_through", "periods", *FILES}
@@ -103,10 +106,11 @@ def trace(row, events, spans, zero, through):
             break
     else:
         return dict(problem="the event log does not accept it at the same minute")
-    before, whole = ({e["attempt"] for e in group if e["issue"] == name and "attempt" in e}
-                     for group in (known[:end], events))
+    before, ever = ({e["attempt"] for e in group if e["issue"] == name
+                     and e["kind"] == "started" and "attempt" in e}
+                    for group in (known[:end], events))
     own = [s for s in spans if s["kind"] == "clock" or
-           s["issue"] == name and s.get("attempt") not in whole - before]
+           s["issue"] == name and s.get("attempt") not in ever - before]
     found = timeline.build(known[:end], own, minute)["issues"][name]
     if found["state"] != "accepted":
         return dict(problem="its claim is missing from the event log")
@@ -273,10 +277,15 @@ def unexplained(row, repository):
     linked = repository.issues[number]["firm"]
     known = set(row["pulls"]) | {e["pull"] for e in repository.of("follow_up", issue=number)}
     known |= {by for pull in linked for _, _, by in repository.reverts.get(pull, ())}
-    late = [n for n in sorted(linked - known) if (
-        repository.pulls[n]["at"] or repository.pulls[n]["not_before"] or "") >= window["ends_at"]]
-    return window["loose_ends"] + [
-        "pull request %d landed after the seven days and is not classified" % n for n in late]
+    words = {"landed": "landed", "unknown": "may have landed"}
+    late = []
+    for pull in sorted(linked - known):
+        found = repository.pulls[pull]
+        if found["landing"] in words and (
+                found["at"] or found["not_before"] or "") >= window["ends_at"]:
+            late.append("pull request %d %s after the seven days and is not classified"
+                        % (pull, words[found["landing"]]))
+    return window["loose_ends"] + late
 
 
 def segment(rows, observed, repository, reviews, costs):
@@ -315,7 +324,7 @@ def build(inputs):
             sorted(named - set(repositories))))
     # Nothing after the oldest GitHub read is known for every repository.
     cut = min(r["read_at"] for r in outcome["repositories"].values())
-    if not all(scorecard.is_name(row["github_status"]) for row in outcome["issues"]):
+    if any(row["github_status"] not in STATUSES for row in outcome["issues"]):
         raise ValueError("an issue in the GitHub outcomes has no valid status")
     log = [r for r in verified.read_log(inputs["log"]) if r["recorded_at"] <= outcome["as_of"]]
     joined = {name: verified.Repository(name, snapshot, [

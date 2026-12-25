@@ -111,30 +111,35 @@ def show_rate(segment):
                 else "no verified issue to divide by", cost["estimated"] and ESTIMATED)
 
 
-def show_billed(segment, costs):
-    cost = segment["cost"]
+def show_billed(cost, gaps):
+    """Show charges with whatever could still change them."""
     if cost["billed"] is None:
-        return unknown(*costs["problems"])
-    gaps = list(costs["problems"])
-    if segment["repository"] and report.has_unattributed(costs):
-        gaps.append("some charges have no known repository")
+        return unknown(*gaps)
+    marked = cost["estimated"] and ESTIMATED
     if not gaps:
-        return cell(money(cost["billed"]), cost["estimated"] and ESTIMATED)
+        return cell(money(cost["billed"]), marked)
     # The rest could change this either way. An invoice can replace the charges it covers.
-    return cell(money(cost["billed"]) + " known", *gaps, cost["estimated"] and ESTIMATED) if (
-        cost["billed"]) else unknown(*gaps)
+    return cell(money(cost["billed"]) + " known", *gaps, marked) if cost["billed"] else (
+        unknown(*gaps))
+
+
+def billing_gaps(segment, costs):
+    shared = segment["repository"] and report.has_unattributed(costs)
+    return costs["problems"] + ["some charges have no known repository"] * bool(shared)
 
 
 def show_list_value(cost, problems):
     if cost["list_value"] is None:
         return unknown(*problems)
+    unmeasured = [problem for problem in problems if problem == "unmeasured time"]
     if not cost["reports"]:
-        return none("no usage reports")
+        return unknown(*unmeasured) if unmeasured else none("no usage reports")
     missing = cost["without_list_value"]
-    notes = "covers %d of %s" % (cost["reports"] - missing, count(cost["reports"], "usage report"))
+    notes = ["covers %d of %s" % (cost["reports"] - missing, count(cost["reports"], "usage report")),
+             *unmeasured]
     if not cost["list_value"]:
-        return unknown(notes)
-    return cell(money(cost["list_value"]) + (" known" if missing else ""), notes)
+        return unknown(*notes)
+    return cell(money(cost["list_value"]) + (" known" if missing or unmeasured else ""), *notes)
 
 
 def show_spread(values, segment, empty="no verified issues"):
@@ -257,7 +262,7 @@ def throughput(view):
             daily = escape(segment["per_day"]) + (
                 '<span class="bar" aria-hidden="true"><span style="width:%.1f%%"></span></span>'
                 % width if width else "")
-        return [str(segment["accepted"]), daily, show_billed(segment, period["costs"]),
+        return [str(segment["accepted"]), daily, show_billed(segment["cost"], billing_gaps(segment, period["costs"])),
                 show_rate(segment)]
     return by_period(view, "Verified issues per day and per USD",
                      ["Verified issues", "Per day", "Billed spend", "Verified issues per USD"], row)
@@ -301,12 +306,10 @@ def costs(view):
                         cost["bills"], count(cost["bills"] + cost["bills_missing"], "bill")),
                         *cost["flags"])
             rows.append([escape(segment["repository"] or "All repositories"),
-                         show_billed(segment, cost),
+                         show_billed(segment["cost"], billing_gaps(segment, cost)),
                          show_list_value(segment["cost"], cost["problems"]), gaps])
         if cost["unowned"] or report.has_unattributed(cost):
-            rows.append(["No known repository", cell(
-                money(cost["unattributed"]["billed"]),
-                cost["unattributed"]["estimated"] and ESTIMATED),
+            rows.append(["No known repository", show_billed(cost["unattributed"], cost["problems"]),
                          show_list_value(cost["unattributed"], cost["problems"]),
                          none("listed for all repositories")])
         groups.append((escape(period_name(period)) + partial(period), rows))
