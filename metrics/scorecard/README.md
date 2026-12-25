@@ -30,11 +30,11 @@ Applicable issues are the observed, open and missing ones together. Totals and m
 
 | Measure | Definition | Missing when |
 | --- | --- | --- |
-| Queue time | From `queued` to the first `started`. | Work is recorded with no `queued`, an attempt that ran has no start, or a change exists with no attempt. |
-| Active time | Minutes with at least one attempt running. Overlapping workers count once. | An attempt that ran has no start, or a change exists with no attempt. |
+| Queue time | From `queued` to the first `started`. | An attempt ran with no `queued`, an attempt that ran has no start, or a change was recorded before any attempt ran. |
+| Active time | Minutes with at least one attempt running. Overlapping workers count once. | An attempt that ran has no start, or a change was recorded before any attempt ran. |
 | Worker minutes | The same intervals added up, so overlapping workers each count. | As for active time. |
 | Review delay | Minutes with at least one review request waiting for its first `review`. Asking again while waiting does not restart the clock. | A `review` has no waiting request. |
-| First check | The first `passed` or `failed` on the issue, across all its changes. A replacement change does not reset it. The denominator is issues with an observed first check. | A change exists but the issue has no check, or a change landed before the issue's first check. |
+| First check | The first `passed` or `failed` on the issue, across all its changes. A replacement change does not reset it. The denominator is issues with an observed first check. | A change exists but the issue has no check, or any of the issue's changes landed before its first check. |
 | Retries | Attempts started when an earlier attempt exists and none is running. One started while another runs is a parallel attempt. | As for active time. |
 | Interventions | Recorded `intervention` events. The denominator is all issues. | Never detected. Zero means none recorded. |
 | Landed | At least one of the issue's changes has reached the default branch. The denominator is all issues. | Never detected. |
@@ -55,7 +55,7 @@ Estimated and actual cost are never combined, and neither fills a gap in the oth
 
 ## Proposed event extension
 
-This is a local proposal. It keeps the `id`, `issue`, `minute` and `kind` fields and ordering rules of the [starter replay](../../docs/architecture.md), and no shared file changes. Names must be plain strings of letters, digits and `. _ / # : -`.
+This is a local proposal. It keeps the `id`, `issue`, `minute` and `kind` fields and ordering rules of the [starter replay](../../docs/architecture.md), and no shared file changes. Names must be plain strings that start with a letter or digit and continue with letters, digits or `. _ / # : -`.
 
 | Kind | Extra fields |
 | --- | --- |
@@ -64,7 +64,7 @@ This is a local proposal. It keeps the `id`, `issue`, `minute` and `kind` fields
 | `passed`, `failed`, `review_requested`, `review` | `change` |
 | `landed` | `change`, optional `into` |
 | `accepted` | `changes`, a list |
-| `cost` | `attempt`, `basis` (`estimated` or `actual`), `usd` (a decimal string) |
+| `cost` | `attempt`, `basis` (`estimated` or `actual`), `usd` (a decimal string with at most 6 places) |
 
 ```json
 {"id":"s1","minute":25,"issue":"C","kind":"landed","change":"c1","into":"b2"}
@@ -78,7 +78,7 @@ Here `C` is accepted at minute 34, when `b2` carries `c1` to the default branch.
 - Attempt names are local to an issue. Change names are shared, so one change can serve two issues. Record its landing once.
 - A `passed` or `failed` event is the combined result for one revision, not one job.
 - `cost` events add up. Send increments, not running totals. Refunds are not supported.
-- An exact repeat of an event is ignored. A reused ID with different content, an unknown field, an event out of order or a contradiction such as a second landing stops the run with an error.
+- An exact repeat of an event is ignored. A reused ID with different content, an unknown field, an event out of order or a contradiction such as a second landing or a start after an actual cost stops the run with an error.
 
 Escaped defects, and any cost not tied to an attempt, are outside this version.
 

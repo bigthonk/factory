@@ -165,6 +165,21 @@ class RuleTests(unittest.TestCase):
         row = self.issue((1, "A", "landed", dict(change="x")), (2, "A", "passed", dict(change="y")))
         self.assertEqual(row["first_check"], dict(status="missing", result=None))
 
+    def test_first_check_considers_changes_linked_later(self):
+        card = build(stream(
+            (1, "A", "landed", dict(change="x")), (1, "B", "passed", dict(change="y")),
+            (3, "B", "accepted", dict(changes=["x"]))))
+        self.assertEqual(card["issues"]["B"]["first_check"]["status"], "missing")
+        card = build(stream(
+            (1, "B", "passed", dict(change="y")), (1, "A", "landed", dict(change="x")),
+            (3, "B", "accepted", dict(changes=["x"]))))
+        self.assertEqual(card["issues"]["B"]["first_check"]["result"], "passed")
+
+    def test_change_before_any_attempt_is_a_missing_start(self):
+        row = self.issue((0, "A", "queued"), (1, "A", "failed"), (5, "A", "started"), (6, "A", "stopped"))
+        for field in ("queue_time", "active_time", "retries"):
+            self.assertEqual(row[field]["status"], "missing")
+
     def test_unnamed_change_is_not_shared(self):
         card = build(stream((1, "A", "accepted"), (2, "B", "landed", dict(change="A"))))
         self.assertIsNone(card["issues"]["A"]["landed_minute"])
@@ -176,6 +191,7 @@ class RuleTests(unittest.TestCase):
         rows = [
             (0, "A", "cost", dict(estimate, attempt="x")), (0, "A", "cost", dict(estimate, attempt="y")),
             (1, "A", "queued")]
+        self.assertEqual(self.issue(*rows[:2])["queue_time"], at("not_applicable", None))
         self.assertEqual(self.issue(*rows, as_of=4)["queue_time"], at("open", 3))
         self.assertEqual(self.issue(*rows)["active_time"]["status"], "not_applicable")
         row = self.issue(*rows, (3, "A", "started", dict(attempt="x")), (5, "A", "stopped", dict(attempt="x")))
@@ -190,6 +206,7 @@ class RuleTests(unittest.TestCase):
             self.assertEqual(row[field]["status"], "missing")
 
     def test_markdown_keeps_statuses(self):
+        self.assertIn("| Actual | not applicable | 0 | 0 |", to_markdown(build(stream((0, "A", "queued")))))
         card = build(stream((0, "A", "started"), (1, "B", "stopped"), (2, "C", "queued")))
         rows = [line for line in to_markdown(card).splitlines() if line.startswith("| `")]
         self.assertIn("| 2 so far | 2 so far |", rows[0])
@@ -260,6 +277,9 @@ class RuleTests(unittest.TestCase):
             "mixed attempts": [(1, "A", "started", dict(attempt="x")), (2, "A", "stopped")],
             "issue name as attempt": [(1, "A", "started", dict(attempt="A")), (2, "A", "stopped")],
             "issue name as change": [(1, "A", "passed"), (2, "A", "landed", dict(change="A"))],
+            "queue after change": [(1, "A", "passed"), (2, "A", "queued")],
+            "start after actual cost": [
+                (1, "A", "cost", dict(basis="actual", usd="1")), (2, "A", "started")],
             "start after stop": [(1, "A", "stopped"), (2, "A", "started")],
             "mixed changes": [(1, "A", "passed"), (2, "A", "landed", dict(change="x"))],
         }

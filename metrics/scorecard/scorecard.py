@@ -60,7 +60,7 @@ def validate(event):
 
 def new_issue():
     return dict(
-        queued=None, attempts={}, changes=set(), checks=[], late_check=False,
+        queued=None, attempts={}, changes=set(), checks=[], unstarted=False,
         requests={}, waits=[], reviews=0, unmatched_reviews=0, retries=0,
         parallel=0, interventions=0, acceptances=[], reopened=0,
     )
@@ -88,7 +88,7 @@ def names_in(event, row, field, plural=None):
 
 def collect(events):
     issues, seen = {}, {}
-    contents, landed, reached = {}, set(), {}
+    contents, landed, reached = {}, {}, {}
     last = 0
     for event in events:
         where = validate(event)
@@ -101,6 +101,7 @@ def collect(events):
         if minute < last:
             raise ValueError(where + "expected ordered minutes")
         last = minute
+        position = len(seen)
         row = issues.setdefault(event["issue"], new_issue())
         attempts = row["attempts"]
 
@@ -108,8 +109,8 @@ def collect(events):
             name = names_in(event, row, "attempt")[0]
             attempt = attempts.setdefault(name, dict(start=None, stop=None, costs={}))
             if kind == "started":
-                if attempt["start"] is not None or attempt["stop"] is not None:
-                    raise ValueError(where + "attempt already started or stopped")
+                if has_run(attempt):
+                    raise ValueError(where + "attempt has already run")
                 others = [a for a in attempts.values() if a is not attempt and has_run(a)]
                 if any(a["stop"] is None for a in others):
                     row["parallel"] += 1
@@ -126,7 +127,7 @@ def collect(events):
                 costs = attempt["costs"]
                 costs[event["basis"]] = costs.get(event["basis"], 0) + micros
         elif kind == "queued":
-            if row["queued"] is not None or any(map(has_run, attempts.values())):
+            if row["queued"] is not None or row["changes"] or any(map(has_run, attempts.values())):
                 raise ValueError(where + "issue already queued or started")
             row["queued"] = minute
         elif kind == "intervention":
@@ -138,10 +139,10 @@ def collect(events):
             names = names_in(event, row, "change", "changes")
             row["changes"].update(names)
             change = names[0]
+            if not any(map(has_run, attempts.values())):
+                row["unstarted"] = True
             if kind in ("passed", "failed"):
-                if not row["checks"] and row["changes"] & landed:
-                    row["late_check"] = True
-                row["checks"].append(kind)
+                row["checks"].append((position, kind))
             elif kind == "review_requested":
                 row["requests"].setdefault(change, minute)
             elif kind == "review":
@@ -155,7 +156,7 @@ def collect(events):
             else:
                 if change in landed:
                     raise ValueError(where + "change already landed")
-                landed.add(change)
+                landed[change] = position
                 carried = contents.setdefault(change, {change})
                 if "into" not in event:
                     for name in carried:
@@ -180,14 +181,15 @@ def measure(status, minutes=None, **extra):
     return dict(status=status, minutes=minutes, **extra)
 
 
-def score_issue(row, reached, as_of):
+def score_issue(row, landed, reached, as_of):
     recorded = list(row["attempts"].values())
     attempts = [a for a in recorded if has_run(a)]
-    lost_start = any(a["start"] is None for a in attempts)
-    absent = "missing" if row["changes"] else "not_applicable"
+    lost_start = row["unstarted"] or any(a["start"] is None for a in attempts)
 
-    if row["queued"] is None or lost_start or (not attempts and row["changes"]):
+    if lost_start or (attempts and row["queued"] is None):
         queue = measure("missing")
+    elif row["queued"] is None:
+        queue = measure("not_applicable")
     elif attempts:
         first = min(a["start"] for a in attempts)
         queue = measure("observed", first - row["queued"])
@@ -195,7 +197,7 @@ def score_issue(row, reached, as_of):
         queue = measure("open", as_of - row["queued"])
 
     if not attempts or lost_start:
-        status = "missing" if lost_start else absent
+        status = "missing" if lost_start else "not_applicable"
         active = measure(status, worker_minutes=None)
         retries = dict(status=status, count=None, parallel=None)
     else:
@@ -219,12 +221,12 @@ def score_issue(row, reached, as_of):
         review = measure("not_applicable")
     review["reviews"] = row["reviews"]
 
-    if row["late_check"]:
-        first_check = dict(status="missing", result=None)
-    elif row["checks"]:
-        first_check = dict(status="observed", result=row["checks"][0])
+    # A landing before the first recorded check means an earlier check may be lost.
+    first, result = row["checks"][0] if row["checks"] else (None, None)
+    if result and not any(landed.get(c, first) < first for c in row["changes"]):
+        first_check = dict(status="observed", result=result)
     else:
-        first_check = dict(status=absent, result=None)
+        first_check = dict(status="missing" if row["changes"] else "not_applicable", result=None)
 
     arrivals = [reached[c] for c in row["changes"] if c in reached]
     accepted = [
@@ -279,7 +281,7 @@ def build(events, as_of=None):
         as_of = last
     if type(as_of) is not int or as_of < last:
         raise ValueError("as-of must be an integer minute at or after the last event")
-    issues = {name: score_issue(raw[name], reached, as_of) for name in sorted(raw)}
+    issues = {name: score_issue(raw[name], landed, reached, as_of) for name in sorted(raw)}
     rows = list(issues.values())
 
     def column(field):
@@ -325,8 +327,8 @@ def build(events, as_of=None):
         changes=dict(
             total=len(changes),
             on_default=len(changes & set(reached)),
-            landed_elsewhere=len(changes & landed - set(reached)),
-            not_landed=len(changes - landed),
+            landed_elsewhere=len(changes & set(landed) - set(reached)),
+            not_landed=len(changes - set(landed)),
         ),
         cost={basis: total_cost(attempts, basis) for basis in BASES},
     )
@@ -354,10 +356,13 @@ def show_measure(row, key="minutes"):
     return row["status"].replace("_", " ")
 
 
+def show_usd(row):
+    return row["usd"] or ("missing" if row["attempts"] else "not applicable")
+
+
 def show_cost(row):
-    if not row["attempts"]:
-        return "not applicable"
-    return "%s (%d of %d)" % (row["usd"] or "missing", row["attempts_covered"], row["attempts"])
+    covered = " (%d of %d)" % (row["attempts_covered"], row["attempts"]) if row["attempts"] else ""
+    return show_usd(row) + covered
 
 
 def to_markdown(card):
@@ -404,7 +409,7 @@ def to_markdown(card):
         "Estimated and actual costs may cover different attempts. Do not add them.", "",
     ]
     lines += table(["Basis", "Recorded", "Attempts covered", "Attempts"], [
-        [basis.capitalize(), total["cost"][basis]["usd"] or "missing",
+        [basis.capitalize(), show_usd(total["cost"][basis]),
          total["cost"][basis]["attempts_covered"], total["cost"][basis]["attempts"]] for basis in BASES
     ])
     lines += ["## Issues", "", "Landed and accepted show the minute each was reached. "
