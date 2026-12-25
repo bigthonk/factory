@@ -1,0 +1,5 @@
+{"version":1,"id":"s1","seq":1,"issue":"A","attempt":"a1","kind":"started","event_ms":0}
+{"version":1,"id":"e2","seq":2,"issue":"A","attempt":"a1","kind":"review","event_ms":1000,"revision":"r1","ingest_ms":4000}
+{"version":1,"id":"s2","seq":3,"issue":"A","attempt":"a2","kind":"started","event_ms":1000,"ingest_ms":2000}
+{"version":1,"id":"e4","seq":4,"issue":"A","attempt":"a2","kind":"passed","event_ms":2500,"ingest_ms":3000,"revision":"r2"}
+{"version":1,"id":"e5","seq":5,"issue":"A","attempt":"a2","kind":"landed","event_ms":2500,"ingest_ms":5000,"revision":"r2"}
