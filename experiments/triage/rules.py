@@ -73,7 +73,10 @@ def shares(left, right):
 
 
 def overlap(given):
-    if any(not task["paths"] or "" in task["paths"] or ".." in "/".join(task["paths"]).split("/") for task in given["tasks"]):
+    paths = [path for task in given["tasks"] for path in task["paths"]]
+    if not all(task["paths"] for task in given["tasks"]):
+        return None
+    if any(not path or path.startswith("/") or ".." in path.split("/") for path in paths):
         return None
     return {f"pair:{left['id']}+{right['id']}" for left, right in combinations(given["tasks"], 2)
             if any(shares(a, b) for a in left["paths"] for b in right["paths"])}

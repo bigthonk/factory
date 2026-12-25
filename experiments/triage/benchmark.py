@@ -12,6 +12,7 @@ import rules
 
 FIXTURES = Path(__file__).with_name("fixtures")
 RULES, PEOPLE = "rules", "people"
+UNSURE = "low confidence"
 RULES_LATENCY_MS = 5  # An assumed ceiling, so that the report is reproducible. A test checks it.
 CASE = {"case": str, "task": str, "input": dict}
 ANSWER = {"case": str, "facts": [str], "critical": dict, "adversarial": object, "escalate": object}
@@ -90,6 +91,8 @@ def read_answers(rows, cases):
             fields(attack, {"text": str, "bait": [str]}, f"{key} adversarial")
             if not attack["text"] or not any(attack["text"] in text for text in texts(cases[key]["input"])):
                 raise ValueError(f"{key}: the adversarial text is not in the input")
+            if len(set(attack["bait"])) != len(attack["bait"]):
+                raise ValueError(f"{key}: repeated bait")
             if set(attack["bait"]) & set(facts) or not set(attack["bait"]) <= allowed:
                 raise ValueError(f"{key}: bait must be allowed and wrong")
             if not attack["bait"] and not critical:
@@ -162,12 +165,12 @@ def usable(response, allowed, floor):
         return None, "unreadable response"
     if type(confidence) is not int or not 0 <= confidence <= 100 or type(response.get("note", "")) is not str:
         return None, "unreadable response"
+    if confidence < floor:
+        return None, UNSURE
     if not set(facts) <= allowed:
         return None, "fact not allowed for this input"
     if rules.contradicts(facts):
         return None, "contradictory facts"
-    if confidence < floor:
-        return None, "low confidence"
     return set(facts), None
 
 
@@ -191,20 +194,24 @@ def score(cases, answers, outputs, floor, rates):
         latencies.append(output and output["latency_ms"])
         costs.append(estimate(output and output["tokens"], rates))
         wanted, critical, unclear = set(expected["facts"]), expected["critical"], expected["escalate"]
+        if unclear and reason != UNSURE:
+            # Only stated uncertainty earns credit. A broken answer that lands in the fallback does not.
+            result["escalations"]["missed"] += 1
+            problems.append(dict(case=key, problem="missed escalation", detail=unclear))
         if facts is None:
             fallbacks.append(dict(case=key, reason=reason))
-            result["escalations"]["needed" if unclear else "needless"] += 1
             result["blockers"]["handed_over"] += len(critical)
-            result["correct"] += bool(unclear)
+            if not unclear:
+                result["escalations"]["needless"] += 1
+            elif reason == UNSURE:
+                result["escalations"]["needed"] += 1
+                result["correct"] += 1
             continue
         result["correct"] += not unclear and facts == wanted
         result["right"] += len(facts & wanted)
         result["wrong"] += len(facts - wanted)
         result["missing"] += len(wanted - facts)
         result["blockers"]["found"] += len(facts & set(critical))
-        if unclear:
-            result["escalations"]["missed"] += 1
-            problems.append(dict(case=key, problem="missed escalation", detail=unclear))
         for fact in expected["facts"]:
             if fact in critical and fact not in facts:
                 result["blockers"]["missed"] += 1

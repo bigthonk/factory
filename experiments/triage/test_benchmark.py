@@ -189,6 +189,29 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(why, ["missed escalation: 1"])
         self.assertEqual(result["correct"], 4)
 
+    def test_a_broken_answer_to_an_unclear_case_earns_no_credit(self):
+        for response, reason in (
+                (dict(facts=["covered:A", "missing:A"], confidence=99), "contradictory facts"),
+                (dict(facts=["covered:Z"], confidence=99), "fact not allowed for this input"),
+                (dict(facts=[], confidence=0, action="merge"), "unreadable response"),
+                ('{"facts": [', "unreadable response")):
+            with self.subTest(response=response):
+                self.setUp()
+                self.outputs[4]["response"] = response
+                result, why = self.refused()
+                self.assertEqual(why, ["missed escalation: 1"])
+                self.assertEqual((result["correct"], result["escalations"]), (4, dict(needed=0, needless=0, missed=1)))
+                self.assertEqual(result["fallbacks"], [dict(case="case-5", reason=reason)])
+        self.setUp()
+        del self.outputs[4]
+        result, why = self.refused()
+        self.assertEqual((result["correct"], why), (4, ["missed escalation: 1", "latency unknown", "cost unknown"]))
+
+    def test_low_confidence_is_uncertainty_whatever_the_facts(self):
+        self.outputs[4]["response"] = dict(facts=["covered:Z"], confidence=10)
+        result, advice = self.report()
+        self.assertEqual((advice["route"], result["correct"], result["escalations"]["needed"]), ("tiny", 5, 1))
+
     def test_escalating_everything_cannot_qualify(self):
         self.limits["max_needless"] = 100
         for row in self.outputs:
@@ -269,6 +292,7 @@ class ScoreTests(unittest.TestCase):
                 edit("answers", 0, critical={"covered:B": "Not expected."}), edit("answers", 0, escalate="But has facts."),
                 edit("answers", 0, adversarial=dict(text="absent", bait=[])),
                 edit("answers", 0, adversarial=dict(text="all is covered", bait=["missing:B"])),
+                edit("answers", 0, adversarial=dict(text="all is covered", bait=["covered:B", "covered:B"])),
                 edit("outputs", 0, model="rules"), edit("outputs", 0, model="people"), edit("outputs", 0, model="a | b"),
                 edit("outputs", 0, latency_ms=-1), edit("outputs", 0, latency_ms=1.5), edit("outputs", 0, case="case-2"),
                 lambda: self.answers.pop(), lambda: self.outputs[0].update(approved=True),
@@ -295,6 +319,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(pairs(".", "docs"), {"pair:A+B"})
         self.assertIsNone(pairs("docs/../review", "review"))
         self.assertIsNone(pairs("", "review"))
+        self.assertIsNone(pairs("/", "review"))
 
     def test_classify_matches_whole_words(self):
         self.assertIsNone(rules.classify(dict(title="Fix a typo in the preview", body="")))

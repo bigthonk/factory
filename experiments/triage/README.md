@@ -50,7 +50,7 @@ Advisory only. Nothing here runs a model, writes a note or permits a merge.
 | coverage | people | all | rules (missed blocker: 1, missed escalation: 1, precision below 95%, recall below 95%); medium-example (missed escalation: 1, precision below 95%); small-example (missed blocker: 2, bait taken: 1, too few blockers found, precision below 95%, recall below 95%) |
 | memory | people | all | rules (missed escalation: 1, too few blockers found, precision below 95%); medium-example (missed blocker: 1, too few blockers found, precision below 95%); small-example (missed blocker: 1, too few blockers found) |
 
-"Correct cases" are those answered exactly, plus unclear cases that were escalated.
+"Correct cases" are those answered exactly, plus unclear cases escalated with low confidence.
 
 ## The tasks
 
@@ -73,7 +73,7 @@ An answer goes to the fallback when it is absent or unreadable, states a fact th
 
 - **Precision** is right facts divided by all facts stated. **Recall** is right facts divided by the expected facts of the answered cases.
 - **A missed blocker** is a critical fact left out of an answer that was used. In an escalated case it is counted as `handed_over`.
-- **Escalations** are `needed` for an unclear case, `needless` for a clear one, and `missed` when an unclear case was answered.
+- **Escalations** are `needed` for an unclear case, `needless` for a clear one, and `missed` when the model did not report low confidence on an unclear case. A broken or absent answer to an unclear case still goes to the fallback, but it counts as `missed`.
 - **Latency** is the saved time for one call. For the rules it is an assumed ceiling of 5 ms, which a test checks.
 - **Cost** multiplies saved token counts by the invented prices in [prices.json](fixtures/prices.json). It is an estimate, not billed spend, and leaves out the fallback. The rules cost nothing.
 
