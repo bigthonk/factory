@@ -9,6 +9,7 @@ import json
 from integrations.exograph.reconciliation.corrections import VERDICTS
 from integrations.exograph.reconciliation.reader import disputes, locator, record_id
 from integrations.exograph.policy import KINDS
+from integrations.exograph.reconciliation.save import unbound
 from integrations.exograph.worker_write.task import load_task
 from metrics.memory import report as reuse
 from metrics.scorecard import scorecard
@@ -159,8 +160,8 @@ def _handoffs(trace, stored, log, workers, labels):
         kept = copies == [want]
         have = copies[0] if kept else None
         # What the launcher vouched for, against what a reader finds in memory now.
-        vouched = {(known.origin, known.author, known.digest)
-                   for known in load_task(entry["task"]).sources.values()}
+        task = load_task(entry["task"]) if entry["corrects"] is None else unbound(entry["task"])[1]
+        vouched = {(known.origin, known.author, known.digest) for known in task.sources.values()}
         cited = {(row["origin"], row["author"], row["digest"])
                  for row in want.candidate["citations"]}
         still = {(row["origin"], row["author"], row["digest"])

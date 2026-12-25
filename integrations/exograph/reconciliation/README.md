@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 60 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+The suites run 63 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -78,11 +78,24 @@ from integrations.exograph.reconciliation.corrections import correct, link
 
 github = GitHub(repository, snapshot_id, snapshot)  # A complete read, or None during an outage.
 outcome = reconcile(link(record, pull, finding), event_lines, github, reverts=reverts)
-vault = settings.workers["agent:writer-a"].vault  # Where this worker saves.
-proposal = correct(record, outcome, github, "agent:writer-a", vault, anchor)
+settings = load_settings("settings.json")  # From worker_write. It says where this worker saves.
+proposal = correct(record, outcome, github, "agent:writer-a", settings, anchor)
 ```
 
-`record` is an entry of `reader.preflight(...).records` that the brief shows, and `finding` the name that reviewers use for its claim. If `proposal.status` is `proposed`, write `proposal.task` and `proposal.result` to files and give them to `worker_write` like any other handoff. Use the commit that a fresh reconciliation names as `--current-revision`. An approved correction is then refused as `stale_revision` once a reversal is known.
+`record` is an entry of `reader.preflight(...).records` that the brief shows, and `finding` the name that reviewers use for its claim. If `proposal.status` is `proposed`, write `proposal.task` and `proposal.result` to files and save them:
+
+```sh
+python3 -m integrations.exograph.reconciliation.save preview --settings settings.json \
+  --task task.json --result result.json --current-revision COMMIT > correction.preview.json
+python3 -m integrations.exograph.worker_write decide --settings settings.json \
+  --preview correction.preview.json --approver person:NAME --approve
+python3 -m integrations.exograph.reconciliation.save commit --settings settings.json \
+  --task task.json --result result.json --current-revision COMMIT
+```
+
+`save` is `worker_write` with one more check. The task names its `destination`, which is the service and the vault that the settings gave the worker when `correct` ran. If the settings lead anywhere else at `preview` or `commit`, the answer is `rejected` with `wrong_target`, and nothing is sent. That holds after an approval too. `worker_write` itself refuses a task with a `destination` as invalid, so nobody saves a correction without this check by mistake. If a worker moves to another vault, run `correct` again.
+
+Use the commit that a fresh reconciliation names as `--current-revision`. An approved correction is then refused as `stale_revision` once a reversal is known.
 
 | `status` | Meaning |
 | --- | --- |
@@ -124,6 +137,8 @@ The report has counts, fixed words and labels such as `evidence-2`, which is the
 - Records of other issues come from the service's search and can lag by a few seconds.
 - The story has two issues and no attempt without memory. It shows that the parts and measures work, not how much memory helps.
 
-## Possible next step
+## Possible next steps
 
 This would change another directory and is a proposal only. `worker_read.preflight` could take the note reader as an argument, for example `read=approved_records`, so that launchers need one hook. Input: the saved ruling from the story and the task of attempt `7:2`. Expected: `"state": "ready"` and the one `decision` line that this reader returns.
+
+`worker_write` could accept an optional `destination` in its task and refuse any other, which would make `save` unnecessary. Input: the task of a correction and settings with another vault. Expected: `"status": "rejected"`, `"reasons": ["wrong_target"]` and no request.

@@ -11,10 +11,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from integrations.exograph.client import fixture_server
 from integrations.exograph.client.fixture_server import VAULT
 from integrations.exograph.outcomes import reconcile
 from integrations.exograph.reconciliation import __main__ as demo
-from integrations.exograph.reconciliation import reader, report, worker
+from integrations.exograph.reconciliation import reader, report, save, worker
 from integrations.exograph.reconciliation.corrections import (
     VERDICTS, correct, link, verified_landing)
 from integrations.exograph.reconciliation.reader import locator, preflight, record_id
@@ -93,14 +94,33 @@ class Case(unittest.TestCase):
 
     def offer(self, task, result, choice=True, revision=None):
         """Preview, decide and commit. `choice` may be None for no decision."""
-        writer = Writer(self.settings, lambda: revision or task["attempt"]["revision"])
-        shown = writer.preview(load_task(task), result)
+        kind, given = (save.Writer, task) if "destination" in task else (Writer, load_task(task))
+        writer = kind(self.settings, lambda: revision or task["attempt"]["revision"])
+        shown = writer.preview(given, result)
         output = dict(shown.summary(), preview=shown.preview)
         if shown.preview:
             self.previews.append(output)
             if choice is not None:
                 decide(self.settings, output, self.approver, choice)
-        return writer.commit(load_task(task), result)
+        return writer.commit(given, result)
+
+    def move(self, identity):
+        """The operator gives a worker another vault."""
+        workers = copy.deepcopy(self.given["workers"])
+        workers[identity]["vault"] = "team/other"
+        self.configure(workers=workers)
+
+    @contextlib.contextmanager
+    def other_vault(self):
+        """The service with only the other vault, which is empty at first."""
+        here = self.service.memory.notes
+        self.service.memory.notes = {}
+        try:
+            with patch.object(service, "VAULT", "team/other"), patch.object(
+                    fixture_server, "VAULT", "team/other"):
+                yield self.service.memory.notes
+        finally:
+            self.service.memory.notes = here
 
     def ruling(self):
         self.assertEqual(self.offer(*example("format")).status, "saved")
@@ -205,7 +225,7 @@ class ReaderTests(Case):
         saved = self.ruling()
         self.assertEqual(worker.work({}, self.look().brief)["cited"], [locator(saved)])
         outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
-        proposal = correct(saved, outcome, self.reversed, B, VAULT, ANCHOR)
+        proposal = correct(saved, outcome, self.reversed, B, self.settings, ANCHOR)
         self.offer(proposal.task, proposal.result)
         for changes in (dict(revision=REVERSED), dict(revision=R1)):
             done = worker.work({}, self.look(**changes).brief)
@@ -222,7 +242,7 @@ class ReaderTests(Case):
     def test_a_correction_counts_even_if_it_is_not_relevant_itself(self):
         saved = self.ruling()
         outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
-        proposal = correct(saved, outcome, self.reversed, B, VAULT)  # No anchor, so no path in common.
+        proposal = correct(saved, outcome, self.reversed, B, self.settings)  # No anchor, so no path in common.
         self.offer(proposal.task, proposal.result)
         found = self.look(issue="8", revision=R3)
         self.assertEqual(found.records, (saved,))
@@ -232,7 +252,7 @@ class ReaderTests(Case):
     def test_a_damaged_or_lost_correction_does_not_bring_the_ruling_back(self):
         saved = self.ruling()
         outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
-        proposal = correct(saved, outcome, self.reversed, B, VAULT, ANCHOR)
+        proposal = correct(saved, outcome, self.reversed, B, self.settings, ANCHOR)
         self.offer(proposal.task, proposal.result)
         place = note_path("sample/export", 7)
         self.notes[place][-1] = self.notes[place][-1].replace("Taken from", "Copied from")
@@ -246,7 +266,7 @@ class ReaderTests(Case):
     def test_a_correction_keeps_its_target_if_the_note_had_lost_it(self):
         saved = self.ruling()
         outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
-        proposal = correct(saved, outcome, self.reversed, B, VAULT, ANCHOR)
+        proposal = correct(saved, outcome, self.reversed, B, self.settings, ANCHOR)
         place = note_path("sample/export", 7)
         lost = self.notes[place][:]
         self.notes[place].clear()
@@ -263,7 +283,7 @@ class ReaderTests(Case):
     def test_a_correction_that_arrives_during_the_lookup_counts(self):
         saved = self.ruling()
         outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
-        proposal = correct(saved, outcome, self.reversed, B, VAULT, ANCHOR)
+        proposal = correct(saved, outcome, self.reversed, B, self.settings, ANCHOR)
         elsewhere = reader.Reader.elsewhere
 
         def slow(remote):
@@ -277,19 +297,14 @@ class ReaderTests(Case):
 
     def test_nothing_of_another_vault_reaches_the_brief(self):
         saved = self.ruling()
-        mine = self.notes.copy()
         proposal = correct(saved, self.outcome(saved, self.reversed, None, self.reverts, 11,
-                                               "output-format"), self.reversed, B, VAULT, ANCHOR)
-        workers = copy.deepcopy(self.given["workers"])
-        workers[B]["vault"] = "team/other"
-        self.configure(workers=workers)
-        # An operator let this through, for example before the correction knew about vaults.
-        self.notes.clear()
-        with patch.object(service, "VAULT", "team/other"):
-            self.offer(proposal.task, proposal.result)
+                                               "output-format"), self.reversed, B, self.settings, ANCHOR)
+        self.move(B)
+        # `save` refuses this. Somebody vouched for the evidence by hand.
+        del proposal.task["destination"]
+        with self.other_vault():
+            self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
         self.assertEqual(self.previews[1]["preview"]["destination"]["vault"], "team/other")
-        self.notes.clear()
-        self.notes.update(mine)
         found = self.look(identity=A)
         [row] = self.rows(found)
         self.assertEqual((row["source"], row.get("disputed_by")), (locator(saved), None))
@@ -303,7 +318,7 @@ class ReaderTests(Case):
     def test_a_target_in_another_vault_is_not_named(self):
         saved = self.ruling()
         proposal = correct(saved, self.outcome(saved, self.reversed, None, self.reverts, 11,
-                                               "output-format"), self.reversed, B, VAULT, ANCHOR)
+                                               "output-format"), self.reversed, B, self.settings, ANCHOR)
         self.notes.clear()
         self.previews.clear()  # The target and its approval belong to the other vault.
         self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
@@ -391,7 +406,7 @@ class ReaderTests(Case):
 class CorrectionTests(Case):
     def test_a_correction_needs_approval_and_is_saved_once(self):
         saved = self.shortcut()
-        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, A, VAULT, ANCHOR)
+        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings, ANCHOR)
         self.assertEqual((proposal.status, proposal.revision), ("proposed", LANDED))
         appends = self.relay.appends
         self.assertEqual(self.offer(proposal.task, proposal.result, None).status, "needs_approval")
@@ -413,14 +428,14 @@ class CorrectionTests(Case):
 
         # The same facts in another order, twice and from a later snapshot.
         same = self.outcome(saved, self.newer, self.lines[::-1] * 2)
-        again = correct(saved, same, self.newer, A, VAULT, ANCHOR)
+        again = correct(saved, same, self.newer, A, self.settings, ANCHOR)
         self.assertEqual(again, proposal)
         self.assertEqual(self.offer(again.task, again.result).status, "saved")
         self.assertEqual((self.relay.appends, len(self.stored())), (appends + 1, 2))
 
     def test_the_author_of_a_handoff_cannot_judge_it(self):
         saved = self.shortcut()
-        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, B, VAULT, ANCHOR)
+        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, B, self.settings, ANCHOR)
         answer = self.offer(proposal.task, proposal.result)
         self.assertEqual((answer.status, answer.reasons), ("rejected", ("self_endorsement",)))
 
@@ -436,7 +451,7 @@ class CorrectionTests(Case):
         self.given = given
         self.configure()
         outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
-        one, two = (correct(saved, outcome, self.reversed, actor, VAULT, ANCHOR)
+        one, two = (correct(saved, outcome, self.reversed, actor, self.settings, ANCHOR)
                     for actor in (B, "agent:writer-c"))
         self.assertEqual(self.offer(one.task, one.result).status, "saved")
         self.assertEqual(self.offer(two.task, two.result).status, "duplicate")
@@ -444,11 +459,11 @@ class CorrectionTests(Case):
 
     def test_a_reversal_makes_an_approved_correction_stale(self):
         saved = self.shortcut()
-        early = correct(saved, self.outcome(saved, self.landed), self.landed, A, VAULT, ANCHOR)
+        early = correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings, ANCHOR)
         self.offer(early.task, early.result, None)
         decide(self.settings, self.previews[-1], self.approver, True)
         now = correct(saved, self.outcome(saved, self.reversed, None, self.reverts), self.reversed,
-                      A, VAULT, ANCHOR)
+                      A, self.settings, ANCHOR)
         self.assertEqual(now.revision, REVERSED)
         answer = self.offer(early.task, early.result, None, revision=now.revision)
         self.assertEqual((answer.status, answer.reasons), ("rejected", ("stale_revision",)))
@@ -457,7 +472,7 @@ class CorrectionTests(Case):
 
     def test_nothing_is_proposed_before_a_landing_or_for_an_expected_one(self):
         saved = self.shortcut()
-        self.assertEqual(correct(saved, self.outcome(saved, None), None, A, VAULT, ANCHOR).status, "unsettled")
+        self.assertEqual(correct(saved, self.outcome(saved, None), None, A, self.settings, ANCHOR).status, "unsettled")
         for state, merged in (("open", None), ("closed", None)):
             github = copy.deepcopy(self.landed)
             github.snapshot["pulls"]["items"]["13"].update(
@@ -465,12 +480,12 @@ class CorrectionTests(Case):
             outcome = self.outcome(saved, github)
             # The check is green and v1 even claims a landing, but GitHub shows none.
             self.assertEqual(outcome["github"]["pulls"][-1]["checks"], "passed")
-            self.assertEqual(correct(saved, outcome, github, A, VAULT, ANCHOR).status, "unsettled")
+            self.assertEqual(correct(saved, outcome, github, A, self.settings, ANCHOR).status, "unsettled")
         kept = [review(5, "7:2", R2, "accepted")]
         rows = [json.loads(line) for line in self.lines]
         for lines in (rows[:4] + kept + rows[5:], rows[:4] + rows[5:]):
             outcome = self.outcome(saved, self.landed, encode(lines))
-            self.assertEqual(correct(saved, outcome, self.landed, A, VAULT, ANCHOR).status, "routine")
+            self.assertEqual(correct(saved, outcome, self.landed, A, self.settings, ANCHOR).status, "routine")
 
     def test_a_stacked_merge_is_settled_by_the_one_that_carried_it(self):
         saved = self.shortcut()
@@ -482,14 +497,14 @@ class CorrectionTests(Case):
         github.snapshot["pulls/15/commits"]["items"][LANDED] = dict(sha=LANDED)
         outcome = self.outcome(saved, github)
         self.assertEqual(outcome["github"]["pulls"][-1]["via"], 15)
-        proposal = correct(saved, outcome, github, A, VAULT, ANCHOR)
+        proposal = correct(saved, outcome, github, A, self.settings, ANCHOR)
         self.assertEqual((proposal.status, proposal.revision), ("proposed", carrier))
         self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
         # Without a certain carrier there is a landing and no commit to name.
         outcome["github"]["pulls"][-1]["outcome"] = "landed"
         github.snapshot["commits"]["complete"] = False
         github.snapshot["pulls/15/commits"]["items"].pop(LANDED)
-        self.assertEqual(correct(saved, outcome, github, A, VAULT, ANCHOR).status, "unsettled")
+        self.assertEqual(correct(saved, outcome, github, A, self.settings, ANCHOR).status, "unsettled")
 
         github = copy.deepcopy(self.reversed)
         pulls, history = github.snapshot["pulls"]["items"], github.snapshot["commits"]["items"]
@@ -501,16 +516,16 @@ class CorrectionTests(Case):
         github.snapshot["pulls/16/commits"] = dict(items={REVERSED: dict(sha=REVERSED)}, complete=True)
         history[last] = dict(sha=last)
         outcome = self.outcome(saved, github, None, self.reverts)
-        self.assertEqual(correct(saved, outcome, github, A, VAULT, ANCHOR).revision, last)
+        self.assertEqual(correct(saved, outcome, github, A, self.settings, ANCHOR).revision, last)
 
     def test_an_anchor_found_later_makes_a_correction_of_its_own(self):
         saved = self.shortcut()
         outcome = self.outcome(saved, self.landed)
         for anchor, kind in ((None, "hypothesis"), (ANCHOR, "observation")):
-            proposal = correct(saved, outcome, self.landed, A, VAULT, anchor)
+            proposal = correct(saved, outcome, self.landed, A, self.settings, anchor)
             self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
             self.assertEqual(self.stored()[-1].candidate["kind"], kind)
-        moved = correct(saved, outcome, self.landed, A, VAULT, dict(ANCHOR, line=45))
+        moved = correct(saved, outcome, self.landed, A, self.settings, dict(ANCHOR, line=45))
         self.assertEqual(self.offer(moved.task, moved.result).status, "duplicate")
         self.assertEqual(len(self.stored()), 3)
 
@@ -525,7 +540,7 @@ class CorrectionTests(Case):
         both = self.reverts + [dict(self.reverts[0], source="reversal-2", by_pull=16,
                                     by_revision="7e" * 20)]
         outcome = self.outcome(saved, github, None, both)
-        self.assertEqual(correct(saved, outcome, github, A, VAULT, ANCHOR).status, "ambiguous")
+        self.assertEqual(correct(saved, outcome, github, A, self.settings, ANCHOR).status, "ambiguous")
 
     def test_every_wording_passes_the_policy(self):
         saved = self.shortcut()
@@ -541,12 +556,12 @@ class CorrectionTests(Case):
                         lines = encode(rows + [review(20 + n, "7:2", R2, decision)
                                                for n, decision in enumerate(decisions)])
                         proposal = correct(saved, self.outcome(saved, github, lines, reverts),
-                                           github, A, VAULT, anchor)
+                                           github, A, self.settings, anchor)
                         if proposal.status == "routine":
                             self.assertIn(verdict, ("accepted", "unresolved"))
                             continue
-                        writer = Writer(self.settings, lambda: proposal.revision)
-                        shown = writer.preview(load_task(proposal.task), proposal.result)
+                        writer = save.Writer(self.settings, lambda: proposal.revision)
+                        shown = writer.preview(proposal.task, proposal.result)
                         self.assertEqual(shown.status, "needs_approval", shown.reasons)
                         content = shown.preview["content"]
                         self.assertEqual(content["kind"], "observation" if anchor else "hypothesis")
@@ -558,7 +573,7 @@ class CorrectionTests(Case):
         names = [letter * 128 for letter in "abc"]
         lines = encode([json.loads(line) for line in self.lines[:4]] + [
             dict(review(20 + n, "7:2", R2, "rejected"), id=name) for n, name in enumerate(names)])
-        proposal = correct(saved, self.outcome(saved, self.landed, lines), self.landed, A, VAULT, ANCHOR)
+        proposal = correct(saved, self.outcome(saved, self.landed, lines), self.landed, A, self.settings, ANCHOR)
         self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
         self.assertEqual(proposal.task["events"][1]["x_reviews"], " ".join(names))
 
@@ -567,7 +582,7 @@ class CorrectionTests(Case):
         for number, name in enumerate(("lgtm", "approved", "ship-it")):
             lines = encode([json.loads(self.lines[0]), dict(json.loads(self.lines[1]), id=name)])
             outcome = self.outcome(saved, self.reversed, lines, self.reverts, 11, "output-format")
-            proposal = correct(saved, outcome, self.reversed, B, VAULT, dict(ANCHOR, line=50 + number))
+            proposal = correct(saved, outcome, self.reversed, B, self.settings, dict(ANCHOR, line=50 + number))
             self.assertEqual(proposal.task["events"][1]["x_reviews"], name)
             self.assertEqual(self.offer(proposal.task, proposal.result).status,
                              "duplicate" if number else "saved")
@@ -576,16 +591,97 @@ class CorrectionTests(Case):
         saved = self.shortcut()
         outcome = self.outcome(saved, self.landed)
         hidden = {name: value for name, value in ANCHOR.items() if name != "shared"}
-        for vault, anchor, shared in (
-                (VAULT, ANCHOR, [True, True, True]), ("team/other", ANCHOR, [False, True, True]),
-                (VAULT, dict(ANCHOR, shared=False), [True, True, False]),
-                (VAULT, hidden, [True, True, False]), ("team/other", None, [False, True])):
-            proposal = correct(saved, outcome, self.landed, A, vault, anchor)
+        for move, anchor, shared in (
+                (False, ANCHOR, [True, True, True]), (True, ANCHOR, [False, True, True]),
+                (False, dict(ANCHOR, shared=False), [True, True, False]),
+                (False, hidden, [True, True, False]), (True, None, [False, True])):
+            self.move(A) if move else self.configure()
+            proposal = correct(saved, outcome, self.landed, A, self.settings, anchor)
             self.assertEqual([known["shared"] for known in proposal.task["sources"].values()], shared)
-            shown = Writer(self.settings, lambda: LANDED).preview(
-                load_task(proposal.task), proposal.result)
+            shown = save.Writer(self.settings, lambda: LANDED).preview(proposal.task, proposal.result)
             self.assertEqual((shown.status, "private_source" in shown.reasons),
                              ("needs_approval", False) if all(shared) else ("rejected", True))
+
+    def test_a_proposal_cannot_move_to_another_vault(self):
+        saved = self.shortcut()
+        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings, ANCHOR)
+        self.move(A)
+        requests = self.relay.requests
+        with self.other_vault() as notes:  # It would take the record.
+            answer = self.offer(proposal.task, proposal.result)
+            self.assertEqual((self.relay.appends, notes), (1, {}))  # Only the shortcut before.
+        self.assertEqual((answer.status, answer.reasons), ("rejected", ("wrong_target",)))
+        self.assertEqual((self.relay.requests, len(self.previews)), (requests, 1))
+        # `worker_write` cannot be used to get around the check.
+        with self.assertRaises(ValueError):
+            load_task(proposal.task)
+        # Back in its own vault the same proposal is fine.
+        self.configure()
+        self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+
+    def test_an_approved_proposal_cannot_move_either(self):
+        saved = self.shortcut()
+        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings,
+                           ANCHOR)
+        shown = save.Writer(self.settings, lambda: LANDED).preview(proposal.task, proposal.result)
+        decide(self.settings, dict(shown.summary(), preview=shown.preview), self.approver, True)
+
+        def commit():
+            answer = save.Writer(self.settings, lambda: LANDED).commit(proposal.task, proposal.result)
+            return answer.status, answer.reasons
+
+        self.move(A)
+        with self.other_vault() as notes:
+            self.assertEqual(commit(), ("rejected", ("wrong_target",)))
+            self.assertEqual((self.relay.appends, notes), (1, {}))
+        with Relay(self.service.url) as other:  # The same vault name at another address.
+            self.configure(endpoint=other.url)
+            self.assertEqual(commit(), ("rejected", ("wrong_target",)))
+            self.assertEqual((other.requests, other.appends), (0, 0))
+        workers = {B: self.given["workers"][B]}  # The worker is not configured any more.
+        self.configure(workers=workers)
+        self.assertEqual(commit(), ("rejected", ("wrong_target",)))
+        with self.assertRaises(ValueError):
+            correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings)
+        self.configure(enabled=False)
+        self.assertEqual(commit()[0], "disabled")
+        self.assertEqual(self.relay.appends, 1)
+        self.configure()
+        self.assertEqual(commit(), ("saved", ()))
+
+    def test_the_command_refuses_another_vault_and_bad_input(self):
+        saved = self.shortcut()
+        proposal = correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings,
+                           ANCHOR)
+        files = {name: self.folder / (name + ".json") for name in ("task", "result", "unbound")}
+        without = {name: value for name, value in proposal.task.items() if name != "destination"}
+        for name, value in (("task", proposal.task), ("result", proposal.result),
+                            ("unbound", without)):
+            files[name].write_text(json.dumps(value), encoding="utf-8")
+
+        def run(command, task="task", revision=LANDED):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = save.main([command, "--settings", str(self.folder / "settings.json"),
+                                  "--task", str(files[task]), "--result", str(files["result"]),
+                                  "--current-revision", revision])
+            return code, json.loads(output.getvalue())
+
+        code, shown = run("preview")
+        self.assertEqual((code, shown["status"], shown["preview"]["destination"]),
+                         (0, "needs_approval", dict(proposal.task["destination"],
+                                                    note=note_path("sample/export", 7))))
+        self.assertEqual(run("preview", task="unbound")[0], 2)
+        self.assertEqual(run("commit", revision="main")[0], 2)
+        decide(self.settings, shown, self.approver, True)
+        self.move(A)
+        for command in ("preview", "commit"):
+            code, answer = run(command)
+            self.assertEqual((code, answer["status"], answer["reasons"], answer.get("preview")),
+                             (0, "rejected", ["wrong_target"], None))
+        self.assertEqual(self.relay.appends, 1)
+        self.configure()
+        self.assertEqual(run("commit")[1]["status"], "saved")
 
     def test_a_reversal_keeps_its_attestation(self):
         saved = self.shortcut()
@@ -593,24 +689,24 @@ class CorrectionTests(Case):
         for source in ("reversal-1", "reversal-1", "reversal-2"):
             reverts = [dict(self.reverts[0], source=source)]
             made.append(correct(saved, self.outcome(saved, self.reversed, None, reverts),
-                                self.reversed, A, VAULT, ANCHOR))
+                                self.reversed, A, self.settings, ANCHOR))
         self.assertEqual(made[0], made[1])
         self.assertEqual(made[0].task["events"][1]["x_reversals"], "reversal-1")
         self.assertEqual([self.offer(one.task, one.result).status for one in made],
                          ["saved", "saved", "duplicate"])
-        kept = load_task(made[0].task).sources["event:landing"].digest
+        kept = save.unbound(made[0].task)[1].sources["event:landing"].digest
         self.assertIn(kept, [row["digest"] for row in self.stored()[-1].candidate["citations"]])
-        self.assertNotEqual(kept, load_task(made[2].task).sources["event:landing"].digest)
+        self.assertNotEqual(kept, save.unbound(made[2].task)[1].sources["event:landing"].digest)
 
     def test_new_evidence_is_a_new_proposal_with_the_same_finding(self):
         saved = self.shortcut()
-        first = correct(saved, self.outcome(saved, self.landed), self.landed, A, VAULT, ANCHOR)
+        first = correct(saved, self.outcome(saved, self.landed), self.landed, A, self.settings, ANCHOR)
         rows = [json.loads(line) for line in self.lines]
         more = rows[:5] + [dict(review(99, "7:2", R2, "rejected", reviewer="agent:second"),
                                 seq=5, event_ms=1330000)] + rows[5:]
         for number, row in enumerate(more, 1):
             row["seq"] = number
-        second = correct(saved, self.outcome(saved, self.landed, encode(more)), self.landed, A, VAULT, ANCHOR)
+        second = correct(saved, self.outcome(saved, self.landed, encode(more)), self.landed, A, self.settings, ANCHOR)
         self.assertEqual(first.result["finding"], second.result["finding"])
         self.assertNotEqual(first.task["attempt"]["attempt"], second.task["attempt"]["attempt"])
 
@@ -620,7 +716,7 @@ class CorrectionTests(Case):
         for record, github in ((other, self.landed), (saved, self.newer), (saved, None),
                                (replace(saved, record=replace(saved.record, author=A)), self.landed)):
             with self.assertRaises(ValueError):
-                correct(record, outcome, github, A, VAULT, ANCHOR)
+                correct(record, outcome, github, A, self.settings, ANCHOR)
 
     def test_a_merge_is_verified_only_with_checks_and_review_of_its_head(self):
         saved = self.shortcut()

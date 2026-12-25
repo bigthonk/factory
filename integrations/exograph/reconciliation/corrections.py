@@ -1,12 +1,14 @@
 """Turn what happened to an earlier handoff into one more handoff for the operator.
 
-The output is a task and a result for `worker_write`. It goes through the same preview,
-approval and duplicate checks as every other handoff, and nothing here can skip them.
+The output is a task and a result for `save`, which hands them to `worker_write` if they are
+for its vault. They go through the same preview, approval and duplicate checks as every other
+handoff, and nothing here can skip them.
 """
 from dataclasses import dataclass, field
 from typing import Optional
 
 from integrations.exograph.reconciliation.reader import OBSERVER, RUN, locator, record_id
+from integrations.exograph.reconciliation.save import destination
 from integrations.exograph.worker_write.record import sha256
 from integrations.github.outcomes import reconstruct
 
@@ -74,12 +76,13 @@ def _settled(outcome, github):
     return pull, by, github.snapshot["pulls"]["items"][str(via)]["merge_commit"]
 
 
-def correct(saved, outcome, github, actor, vault, anchor=None):
+def correct(saved, outcome, github, actor, settings, anchor=None):
     """Propose what memory should say after `outcome`, the answer of `outcomes.reconcile`
     for this record and this snapshot.
 
-    `actor` is the configured identity that will save it, and `vault` the one it writes to.
-    The policy refuses the author of the record, and a record from another vault. `anchor` is
+    `actor` is the identity that will save it, and the operator's `settings` say where. The
+    task is bound to that vault, and `save` refuses it for any other. The policy refuses the
+    author of the record, and a record from another vault. `anchor` is
     a line that the launcher found in the settling commit, with `path`, `line`, `origin`,
     `author` and `shared`, which says whether everyone who reads the vault may see that line.
     The policy refuses one that is not shared. Without one the record is only a hypothesis.
@@ -89,6 +92,9 @@ def correct(saved, outcome, github, actor, vault, anchor=None):
         raise ValueError("the outcome belongs to another record")
     if outcome["github"]["source"] != (github.source if github else None):
         raise ValueError("the outcome belongs to another snapshot")
+    target = destination(settings, actor)
+    if target is None:
+        raise ValueError("the settings do not name this worker")
     settled = _settled(outcome, github)
     if settled is None:
         return Correction("unsettled")
@@ -124,7 +130,7 @@ def correct(saved, outcome, github, actor, vault, anchor=None):
     row = dict(version=1, issue=linked["issue"], attempt=attempt, event_ms=0)
     seen = dict(x_handoff=locator(saved), x_author=linked["author"], x_attempt=linked["attempt"])
     task = dict(
-        version=1, topic=saved.candidate["topic"], decisions=[], reproductions=[], anchors=[],
+        version=1, destination=target, topic=saved.candidate["topic"], decisions=[], reproductions=[], anchors=[],
         attempt=dict(repository=linked["repository"], issue=linked["issue"], run=RUN,
                      attempt=attempt, revision=revision, actor=actor),
         events=[dict(row, id="handoff", seq=1, kind="started", **seen),
@@ -132,7 +138,7 @@ def correct(saved, outcome, github, actor, vault, anchor=None):
                      x_pull=str(reversed_by or pull), x_reviews=" ".join(events),
                      x_reversals=" ".join(sources))],
         sources={"event:handoff": dict(origin=locator(saved), author=linked["author"],
-                                       shared=saved.candidate["vault"] == vault),
+                                       shared=saved.candidate["vault"] == target["vault"]),
                  # A merge on the default branch of the repository that the note is about.
                  "event:landing": dict(origin="merge:" + revision, author=OBSERVER, shared=True)})
     if anchor:

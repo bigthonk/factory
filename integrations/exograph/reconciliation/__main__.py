@@ -148,24 +148,37 @@ class Story:
     # Handoffs and corrections --------------------------------------------------------------
 
     def save(self, name, task, result, attempt, corrects=None):
-        """Preview, approve and commit with the commands of `worker_write`, nothing else."""
+        """Preview, approve and commit with the commands of `worker_write`, nothing else. A
+        correction uses those of `save`, which add the check of its vault."""
+        run = self.desk.run if corrects is None else self.correction
         appends = self.relay.appends
         self.desk.handoff(name, task, result)
-        shown = self.desk.run("preview", name)
+        shown = run("preview", name)
         expect(shown["status"] == "needs_approval", name + ": wait for approval")
-        expect(self.desk.run("commit", name)["status"] == "needs_approval"
+        expect(run("commit", name)["status"] == "needs_approval"
                and self.relay.appends == appends, name + ": write nothing without approval")
         self.desk.decide(name, "approve")
-        answer = self.desk.run("commit", name)
+        answer = run("commit", name)
         expect(answer["status"] == "saved" and answer["author"] == task["attempt"]["actor"]
                and self.relay.appends == appends + 1, name + ": save once under the right author")
-        saved = approved(load_settings(self.folder / "settings.json"), [shown],
-                         self.vault(task["attempt"]["actor"]))[answer["handoff"]]
+        settings = self.settings()
+        saved = approved(settings, [shown], settings.workers[task["attempt"]["actor"]].vault)[
+            answer["handoff"]]
         self.trace.saved(task["attempt"]["issue"], attempt, saved, task, corrects)
         return saved
 
-    def vault(self, identity):
-        return load_settings(self.folder / "settings.json").workers[identity].vault
+    def settings(self):
+        return load_settings(self.folder / "settings.json")
+
+    def correction(self, command, name):
+        """Run `save` with the credentials of both workers, as the desk does."""
+        answer = self._process(
+            "save", None, command, "--settings", str(self.folder / "settings.json"),
+            *self.desk.inputs(name),
+            **{WORKERS[identity]: self.service.tokens[identity] for identity in WORKERS})
+        if command == "preview":
+            self.desk.save(name + ".preview.json", answer)
+        return answer
 
     def routine(self, name, attempt, revision):
         """Offer a plain success. The draft finds nothing worth saving."""
@@ -210,7 +223,7 @@ class Story:
         """Propose a correction under the other worker's name and save it once approved."""
         outcome = self.outcome(saved, github, reverts=reverts)
         actor = B if saved.record.author == A else A
-        proposal = correct(saved, outcome, github, actor, self.vault(actor), dict(
+        proposal = correct(saved, outcome, github, actor, self.settings(), dict(
             path=SOURCE_FILE, line=line, origin=name + "-check", author="agent:checkout", shared=True))
         if proposal.status != "unsettled":
             first, last = outcome["github"]["pulls"][0], outcome["github"]["pulls"][-1]
@@ -316,10 +329,10 @@ def steps(story):
     anchor = dict(path=SOURCE_FILE, line=44, origin="correction-check", author="agent:checkout",
                   shared=True)
     repeat = correct(second, story.outcome(second, newer), newer, third.record.author,
-                     story.vault(third.record.author), anchor)
+                     story.settings(), anchor)
     before = relay.appends
     story.desk.handoff("again", repeat.task, repeat.result)
-    answer = story.desk.run("commit", "again")
+    answer = story.correction("commit", "again")
     expect(same["id"] == outcome["id"], "ignore the order of events")
     expect(answer["status"] == "saved" and relay.appends == before
            and len(story.stored()) == 3, "save the same correction once")
