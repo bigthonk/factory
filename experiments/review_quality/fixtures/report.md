@@ -75,7 +75,7 @@ The arms cover different cases here, so do not compare them.
 | case-08 | codex | typescript | low | one-too-long | - | fix | - |
 | case-08 | gemini | typescript | low | - | one-too-long (underrated) | operator decision | - |
 | case-09 | codex | go | low | - | - | fix | unavailable; independent fallback |
-| case-09 | gemini | go | low | - | - | operator decision | non-independent reviewer |
+| case-09 | gemini | go | low | - | - | operator decision | non-independent reviewer; model mismatch |
 | case-10 | codex | python | low | - | - | operator decision | non-independent reviewer |
 | case-10 | gemini | python | low | text-order | - | fix | - |
 
@@ -90,6 +90,7 @@ The arms cover different cases here, so do not compare them.
 | case-09 | codex | e117 | unavailable | reviewer-codex: timeout, 15 minutes lost |
 | case-09 | codex | e118 | independent fallback | reviewer-gemini stood in for reviewer-codex |
 | case-09 | gemini | e078 | non-independent reviewer | reviewer-gemini: same model family (claude), served by claude-example |
+| case-09 | gemini | e078 | model mismatch | reviewer-gemini: asked for gemini-example, got claude-example |
 | case-09 | gemini | - | no independent review | the router recommends an operator decision, but no review of this revision was independent |
 | case-10 | codex | e122 | non-independent reviewer | reviewer-codex: same model family (codex), served by codex-example |
 | case-10 | codex | - | no independent review | the router recommends an operator decision, but no review of this revision was independent |

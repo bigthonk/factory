@@ -16,7 +16,7 @@ python3 -m unittest discover -s experiments/review_quality
 python3 -m unittest discover -s examples/replay
 ```
 
-The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third prints what a reviewer may see. Expect 36 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
+The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 41 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
 
 ## Sample result
 
@@ -27,7 +27,7 @@ Seven of the ten cases were scored on both arms:
 | codex | 0 of 6 | 0 of 1 | 1 | 89 | 0.079 | 25 | 0.061 |
 | gemini | 2 of 6 | 1 of 1 | 2 | 32 | 0.125 | 12 | 0.091 |
 
-Read the rate beside the misses. In this invented data the `gemini` arm catches more per minute and still lets two blockers through. The report does not name a winner. Seven cases are far too few to support a choice, and a breakdown by language or risk has only two or three.
+Read the rate beside the misses. In this invented data the `gemini` arm catches more per minute and misses two planted blockers. The report does not name a winner. Seven cases are far too few to support a choice, and a breakdown by language or risk has only two or three.
 
 What the cases show:
 
@@ -45,17 +45,18 @@ What the cases show:
 
 ## Independence
 
-An arm is one assigned reviewer. A review counts for its arm only if that reviewer did it, under an identity and model family different from everyone who has authored the change so far. The family comes from the model, not the provider, because one provider's route can serve another's model. If a review names the model that answered, that model decides. Otherwise the roster's model is assumed, and `model_confirmed` in the JSON shows how many reviews named theirs.
+An arm is one assigned reviewer. A review counts for its arm only if that reviewer did it, and its identity, provider and model family differ from everyone who has authored the change so far. The family comes from the model, because one provider's route can serve another's model. If a review names the model that answered, that model decides. Otherwise the roster's model is assumed, and `model_confirmed` in the JSON shows how many reviews named theirs.
 
 | Flag | Meaning |
 | --- | --- |
 | `unavailable` | The reviewer could not run. The cause is one of the [provider outcomes](../../providers/contract.py). |
-| `non-independent fallback` | A stand-in shares an identity or family with an author, or its family is unknown |
+| `non-independent fallback` | A stand-in shares an identity, provider or family with an author, or a family is unknown |
 | `non-independent reviewer` | The same problem with the assigned reviewer |
 | `independent fallback` | A stand-in is independent, but its work says nothing about the assigned reviewer |
-| `model mismatch` | A different model answered, from a family the author does not share |
+| `model mismatch` | A different model answered than the roster names |
+| `unresolved stop` | The review followed an outcome that only an operator may move past, such as `approval_required` or a model mismatch, with no `resumed` event in between |
 | `stale review` | The change had a newer revision when the review arrived |
-| `non-independent adjudicator` | Shares an identity or family with an author or reviewer. Their rulings are ignored. |
+| `non-independent adjudicator` | Shares an identity, provider or family with anyone who authors or reviews the same case, on any arm and at any time. Their rulings are ignored. |
 | `no independent review` | The router recommends an operator decision, but no review of the current revision was independent |
 
 The last flag points at a gap in the review path. The router compares names, not model families, so it accepts a review from the author's own family. This experiment reports that and leaves the recommendation as it is.
@@ -94,11 +95,11 @@ Unknown minutes and costs are shown with their coverage. A rate is left blank if
 | [roster.json](fixtures/roster.json) | The reviewer for each arm, the model behind each identity and the family of each model. A person has `"person": true`. |
 | [log.jsonl](fixtures/log.jsonl) | What happened, ordered by minute. Exact repeats of an event are ignored. |
 
-`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. A diff that quotes the key is refused.
+`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. Every revision is checked this way on loading, so a case whose diff quotes the key cannot be scored either. Authors must be models from a known provider, because that is what BlindReview excludes.
 
 ## Proposed event extension
 
-This is a local proposal, and no shared file changes. Events keep the fields of the [review router](../../review/README.md), with the case as `issue`, and add `arm`. The router receives each case and arm as a separate change. It never sees the last three kinds below.
+This is a local proposal, and no shared file changes. Events keep the fields of the [review router](../../review/README.md), with the case as `issue`, and add `arm`. The router receives each case and arm as a separate change. It never sees the last four kinds below.
 
 | Kind | Added fields |
 | --- | --- |
@@ -106,6 +107,7 @@ This is a local proposal, and no shared file changes. Events keep the fields of 
 | `adjudication` | Optional `minutes` |
 | `requested` | `revision` |
 | `unavailable` | `reviewer`, `revision`, `cause`, optional `minutes` |
+| `resumed` | `operator`, who must be a person |
 | `graded` | `adjudicator`, `rulings`, optional `minutes` |
 
 A ruling has a `finding` and a `ruling`: `defect` with the `defect` from the key, `false`, `extra`, or `repeat` with the earlier finding in `of`.
