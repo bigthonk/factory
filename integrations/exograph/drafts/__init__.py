@@ -215,6 +215,8 @@ LISTS = ("evidence", "failed", "rejected")
 
 def _catalog(attempt, events, records):
     """Map each locator for this issue to its support and any human decision."""
+    if type(attempt) is not Attempt:
+        raise ValueError("expected an Attempt")
     history = validate(events)
     if not any(e["issue"] == attempt.issue and e["attempt"] == attempt.attempt
                for e in history):

@@ -209,6 +209,8 @@ class DraftTests(unittest.TestCase):
         for changes in [dict(attempt="B:3"), dict(issue="A"), dict(revision="B:r1")]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 draft(self.result, replace(self.attempt, **changes), self.events)
+        with self.assertRaises(ValueError):
+            draft(self.result, None, self.events)
         for events, records in [([b"{}"], []), (self.events, [self.records[0]] * 2),
                                 (self.events, [{}])]:
             with self.assertRaises(ValueError):

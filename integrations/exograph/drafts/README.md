@@ -97,7 +97,8 @@ or review found.
 | `no_record` | A succeeded attempt with no finding, or an observation that cites only started, passed or landed events and CI output. Failed or rejected approaches always prevent this. To keep a finding from routine work, cite an anchor. |
 | `invalid` | Malformed or disallowed content. There is no sidecar. |
 
-Reasons name a field and position and never repeat worker text. For example,
+A `no_record` draft gives one reason, `no_finding` or `routine_evidence`. Other
+reasons name a field and position. None repeat worker text. For example,
 `unresolved:finding.evidence[1]` points to an unknown second locator. The
 other prefixes are `excluded`, `unsupported`, `unverified_decision`,
 `malformed` and `disallowed_text`.
