@@ -41,7 +41,7 @@ def charge(amount, name="r1", unit="USD"):
 
 def bill(name, category, amount, start=DAYS["start"], end=DAYS["end"], **changes):
     row = dict(id=name, category=category, amount=amount, start=start, end=end, currency="USD",
-               source=f"invented-{name}", denominator="attempts")
+               source=f"invented-{name}", denominator="attempts", credits_used_before="0")
     if category not in ("compute", "ci"):
         row["provider"] = "codex"
     return dict(row, **changes)
@@ -93,9 +93,9 @@ class FixtureTests(unittest.TestCase):
         self.result = reconcile(self.rows, *self.files.values())
 
     def test_published_output(self):
-        for kind, name in (("markdown", "statement.md"), ("json", "statement.json")):
-            done = subprocess.run([sys.executable, "metrics/economics/reconcile.py", "--format",
-                                   kind], cwd=ROOT, capture_output=True, text=True)
+        for options, name in (([], "statement.md"), (["--format", "json"], "statement.json")):
+            done = subprocess.run([sys.executable, "metrics/economics/reconcile.py", *options],
+                                  cwd=ROOT, capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             self.assertEqual(done.stdout, (FIXTURES / name).read_text(encoding="utf-8"))
 
@@ -119,7 +119,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(line(self.result, "machines")["denominator"],
                          dict(unit="attempt_minutes", total="540", seconds="32400", estimated="30"))
         api = line(self.result, "grok-api")
-        self.assertEqual((api["report_charges"], api["difference"]), ("12", "0.5"))
+        self.assertEqual((api["report_charges"], api["difference"]), ({"USD": "12"}, "0.5"))
 
     def test_list_values_never_reach_a_charge(self):
         raised = copy.deepcopy(self.files)
@@ -211,7 +211,7 @@ class ChargeTests(unittest.TestCase):
         result = run(rows, [bill("metered", "api", "10")])
         found = line(result, "metered")
         self.assertEqual((found["report_charges"], found["reports_without_charge"],
-                          found["difference"]), ("12", 1, "-2"))
+                          found["difference"]), ({"USD": "12"}, 1, "-2"))
         self.assertEqual(comparison(result, "api")["not_comparable"], ["bill_difference"])
         possible = run(rows, [bill("metered", "api", "20")])
         self.assertIsNone(line(possible, "metered")["difference"])
@@ -233,6 +233,7 @@ class ChargeTests(unittest.TestCase):
             result = run(rows, bills)
             self.assertEqual(result["total_charged"], dict(known={"USD": "10"},
                                                            may_be_incomplete=["ambiguous_bill"]))
+            self.assertNotIn("no_usage", {name for name, _ in flags(result)})
             self.assertEqual({row["unallocated"] for row in result["lines"] if row["bill"] in
                               ("early", "late", "one", "two")}, {"unclear_usage"})
 
@@ -308,7 +309,7 @@ class ChargeTests(unittest.TestCase):
         result = run(rows, [bill("metered", "api", "6"), bill("plan", "subscription", "9")])
         self.assertEqual(result["total_charged"]["known"], {"USD": "15"})
         self.assertEqual((line(result, "metered")["report_charges"],
-                          line(result, "metered")["difference"]), ("5", None))
+                          line(result, "metered")["difference"]), ({"USD": "5"}, None))
         self.assertEqual({line(result, name)["unallocated"] for name in ("metered", "plan")},
                          {"unclear_usage"})
         self.assertIn("unknown_funding", comparison(result)["not_comparable"])
@@ -316,6 +317,20 @@ class ChargeTests(unittest.TestCase):
         unknown = comparison(result, None)
         self.assertEqual((unknown["charged"], unknown["list_value"]), ({}, {"USD": "1.6"}))
         self.assertIn("| codex | unknown | none known | 1.6 USD |", markdown(result))
+
+    def test_credits_add_up_across_statements(self):
+        for amount, size in (("1", 3), ("0.000001", 2), ("10", 7)):
+            total = 0
+            for before in range(size):
+                pack = bill("pack", "credits", amount, credits=str(size),
+                            credits_used_before=str(before))
+                rows = [report(funding="credits"), charge("1", unit="credits")]
+                total += Fraction(run(rows, [pack])["charges"]["credits"]["known"]["USD"])
+            self.assertEqual(total, Fraction(amount))
+        with self.assertRaisesRegex(ValueError, "more credits"):
+            run(rows, [dict(pack, credits_used_before="7")])
+        unknown = run(rows, [dict(pack, credits_used_before=None)])
+        self.assertEqual(unknown["charges"]["credits"]["known"], {"USD": "1.428571"})
 
     def test_reported_credits_count_even_when_funding_is_unknown(self):
         rows = [report(funding=None), charge("300", unit="credits")]
@@ -334,6 +349,14 @@ class ChargeTests(unittest.TestCase):
         self.assertEqual(result["total_charged"]["known"], {"EUR": "4", "USD": "7"})
         self.assertIsNone(line(result, "metered")["difference"])
         self.assertIn("different_currencies", comparison(result)["not_comparable"])
+        # The charge stays visible beside the invoice, and nobody converts it.
+        self.assertEqual(line(result, "metered")["report_charges"], {"EUR": "5"})
+        both = run([*rows, report("r3", funding="api"), charge("3", "r3")],
+                   [bill("metered", "api", "7")])
+        self.assertEqual((line(both, "metered")["report_charges"],
+                          line(both, "metered")["difference"]), ({"EUR": "5", "USD": "3"}, None))
+        self.assertIn(("bill_difference", "metered"), flags(result))
+        self.assertEqual(comparison(result, "api")["not_comparable"], ["bill_difference"])
 
 
 class AllocationTests(unittest.TestCase):
@@ -418,11 +441,43 @@ class AllocationTests(unittest.TestCase):
         sessions = [session("A-1", day(2), None), session("B-1", day(25), day(26))]
         result = run(sessions=sessions, bills=late)
         self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
-        # Usage inside the bill does prove it, wherever its session ended.
         sessions.append(session("A-1", day(24), None))
-        sessions = [*sessions[1:], session("C-1", day(22), day(23))]
-        result = run([report(when=day(23))], late, sessions)
-        self.assertEqual(line(result, "machines")["unallocated"], None)
+        result = run(sessions=sessions, bills=late)
+        self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
+        # A later session of its own does prove it, though its minutes stay unknown.
+        sessions.append(session("A-1", day(22), day(23)))
+        for unit, shares in (("attempts", {"A-1": "5", "B-1": "5"}), ("attempt_minutes", {})):
+            result = run(sessions=sessions, bills=[dict(late[0], denominator=unit), late[1]])
+            self.assertEqual(line(result, "machines")["shares"], shares)
+
+    def test_an_estimated_end_is_not_proof_of_absence(self):
+        bills = [bill("machines", "compute", "10", start=day(21)),
+                 bill("before", "compute", "0", end=day(21))]
+        sessions = [session("A-1", day(2), None), session("B-1", day(25), day(26))]
+        rows = [report(when=day(3))]
+        result = run(rows, bills, sessions)
+        self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
+        # The attempt's next session shows that the first one had ended.
+        result = run(rows, bills, [*sessions, session("A-1", day(4), day(5))])
+        self.assertEqual(line(result, "machines")["shares"], {"B-1": "10"})
+
+    def test_a_session_of_no_length_still_shows_who_was_active(self):
+        moment = session("A-1", day(5), day(5))
+        for unit, shares in (("attempts", {"A-1": "10"}), ("attempt_minutes", {})):
+            result = run(bills=[bill("machines", "compute", "10", denominator=unit)],
+                         sessions=[moment])
+            self.assertEqual(line(result, "machines")["shares"], shares)
+
+    def test_sessions_decide_who_used_shared_machines(self):
+        bills = [bill("machines", "compute", "10", start=day(11), end=day(21))]
+        measured = [dict(DAYS, feed="codex", end=day(11)), dict(DAYS, feed="sessions")]
+        sessions = [session("A-1", day(15), day(16))]
+        # The sessions feed is complete, so a provider that was not measured changes nothing.
+        result = run(bills=bills, sessions=sessions, measured=measured)
+        self.assertEqual(line(result, "machines")["shares"], {"A-1": "10"})
+        # Usage without a session shows that the feed was not complete after all.
+        result = run([report(attempt="B-1", when=day(15))], bills, sessions)
+        self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
 
     def test_snapshots_around_a_bill_do_not_prove_activity_inside_it(self):
         rows = [report(state="partial", when=day(5)), report(sequence=1, when=day(25))]
@@ -508,7 +563,7 @@ class SessionTests(unittest.TestCase):
                    session("B-1", "2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z"),
                    session("C-1", "2026-02-01T00:00:00Z", None),
                    session("C-1", "2026-02-03T00:00:00Z", "2026-02-04T00:00:00Z"),
-                   session("D-1", day(20), day(21))]
+                   session("D-1", day(20), day(21)), session("E-1", day(20), None)]
         across = session("A-1", "2026-02-28T23:00:00Z", day(1, "01:00"))
         measured = [dict(DAYS, feed="codex"), dict(DAYS, feed="sessions", end=day(15))]
         result = run(sessions=[across, *outside], measured=measured)
@@ -591,6 +646,11 @@ class ValueTests(unittest.TestCase):
                 (report(), dict(per_million=dict(output="5")), "no_rate")):
             old = [price(checked_at="2026-01-01T00:00:00Z", **changes)]
             self.assertEqual(self.value(row, prices=old), (None, {flag, "stale_rate"}))
+        self.assertEqual(self.value(report(usage=dict(CODEX, cached_input_tokens=None)),
+                                    prices=[price(context_tiers=[self.tier])]),
+                         (None, {"unknown_split", "unknown_tier"}))
+        self.assertEqual(self.value(report(usage=dict(CODEX, cached_input_tokens=None)),
+                                    prices=[]), (None, {"unknown_split", "no_rate"}))
         self.assertEqual(self.value(report(), prices=[]), (None, {"no_rate"}))
         self.assertEqual(self.value(report(), prices=[price(per_million=dict(output="5"))]),
                          (None, {"no_rate"}))
@@ -632,7 +692,8 @@ class ValueTests(unittest.TestCase):
                           usage=dict(cost_in_usd_ticks=ticks))
         result = run([grok(0, 5 * 10**10), grok(1, 10**10)],
                      measured=[dict(DAYS, feed=name) for name in ("grok", "sessions")])
-        self.assertEqual(flags(result), {("counter_reset", "grok r1"), ("missing_bill", "grok r1")})
+        self.assertEqual({name for name, _ in flags(result)},
+                         {"counter_reset", "missing_bill", "no_rate", "unknown_split"})
         self.assertEqual(result["total_charged"]["known"], {"USD": "0"})
 
     def test_a_lower_final_claude_count_is_not_a_reset(self):
@@ -645,6 +706,13 @@ class ValueTests(unittest.TestCase):
 
     def test_partial_reports_have_no_value(self):
         self.assertEqual(self.value(report(state="partial")), (None, {"partial"}))
+
+    def test_ratios_keep_three_digits(self):
+        for amount, ratio in (("0.13", "12.3"), ("1.2", "1.33"), ("1000000", "0.0000016"),
+                              ("0.001", "1600")):
+            plan = [bill("plan", "subscription", amount)]
+            self.assertEqual(comparison(run([report()], plan))["list_value_per_unit_charged"],
+                             ratio)
 
     def test_a_ratio_needs_complete_evidence(self):
         self.assertEqual(comparison(run([report()], self.plan))["list_value_per_unit_charged"],
@@ -727,6 +795,22 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(plan["assumptions"]["charges_known_only_in_part"], partial)
             self.assertEqual(plan["cases"][0]["total_is_a_lower_bound"], bool(partial))
             self.assertEqual("at least" in markdown(result), bool(partial))
+        # The charge shows what paid, so no other category becomes uncertain.
+        plan = run([report(funding=None), charge("5")], scenario=self.plan)["scenario"]
+        self.assertEqual(plan["assumptions"]["charges_known_only_in_part"], [])
+        rows = [report(funding=None), charge("5", unit="credits")]
+        plan = run(rows, scenario=self.plan)["scenario"]
+        self.assertEqual([row["category"] for row in
+                          plan["assumptions"]["charges_known_only_in_part"]],
+                         ["credits", "overage"])
+        plan = run([report(funding=None)], scenario=self.plan)["scenario"]
+        self.assertEqual(len(plan["assumptions"]["charges_known_only_in_part"]), 3)
+        pack = [bill("pack", "credits", "10", credits="100")]
+        plan = run(bills=pack, measured=[dict(DAYS, feed="sessions")],
+                   scenario=self.plan)["scenario"]
+        self.assertEqual([row["category"] for row in
+                          plan["assumptions"]["charges_known_only_in_part"]],
+                         ["credits", "overage", "api"])
 
     def test_no_usage_and_no_bills(self):
         result = run(scenario=self.plan)
@@ -753,7 +837,9 @@ class InputTests(unittest.TestCase):
                       [good, dict(good, id="copy")],  # the same invoice line entered twice
                       [dict(good, start="2026-04-01T00:00:00Z", end="2026-05-01T00:00:00Z")],
                       [bill("metered", "api", "1", end="2026-04-01T00:00:00Z")],
-                      [bill("pack", "credits", "1")], [bill("pack", "credits", "1", credits="0")],
+                      [bill("pack", "credits", "1")],
+                      [bill("pack", "credits", "1", credits="9", credits_used_before=1)],
+                      [bill("pack", "credits", "1", credits="0")],
                       [bill("machines", "compute", "1", provider="codex")], [None]):
             with self.subTest(bills=bills), self.assertRaises(ValueError):
                 run(settled=False, bills=bills)

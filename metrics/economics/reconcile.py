@@ -23,8 +23,8 @@ STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def significant(value):
-    """Print a ratio to three significant digits, so that a small one is never zero."""
-    digits = 2
+    """Print a ratio to at least three significant digits, so that it is never rounded to zero."""
+    digits = 0
     while value and value * 10**digits < 100:
         digits += 1
     return plain(rounded(value, digits))
@@ -50,33 +50,38 @@ class Flags:
 
 # Sessions.
 
+def present(session, span):
+    """Say whether a session was running at some moment of a span."""
+    start, end = session
+    return max(start, span[0]) < min(end, span[1]) or span[0] <= start == end < span[1]
+
+
 class Sessions:
     """Session time by attempt. An attempt's own overlapping sessions count once."""
 
     def __init__(self, activity, reports, statement, flags):
         self.windows = activity["feeds"].get(SESSIONS, [])
-        self.measured, self.all, self.unknown = {}, {}, {}
+        # `open` holds the time that each session without an end could have covered.
+        self.measured, self.all, self.unknown, self.open = {}, {}, {}, {}
         self.counts = dict(measured=0, estimated=0, unknown=0)
         for attempt, start, end in sorted(activity["sessions"], key=lambda row: row[:2]):
-            kind = "measured"
+            kind, last = "measured", end
             if end is None:
-                # The last usage seen before the attempt's next session is the earliest
-                # possible end, so an estimated session is never too long.
-                later = min((other for name, other, _ in activity["sessions"]
-                             if name == attempt and other > start), default=statement[1])
-                if start >= statement[1] or later <= statement[0]:
-                    continue
+                # It is taken to end before the attempt's next session. The last usage seen by
+                # then is the earliest possible end, so an estimate is never too long.
+                last = min((other for name, other, _ in activity["sessions"]
+                            if name == attempt and other > start), default=statement[1])
                 times = [when for report in reports if report["attempt"] == attempt
-                         for when in report["times"] if start <= when < later]
+                         for when in report["times"] if start <= when < last]
                 kind, end = ("estimated", max(times)) if times else ("unknown", None)
-            if end and not (overlap([(start, end)], self.windows)
-                            or start == end and contains(self.windows, start, end)):
+            if not any(present((start, last), window) for window in self.windows):
                 continue  # outside the time that this statement measured
+            self.counts[kind] += 1
             if kind != "measured":
                 flags.add(f"{kind}_session", "attempt", attempt)
-            self.counts[kind] += 1
+                self.open.setdefault(attempt, []).append((start, last))
             if end is None:
-                self.unknown.setdefault(attempt, []).append(start)
+                self.unknown.setdefault(attempt, []).append((start, last))
                 continue
             self.all.setdefault(attempt, []).append((start, end))
             if kind == "measured":
@@ -84,7 +89,7 @@ class Sessions:
 
     def seconds(self, attempt, span):
         """Return session seconds within a span, or None when a session has no known end."""
-        if any(start < span[1] for start in self.unknown.get(attempt, [])):
+        if overlap(self.unknown.get(attempt, []), [span]):
             return None
         return length(overlap(overlap(self.all.get(attempt, []), self.windows), [span]))
 
@@ -94,7 +99,11 @@ class Sessions:
             self.measured.get(name, []), self.windows), [span])) for name in attempts)
 
     def active(self, span):
-        return {name for name in {*self.all, *self.unknown} if self.seconds(name, span) != 0}
+        """Return the attempts seen running within a span, and all that could have been."""
+        seen_running = {name for name, sessions in self.all.items()
+                        if any(present(session, span) for session in sessions)}
+        return seen_running, seen_running | {name for name, sessions in self.open.items()
+                                             if overlap(sessions, [span])}
 
     def summary(self):
         def attempts(sessions):
@@ -131,11 +140,12 @@ def match(reports, bills, flags):
 
         def flag(name, funding=funding):
             flags.add(name, "report", " ".join(report["key"]), provider, funding)
-            report["uncosted"] |= name in ("missing_bill", "ambiguous_bill", "unknown_funding")
+            report["uncosted"] |= name in ("missing_bill", "ambiguous_bill")
         for name in report["flags"]:
             flag(name)
         # A reported charge shows what paid, even when the usage row does not.
         paid = funding or ("credits" if report["credits"] else "api" if report["billed"] else None)
+        report["paid"] = paid
         # A bill that has not arrived could still be the one that pays.
         near = [bill for bill in bills if bill["provider"] == provider
                 and touches(bill["span"], *seen(report))
@@ -148,6 +158,7 @@ def match(reports, bills, flags):
         held = [bill for bill in near if contains([bill["span"]], *seen(report))]
         arrived = [bill for bill in near if bill["amount"] is not None]
         if paid is None:
+            report["uncosted"] = True
             continue
         if paid == "allowance":
             # Several plans can run at once, and each is a fixed cost of the same usage.
@@ -198,24 +209,29 @@ def charge_line(bill, statement, flags):
     if bill["category"] == "credits":
         used = sum((Fraction(report["credits"]["amount"]) for report in bill["reports"]
                     if report["credits"]), Fraction(0))
-        if used > bill["size"]:
+        opening = bill["used_before"] or Fraction(0)
+        if opening + used > bill["size"]:
             raise ValueError("reports use more credits than their purchase holds")
-        line.update(amount=rounded(bill["amount"] * used / bill["size"], places(bill["amount"])),
+        before, after = (rounded(bill["amount"] * total / bill["size"], places(bill["amount"]))
+                         for total in (opening, opening + used))
+        line.update(amount=after - before,
                     basis=f"{plain(used)} of {plain(bill['size'])} credits")
-    if bill["category"] in ("overage", "api") and bill["amount"] and not bill["reports"]:
+    if (bill["category"] in ("overage", "api") and bill["amount"]
+            and not bill["reports"] and not bill["unclear"]):
         flags.add("no_usage", "bill", bill["id"], bill["provider"], PAYS_FOR[bill["category"]])
     if bill["category"] == "api":
-        charges = [Fraction(report["billed"]["amount"]) for report in bill["reports"]
-                   if report["billed"] and report["billed"]["currency"] == bill["currency"]]
+        charges = [(report["billed"]["currency"], Fraction(report["billed"]["amount"]))
+                   for report in bill["reports"] if report["billed"]]
         line["reports_without_charge"] = len(bill["reports"]) - len(charges)
-        if charges:
-            line["report_charges"] = sum(charges)
-            difference = bill["amount"] - line["report_charges"]
-            # Some charges are enough to contradict an invoice that is smaller than their sum.
-            if difference < 0 or not (line["reports_without_charge"] or bill["unclear"]):
-                line["difference"] = difference
-                if difference:
-                    flags.add("bill_difference", "bill", bill["id"], bill["provider"], "api")
+        line["report_charges"] = money(charges)
+        same = [amount for name, amount in charges if name == bill["currency"]]
+        difference, foreign = bill["amount"] - sum(same), len(same) < len(charges)
+        # Some charges are enough to contradict an invoice that is smaller than their sum.
+        if same and (difference < 0 or not (
+                foreign or line["reports_without_charge"] or bill["unclear"])):
+            line["difference"] = difference
+        if line["difference"] or foreign:
+            flags.add("bill_difference", "bill", bill["id"], bill["provider"], "api")
     return line
 
 
@@ -252,37 +268,36 @@ def weigh(line, bill, unit, reports, sessions, feeds, providers):
     if bill["unclear"]:
         return {}, "unclear_usage"
     # Dividing a bill over part of its usage would overcharge the attempts that were seen.
-    needed = {provider} if provider else {SESSIONS} | (
-        set(providers) if unit == "list_value" else set())
+    needed = {provider} if provider else set(providers) if unit == "list_value" else {SESSIONS}
     needed |= {SESSIONS} if unit == "attempt_minutes" else set()
     if not all(covers(feeds.get(feed, []), span) for feed in needed):
         return {}, "unmeasured_time"
-    if not provider:
-        reports = [report for report in reports if touches(span, *seen(report))]
-    else:
+    if provider:
         reports = bill["reports"]
+    else:
+        reports = [report for report in reports if touches(span, *seen(report))]
     attempts = {report["attempt"] for report in reports}
-    if not provider:
-        # Only a snapshot or a session inside the period proves that an attempt was active.
-        possible = attempts | sessions.active(span)
-        attempts = {report["attempt"] for report in reports
-                    if any(span[0] <= when < span[1] for when in report["times"])}
-        attempts |= {name for name in possible if sessions.seconds(name, span)}
-        if attempts != possible:
+    if unit == "list_value":
+        if (any(report["value"] is None or report["stale"]
+                or not contains([span], *seen(report)) for report in reports)
+                or len({report["currency"] for report in reports}) > 1):
             return {}, "unknown_denominator"
+        weights = dict.fromkeys(attempts, Fraction(0))
+        for report in reports:
+            weights[report["attempt"]] += report["value"]
+        return weights, None
+    if not provider:
+        # The sessions feed says who was active. Usage by anyone else contradicts it, and a
+        # session with no recorded end may or may not have reached this period.
+        running, possible = sessions.active(span)
+        if attempts | possible != running:
+            return {}, "unknown_denominator"
+        attempts = running
     if unit == "attempts":
-        return dict.fromkeys(sorted(attempts), Fraction(1)), None
-    if unit == "attempt_minutes":
-        weights = {attempt: sessions.seconds(attempt, span) for attempt in attempts}
-        # Usage without session time would make an attempt look free.
-        return weights, None if all(weights.values()) else "unknown_denominator"
-    if (any(report["value"] is None or report["stale"] or not contains([span], *seen(report))
-            for report in reports) or len({report["currency"] for report in reports}) > 1):
-        return {}, "unknown_denominator"
-    weights = dict.fromkeys(attempts, Fraction(0))
-    for report in reports:
-        weights[report["attempt"]] += report["value"]
-    return weights, None
+        return dict.fromkeys(attempts, Fraction(1)), None
+    weights = {attempt: sessions.seconds(attempt, span) for attempt in attempts}
+    # An attempt without session time would look free.
+    return weights, None if all(weights.values()) else "unknown_denominator"
 
 
 def direct_lines(reports, statement):
@@ -412,7 +427,8 @@ def reconcile(usage_rows, ledger, activity, prices, scenario=None):
 def show_line(line):
     shown = {name: line[name] for name in ("bill", "category", "provider", "currency", "basis",
                                            "denominator", "reports_without_charge")}
-    for name in ("billed", "amount", "report_charges", "difference"):
+    shown["report_charges"] = line["report_charges"]
+    for name in ("billed", "amount", "difference"):
         shown[name] = None if line[name] is None else plain(line[name])
     shown.update(shares={name: plain(share) for name, share in line["shares"].items()},
                  unallocated=line["unallocated"])

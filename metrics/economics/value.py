@@ -86,13 +86,11 @@ def read_reports(rows, rates, activity, max_age):
                 report["billed"] = None  # a cost counter that restarted is not a full bill
         elif record["state"] == "partial":
             report["flags"].add("partial")
-        else:
-            first = rate_at(rates, record, report["first"])
-            flag, cost = price(record, rate, first, key in activity["single"])
-            if flag:
-                report["flags"].add(flag)
-            else:
-                report.update(value=Fraction(cost), currency=rate["price"]["currency"])
+        first = rate_at(rates, record, report["first"])
+        problems, cost = price(record, rate, first, key in activity["single"])
+        report["flags"] |= problems
+        if not report["flags"] - {"stale_rate"}:
+            report.update(value=Fraction(cost), currency=rate["price"]["currency"])
         reports.append(report)
     return reports
 
@@ -103,25 +101,24 @@ def rate_at(rates, record, when):
 
 
 def price(record, rate, first, single):
-    """Return a flag that stops pricing, or None and the cost of one complete report."""
+    """Return everything that stops pricing, and the cost of a report when nothing does."""
+    tokens, problems = record["tokens"], set()
+    chosen = rate["price"]["rates"] if rate else {}
     if not rate:
-        return "no_rate", None
-    if rate is not first:
-        return "rate_change", None
-    tokens, chosen = record["tokens"], rate["price"]["rates"]
-    if rate["tiers"]:
-        if tokens["input"] is None:
-            return "unknown_split", None
-        if tokens["input"] > rate["tiers"][0][0]:
-            # A counter over many requests does not show how large each one was.
-            if not single:
-                return "unknown_tier", None
+        problems.add("no_rate")
+    elif rate is not first:
+        problems.add("rate_change")
+    if rate and rate["tiers"] and (tokens["input"] or 0) > rate["tiers"][0][0]:
+        # A counter over many requests does not show how large each one was.
+        if single:
             chosen = [level for above, level in rate["tiers"] if tokens["input"] > above][-1]
+        else:
+            problems.add("unknown_tier")
     absent = set(TOKENS) - set(CLIENTS[record["client"]]["tokens"])
     cost = estimate(tokens, chosen, absent)
     if cost is None:
         # Fill in absent rates. If the counts still do not settle, the split is unknown.
         filled = {name: Decimal(0) for name in RATES if name in chosen or name not in absent}
-        unsettled = estimate(tokens, filled, absent) is None
-        return "unknown_split" if unsettled else "no_rate", None
-    return None, cost
+        settled = estimate(tokens, filled, absent) is not None
+        problems.add("no_rate" if settled else "unknown_split")
+    return problems, cost

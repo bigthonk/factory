@@ -34,11 +34,10 @@ def charge_rates(bills, lines, direct, reports, feeds):
                                 for span in pending)]
             unpriced = any(
                 report["provider"] == provider and report["uncosted"]
-                and report["funding"] in (None, PAYS_FOR.get(category))
+                and report["paid"] in (None, PAYS_FOR.get(category))
                 and any(touches(span, report["first"], report["last"]) for span in known)
                 for report in reports)
-            if unpriced or overlap(pending, known) or (
-                    not known and (pending or category not in PAYS_FOR)):
+            if unpriced or overlap(pending, known) or not known:
                 partial.append(dict(category=category, provider=provider))
             for currency in sorted({name for name, _ in amounts}) if known else ():
                 rates.append(dict(

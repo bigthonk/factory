@@ -7,7 +7,7 @@ From the repository root, with Python 3.9 or newer and no other packages, run
 ```sh
 python3 metrics/economics/reconcile.py                  # prints fixtures/statement.md
 python3 metrics/economics/reconcile.py --format json    # prints fixtures/statement.json
-python3 -m unittest discover -s metrics/economics       # 56 tests, OK
+python3 -m unittest discover -s metrics/economics       # 61 tests, OK
 python3 -m unittest discover -s examples/replay         # 4 tests, OK
 ```
 
@@ -37,7 +37,7 @@ Each bill is divided among attempts once, by the `denominator` written in the le
 | `attempt_minutes` | Its session time. Attempts running side by side each count their own time. |
 | `list_value` | The list value of its usage |
 
-A provider's bill goes to attempts whose usage it paid for. Compute and CI go to every attempt with a session or usage snapshot in the bill's period. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to three digits. The JSON has exact seconds beside each denominator and scenario rate.
+A provider's bill goes to attempts whose usage it paid for. Compute and CI go to attempts with a session in the bill's period, so the `sessions` feed must be complete for all of it. The bill stays whole if usage there has no session, or if a session without an end could have reached it. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. So do a purchase's credits when each statement gives `credits_used_before`. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to at least three digits. The JSON has exact seconds beside each denominator and scenario rate.
 
 ## List value
 
@@ -55,7 +55,7 @@ The ratio is list value divided by charge. It appears only when nothing below we
 | `partial` | The final count never arrived |
 | `missing_bill` | A bill has not arrived, or no bill or charge covers some usage or days |
 | `ambiguous_bill` | Usage could belong to more than one bill |
-| `bill_difference` | An invoice and the charges in its reports disagree |
+| `bill_difference` | An invoice and the charges in its reports disagree or use different currencies |
 | `no_usage` | An API or overage bill has an amount but no usage report belongs to it |
 | `unknown_funding` | The report does not say what paid for it, or that changed during the report |
 | `unmeasured_time` | Usage or sessions were not recorded for the whole statement |
@@ -67,7 +67,7 @@ A reset is found only when a count falls. A counter that restarts and passes its
 
 `measured` lists when each feed was recorded completely. Everything else is unmeasured, and no usage is assumed there.
 
-Only sessions that touch the `sessions` feed's measured time are counted. A session with both ends is measured. If its end is missing, it is estimated to end at the attempt's last usage before its next session, which is the earliest possible end. Attempt minutes add up attempts that overlap, and clock minutes count shared time once. Estimated rows show only what measured sessions do not already cover.
+Only sessions that touch the `sessions` feed's measured time are counted. A session with both ends is measured. If its end is missing, it is taken to end before the attempt's next session and estimated at the last usage seen by then, which is the earliest possible end. Attempt minutes add up attempts that overlap, and clock minutes count shared time once. Estimated rows show only what measured sessions do not already cover.
 
 The scenario repeats daily rates over the stated days. It takes subscriptions, volumes and which categories scale from [scenario.json](fixtures/scenario.json), and prints each rate with the time behind it. That time is every period with a bill, plus measured time that no missing bill covers. A total is marked "at least" when some usage in it has no known cost. **It is an estimate. It is not a quota forecast or guarantee**, because past usage does not show what a plan will allow.
 
@@ -75,7 +75,7 @@ The scenario repeats daily rates over the stated days. It takes subscriptions, v
 
 `usage.jsonl` has the rows defined in [metrics/usage](../usage/README.md). In the other files each row needs every field shown in the [fixtures](fixtures). Unlisted fields are ignored and any error stops the run.
 
-- **ledger.json** An `amount` of null is a bill that has not arrived. Record a zero if nothing was charged, because a compute or CI day without a bill is flagged. Enter each invoice line once, net of refunds. Overage, API, compute and CI bills must fit inside the statement, so choose dates that contain them.
+- **ledger.json** An `amount` of null is a bill that has not arrived. For credits, `credits` is the number bought, and a null `credits_used_before` is not known. Record a zero if nothing was charged, because a compute or CI day without a bill is flagged. Enter each invoice line once, net of refunds. Overage, API, compute and CI bills must fit inside the statement, so choose dates that contain them.
 - **activity.json** A session `end` of null was not recorded. A usage report must fall inside the statement and its provider's measured time.
 - **prices.json** The usage price format plus `checked_at` and `context_tiers`. An empty list means one rate for every size.
 

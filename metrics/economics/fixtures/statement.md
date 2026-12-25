@@ -26,7 +26,7 @@ Each amount is this statement's part of the bill.
 | codex-plan-2 | subscription | codex | 60 USD | 10 days of 30 days | 20 USD | not divided: unmeasured time | - | - | - |
 | gemini-credits | credits | gemini | 10 USD | 300 of 1000 credits | 3 USD | 300 credits | D-1 3 | - | - |
 | claude-extra | overage | claude | 15 USD | billed | 15 USD | 10 list value | A-2 9, B-2 6 | - | - |
-| grok-api | api | grok | 12.5 USD | billed | 12.5 USD | 12 list value | E-1 7.5, E-2 5 | 12 | 0.5 |
+| grok-api | api | grok | 12.5 USD | billed | 12.5 USD | 12 list value | E-1 7.5, E-2 5 | 12 USD | 0.5 |
 | machines | compute | - | 45 USD | billed | 45 USD | 540 attempt minutes, 30 estimated | A-1 10, A-2 5, B-1 5, B-2 5, C-1 7.5, D-1 2.5, D-2 2.5, E-1 5, E-2 2.5 | - | - |
 | ci-1 | ci | - | 10.5 USD | billed | 10.5 USD | 7 attempts | A-1 1.5, A-2 1.5, B-1 1.5, B-2 1.5, C-1 1.5, D-1 1.5, D-2 1.5 | - | - |
 | report charges | api | gemini | 0.42 USD | billed | 0.42 USD | charged directly | D-2 0.42 | - | - |

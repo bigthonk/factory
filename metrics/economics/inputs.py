@@ -159,11 +159,16 @@ def load_bill(row):
     bill = dict(id=text(row, "id"), category=category, span=period(row), currency=currency(row),
                 provider=choice(row, "provider", PROVIDERS) if category in PAYS_FOR else None,
                 amount=None if value is None else Fraction(value),
-                source=text(row, "source", value is not None), denominator=None, size=None)
+                source=text(row, "source", value is not None), denominator=None, size=None,
+                used_before=None)
     if category == "credits":
         bill["size"] = Fraction(amount(row, "credits"))
         if not bill["size"]:
             raise ValueError("credits must be positive")
+        if "credits_used_before" not in row:
+            raise ValueError("credits_used_before is required, and null means it is not known")
+        opening = amount(row, "credits_used_before", False)
+        bill["used_before"] = None if opening is None else Fraction(opening)
     else:
         bill["denominator"] = choice(row, "denominator", DENOMINATORS)
     return bill

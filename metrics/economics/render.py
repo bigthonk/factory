@@ -99,7 +99,8 @@ def scenario(plan):
 
 def reported(line):
     missing = line["reports_without_charge"]
-    return (line["report_charges"] or "-") + (f" ({missing} without a charge)" if missing else "")
+    return sums(line["report_charges"] or {}, "-") + (
+        f" ({missing} without a charge)" if missing else "")
 
 
 def divided(line):
