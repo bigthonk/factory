@@ -41,8 +41,9 @@ The small, low-risk table includes this row.
 Compare rows only within the same task type, language, size, risk and role.
 The 95% Wilson intervals describe sampling uncertainty for each rate assuming
 independent issues. For example, 2/2 still spans 34.2% to 100%. They cannot
-correct for missing data, shared work or assignment bias. Rows are in label
-order. The report never selects a winner or routes work.
+correct for missing data, shared work or assignment bias. Costs have no
+interval and can change sharply with a single additional verified issue.
+Rows are in label order. The report never selects a winner or routes work.
 
 ## Local snapshot format and denominators
 
