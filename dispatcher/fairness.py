@@ -10,6 +10,13 @@ BROAD = {"issue": "restructure", "priority": 2, "requires": [], "reads": [],
          "writes": ["service"], "estimate": 1}
 
 
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
 def simulate(patience=PATIENCE, passes=20):
     """Return one (assigned issues, waited count of the broad task) row per pass."""
     queue, running, completed, rows = {"restructure": dict(BROAD)}, {}, [], []
@@ -36,8 +43,8 @@ def simulate(patience=PATIENCE, passes=20):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--patience", type=int, default=PATIENCE)
-    parser.add_argument("--passes", type=int, default=20)
+    parser.add_argument("--patience", type=positive, default=PATIENCE)
+    parser.add_argument("--passes", type=positive, default=20)
     args = parser.parse_args()
     for number, (assigned, waited) in enumerate(simulate(args.patience, args.passes), 1):
         print(f"pass {number:2}  restructure waited {waited:2}  assigned {', '.join(assigned) or 'none'}")

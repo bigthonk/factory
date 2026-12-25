@@ -73,7 +73,7 @@ The planner keeps no state. After each real scheduling pass, copy `next_waited` 
 
 `fairness.py` shows why both rules matter. A P2 task writes all of `service/` while a new P0 fix arrives there on every pass. With the default patience, it reaches level 0 after eight deferrals, holds back new fixes on pass 9 and starts on pass 10. With `--patience 1000`, it never starts in the 60 passes the test runs.
 
-A ready task eventually starts if its counts are saved, new tasks arrive with `waited` at 0, conflicting claims end, slots open and each pass has enough budget for it. The planner cannot fix an abandoned claim or an estimate that never fits. A high `next_waited` makes those cases visible.
+A ready task eventually starts if its counts are saved, new tasks arrive with `waited` at 0, slots open, each pass has enough budget for it, and claims end when they block it or a higher-ranked task that holds its paths. The planner cannot fix an abandoned claim or an estimate that never fits. A high `next_waited` makes those cases visible.
 
 ## Limits and proposed extensions
 

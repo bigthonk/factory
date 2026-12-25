@@ -42,11 +42,11 @@ def scope(value, where):
     """Turn repository paths into component tuples. The root "." becomes ()."""
     paths = set()
     for path in names(value, where):
-        parts = path.split("/")
-        absolute = path[0] == "/" or path[1:2] == ":"
+        parts = tuple(part for part in path.split("/") if part not in ("", "."))
+        absolute = path[0] == "/" or (parts and parts[0][1:2] == ":")
         if path != path.strip() or absolute or ".." in parts or set(path) & set("\\*?[]{}\0"):
             raise ValueError(f"{where}: expected a plain path inside the repository, got {path!r}")
-        paths.add(tuple(part for part in parts if part not in ("", ".")))
+        paths.add(parts)
     return sorted(paths)
 
 
@@ -204,10 +204,11 @@ def main(argv=None):
     parser.add_argument("snapshot", nargs="?", type=Path, default=SAMPLE)
     args = parser.parse_args(argv)
     try:
-        result = plan(json.loads(args.snapshot.read_text(encoding="utf-8"), object_pairs_hook=unique))
+        snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"), object_pairs_hook=unique)
+        output = json.dumps(plan(snapshot), indent=2)
     except (OSError, ValueError, RecursionError) as error:
         parser.error(str(error))
-    print(json.dumps(result, indent=2))
+    print(output)
 
 
 if __name__ == "__main__":

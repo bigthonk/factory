@@ -209,7 +209,8 @@ class PlanTests(unittest.TestCase):
             snapshot(dict(good, requires="b")), snapshot(dict(good, waitd=3)),
             snapshot({k: v for k, v in good.items() if k != "reads"}),
         ] + [snapshot(dict(good, writes=[path]))
-             for path in ("/etc", "C:/repo/src", "c:src", "a\0b", "../x", "a/../b", "a\\b", "src/*.py", "src/[ab].py", "src/{a,b}.py", "", " a", 3)]
+             for path in ("/etc", "C:/repo/src", "c:src", "./C:/repo/src", "././/c:src", "a\0b", "../x",
+                          "a/../b", "a\\b", "src/*.py", "src/[ab].py", "src/{a,b}.py", "", " a", 3)]
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 plan(value)
@@ -234,6 +235,14 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         done = subprocess.run([sys.executable, "-c", script, str(HERE / "plan.py")], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(json.loads(done.stdout)["dry_run"])
+
+    def test_fairness_arguments(self):
+        for option in ("--patience=0", "--passes=-1", "--passes=x"):
+            done = subprocess.run([sys.executable, "-B", str(HERE / "fairness.py"), option],
+                                  capture_output=True, text=True)
+            with self.subTest(option=option):
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertNotIn("Traceback", done.stderr)
 
     def test_bad_file_fails_without_a_plan(self):
         with tempfile.TemporaryDirectory() as folder:
