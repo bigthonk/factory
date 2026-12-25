@@ -439,6 +439,28 @@ class DeliveryTests(ServiceTest):
             del self.service.memory.notes[note]
         self.assertEqual(self.relay.appends, 0)
 
+    def test_incomplete_answers_stop_the_write(self):
+        self.approve()
+        memory = self.service.memory
+        search, read = memory.tool_search, memory.tool_read
+        for sign in (dict(cut=True), dict(partial=[{}]), dict(unindexed=dict(notes=True)),
+                     dict(match="partial")):
+            memory.tool_search = lambda *given: dict(search(*given), **sign)
+            self.check(self.commit(), "unavailable", "unreadable_state")
+        memory.tool_search = search
+        memory.notes[NOTE] = ["# A long note"] * 150
+
+        def moving(*given):
+            page = read(*given)
+            memory.notes[NOTE] = memory.notes[NOTE] + ["one more"]
+            return page
+
+        memory.tool_read = moving
+        self.check(self.commit(), "unavailable", "unreadable_state")
+        memory.tool_read = read
+        self.check(self.commit(), "saved", written=True)
+        self.assertEqual(self.relay.appends, 1)
+
     def test_history_spans_many_notes_and_pages(self):
         approved = self.approve(*self.other())
         for issue in range(100, 230):
