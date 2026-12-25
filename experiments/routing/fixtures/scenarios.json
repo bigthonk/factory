@@ -20,7 +20,7 @@
      "about": "The same calibration sample, but the better model has got worse since.",
      "holdout": {"builds": {"feature/Python/large/high": {"claude": 45, "codex": 25}}}},
     {"name": "scarce", "tape": "release",
-     "about": "The same samples, but the better model's allowance is a third as large.",
+     "about": "The same samples, but the better model's allowance is 30% of the usual.",
      "limits": {"codex": 12}},
     {"name": "thin", "tape": "release",
      "about": "The same factory with only 8 calibration records for each model and class.",

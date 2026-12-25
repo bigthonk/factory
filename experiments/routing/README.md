@@ -22,7 +22,7 @@ python3 -m experiments.routing.compare
 python3 -m experiments.routing.compare --scenario drift --json
 ```
 
-Expect 4 and 44 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
+Expect 4 and 51 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
 
 ## Results
 
@@ -36,7 +36,7 @@ Each scenario plays 40 variations. Every policy gets the same 40, so each is com
 | `drift`: that model has got worse since | critical-path | **-6.33** | 0.00 | +0.05 | **+5.85** | yes |
 | | model | **+11.10** | **-0.11** | **+0.40** | **+4.88** | |
 | | combined | +4.65 | **-0.10** | **+0.40** | **+11.03** | |
-| `scarce`: that model has a third of the allowance | critical-path | **-5.42** | -0.01 | +0.07 | **+5.85** | |
+| `scarce`: that model has 30% of its allowance | critical-path | **-5.42** | -0.01 | +0.07 | **+5.85** | |
 | | model | -1.23 | **+0.15** | **-0.75** | +2.10 | |
 | | combined | **-13.20** | **+0.19** | **-0.68** | +4.72 | yes |
 | `thin`: 8 calibration records per model and class | critical-path | **-6.33** | -0.01 | +0.07 | **+5.85** | yes |
@@ -55,11 +55,11 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 
 **Two samples.** The policy for each task class and review risk is learned from the `calibration` sample. The runs draw their outcomes only from the `holdout` sample. A record found in both, by issue, attempt or review case, stops the comparison. The tapes hold task classes and no outcomes.
 
-**Choosing a model.** A choice moves away from the operator's default only if both have at least 20 calibration records in that class and their 95% intervals do not overlap. For reviewers this uses cases both of them reviewed, and compares the share of defective changes they held up. A reviewer who also stops clearly more clean changes is not chosen. Records of another model version do not count.
+**Choosing a model.** A choice moves away from the operator's default only if both have at least 20 calibration records in that class and their 95% intervals do not overlap. For reviewers it compares the share of defective changes they held up, and catching any defect holds a change. Only cases that every reviewer saw with the same defects count, both here and in the runs. A reviewer who also stops clearly more clean changes is not chosen. Records of another model version do not count.
 
 **Same work and quota.** Every policy gets the same tasks, durations, outside use, allowances and luck. A variation changes durations by up to 20% and shuffles issue names, because names decide ties in the dispatcher.
 
-**Rules that hold for every policy.** An audit rebuilds each run from its log. It uses the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules, not the selection code, and found no violation in 800 results.
+**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It found no violation in 800 results. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
 
 - **Provider authorization.** `choices` in [trial.json](fixtures/trial.json) lists the policies that the operator lets the experiment pick from. Each is an ordinary [provider policy](../../providers/README.md), with its own fallbacks and causes. Metered routes and paid overages stay off.
 - **Reviewer independence.** No provider or model family that wrote any revision of a change may review it. If the chosen reviewer is an author, the default reviewer takes over.
@@ -70,6 +70,7 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 | Measure | Meaning |
 | --- | --- |
 | Minutes to release | From the start until the milestone is accepted. An unreleased one counts at the end of the tape. |
+| Released before the tape ended | Share of runs. Releasing less often is a regression, even if the average release is earlier. |
 | Releases with no defect landed | Share of runs where the milestone and everything it requires were accepted without a defect |
 | Verified changes per hour | Accepted changes without a defect |
 | Defects landed | Accepted changes with a defect that the reviewer missed |
@@ -96,7 +97,7 @@ python3 -m experiments.routing.compare --scenario release --records records
 - `issues.jsonl` is a [model comparison](../../metrics/model_comparison/README.md) snapshot. A first revision counts as clean if its check passed and it was verified without another generation attempt. Issues with several authors, a rescue or an unknown outcome are left out and counted.
 - `reviews.json` has the `trials` from the JSON report of [review quality](../review_quality/README.md), and `arms`, which gives the provider and model of each arm, such as `{"gemini": {"provider": "gemini", "model": "gemini-example"}}`. Trials that report did not score are left out.
 
-Use the model names in `trial.json`, and split by time so that the held-out records are newer. The report still says `simulated`, because the runs are.
+Use the model names in `trial.json`, and split by time so that the held-out records are newer. The report then calls them `imported` and gives their number. It still says `simulated`, because the runs are.
 
 ## Limits
 

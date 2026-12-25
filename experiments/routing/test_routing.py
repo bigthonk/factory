@@ -37,7 +37,7 @@ def outcomes(first=(1, 1), rework=(1, 1), held=(1, 1), passed=(1, 1)):
     """A held-out sample in which every model behaves the same, at these exact rates."""
     return SimpleNamespace(
         first=_Same(Tally(*first)), rework=_Same(Tally(*rework)),
-        reviewed=lambda risk, who, shared_with=None: (Tally(*held), Tally(*passed)))
+        reviewed=lambda risk, who, among: (Tally(*held), Tally(*passed)))
 
 
 class _Same(dict):
@@ -62,8 +62,10 @@ def run(tape, classes, holdout, settings=None, rules=None, seed=1, milestone=Non
     varied = vary(tape, classes, milestone or next(iter(classes)), seed)
     base = rules.defaults([("build", c) for c in classes.values()]
                           + [("review", c.split("/")[-1]) for c in classes.values()])
-    return Factory(rules, varied, Policy(rules, dict(base, **settings or {}), varied.planned),
-                   holdout, seed).run()
+    settings = dict(base, **settings or {})
+    world = Factory(rules, varied, Policy(rules, settings, varied.planned), holdout, seed).run()
+    world.settings = settings
+    return world
 
 
 def events(world, kind):
@@ -186,6 +188,33 @@ class JudgementTests(unittest.TestCase):
         self.assertEqual(paired([3, 5], [1, 1]), dict(mean=3, low=1.04, high=4.96, status="worse"))
 
 
+    def runs(self, *combined):
+        """Forty runs that release at minute 230. The combined policy alternates between these."""
+        base = dict({name: 0 for name, *_ in routing.MEASURES}, needless=0, turns=0, problems=[],
+                    release=230, released=1)
+        return [dict(dict.fromkeys(routing.ARMS, base), combined=dict(base, **combined[n % 2]))
+                for n in range(40)]
+
+    def test_any_rule_violation_rules_a_policy_out(self):
+        runs = self.runs(dict(release=150), dict(release=160))
+        self.assertEqual(routing.summarize(self.chosen, runs)["recommendation"]["policy"], "combined")
+        for broken in ("combined", "baseline"):
+            changed = [dict(runs[0], **{broken: dict(runs[0][broken], problems=["a violation"])}),
+                       *runs[1:]]
+            report = routing.summarize(self.chosen, changed)
+            self.assertNotEqual(report["recommendation"]["policy"], "combined")
+            self.assertIn(dict(kind="rule violation", text="1 found by the audit", blocks=True),
+                          report["results"][broken]["flags"])
+        self.assertEqual(report["recommendation"]["changes"], [])  # The baseline was the last one.
+
+    def test_releasing_less_often_is_a_regression_even_if_the_average_is_earlier(self):
+        report = routing.summarize(self.chosen, self.runs(
+            dict(release=100), dict(release=240, released=0)))
+        self.assertEqual(report["results"]["combined"]["effects"]["release"]["status"], "better")
+        self.assertEqual(report["results"]["combined"]["effects"]["released"]["status"], "worse")
+        self.assertEqual(report["recommendation"]["policy"], "baseline")
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.chosen = routing.scenario("release")
@@ -218,7 +247,7 @@ class EvidenceTests(unittest.TestCase):
         def status(mine, theirs):
             sample = SimpleNamespace(first={(FEATURE, CODEX): Tally(*mine),
                                             (FEATURE, CLAUDE): Tally(*theirs)})
-            return compare(sample, "build", FEATURE, CODEX, CLAUDE, 20)[0]
+            return compare(sample, "build", FEATURE, CODEX, CLAUDE, 20, ())[0]
         self.assertEqual(status((19, 19), (0, 60)), "thin")
         self.assertEqual(status((20, 20), (0, 20)), "better")
         self.assertEqual(status((0, 20), (20, 20)), "worse")
@@ -234,8 +263,35 @@ class EvidenceTests(unittest.TestCase):
                            false_positives=int(n >= 30 and arm == "new" and alarms))
                       for n in range(60) for arm in arms]
             return Sample({}, dict(arms=arms, trials=trials))
-        self.assertEqual(compare(sample(False), "review", "high", CODEX, GEMINI, 20)[0], "better")
-        self.assertEqual(compare(sample(True), "review", "high", CODEX, GEMINI, 20)[0], "worse")
+        for alarms, status in ((False, "better"), (True, "worse")):
+            self.assertEqual(compare(sample(alarms), "review", "high", CODEX, GEMINI, 20,
+                                     (CODEX, GEMINI))[0], status)
+
+    def test_reviewers_are_judged_and_simulated_on_the_same_shared_cases(self):
+        """Each reviewer's own extra cases would turn the comparison around."""
+        arms = {who[0]: dict(provider=who[0], model=who[1]) for who in (CLAUDE, CODEX, GEMINI)}
+        trials = [dict(case=f"both{n}", arm=arm, risk="high", scored=True, in_play=["d"][:n % 2],
+                       caught=["d"] if n % 2 and arm != "gemini" else [], false_positives=0)
+                  for n in range(40) for arm in arms]
+        trials += [dict(case=f"{arm}{n}", arm=arm, risk="high", scored=True, in_play=["d"],
+                        caught=["d"] if arm == "gemini" else [], false_positives=0)
+                   for n in range(180) for arm in ("codex", "gemini")]
+        sample, rules = Sample({}, dict(arms=arms, trials=trials)), trial()
+        found = compare(sample, "review", "high", CODEX, GEMINI, 20, rules.reviewers)
+        self.assertEqual(found[0], "better")
+        tape, classes = small("a")
+        sample.first, sample.rework = _Same(Tally(0, 1)), _Same(Tally(1, 1))
+        for policy, rework in (("review", 0), ("review-codex", 1)):
+            world = run(tape, classes, sample, {"review high": policy}, rules=rules)
+            self.assertEqual(measure(world)["rework"], rework)
+
+    def test_one_caught_defect_of_two_holds_the_change(self):
+        arms = {"one": dict(zip(("provider", "model"), CODEX))}
+        for caught, held in (([], 0), (["d1"], 1), (["d1", "d2"], 1), (["elsewhere"], 0)):
+            row = dict(case="c", arm="one", risk="high", scored=True, in_play=["d1", "d2"],
+                       caught=caught, false_positives=0)
+            sample = Sample({}, dict(arms=arms, trials=[row]))
+            self.assertEqual(sample.reviewed("high", CODEX, [CODEX])[0], Tally(held, 1))
 
     def test_records_that_cannot_be_put_down_to_one_model_are_left_out(self):
         issues, reviews = self.chosen.recorded["calibration"]
@@ -280,11 +336,12 @@ class EvidenceTests(unittest.TestCase):
         arms = {arm: {name: study.people[who][name] for name in ("provider", "model")}
                 for arm, who in report["arms"].items()}
         sample = Sample(read_issues(ISSUES), dict(arms=arms, trials=report["trials"]))
-        self.assertEqual(sample.reviewed("high", CODEX, GEMINI), (Tally(3, 3), Tally()))
-        self.assertEqual(sample.reviewed("high", GEMINI, CODEX), (Tally(2, 3), Tally()))
+        both = (CODEX, GEMINI)
+        self.assertEqual(sample.reviewed("high", CODEX, both), (Tally(3, 3), Tally()))
+        self.assertEqual(sample.reviewed("low", GEMINI, both), (Tally(0, 1), Tally(0, 1)))
         self.assertEqual(sample.skipped["review not scored"], 4)
         settings, _ = learn(self.chosen.trial, self.chosen.groups, sample)
-        self.assertEqual(settings["review high"], "review")  # Three cases are too few.
+        self.assertEqual(settings["review high"], "review")  # Too few cases.
 
     def test_saved_records_give_the_same_report(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -295,6 +352,14 @@ class EvidenceTests(unittest.TestCase):
         for label, sample in loaded.samples.items():
             self.assertEqual(sample.digest, self.chosen.samples[label].digest)
         self.assertEqual(loaded.comparisons, self.chosen.comparisons)
+
+    def test_imported_records_are_not_described_as_the_scenarios_own(self):
+        with tempfile.TemporaryDirectory() as folder:
+            routing.main(["--scenario", "release", "--export", f"{folder}/records"])
+            text = routing.render(routing.evaluate(["thin"], f"{folder}/records", seeds=2))
+        self.assertIn("calibration: 480 imported issues", text)
+        for claim in ("only 8 calibration", "nvented records", "invented issues"):
+            self.assertNotIn(claim, text)
 
     def test_unusable_records_are_refused(self):
         issues, reviews = self.chosen.recorded["holdout"]
@@ -388,7 +453,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual([e["route"] for e in events(world, "start")], ["codex-plan", "gemini-plan"])
         world = run(tape, classes, outcomes(), {"review high": "review-codex"})
         self.assertEqual([e["route"] for e in events(world, "start")], ["claude-plan", "codex-plan"])
-        self.assertEqual(audit(world), [])
+        self.assertEqual(audit(world, world.settings), [])
 
     def test_no_provider_that_wrote_any_revision_may_review(self):
         """Claude's allowance ends after the first build, so Codex does the rework."""
@@ -399,7 +464,7 @@ class PolicyTests(unittest.TestCase):
                     rules=trial(tight))
         self.assertEqual([e["route"] for e in events(world, "start")],
                          ["claude-plan", "codex-plan", "codex-plan", "gemini-plan"])
-        self.assertEqual(audit(world), [])
+        self.assertEqual(audit(world, world.settings), [])
 
     def test_a_choice_outside_the_operators_list_is_refused(self):
         settings = trial(lambda row: row["choices"].update(build=["implement"]))
@@ -495,14 +560,15 @@ class AuditTests(unittest.TestCase):
     def world(self):
         chosen = routing.scenario("release")
         world = routing.play(chosen, "combined", 2)
-        self.assertEqual(audit(world), [])
+        world.settings = chosen.settings["combined"]
+        self.assertEqual(audit(world, world.settings), [])
         return world
 
     def starts(self, world, stage):
         return [event for event in world.log if event["event"] == "start" and event["stage"] == stage]
 
     def found(self, world):
-        return " / ".join(audit(world))
+        return " / ".join(audit(world, world.settings))
 
     def test_a_metered_or_unlisted_route_is_found(self):
         world = self.world()
@@ -536,7 +602,37 @@ class AuditTests(unittest.TestCase):
         world.log = [e for e in world.log if e["event"] != "accepted"]
         self.assertIn("over the repository's slots", self.found(world))
 
+    def play(self, world_type, policy_type, rules, **changes):
+        """One task under these classes, with the settings the audit should hold it to."""
+        tape, classes = small("a")
+        varied = vary(tape, classes, "orchard/a", 1)
+        settings = rules.defaults([("build", FEATURE), ("review", "high")])
+        world = world_type(rules, varied, policy_type(rules, settings, varied.planned),
+                           outcomes(), 1).run()
+        world.settings = dict(settings, **changes)
+        return world
+
+    def test_a_scheduler_that_ignores_the_operators_choices_is_found(self):
+        """It gives the same wrong policy to anyone who asks, so the audit must not ask it."""
+        class Faulty(Policy):
+            def policy(self, work):
+                return "implement-codex" if work["stage"] == "build" else "review"
+        rules = trial(lambda row: row["choices"].update(build=["implement"]))
+        for changes in ({}, {f"build {FEATURE}": "implement-codex"}):
+            world = self.play(Factory, Faulty, rules, **changes)
+            self.assertIn("unauthorized route codex-plan", self.found(world))
+
     def test_an_invented_refusal_does_not_excuse_a_fallback(self):
+        class Unwilling(Factory):
+            def start(self, work, route):
+                if route == "claude-plan":
+                    self.note("provider_refused", work["key"], route=route, turns=work["turns"])
+                    return False
+                return super().start(work, route)
+        self.assertRegex(self.found(self.play(Unwilling, Policy, trial())),
+                         "refusal without a shortage.*unauthorized route codex-plan")
+
+    def test_a_route_changed_in_the_log_is_found(self):
         world = self.world()
         start = self.starts(world, "build")[0]
         start["route"] = "claude-plan" if start["route"] == "codex-plan" else "codex-plan"

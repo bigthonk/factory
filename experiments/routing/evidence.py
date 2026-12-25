@@ -60,6 +60,7 @@ class Sample:
         if not isinstance(reviews, dict) or set(reviews) != {"arms", "trials"}:
             raise ValueError("reviews need exactly the fields arms and trials")
         self.digest = digest([issues, reviews])
+        self.size = dict(issues=len(issues), review_trials=len(reviews["trials"]))
         self.names = {("issue", name) for name in issues} | {
             ("attempt", a["attempt"]) for row in issues.values() for a in row["attempts"]}
         self.skipped = Counter()
@@ -99,20 +100,20 @@ class Sample:
             if who in self.trials[risk][case]:
                 raise ValueError(f"case {case} has two trials by one reviewer")
             self.trials[risk][case][who] = dict(
-                planted=frozenset(row["in_play"]), missed=not set(row["in_play"]) <= set(row["caught"]),
+                planted=frozenset(row["in_play"]), held=bool(set(row["in_play"]) & set(row["caught"])),
                 alarm=row["false_positives"] > 0)
 
-    def reviewed(self, risk, who, shared_with=None):
-        """(changes with a defect that were held, clean changes that were passed).
+    def reviewed(self, risk, who, among):
+        """(defective changes that were held, clean changes that were passed).
 
-        With `shared_with`, count only the cases both reviewers saw with the same defects.
+        Any caught defect holds a change. Count only the cases that everyone in `among` reviewed
+        with the same defects. Otherwise one reviewer's cases may be harder than another's.
         """
         held, passed = [], []
         for trials in self.trials.get(risk, {}).values():
-            mine, other = trials.get(who), trials.get(shared_with or who)
-            if mine and other and mine["planted"] == other["planted"]:
-                (held.append(not mine["missed"]) if mine["planted"] else
-                 passed.append(not mine["alarm"]))
+            if set(among) <= set(trials) and len({trials[one]["planted"] for one in among}) == 1:
+                mine = trials[who]
+                (held.append(mine["held"]) if mine["planted"] else passed.append(not mine["alarm"]))
         return tally(held), tally(passed)
 
 
@@ -124,14 +125,18 @@ def separate(calibration, holdout):
         raise ValueError(f"{len(shared)} records are in both samples, such as {kind} {name}")
 
 
-def compare(sample, stage, group, candidate, default, least):
-    """Compare two participants on one task class or risk. Return (status, text for each)."""
+def compare(sample, stage, group, candidate, default, least, among):
+    """Compare two participants on one task class or risk. Return (status, text for each).
+
+    `among` lists every reviewer the runs may use, so reviewers are judged on the same cases
+    that the runs draw from.
+    """
     if stage == "build":
         mine, theirs = (sample.first.get((group, who), Tally()) for who in (candidate, default))
         pairs = [(mine, theirs)]
     else:
-        pairs = list(zip(sample.reviewed(group, candidate, default),
-                         sample.reviewed(group, default, candidate)))
+        pairs = list(zip(sample.reviewed(group, candidate, among),
+                         sample.reviewed(group, default, among)))
     mine, theirs = pairs[0]
     text = [" and ".join(str(pair[n]) for pair in pairs) for n in (0, 1)]
     if any(min(a.known, b.known) < least for a, b in pairs):
@@ -160,12 +165,13 @@ def learn(trial, groups, calibration):
         (default, usual), *others = options(trial, stage)
         best = None
         for policy, who in others:
-            status, (mine, theirs) = compare(calibration, stage, group, who, usual, trial.least_known)
+            status, (mine, theirs) = compare(
+                calibration, stage, group, who, usual, trial.least_known, trial.reviewers)
             found.append(dict(setting=f"{stage} {group}", stage=stage, group=group, default=default,
                               policy=policy, calibration=status, learned=mine, against=theirs))
             if status == "better":
                 quality = (calibration.first[group, who] if stage == "build"
-                           else calibration.reviewed(group, who, usual)[0])
+                           else calibration.reviewed(group, who, trial.reviewers)[0])
                 best = max(best or (0,), (quality.interval[0], policy))
         chosen[f"{stage} {group}"] = best[1] if best else default
     for row in found:
@@ -179,7 +185,7 @@ def confirm(trial, found, holdout):
         who = dict(options(trial, row["stage"]))
         row["holdout"], (row["scored"], row["scored_against"]) = compare(
             holdout, row["stage"], row["group"], who[row["policy"]], who[row["default"]],
-            trial.least_known)
+            trial.least_known, trial.reviewers)
     return found
 
 

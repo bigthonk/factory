@@ -19,6 +19,7 @@ SEEDS = 40
 # (name, title, whether higher is better, decimals)
 MEASURES = (
     ("release", "Minutes to release", False),
+    ("released", "Released before the tape ended", True),
     ("clean_release", "Releases with no defect landed", True),
     ("verified", "Verified changes per hour", True),
     ("escaped", "Defects landed", False),
@@ -54,6 +55,10 @@ class Scenario:
         for pool, limit in row.get("limits", {}).items():
             settings["pools"][pool]["limits"]["5h"] = limit
         self.name, self.about, self.trial = name, row["about"], Trial(settings)
+        self.source = "invented" if records is None else "imported"
+        if records is not None:
+            self.about = ("The records were imported. Only the tape and the allowances come from "
+                          "this scenario.")
         self.tape, self.classes, self.milestone = tape["tape"], tape["classes"], tape["milestone"]
         self.groups = groups_of(self.classes)
         self.recorded = {}
@@ -98,7 +103,7 @@ def job(work):
             continue
         world = play(chosen, arm, seed)
         runs[arm] = dict(measure(world), problems=[f"{name} {arm} {seed}: {text}"
-                                                   for text in audit(world)])
+                                                   for text in audit(world, chosen.settings[arm])])
     return runs
 
 
@@ -132,12 +137,14 @@ def apply(settings, changes):
     return result
 
 
-def judge(chosen, arm, effects):
+def judge(chosen, arm, effects, violations=0):
     """Every regression and low-confidence flag, and whether it rules this policy out."""
     flags = []
 
     def flag(kind, text, blocks=True):
         flags.append(dict(kind=kind, text=text, blocks=blocks))
+    if violations:
+        flag("rule violation", f"{violations} found by the audit")
     for name, title, _ in MEASURES:
         effect = effects[name]
         if effect["status"] == "worse":
@@ -171,7 +178,9 @@ def recommend(chosen, results):
 
     def size(arm):
         return len(switches(base, chosen.settings[arm]))
-    fit = [arm for arm in ARMS if gains(arm) and size(arm)
+    # Without a valid baseline there is nothing to compare with.
+    valid = not any(flag["blocks"] for flag in results["baseline"]["flags"])
+    fit = [arm for arm in ARMS if valid and gains(arm) and size(arm)
            and not any(flag["blocks"] for flag in results[arm]["flags"])]
     # The policy that clearly improves more goals, then the smaller change. Close averages
     # do not decide, because these runs cannot tell them apart.
@@ -209,11 +218,11 @@ def summarize(chosen, runs):
         results[arm] = dict(
             means={name: round(statistics.mean(run[name] for run in mine), 2)
                    for name in [name for name, *_ in MEASURES] + ["needless", "turns"]},
-            released=sum(run["released"] for run in mine), effects=effects,
-            flags=judge(chosen, arm, effects))
+            effects=effects, flags=judge(chosen, arm, effects, sum(len(r["problems"]) for r in mine)))
     return dict(
-        name=chosen.name, about=chosen.about, variations=len(runs),
-        skipped={label: dict(chosen.samples[label].skipped) for label in SAMPLES},
+        name=chosen.name, about=chosen.about, records=chosen.source, variations=len(runs),
+        samples={label: dict(chosen.samples[label].size, left_out=dict(chosen.samples[label].skipped))
+                 for label in SAMPLES},
         comparisons=chosen.comparisons, settings=chosen.settings, results=results,
         violations=[text for run in runs for arm in ARMS for text in run[arm]["problems"]],
         recommendation=recommend(chosen, results))
@@ -238,11 +247,18 @@ def advice(found):
     yield "  based on: " + ", ".join(f"{name} {value}" for name, value in found["evidence"].items())
 
 
+def counts(label, report):
+    found = report["samples"][label]
+    left = "".join(f", {n} left out ({why})" for why, n in sorted(found["left_out"].items()))
+    return (f"{label}: {found['issues']} {report['records']} issues and "
+            f"{found['review_trials']} review trials{left}")
+
+
 def render(reports):
-    lines = ["SIMULATED. Invented records and tapes. Nothing was assigned, started or changed."]
+    lines = ["SIMULATED. Invented tapes. Nothing was assigned, started or changed."]
     for report in reports:
         results, variations = report["results"], report["variations"]
-        lines += ["", f"== {report['name']} ==", report["about"], ""]
+        lines += ["", f"== {report['name']} ==", report["about"], *map(counts, SAMPLES, [report] * 2), ""]
         learned = [row for row in report["comparisons"] if row["chosen"]]
         if learned:
             lines += ["| Learned from calibration | From | To | Calibration, to against from "
@@ -258,10 +274,8 @@ def render(reports):
                   "| --- |" + " ---: |" * len(ARMS)]
         lines += [f"| {title} | " + " | ".join(cell(results[arm], name) for arm in ARMS) + " |"
                   for name, title, _ in MEASURES]
-        lines += ["| Released before the tape ended | " + " | ".join(
-            f"{results[arm]['released']} of {variations}" for arm in ARMS) + " |",
-            "| Turns used | " + " | ".join(
-                f"{results[arm]['means']['turns']:.2f}" for arm in ARMS) + " |", ""]
+        lines += ["| Turns used | " + " | ".join(
+            f"{results[arm]['means']['turns']:.2f}" for arm in ARMS) + " |", ""]
         lines += [f"{arm}: {flag['kind']}{' (blocks)' if flag['blocks'] else ''}. {flag['text']}"
                   for arm in ARMS for flag in results[arm]["flags"]]
         lines += [f"Rule violations in {variations * len(ARMS)} runs: {len(report['violations'])}",
