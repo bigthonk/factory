@@ -418,16 +418,17 @@ class Trial:
                         underrated.add(target)
                 elif present:
                     caught.add(target)
-                    standing[target].add(item["id"])
                 elif kind == "unruled":
                     pending.add(target)
                 else:  # a defect that is not in this revision is a false alarm too
                     (extra if kind == "extra" else false).add(result)
+                if kind == "defect" and holds(item) and not review["stale"]:
+                    standing[target].add(item["id"])
             for item in review["cleared"] if not review["stale"] else ():
                 kind, target = self.rulings.get(item, ("unruled", item))
-                if kind == "defect" and review["revision"] in defects[target]["revisions"]:
+                if kind == "defect":
                     standing[target].discard(item)
-                    if not standing[target]:
+                    if review["revision"] in defects[target]["revisions"] and not standing[target]:
                         caught.discard(target)  # until a later review reports it again
                         cleared.add(target)
         if not self.revisions:

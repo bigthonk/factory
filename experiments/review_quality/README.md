@@ -16,7 +16,7 @@ python3 -m unittest discover -s experiments/review_quality
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 56 and 4 tests, both `OK`. They pass on Python 3.9 and 3.12. Invalid input exits with status 2 and prints no report.
+The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 58 and 4 tests, both `OK`. They pass on Python 3.9 and 3.12. Invalid input exits with status 2 and prints no report.
 
 ## Sample result
 

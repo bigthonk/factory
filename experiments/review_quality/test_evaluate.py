@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import io
+import itertools
 import json
 import shutil
 import subprocess
@@ -77,6 +78,15 @@ def score(*events, study=None, limit=5):
     start = dict(START, author=study.cases["c"]["revisions"][0]["author"])
     report = ev.evaluate(study, log(start, *events), limit)
     return report["trials"][0], report["every_scored_case"]["all"]["all"]["g"], report
+
+
+def returning(present):
+    """Three revisions with the defect only where `present` says, and helpers to revise and to mark as fixed."""
+    names = ("r1", "r2", "r3")
+    study = small([(r, "author", "bad()" if there else "fine()") for r, there in zip(names, present)],
+                  [dict(DEFECT, revisions=[r for r, there in zip(names, present) if there])])
+    return (study, lambda revision: dict(kind="revised", author="author", revision=revision),
+            lambda *keys: [dict(id=key, evidence=dict(command="run", observed="fine")) for key in keys])
 
 
 def kinds(report):
@@ -462,6 +472,57 @@ class ScoringTests(unittest.TestCase):
             # Clearing the repeat as well leaves nothing open, so the defect is missed.
             row = score(*events, review(revision="r2", fixed=[dict(done[0], id="f2")]), study=study)[0]
             self.assertEqual((row["missed"], row["wrongly_cleared"]), (["bug"], ["bug"]))
+
+    def test_clearing_the_last_repeat_after_the_blocker_returns_is_one_miss(self):
+        study, revise, done = returning((True, False, True))
+        row, totals, report = score(
+            dict(kind="passed", revision="r1"), review(finding(), finding("f2")), HIT, graded(("f2", "repeat", "f1")),
+            revise("r2"), review(revision="r2", fixed=done("f1")),
+            revise("r3"), dict(kind="passed", revision="r3"), review(revision="r3", fixed=done("f2")), study=study)
+        self.assertEqual(row["router_recommendation"], "operator decision")
+        self.assertEqual((row["caught"], row["missed"], row["wrongly_cleared"], row["repeats"]),
+                         ([], ["bug"], ["bug"], 1))
+        groups = report["every_scored_case"]
+        for part in (totals, groups["language"]["python"]["g"], groups["risk"]["high"]["g"]):
+            self.assertEqual(part["defects"]["blocker"], {"planted": 1, "caught": 0, "missed": 1})
+
+    def test_every_order_of_reports_and_clears_over_three_revisions(self):
+        def expected(plan, present):
+            """From the definitions: (caught, missed, wrongly cleared, repeats)."""
+            def none_open(n):  # the last thing said about each finding, up to review n, is that it is fixed
+                last = {key: did for step in plan[:n + 1] for key, did in step.items() if did}
+                return "report" not in last.values()
+
+            hits = [n for n in range(3) if present[n] and "report" in plan[n].values()]
+            wrong = [n for n in range(3) if present[n] and "clear" in plan[n].values() and none_open(n)]
+            caught = bool(hits) and not any(n > hits[-1] for n in wrong)
+            reports = sum(did == "report" for step in plan for did in step.values())
+            return caught, not caught, bool(wrong) and not caught, max(reports - 1, 0)
+
+        steps = [dict(f1=one, f2=two) for one in (None, "report", "clear") for two in (None, "report", "clear")]
+        tried, wrong = 0, []
+        for present in itertools.product((True, False), repeat=3):
+            if not any(present):
+                continue
+            study, revise, done = returning(present)
+            for plan in itertools.product(steps, repeat=3):
+                events, known = [], []
+                for n, step in enumerate(plan, 1):
+                    reported, cleared = ([key for key in step if step[key] == did] for did in ("report", "clear"))
+                    if not set(cleared) <= set(known):
+                        break  # the router refuses to clear a finding nobody reported
+                    known += [key for key in reported if key not in known]
+                    events += [revise(f"r{n}")] if n > 1 else []
+                    events.append(review(*map(finding, reported), revision=f"r{n}", fixed=done(*cleared)))
+                else:
+                    # The first finding is ruled the defect and the other its repeat.
+                    rulings = [(key, "repeat", known[0]) if n else (key, "defect", "bug") for n, key in enumerate(known)]
+                    row = score(*events, *([graded(*rulings)] if known else []), study=study)[0]
+                    result = (*(row[part] == ["bug"] for part in ("caught", "missed", "wrongly_cleared")), row["repeats"])
+                    tried += 1
+                    if result != expected(plan, present):
+                        wrong.append((present, plan, result))
+        self.assertEqual((tried, len(wrong), wrong[:3]), (1372, 0, []))
 
     def test_repeating_a_fixed_defect_is_a_false_positive(self):
         study = small([("r1", "author", "bad()"), ("r2", "author", "fine()")])
