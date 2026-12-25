@@ -24,8 +24,9 @@ class BlindReview:
         self._change = copy.deepcopy(change)
         self._prior = copy.deepcopy(prior)
         self._findings = None
-        visible = _flat(" ".join(str(value) for value in change.values()))
-        if any(_flat(row["claim"]) in visible for row in prior):
+        visible = " %s " % _flat(" ".join(str(value) for value in change.values()))
+        claims = [_flat(row["claim"]) for row in prior]
+        if any(claim and " %s " % claim in visible for claim in claims):
             raise ValueError("the change already quotes an earlier conclusion")
 
     def _request_id(self):

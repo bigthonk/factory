@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from clients import client_type
 from contract import FALLBACK_CAUSES, Outcome
 
-OBSERVED = ("available", "auth_required", "quota_exhausted", "quota_unavailable")
+OBSERVED = ("available", "auth_required", "quota_exhausted", "quota_unavailable", "unexpected_billing")
 
 
 @dataclass
@@ -85,6 +85,8 @@ def run(config, request, observations, clients=None, cancel_at=None):
             return cancelled(route)
         blocked = _block(config, request, route, spend)
         state, overages_off = _observe(observations, route)
+        if not blocked and state == "unexpected_billing":
+            blocked = state
         if not blocked and state == "available" and route.access == "subscription" and not overages_off:
             blocked = "overages_not_ruled_out"
         if blocked:
@@ -172,7 +174,7 @@ def run_all(config, requests, observations, clients):
     """Run independent requests in order. One pause does not hold up the rest.
 
     A route that reports missing authentication or quota is not called again in
-    this batch, and neither is a subscription route that reported a charge.
+    this batch, and neither is one that reported an unexpected charge.
     Only a new observation from the caller makes it available.
     """
     observations = copy.deepcopy(observations)
@@ -180,11 +182,7 @@ def run_all(config, requests, observations, clients):
     for request in requests:
         result = run(config, request, observations, clients)
         for entry in result.log:
-            if entry["event"] != "attempted":
-                continue
-            if entry["status"] in OBSERVED:
+            if entry["event"] == "attempted" and entry["status"] in OBSERVED:
                 observations[entry["route"]] = {"state": entry["status"]}
-            elif entry["status"] == "unexpected_billing":
-                observations[entry["route"]] = {"state": "available", "overages_off": False}
         results.append(result)
     return results

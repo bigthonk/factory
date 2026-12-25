@@ -58,23 +58,34 @@ class FakeClient:
                 result["status"] = self.parse(raw, route, request, result)
             except ValueError:
                 result["status"] = "malformed"
+        # A denied action stops for a person however the run ended, including a
+        # timeout or an unreadable response. Otherwise it could cause a switch.
+        if result["status"] != "cancelled" and self.denied(raw):
+            result["status"] = "approval_required"
+            result.pop("output", None)
         return Outcome(
             request=request.id, attempt=attempt, route=route.name, provider=route.provider,
             access=route.access, model=route.model, seconds=seconds, **result
         )
+
+    def denied(self, raw):
+        """True if a diagnostic outside the envelope says an action was denied."""
+        return False
 
     def parse(self, raw, route, request, result):
         """Return a status and record what was reported in `result`."""
         row = strict_json(raw["stdout"])
         if not isinstance(row, dict):
             raise ValueError("unexpected envelope")
+        # Read the charge first, so that no other field can hide it. A charge we
+        # cannot interpret, or any charge on a subscription, needs a person.
         cost = row.get("cost_cents")
-        if cost is not None and not is_count(cost):
-            raise ValueError("invalid cost")
-        # Read the charge first. No other defect may hide it.
-        result["cost_cents"] = cost
-        if route.access == "subscription" and cost:
-            return "unexpected_billing"
+        if cost is not None:
+            if not is_count(cost):
+                return "unexpected_billing"
+            result["cost_cents"] = cost
+            if cost and route.access == "subscription":
+                return "unexpected_billing"
         result["usage"] = _usage(row.get("usage"))
         if not set(row) <= {"status", "code", "model", "output", "usage", "cost_cents"}:
             raise ValueError("unexpected field")
@@ -145,12 +156,13 @@ class FakeAntigravity(FakeClient):
             argv += ["--json-schema", json.dumps(FINDINGS_SCHEMA, sort_keys=True)]
         return dict(super().invocation(route, request), client="fake-antigravity", argv=argv)
 
-    def _error(self, stderr, error=""):
-        # A denied action stops for a person even if the run also failed.
-        if any(line.strip().lower().startswith(self.NOTICE) for line in stderr.splitlines()):
-            return "approval_required"
+    def denied(self, raw):
+        lines = raw.get("stderr", "").splitlines()
+        return any(line.strip().lower().startswith(self.NOTICE) for line in lines)
+
+    def _error(self, *messages):
         # Match the start of a diagnostic only. Model output is never searched.
-        for message in (error, stderr):
+        for message in messages:
             for prefix, status in self.ERRORS:
                 if message.strip().lower().startswith(prefix):
                     return status
@@ -178,7 +190,7 @@ class FakeAntigravity(FakeClient):
             error = row.get("error", "")
             if not isinstance(error, str):
                 raise ValueError("error must be a string")
-            return self._error(stderr, error)
+            return self._error(error, stderr)
         if status != "SUCCESS" or code != 0:
             raise ValueError("status and exit code disagree")
         # A tool that needed approval is denied softly: the run still exits 0
