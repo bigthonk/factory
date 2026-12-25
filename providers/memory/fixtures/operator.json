@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "mode": "retrieval_only",
+  "endpoint": "https://memory.example.org/mcp",
+  "vault": "team/example",
+  "identity": "agent:factory-example",
+  "secret_ref": "secret://example/worker-memory"
+}
