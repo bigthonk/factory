@@ -20,7 +20,7 @@ Every transition has one Intended row and one or more Observed rows. Add an Obse
 
 - **Intended** is what someone decided should happen. Cite at least one statement. `no policy` means you looked and nothing covers it, so cite where you looked.
 - **Observed** is what happened during the window. Cite at least one record. A setting or a recollection is a lead, not an observation.
-- **Owner** is the role that carries out the transition. Write a role here and never a name.
+- **Owner** is the role that carries out the transition. Write a role here and never a name. Use `nobody` only with a record that no one acted, because a result on its own does not show who caused it.
 - **Action** is one of the choices printed above the table. Use `other` when none fits and explain it in Notes.
 - **unknown** is a valid answer in any Owner or Action cell. Leave it in place until you have evidence, and write what would settle it under Open question.
 

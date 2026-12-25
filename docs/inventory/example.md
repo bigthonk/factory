@@ -26,14 +26,45 @@ Observation window: minutes 0 to 95 of the simulation
 
 Tasks traced: L-1, L-2 and L-3
 
+## Team guide
+
+These are the invented rules cited as E1. The guide also has a page on reopening finished work, which had not been read when this worksheet was filled in. The rest of the guide was read.
+
+- `intake.select`: The scheduler takes open issues by `label or field`, using the label "ready".
+- `intake.block`: The scheduler keeps a dependent issue `held until landed`, meaning until its prerequisite is on the default branch.
+- `provider.fallback`: When a client is unavailable or over budget, `ask a person`. That person chooses what runs next.
+- `review.request`: The scheduler requests a review when `checks pass`.
+- `review.rework`: The worker that wrote a change fixes findings in the `same worktree`.
+- `review.bind`: The code host must count an approval only for the `exact revision` that was reviewed.
+- `review.escalate`: After five rounds, a person who has not reviewed the change makes an `independent decision`.
+- `merge.approve`: Landing needs a `decision per change`. The guide does not say whose.
+- `merge.land`: A person lands a stack `prerequisite first`, then points the next change at the default branch.
+- `merge.complete`: The scheduler closes an issue once its work is `on default branch`.
+
+## Scheduler settings
+
+These are the invented settings cited as E2.
+
+- `claim.acquire`: The scheduler takes each claim through an `atomic record`.
+- `claim.renew`: The worker sends a `heartbeat`, which moves the claim's expiry to 15 minutes later.
+- `claim.release`: The scheduler ends a finished claim when its `change merged`.
+- `worktree.create`: The worker starts every attempt from the `default branch`.
+- `worktree.remove`: The scheduler deletes a worktree `after landing`, within 10 minutes.
+- `provider.select`: The scheduler gives every attempt a `fixed default` client and model.
+- `retry.start`: The scheduler makes another attempt as an `automatic` step once the claim is free.
+- `retry.stop`: The scheduler stops at an `attempt limit` of three.
+- `recovery.detect`: The scheduler treats a `missed heartbeat` as a stall. A claim with an open change is exempt.
+- `recovery.release`: The scheduler frees a stalled claim when it `expires`.
+- `recovery.restart`: The scheduler reads active claims from a `durable record` when it starts.
+
 ## Evidence
 
 | ID | Kind | What it shows | Kept at |
 | --- | --- | --- | --- |
-| E1 | written policy | Lantern's fictional team guide. It covers intake, dependent issues, review, landing and what counts as done. | This row. The guide is invented. |
-| E2 | configuration | Lantern's fictional scheduler settings. A claim expires after 15 minutes without a heartbeat, unless its change is open. A finished worktree is removed within 10 minutes of landing. They also cover the default client and model, attempts and restarts. | This row. The settings are invented. |
+| E1 | written policy | The rules in Lantern's fictional team guide. | Team guide, above |
+| E2 | configuration | The rules in Lantern's fictional scheduler settings. | Scheduler settings, above |
 | E3 | event log | L-1 and L-2 were selected by label. | e01, e04 |
-| E4 | event log | A person selected L-3 and overrode the rule that L-2 must land first. | e14, e20 |
+| E4 | event log | A person selected L-3 and overrode the rule that L-2 must land first. | e14, e33 |
 | E5 | event log | The scheduler made every claim and logged its fixed default rule as the reason for both client and model. | e02, e05, e15, e30 |
 | E6 | event log | Each heartbeat moved the claim's expiry to 15 minutes later. | e02, e05, e07, e08, e09, e15, e18, e30, e35, e36 |
 | E7 | event log | L-1 and L-2 started from the default branch. | e03, e06, e31 |
@@ -43,7 +74,7 @@ Tasks traced: L-1, L-2 and L-3
 | E11 | event log | The same attempt pushed a revision from its original worktree, marked as the fix for the finding on C-2. | e06, e13, e17 |
 | E12 | code host record | C-2 was approved at c2r2. Merging C-3 produced c2r3, and the code host accepted the older approval for it. | e20, e25, e32 |
 | E13 | code host record | A person merged C-3 into C-2, then merged C-2 into the default branch. | e25, e33 |
-| E14 | event log | The scheduler closed L-3 and logged the merge of C-3 as the reason, 12 minutes before its work reached the default branch. | e26, e33 |
+| E14 | event log | The scheduler closed L-3 and logged the merge of C-3 as the reason, 12 minutes before its work reached the default branch as part of C-2. | e25, e26, e33 |
 | E15 | event log | A person checking by hand reported the stall 51 minutes after the last heartbeat. The claim was still held, and they released it. | e09, e28, e29 |
 | E16 | event log | The scheduler claimed L-1 again as an automatic retry, and the new attempt used a fresh worktree that inherited nothing from the first. | e03, e29, e30, e31 |
 
@@ -168,11 +199,11 @@ Look for a listing of worktrees taken after a task landed.
 | View | Owner | Action | Evidence |
 | --- | --- | --- | --- |
 | Intended | scheduler | after landing | E2 |
-| Observed | nobody | left in place | E9 |
+| Observed | unknown | left in place | E9 |
 
 Notes: L-2 and L-3 had been on the default branch for 25 minutes when the listing was taken. The settings allow 10.
 
-Open question: Why did cleanup not run on time?
+Open question: Did the scheduler try to clean up and fail, or never try?
 
 ## Provider choice
 
@@ -450,11 +481,11 @@ Look for unpushed edits and open changes from the old attempt.
 | View | Owner | Action | Evidence |
 | --- | --- | --- | --- |
 | Intended | no policy | no policy | E1, E2 |
-| Observed | nobody | left in place | E9 |
+| Observed | unknown | left in place | E9 |
 
 Notes: This was the state 31 minutes after the claim was released.
 
-Open question: Are the edits in w1 worth keeping?
+Open question: Did someone keep the edits in w1 on purpose, and are they still needed?
 
 ### recovery.restart
 
@@ -486,6 +517,6 @@ Look for an issue or change that refers back to work already counted as done.
 | Intended | unknown | unknown | none |
 | Observed | unknown | unknown | none |
 
-Notes: Nobody has checked whether the guide covers this.
+Notes: The guide's page on incidents may cover this.
 
-Open question: What does the guide say, and has any landed issue been reopened?
+Open question: What does that page say, and has any landed issue been reopened?

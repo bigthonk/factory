@@ -25,6 +25,8 @@ def sections(text):
         line = line.rstrip()
         if "<!--" in line or line.lstrip().startswith(("```", "~~~")):
             raise WorksheetError(number, "comments and code fences are not supported")
+        if re.match(r"\s+[#|]", line):
+            raise WorksheetError(number, "start headings and table rows at the first column")
         if re.match(r"#+ ", line):
             found.append((line, number, []))
         elif line:
@@ -75,17 +77,18 @@ def fixed(lines):
 
 def template():
     """Read every allowed answer from the published worksheet, never from an operator's copy."""
-    vocabulary, stages, transitions = {}, [], []
+    vocabulary, order, transitions = {}, [], []
     for heading, number, lines in sections(WORKSHEET.read_text(encoding="utf-8")):
         if heading == "## Answers":
             for label in ("Owners", "Records", "Statements"):
                 vocabulary[label] = codes(labelled(lines, number, label))
         elif heading.startswith("### "):
+            order.append(heading)
             choices = codes(labelled(lines, number, "Choices")) + ["other"]
             transitions.append((heading[4:], fixed(lines), choices))
-        elif not lines:
-            stages.append(heading)
-    return vocabulary, stages, transitions
+        elif heading and not lines:
+            order.append(heading)
+    return vocabulary, order, transitions
 
 
 def read_evidence(lines, number, vocabulary):
@@ -147,7 +150,7 @@ def merge(rows):
 
 def export(text):
     """Validate a worksheet and return only listed answers. Free text is never copied."""
-    vocabulary, stages, expected = template()
+    vocabulary, order, expected = template()
     found = sections(text)
     singles = {}
     for name in ("## Scope", "## Evidence"):
@@ -162,16 +165,20 @@ def export(text):
     _, number, lines = singles["## Evidence"]
     kinds = read_evidence(lines, number, vocabulary)
 
-    filled = [part for part in found if part[0].startswith("### ")]
-    for (name, _, _), (heading, number, _) in zip(expected, filled):
-        if heading != "### " + name:
-            raise WorksheetError(number, f"expected transition {name} here")
-    if len(filled) != len(expected):
-        raise WorksheetError(1, f"expected {len(expected)} transitions, found {len(filled)}")
-
-    for heading, number, lines in found[found.index(filled[0]):]:
-        if not heading.startswith("### ") and (heading not in stages or lines):
-            raise WorksheetError(number, "add nothing between transitions but the stage headings")
+    start = next((i for i, part in enumerate(found) if part[0] == order[0]), len(found))
+    for _, _, lines in found[:start]:
+        for n, line in lines:
+            if [cell.strip() for cell in line.strip("|").split("|")] == VIEW_HEADER:
+                raise WorksheetError(n, "transition tables belong under their own headings")
+    for wanted, (heading, number, lines) in zip(order, found[start:]):
+        if heading != wanted:
+            raise WorksheetError(number, f"expected the heading '{wanted}' here")
+        if lines and not heading.startswith("### "):
+            raise WorksheetError(number, "add nothing between a stage and its first transition")
+    if len(found) - start != len(order):
+        raise WorksheetError(1, f"expected {len(order)} headings from '{order[0]}' onward, "
+                                f"found {len(found) - start}")
+    filled = [part for part in found[start:] if part[0].startswith("### ")]
 
     transitions = []
     for (name, wording, choices), (_, number, lines) in zip(expected, filled):

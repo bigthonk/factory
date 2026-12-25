@@ -33,10 +33,10 @@ The right component did the job, but it did not do what the policy says.
 The repository ignores `.local/`, so a copy there stays out of ordinary commits. These commands also keep other accounts on the computer from reading it, and they leave an existing copy as it is.
 
 ```sh
-mkdir -p .local
-chmod 700 .local
-test -e .local/inventory.md || cp docs/inventory/worksheet.md .local/inventory.md
-chmod 600 .local/inventory.md
+mkdir -p .local &&
+chmod 700 .local &&
+{ test -e .local/inventory.md || cp docs/inventory/worksheet.md .local/inventory.md; } &&
+chmod 600 .local/inventory.md &&
 python3 docs/inventory/inventory.py check .local/inventory.md
 ```
 

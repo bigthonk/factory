@@ -163,7 +163,7 @@
       },
       "observed": [
         {
-          "owner": "nobody",
+          "owner": "unknown",
           "action": "left in place",
           "evidence": [
             "file state"
@@ -171,7 +171,7 @@
         }
       ],
       "finding": {
-        "owner": "differs",
+        "owner": "not observed",
         "action": "differs"
       }
     },
@@ -524,7 +524,7 @@
       },
       "observed": [
         {
-          "owner": "nobody",
+          "owner": "unknown",
           "action": "left in place",
           "evidence": [
             "file state"
@@ -532,7 +532,7 @@
         }
       ],
       "finding": {
-        "owner": "unwritten",
+        "owner": "not observed",
         "action": "unwritten"
       }
     },

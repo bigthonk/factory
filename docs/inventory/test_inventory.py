@@ -82,11 +82,36 @@ class ExampleTests(unittest.TestCase):
             if not heading.startswith("### "):
                 continue
             for _, (view, owner, _, keys) in inventory.table(lines, 0, inventory.VIEW_HEADER):
-                if view == "Observed" and owner not in ("unknown", "nobody"):
+                if view == "Observed" and owner != "unknown":
                     actors = {self.events[e]["actor"] for key in keys.split(", ") for e in cited[key]}
                     self.assertIn(owner, actors, heading)
                     checked += 1
         self.assertGreater(checked, 0)
+
+    def test_intended_answers_come_from_the_invented_policy(self):
+        rules = {}
+        for source, name in (("E1", "## Team guide"), ("E2", "## Scheduler settings")):
+            lines = next(lines for heading, _, lines in inventory.sections(EXAMPLE) if heading == name)
+            for _, line in lines:
+                if line.startswith("- "):
+                    key, rule = re.fullmatch(r"- `([a-z.]+)`: (.+)", line).groups()
+                    self.assertNotIn(key, rules)
+                    rules[key] = source, rule
+        for heading, _, lines in inventory.sections(EXAMPLE):
+            if heading.startswith("### "):
+                _, owner, action, cited = inventory.table(lines, 0, inventory.VIEW_HEADER)[0][1]
+                with self.subTest(heading):
+                    if action in ("unknown", "no policy"):
+                        self.assertNotIn(heading[4:], rules)
+                        continue
+                    source, rule = rules.pop(heading[4:])
+                    self.assertEqual(cited, source)
+                    self.assertEqual(inventory.codes(rule), [action])
+                    if owner == "no policy":
+                        self.assertIn("does not say whose", rule)
+                    else:
+                        self.assertIn(owner, rule)
+        self.assertEqual(rules, {})
 
     def test_only_the_stalled_claim_outlived_its_expiry(self):
         expires, late = {}, []
@@ -104,7 +129,7 @@ class ExampleTests(unittest.TestCase):
 
     def test_readme_shows_a_real_example_event(self):
         readme = (HERE / "README.md").read_text(encoding="utf-8")
-        shown = [json.loads(line) for line in readme.splitlines() if line.startswith("{")]
+        shown = [json.loads(line) for line in readme.splitlines() if line.startswith('{"')]
         self.assertEqual(shown, [self.one("L-3", "merged")])
         extra = {key for event in EVENTS for key in event} - {"id", "issue", "minute", "kind"}
         listed = readme.split("then adds ")[1].split(" where they apply")[0]
@@ -238,10 +263,10 @@ class ValidationTests(unittest.TestCase):
     def test_transitions_cannot_be_dropped_or_repeated(self):
         start, end = EXAMPLE.index("### recovery.reopen"), len(EXAMPLE)
         for text in (EXAMPLE[:start], EXAMPLE + EXAMPLE[start:end]):
-            with self.assertRaisesRegex(inventory.WorksheetError, "transitions, found"):
+            with self.assertRaisesRegex(inventory.WorksheetError, "headings from"):
                 inventory.export(text)
         middle = EXAMPLE[EXAMPLE.index("### claim.renew"):EXAMPLE.index("### claim.release")]
-        self.rejected("expected transition claim.renew", middle, "")
+        self.rejected("expected the heading '### claim.renew'", middle, "")
 
     def test_rows_and_evidence_are_well_formed(self):
         self.rejected("Observed rows", self.ROW + "\n", "")
@@ -252,13 +277,18 @@ class ValidationTests(unittest.TestCase):
 
     def test_a_displayed_row_is_never_skipped(self):
         bare = self.ROW.strip("| ")
-        for lost in (bare, bare + " |", "| " + bare, "  " + self.ROW, "> " + self.ROW):
+        for lost in (bare, bare + " |", "| " + bare, "> " + self.ROW):
             for new in (lost, self.ROW + "\n" + lost, self.ROW + "\n\n" + lost):
                 with self.subTest(new=new):
                     self.rejected(r"use \| only", self.ROW, new)
         table = "| View | Owner | Action | Evidence |\n| --- | --- | --- | --- |\n" + self.ROW
-        for new in ("#### More\n\n" + table, "## Claims\n\n" + table):
-            self.rejected("between transitions", "### claim.release", new + "\n\n### claim.release")
+        for before in ("### claim.release", "### intake.select"):
+            for extra in ("#### More", "## Claims", before):
+                self.rejected("expected the heading", before, f"{extra}\n\n{table}\n\n{before}")
+            self.rejected("first column", before, f" {before}\n\n{table}\n\n{before}")
+        self.rejected("nothing between", "## Intake", "## Intake\n\n" + table)
+        self.rejected("under their own headings", "## Intake", f"### intake.select\n\n{table}\n\n## Intake")
+        self.rejected("first column", self.ROW, self.ROW + "\n  " + self.ROW)
         for new in (self.ROW + "\nObserved", "\n" + self.ROW):
             self.rejected("keep table rows together", self.ROW, new)
 
