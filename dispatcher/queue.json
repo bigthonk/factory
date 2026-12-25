@@ -1,0 +1,22 @@
+{
+  "capacity": 4,
+  "budget_remaining": 20,
+  "completed": ["search-index"],
+  "claims": [
+    {"issue": "payments-api", "reads": ["docs/api"], "writes": ["payments"]}
+  ],
+  "tasks": [
+    {"issue": "checkout", "priority": 0, "requires": ["payments-api"], "reads": ["payments"], "writes": ["checkout"], "estimate": 5},
+    {"issue": "search", "priority": 1, "requires": ["search-index"], "reads": ["docs/api"], "writes": ["search"], "estimate": 6},
+    {"issue": "refunds", "priority": 1, "requires": [], "reads": ["payments/ledger.py"], "writes": ["refunds"], "estimate": 3},
+    {"issue": "load-test", "priority": 1, "requires": [], "reads": [], "writes": ["load"], "estimate": 40},
+    {"issue": "api-guide", "priority": 2, "requires": [], "reads": [], "writes": ["docs/api/guide.md"], "estimate": 2},
+    {"issue": "icons", "priority": 2, "requires": [], "reads": [], "writes": ["web/icons"], "estimate": 3},
+    {"issue": "web-theme", "priority": 2, "requires": [], "reads": [], "writes": ["web/"], "estimate": 4},
+    {"issue": "import", "priority": 2, "requires": ["export"], "reads": [], "writes": ["import"], "estimate": 3},
+    {"issue": "export", "priority": 2, "requires": ["import"], "reads": [], "writes": ["export"], "estimate": 3},
+    {"issue": "mobile", "priority": 2, "requires": ["design-tokens"], "reads": [], "writes": ["mobile"], "estimate": 3},
+    {"issue": "changelog", "priority": 3, "requires": [], "reads": ["docs/api"], "writes": ["CHANGELOG.md"], "estimate": 1},
+    {"issue": "typos", "priority": 3, "requires": [], "reads": [], "writes": ["README.md"], "estimate": 1}
+  ]
+}
