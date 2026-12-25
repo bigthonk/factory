@@ -23,11 +23,11 @@ Cases: case-01, case-02, case-03, case-04, case-05, case-06, case-08
 | medium | codex | 2 of 2 | 0 of 2 | 0 of 0 | 1 | 1 of 1 | 4 |
 | medium | gemini | 2 of 2 | 1 of 2 | 0 of 0 | 1 | 0 of 1 | 1 |
 
-| Group | Arm | Defects caught | Review minutes | Caught per review minute | Adjudication minutes | Caught per minute of both | Median turnaround | Requests unanswered | Estimated cents | Billed cents |
+| Group | Arm | Defects caught | Review minutes | Caught per review minute | Adjudication minutes | Caught per minute of both | Median turnaround | Revisions unanswered | Estimated cents | Billed cents |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| all | codex | 7 | 89 | 0.079 | 25 | 0.061 | 8 | 0 | 266 | unknown |
+| all | codex | 7 | 89 | 0.079 | 25 | 0.061 | 10 | 0 | 266 | unknown |
 | all | gemini | 4 | 32 | 0.125 | 12 | 0.091 | 4.5 | 1 | 67 | unknown |
-| go | codex | 1 | 37 | 0.027 | 14 | 0.020 | 5 | 0 | 112 | unknown |
+| go | codex | 1 | 37 | 0.027 | 14 | 0.020 | 8 | 0 | 112 | unknown |
 | go | gemini | 1 | 11 | 0.091 | 2 | 0.077 | 5 | 1 | 23 | unknown |
 | python | codex | 2 | 20 | 0.100 | 4 | 0.083 | 13 | 0 | 57 | unknown |
 | python | gemini | 1 | 8 | 0.125 | 5 | 0.077 | 5.5 | 0 | 15 | unknown |
@@ -37,7 +37,7 @@ Cases: case-01, case-02, case-03, case-04, case-05, case-06, case-08
 | high | gemini | 3 | 19 | 0.158 | 6 | 0.120 | 7 | 1 | 38 | unknown |
 | low | codex | 1 | 11 | 0.091 | 1 | 0.083 | 7.5 | 0 | 29 | unknown |
 | low | gemini | 0 | 4 | 0.000 | 4 | 0.000 | 3 | 0 | 8 | unknown |
-| medium | codex | 2 | 37 | 0.054 | 15 | 0.038 | 5 | 0 | 113 | unknown |
+| medium | codex | 2 | 37 | 0.054 | 15 | 0.038 | 10 | 0 | 113 | unknown |
 | medium | gemini | 1 | 9 | 0.111 | 2 | 0.091 | 4 | 0 | 21 | unknown |
 
 ## Every scored case
@@ -49,9 +49,9 @@ The arms cover different cases here, so do not compare them.
 | all | codex | 8 of 10 | 0 of 7 | 0 of 1 | 1 | 1 of 2 | 5 |
 | all | gemini | 8 of 10 | 2 of 6 | 1 of 2 | 2 | 1 of 2 | 2 |
 
-| Group | Arm | Defects caught | Review minutes | Caught per review minute | Adjudication minutes | Caught per minute of both | Median turnaround | Requests unanswered | Estimated cents | Billed cents |
+| Group | Arm | Defects caught | Review minutes | Caught per review minute | Adjudication minutes | Caught per minute of both | Median turnaround | Revisions unanswered | Estimated cents | Billed cents |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| all | codex | 8 | 96 | 0.083 | 27 | 0.065 | 8 | 2 | 286 | unknown |
+| all | codex | 8 | 96 | 0.083 | 27 | 0.065 | 9.5 | 2 | 286 | unknown |
 | all | gemini | 5 | 35 | 0.143 | 13 | 0.104 | 4 | 3 | 67 (9 of 10 known) | unknown |
 
 ## Trials

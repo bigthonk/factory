@@ -16,7 +16,7 @@ python3 -m unittest discover -s experiments/review_quality
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 41 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
+The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 45 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
 
 ## Sample result
 
@@ -55,6 +55,7 @@ An arm is one assigned reviewer. A review counts for its arm only if that review
 | `independent fallback` | A stand-in is independent, but its work says nothing about the assigned reviewer |
 | `model mismatch` | A different model answered than the roster names |
 | `unresolved stop` | The review followed an outcome that only an operator may move past, such as `approval_required` or a model mismatch, with no `resumed` event in between |
+| `answer key seen` | The reviewer graded this case, on any arm, before reviewing it |
 | `stale review` | The change had a newer revision when the review arrived |
 | `non-independent adjudicator` | Shares an identity, provider or family with anyone who authors or reviews the same case, on any arm and at any time. Their rulings are ignored. |
 | `no independent review` | The router recommends an operator decision, but no review of the current revision was independent |
@@ -63,7 +64,7 @@ The last flag points at a gap in the review path. The router compares names, not
 
 ## Definitions
 
-**Scored.** A trial is one case on one arm. It is scored when a counted review covers the current revision and every blocker or should-fix finding in the counted reviews has a ruling. Otherwise the trial is left out and the reason is listed. An unavailable reviewer is never a miss.
+**Scored.** A trial is one case on one arm. It is scored when a counted review covers the current revision and every in-scope blocker or should-fix finding from the counted reviews has a ruling. Findings that appear only in stale reviews need none. Otherwise the trial is left out and the reason is listed. An unavailable reviewer is never a miss.
 
 | Measure | Definition |
 | --- | --- |
@@ -72,8 +73,8 @@ The last flag points at a gap in the review path. The router compares names, not
 | False positives | Distinct blocker or should-fix findings ruled false, or that describe a defect the reviewed revision does not have |
 | Repeats | Findings that match one the same arm already raised in that trial |
 | Review minutes | All counted reviews in scored trials, including stale ones and repeats |
-| Adjudication minutes | Time spent ruling on findings from counted reviews, plus formal adjudications |
-| Turnaround | From the first request for a revision to the first counted review of it while it is current. This is elapsed time, over all trials. Requests that a new revision overtakes, or that nobody answers, are counted as unanswered. |
+| Adjudication minutes | Time spent ruling on findings from counted reviews, plus formal adjudications. Record grading of other reviews in a separate event. An adjudication counts in full unless all its decisions are about other reviews. |
+| Turnaround | From the first request for a revision to the first counted review of it while it is current. This is elapsed time, over all trials. Later rounds on the same revision are not measured again. A revision that was requested but got no such review is counted as unanswered. |
 | Cost | Cents, with estimated and billed kept apart |
 
 Unknown minutes and costs are shown with their coverage. A rate is left blank if any of its minutes are unknown.
@@ -95,7 +96,7 @@ Unknown minutes and costs are shown with their coverage. A rate is left blank if
 | [roster.json](fixtures/roster.json) | The reviewer for each arm, the model behind each identity and the family of each model. A person has `"person": true`. |
 | [log.jsonl](fixtures/log.jsonl) | What happened, ordered by minute. Exact repeats of an event are ignored. |
 
-`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. Every revision is checked this way on loading, so a case whose diff quotes the key cannot be scored either. Authors must be models from a known provider, because that is what BlindReview excludes.
+`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. It is also refused if it would show the author's name or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
 
 ## Proposed event extension
 
@@ -103,7 +104,7 @@ This is a local proposal, and no shared file changes. Events keep the fields of 
 
 | Kind | Added fields |
 | --- | --- |
-| `review` | Optional `minutes`, `model` (the one that answered) and `cost` with `basis` (`estimated` or `billed`) and `cents`. `findings` is required. |
+| `review` | Optional `minutes`, `model` (the one that answered, never for a person) and `cost` with `basis` (`estimated` or `billed`) and `cents`. `findings` is required. |
 | `adjudication` | Optional `minutes` |
 | `requested` | `revision` |
 | `unavailable` | `reviewer`, `revision`, `cause`, optional `minutes` |
