@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 56 and 4 tests, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 58 and 4 tests, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -63,7 +63,7 @@ Five rules join the files. None changes a shared format.
 
 **Replacement value.** What the same tokens would cost at API list prices. Nobody paid it. It says "known" when a usage report has no value or a provider's usage was not measured for the whole period. It has its own column and never fills a gap in billed spend or changes the total. If the ledger divides a bill by `list_value`, list prices do decide how that bill is split between repositories, and so their rates.
 
-**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It is unknown when no time was recorded, when the event log is not complete up to the acceptance, and when the event for the verified acceptance cannot be picked out. That happens when the two logs disagree on the acceptances in that minute or the ones beside it, and the choice would change the answer. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
+**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It is unknown when no time was recorded, when the event log is not complete up to the acceptance, and when the event for the verified acceptance cannot be picked out. For that, the event log and the acceptance records must show the same acceptances and reopens, in the same order, in that minute and the ones beside it. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
 
 **Unresolved reviews.** Review requests with no answer in the event log when the period closed, for any issue. If a read falls inside a minute, events from that minute are left out. A request for a change that was later replaced stays unresolved until the log answers it.
 
@@ -109,5 +109,6 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 
 - The page trusts its inputs and adds no evidence. The limits of the three reports apply.
 - Evidence that arrives late changes past periods. Quote the read time with any figure.
+- If the event log and the acceptance records both miss the same acceptance and reopen, they agree and a retry can go uncounted. When GitHub shows that reopen, the issue is listed as unclear.
 - An issue can be verified in one period and paid for in an earlier one. Compare several periods before drawing a conclusion.
 - The tool stops on an issue name without a repository, a repository without outcomes, or a change that lands twice. If only minutes or attempt names disagree, the waits or the repository are unknown and the page lists the record.

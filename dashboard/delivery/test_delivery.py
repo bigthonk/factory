@@ -487,6 +487,26 @@ class ReopenTest(unittest.TestCase):
         next(e for e in data["events"] if e["id"] == "x3")["minute"] = 751
         self.assertIn("cannot be matched", issue(report.build(data), API, 1)["waits"]["problem"])
 
+    def test_an_acceptance_on_the_wrong_side_of_a_reopen_is_not_matched(self):
+        # Each log has one acceptance in the minute. The event comes before the reopen and the
+        # record after it, so they are different acceptances.
+        data = self.accept_twice_in_one_minute(first_has_evidence=False)
+        data["log"].remove(next(r for r in data["log"] if r["kind"] == "accepted"))
+        data["events"] = [e for e in data["events"] if e["id"] != "x3"]
+        view = report.build(data)
+        waits = issue(view, API, 1)["waits"]
+        self.assertIn("cannot be matched", waits["problem"])
+        self.assertNotIn("retries", waits)
+        row = find(view, 0, API)
+        self.assertEqual((row["rework"]["known"], row["waits"]["wait"]["unknown"]), (1, 1))
+
+    def test_records_of_the_same_second_have_no_order(self):
+        data = self.accept_twice_in_one_minute(first_has_evidence=True)
+        for record in data["log"]:
+            if record["id"] == "y1":
+                record["at"] = record["recorded_at"] = "2026-02-02T12:30:40Z"
+        self.assertIn("cannot be matched", issue(report.build(data), API, 1)["waits"]["problem"])
+
     def test_a_landing_named_only_by_a_failed_acceptance_is_unclear_rework(self):
         data = inputs()
         usual = issue(report.build(data), WEB, 1)["accepted_at"]
@@ -513,7 +533,7 @@ class EvidenceTest(unittest.TestCase):
                 event["minute"] += 1
         view = report.build(data)
         self.assertEqual(issue(view, WEB, 2)["waits"]["problem"],
-                         "the event log does not accept it at the same minute")
+                         "its acceptance cannot be matched to the event log")
         self.assertEqual(find(view, 1)["waits"]["elapsed"]["unknown"], 1)
         self.assertIn("1 more not timed", build.render(view))
 
