@@ -250,7 +250,7 @@ Little allowance is left until both five-hour windows reset at minute 300.
       proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; reserves codex-plan for 3 turns (4 left in 5h, reserve reached before reset)
 * 246 grove/icons#1
       existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
-      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused on codex-plan (quota_unavailable, alternatives_used_up)
 * 250 grove/soak#1
       existing: starts on claude-plan for 1 turns
       proposed: delayed by pressure (reserved_slots)
@@ -258,31 +258,31 @@ Little allowance is left until both five-hour windows reset at minute 300.
       existing: starts on gemini-plan for 1 turns
       proposed: holds a slot; reserves gemini-plan for 1 turns (0 left in 5h, reserve reached before reset)
   260 grove/soak#review
-      existing: refused gemini-plan (quota_exhausted, provider refused the start); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted, provider refused the start); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
   261-299 grove/soak#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
   261-299 grove/theme#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
   262 orchard/search#review
       existing: refused gemini-plan (quota_exhausted); fallback to claude-plan (quota_exhausted); starts on claude-plan for 1 turns
       proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; reserves claude-plan for 1 turns (0 left in 5h, reserve reached before reset)
 ~ 262 orchard/export#1
-      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
       proposed: delayed by pressure (above_low)
 ~ 263-299 orchard/export#1
-      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
       proposed: delayed by pressure (above_low)
 ~ 265-303 grove/forms#1
       existing: delayed by planner (no_capacity)
       proposed: delayed by pressure (above_low)
   266-299 grove/icons#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused on claude-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused on claude-plan (quota_exhausted, alternatives_used_up)
 ~ 296-299 orchard/cache#1
-      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
       proposed: delayed by pressure (above_low)
   300 grove/soak#review
       existing: starts on gemini-plan for 1 turns
@@ -356,25 +356,25 @@ Host samples stop for ten minutes and one pool's reports for twenty-five.
       proposed: holds a slot; releases the slot (unknown (5h: stale signal, week: stale signal)); refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; reserves codex-plan for 1 turns (4 left in 5h, reserve reached before reset)
 * 108 grove/mobile#1
       existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
-      proposed: holds a slot; releases the slot (unknown (5h: stale signal, week: stale signal)); refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+      proposed: holds a slot; releases the slot (unknown (5h: stale signal, week: stale signal)); refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused on codex-plan (quota_unavailable, alternatives_used_up)
   112 orchard/notes#review
       existing: starts on gemini-plan for 1 turns
       proposed: holds a slot; reserves gemini-plan for 1 turns (0 left in 5h, reserve reached before reset)
   116-179 orchard/export#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
 ~ 118-119 grove/forms#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (unknown (5h: stale signal, week: stale signal)); refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); paused (quota_unavailable, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused on claude-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (unknown (5h: stale signal, week: stale signal)); refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); paused on claude-plan (quota_unavailable, alternatives_used_up)
   120-179 grove/forms#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused on claude-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused on claude-plan (quota_exhausted, alternatives_used_up)
   124-179 orchard/cache#1
-      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused codex-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused codex-plan (quota_exhausted, insufficient allowance); paused on codex-plan (quota_exhausted, alternatives_used_up)
   128-179 grove/mobile#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused on claude-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused on claude-plan (quota_exhausted, alternatives_used_up)
 
 == burst, minutes 60 to 220 ==
 Ten issues, outside use and host load arrive together, and two attempts crash.
@@ -504,10 +504,10 @@ Ten issues, outside use and host load arrive together, and two attempts crash.
       proposed: delayed by pressure (above_low)
 * 122 grove/guide#1
       existing: starts on claude-plan for 1 turns
-      proposed: holds a slot; releases the slot (protected reserve); refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+      proposed: holds a slot; releases the slot (protected reserve); refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused on codex-plan (quota_unavailable, alternatives_used_up)
 ~ 122 orchard/notes#1
       existing: delayed by planner (no_capacity)
-      proposed: holds a slot; releases the slot (protected reserve); refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+      proposed: holds a slot; releases the slot (protected reserve); refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); holds a slot; releases the slot (protected reserve); refused codex-plan (quota_unavailable, protected reserve); paused on codex-plan (quota_unavailable, alternatives_used_up)
   123 orchard/search#review
       existing: starts on gemini-plan for 1 turns
       proposed: holds a slot; reserves gemini-plan for 1 turns (1 left in 5h, reserve reached before reset)
@@ -524,23 +524,23 @@ Ten issues, outside use and host load arrive together, and two attempts crash.
       existing: delayed by planner (no_capacity)
       proposed: delayed by pressure (global_cap)
 ~ 126-128 orchard/notes#1
-      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
       proposed: delayed by pressure (reserved_slots)
   129-219 orchard/notes#1
-      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused codex-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused codex-plan (quota_exhausted, insufficient allowance); paused on codex-plan (quota_exhausted, alternatives_used_up)
   130-219 grove/guide#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused on gemini-plan (quota_exhausted, alternatives_used_up)
   144-219 grove/mobile#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused on claude-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused on claude-plan (quota_exhausted, alternatives_used_up)
   145-219 orchard/labels#review
-      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused on claude-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused on claude-plan (quota_exhausted, alternatives_used_up)
   150-219 grove/footer#1
-      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
-      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused codex-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused on codex-plan (quota_exhausted, alternatives_used_up)
+      proposed: holds a slot; releases the slot (insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); holds a slot; releases the slot (insufficient allowance); refused codex-plan (quota_exhausted, insufficient allowance); paused on codex-plan (quota_exhausted, alternatives_used_up)
 
 == Separate runs. Each tape once ==
 | Scenario | Scheduler | Accepted | Per hour | Mean lead | p90 review delay | p90 wait to start | Reviews (open) | Provider refusals | Peak processes | Overloaded minutes |

@@ -16,6 +16,11 @@ TASK_FIELDS = {"repo", "issue", "arrives", "priority", "kind", "requires", "read
                "turns", "work", "review"}
 
 
+# The shortages that a policy may list. Any other reason to wait is a delay, so the route
+# itself is still available and its overage setting still matters.
+SHORTAGES = ("quota_exhausted", "quota_unavailable")
+
+
 @dataclass
 class Job:
     key: str
@@ -387,7 +392,7 @@ def permitted(rules, record, work, shortages):
                      or not needs <= client_type(settings).capabilities
                      or (work["stage"] == "build" and settings.permission != "workspace-write"))
         short = None if ruled_out else shortages[route]
-        if not ruled_out and not short:
+        if not ruled_out and short not in SHORTAGES:
             ruled_out = record["overages_off"].get(route) is not True
         if ruled_out:
             if left is None:
@@ -482,9 +487,10 @@ def misreported(rules, tape, charges, record):
                     or limit["resets"] != seen + WINDOWS[window] or report["observed"] > minute):
                 yield f"{minute} {pool}: the {window} report does not match the log"
     missing = Counter(
-        (key, turns) for at, pool, key, turns in charges if key and at < minute
+        (key, pool, turns) for at, pool, key, turns in charges if key and at < minute
         and (pool not in record["reports"] or at >= record["reports"][pool]["observed"]))
-    if missing != Counter((row["key"], row["turns"]) for row in record["unreported"]):
+    if missing != Counter((row["key"], rules.route_pool.get(row["route"]), row["turns"])
+                          for row in record["unreported"]):
         yield f"{minute} the unreported starts do not match the log"
 
 

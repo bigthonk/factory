@@ -37,7 +37,7 @@ def explain(decision):
         elif kind == "delayed":
             parts.append(f"delayed by {rest[0]} ({rest[1]})")
         elif kind == "paused":
-            parts.append(f"paused ({rest[1]}, {rest[2]})")
+            parts.append(f"paused on {rest[0]} ({rest[1]}, {rest[2]})")
         elif kind == "reserved":
             parts.append(f"reserves {rest[0]} for {rest[1]} turns ({rest[2]})")
         elif kind == "released":

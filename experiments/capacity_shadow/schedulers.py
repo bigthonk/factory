@@ -224,6 +224,16 @@ class Existing:
         return ("quota_exhausted" if "exhausted" in found else "available"), ""
 
 
+class Allowance(Runway):
+    """The #44 runway, plus a way to ask about work without holding turns for it."""
+
+    def check(self, task):
+        """Why `task` cannot have its first offer now, or None. Uses the latest poll."""
+        with self._lock:
+            fits, reason = self._capacity(task, task.offers[0])
+        return None if fits else reason
+
+
 class Proposed(Existing):
     """The same eligibility and policy, plus #43 admission and #44 reservations.
 
@@ -238,7 +248,7 @@ class Proposed(Existing):
         self._gate = Gate(self._policy)
         # Holds here include turns used by attempts that have ended, so they say nothing about
         # busy workers. The global cap limits those.
-        self._quota = Runway(
+        self._quota = Allowance(
             {name: Pool(UNIT, UNLIMITED, pool["review_reserve"], pool["priority_reserve"])
              for name, pool in rules.pools.items()},
             rules.route_pool, dict.fromkeys(rules.repos, UNLIMITED), max_age=self.max_age)
@@ -256,11 +266,10 @@ class Proposed(Existing):
             return "quota_exhausted", ""
         if route in self.rules.route_pool and record["overages_off"].get(route) is not True:
             # Selection will not offer this route, so ask now. #10 lets work leave a route that
-            # is short of allowance, but pauses at one that might bill for more.
-            cause, reason = self._fund(work, route, record)
-            if not reason:
-                self._turns.remove(work["key"])
-                self._quota.settle(work["key"], cancelled=True)
+            # is short of allowance, but pauses at one that might bill for more. Nothing is held.
+            reason = (self._closed.get(self.rules.route_pool[route])
+                      or self._quota.check(self._task(work, route)))
+            cause = self._cause(reason)
             if cause:
                 return cause, reason
         return "available", ""
@@ -332,18 +341,29 @@ class Proposed(Existing):
 
     def _fund(self, work, route, record):
         """Hold turns on this route, or return (quota cause, reason) if the runway refuses."""
-        key, kind = work["key"], "review" if work["stage"] == "review" else (
-            "regression" if work["backlog"] else "build")
         reason = self._closed.get(self.rules.route_pool[route])
         if not reason:
-            task = Task(key, work["repo"], work["priority"], (Offer(route, UNIT, work["turns"]),),
-                        kind=kind, backlog=work["backlog"], approved=work["backlog"])
+            task = self._task(work, route)
             decision = self._quota.poll(record["minute"], [task], self._rows)[0]
             if decision.proposal:
-                self._turns.add(key)
+                self._turns.add(work["key"])
                 return None, None
             reason = decision.reason.partition(": ")[2] or decision.reason
-        return next((c for text, c in QUOTA_CAUSES if reason.startswith(text)), None), reason
+        return self._cause(reason), reason
+
+    @staticmethod
+    def _task(work, route):
+        """This work as the runway sees it, on one route."""
+        kind = "review" if work["stage"] == "review" else (
+            "regression" if work["backlog"] else "build")
+        return Task(work["key"], work["repo"], work["priority"],
+                    (Offer(route, UNIT, work["turns"]),),
+                    kind=kind, backlog=work["backlog"], approved=work["backlog"])
+
+    @staticmethod
+    def _cause(reason):
+        """The quota cause behind a runway reason, or None for a delay or no reason."""
+        return next((c for text, c in QUOTA_CAUSES if (reason or "").startswith(text)), None)
 
     def _duplicate(self, work, record):
         """Allow one attempt per issue at a time, and only follow-ups on a claimed issue."""

@@ -15,7 +15,7 @@ python3 -m experiments.capacity_shadow.replay
 python3 -m experiments.capacity_shadow.replay --scenario burst --trace proposed
 ```
 
-Expect 4 and 48 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
+Expect 4 and 51 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
 
 ## The two schedulers
 
