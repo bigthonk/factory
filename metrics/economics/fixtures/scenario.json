@@ -1,0 +1,11 @@
+{
+  "note": "Invented assumptions for an estimate. Nothing here is a plan or a limit.",
+  "days": 30,
+  "volume": {"low": "0.5", "same": "1", "high": "1.5"},
+  "scales_with_volume": ["credits", "overage", "api", "ci"],
+  "steady": ["compute"],
+  "subscriptions": [
+    {"provider": "claude", "amount": "90", "currency": "USD"},
+    {"provider": "codex", "amount": "60", "currency": "USD"}
+  ]
+}
