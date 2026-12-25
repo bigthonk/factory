@@ -395,6 +395,24 @@ class PostflightTests(Case):
         self.assertTrue(refused.wait(5))
         self.assertEqual(written, [])
 
+    def test_a_late_ownership_check_asks_for_no_approval(self):
+        self.supervisor = self.build(postflight_seconds=0.05)
+        approved = Mock(return_value=True)
+        report = self.after(Mock(), approved, owns=lambda _: self.release.wait())
+        self.check(report, "degraded", "timeout", 0)
+        self.release.set()
+        self.drained(self.supervisor._after)
+        approved.assert_not_called()
+
+    def test_a_late_handoff_does_not_renew_the_lease(self):
+        self.supervisor = self.build(postflight_seconds=0.1)
+        owns = Mock(return_value=True)
+        report = self.after(lambda call: self.release.wait() and "verified", owns=owns)
+        self.check(report, "uncertain", "timeout", 1, None)
+        self.release.set()
+        self.drained(self.supervisor._after)
+        self.assertEqual(owns.call_count, 1)
+
     def test_a_late_approval_starts_nothing(self):
         self.supervisor = self.build(postflight_seconds=0.05)
         handoff = Mock(return_value="verified")
@@ -538,6 +556,27 @@ class ResourceTests(Case):
             self.after(lambda call: self.release.wait())
             self.now += 10_000
         self.assertLessEqual(len(set(threads()) - before), 2)
+
+    def test_a_finished_call_does_not_look_busy(self):
+        close, active = self.supervisor._close, []
+
+        def observed(phase, *args):
+            active.append(phase.call._active())
+            return close(phase, *args)
+
+        with patch.object(self.supervisor, "_close", observed):
+            self.check(self.before(lambda call: GOOD), "ready", "ok", 1)
+            self.check(self.after(lambda call: "verified"), "ready", "verified", 1, True)
+        self.assertEqual(active, [False, False])
+
+    def test_an_unexpected_failure_inside_the_supervisor_ends_the_phase(self):
+        begun, errors = time.monotonic(), io.StringIO()
+        with redirect_stderr(errors), patch.object(
+                self.supervisor, "_learn", side_effect=RuntimeError(PRIVATE)):
+            self.check(self.before(raising(TimeoutError)), "degraded", "interrupted", 1)
+            self.check(self.after(raising(TimeoutError)), "uncertain", "interrupted", 1, None)
+        self.assertLess(time.monotonic() - begun, 4)
+        self.assertEqual(errors.getvalue(), "")
 
     def test_a_thread_that_cannot_start_is_an_outage_of_memory_only(self):
         with patch("workers.memory.Thread.start", side_effect=RuntimeError):

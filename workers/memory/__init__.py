@@ -180,11 +180,11 @@ class Call:
             self._heard = None
             return True
 
-    def _settle(self, outcome, done=True):
+    def _keep(self, outcome):
+        """Save the result so far. It counts if the phase ends before the thread does."""
         with self._changed:
             if not self._over:
-                self._outcome, self._done = outcome, done
-                self._changed.notify_all()
+                self._outcome = outcome
 
     def _active(self):
         alive = self._thread is not None and self._thread.is_alive()
@@ -245,10 +245,12 @@ class Supervisor:
 
         def run():
             try:
-                call._settle(work(call))
+                call._keep(work(call))
+            except BaseException:  # Contained like the errors of the callbacks.
+                pass
             finally:
-                with self._changed:
-                    call._running = False
+                with self._changed:  # Together, so a finished call never looks busy.
+                    call._done, call._running = True, False
                     self._changed.notify_all()
 
         # Held until the wait, so nothing can come between the checks and the start.
@@ -316,7 +318,7 @@ class Supervisor:
         # After an outage a single probe is enough to see whether memory is back.
         tries = 1 if self._before.failures else self.limits.preflight_tries
         for number in range(tries):
-            outcome = _ownership(session) or self._read(call, retrieve)
+            outcome = _ownership(session, call) or self._read(call, retrieve)
             if not outcome.retry or number + 1 == tries:
                 break
             delay = self.limits.backoff_seconds * 2 ** number * random.uniform(0.5, 1)
@@ -348,9 +350,11 @@ class Supervisor:
         return replace(outcome, pause=self._learn(call, error))
 
     def _deliver(self, session, call, handoff, approved):
-        stop = _ownership(session)
+        stop = _ownership(session, call)
         if stop:
             return stop
+        if call._over:  # The check took too long, so ask nobody for an approval.
+            return replace(_TIMEOUT, outage=None)
         try:
             granted = approved(session.attempt_id) is True
         except BaseException:
@@ -361,8 +365,8 @@ class Supervisor:
             return replace(_TIMEOUT, outage=None)
         outcome = self._write(call, handoff)
         # Keep the result if this last check hangs.
-        call._settle(outcome, done=False)
-        after = _ownership(session)
+        call._keep(outcome)
+        after = _ownership(session, call)
         if after and after.state is State.SUPERSEDED:
             outcome = replace(outcome, state=after.state, reason=after.reason)
         return outcome
@@ -428,8 +432,11 @@ def _report(phase, outcome, calls):
     return Report(phase.name, outcome.state, outcome.reason, calls, outcome.written, outcome.brief)
 
 
-def _ownership(session):
-    """None while the attempt is current. Anything unclear stops the memory phase."""
+def _ownership(session, call):
+    """None while the attempt is current. Anything unclear stops the memory phase. An ended
+    phase asks nothing, because `owns` may renew a lease."""
+    if call._over:
+        return _Outcome(State.DEGRADED, "timeout")
     try:
         current = session._owns(session.attempt_id)
     except BaseException:

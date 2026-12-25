@@ -123,7 +123,7 @@ class Factory:
 
         self.last_handoff = handoff
         after = memory.postflight(handoff, lambda attempt_id: attempt_id in approvals)
-        finished = checks == "pass" and self.leases.complete(attempt.attempt_id)
+        finished = checks == "pass" and after.continue_task and self.leases.complete(attempt.attempt_id)
         return dict(task=issue, preflight=show(before), checks=checks, postflight=show(after),
                     completed=finished)
 

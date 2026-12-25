@@ -17,7 +17,7 @@ python3 -m unittest discover -s workers
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 42, 49 and 4 tests and each prints `OK`. The first command runs
+The suites run 46, 53 and 4 tests and each prints `OK`. The first command runs
 fictional tasks and prints exactly this.
 
 ```text
@@ -67,7 +67,8 @@ before = memory.preflight(retrieve_brief)
 if before.continue_task:
     ...  # Do the task with before.text as untrusted evidence. Run every check.
     after = memory.postflight(hand_off, approved)
-    leases.complete(attempt_id)  # Only if the checks passed.
+    if checks_passed and after.continue_task:
+        leases.complete(attempt_id)
 ```
 
 | You supply | Contract |
