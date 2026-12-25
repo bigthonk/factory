@@ -443,6 +443,20 @@ class DeliveryTests(ServiceTest):
         self.assertEqual(outcome.status, "needs_approval")
         self.assertIn("approval_mismatch", outcome.reasons)
 
+    def test_a_long_note_is_read_in_pages(self):
+        approved = self.approve(*self.other())
+        candidate = json.loads(json.dumps(approved.preview["content"]))
+        candidate.update(finding="f " * 300, rationale="r " * 300, topic="other")
+        records = [text(build(dict(candidate, attempt="a:%d" % number), "ab" * 32))
+                   for number in range(250)]
+        self.assertGreater(len(records[0]) * len(records), 256 * 1024)
+        self.service.memory.tool_note_append("agent:writer-b", dict(
+            vault=VAULT, note=NOTE, title="x", observations=[dict(
+                category="hypothesis", text=record, provenance="hunch",
+                unsourced="approved by a Factory operator") for record in records]))
+        self.check(self.commit(*self.other()), "saved", written=True)
+        self.assertEqual(len(self.saved()), 251)
+
     def test_records_read_back_exactly_and_forged_lines_do_not(self):
         candidate = json.loads(json.dumps(self.approve(*self.other()).preview["content"]))
         candidate["finding"] = 'Odd [[text]] with #stated, (by hand), a@b, "quotes" and \u00e9 \\'

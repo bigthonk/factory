@@ -15,7 +15,8 @@ class WrongWorker(Exception):
 
 
 PAGES = 100  # Most answers read for one note or one search. More counts as a failure.
-HITS = 50  # The service cuts answers over 256 KiB, and a record has about 2 KiB.
+# The service cuts answers over 256 KiB, and a record has about 2 KiB.
+LINES, HITS = 100, 50
 
 
 @contextmanager
@@ -70,7 +71,7 @@ class Remote:
         for _ in range(PAGES):
             try:
                 page = self._ask("read", note=self.note, vault=self.worker.vault, lines=lines,
-                                 max_lines=2000)
+                                 max_lines=LINES)
             except NotFound:
                 if parts:
                     raise ConnectionError("the note changed while it was read") from None

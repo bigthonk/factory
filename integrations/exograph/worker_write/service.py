@@ -19,6 +19,7 @@ from integrations.exograph.client.fixture_server import (
     VAULT, FixtureServer, Memory, checksum, failure)
 from integrations.exograph.client.smoke import SERVING, LocalExograph, SmokeFailure
 
+ANSWER = 256 * 1024  # Longer text is cut.
 WRITERS = ("agent:writer-a", "agent:writer-b")
 CONFIG = """schema = 2
 organisation = "smoke"
@@ -42,6 +43,21 @@ class TeamMemory(Memory):
     def tool_status(self, worker, given):
         body = dict(super().tool_status("worker-a", given))
         body["server"].update(chain=[worker], vaults=[VAULT], write_vaults=[VAULT])
+        return body
+
+    def tool_read(self, worker, given):
+        if given["note"] not in self.notes:
+            return failure("not_found")
+        lines = self.notes[given["note"]]
+        first, end = given.get("lines", [1, len(lines)])
+        end = min(end, len(lines))
+        last = min(end, first + given.get("max_lines", 400) - 1)
+        text = "\n".join(lines[first - 1:last]) + "\n"
+        body = dict(loc=self.location(given["note"]), text=text[:ANSWER], truncated=last < end)
+        if last < end:
+            body["next"] = [last + 1, end]
+        if len(text) > ANSWER:
+            body["cut"] = True
         return body
 
     def tool_search(self, worker, given):
