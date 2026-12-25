@@ -248,6 +248,35 @@ class MissingDataTests(unittest.TestCase):
         self.assertEqual((arm["tokens"]["open"], arm["tokens"]["observed"], arm["running"]), (1, 0, 1))
         self.assertEqual(result["coverage"]["running_with_memory"], 1)
 
+    def test_an_unrecorded_attempt_leaves_every_stage_missing(self):
+        rows = (assigned("A-1", "w1", "off"), wrote("A-1", "r1"),
+                assigned("B-1", "w2"), stage("B-1", "available", "ev"), lookup("B-1", "timeout"),
+                stage("B-1", "read"), stage("B-1", "cited"), stage("B-1", "verified", by="w3"))
+        lost_start = run("A-1") + [(9, dict(id="z", minute=1, issue="B", kind="passed", change="b"))] + [
+            (n, dict(e, id="b%d" % n, minute=2)) for n, e in run("B-1")]
+        for log, missing in ((run("A-1", "B-1"), 0), (run("A-1", "B-1", "B-2"), 1), (lost_start, 1)):
+            with self.subTest(missing=missing, attempts=len(log)):
+                result = check(log, *rows)
+                self.assertEqual([r["missing"] for r in result["stages"].values()], [missing] * 5)
+                self.assertEqual((result["missed"]["missing"], result["missed"]["missed"]), (missing, 1 - missing))
+                self.assertEqual(result["reuse"]["missing"], missing)
+
+    def test_an_attempt_with_only_a_cost_is_missing_and_not_running(self):
+        log = run("B-1") + [(9, dict(id="z", minute=1, issue="A", kind="cost", attempt="A-1",
+                                     basis="actual", usd="0.1"))]
+        result = check(log, assigned("A-1", "w1"), usage("A-1", 5), failures("A-1"),
+                       assigned("B-1", "w2", "off"))
+        arm = result["comparison"]["cohorts"][0]["on"]
+        self.assertEqual((arm["running"], result["coverage"]["running_with_memory"]), (0, 0))
+        for name in ("active_minutes", "retries", "tokens", "actual_usd_micros", "repeat_failures"):
+            self.assertEqual((arm[name]["missing"], arm[name]["open"]), (1, 0), name)
+        text = to_markdown(result)
+        self.assertIn("| Retries | - over 0 (1 missing) | 0 over 1 |", text)
+        self.assertIn("| First check passed | not applicable | not applicable |", text)
+
+    def test_half_a_micro_is_not_dropped(self):
+        self.assertEqual([report.usd(v) for v in (1.5, 2, 1000000.5)], ["0.0000015", "0.000002", "1.0000005"])
+
     def test_a_lost_attempt_or_a_plan_is_not_compared(self):
         log = [(1, dict(id="e1", issue="A", minute=0, kind="passed", change="a")),
                (2, dict(id="e2", issue="B", minute=0, kind="cost", attempt="B-1", basis="estimated", usd="1"))]

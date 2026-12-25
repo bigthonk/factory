@@ -233,12 +233,16 @@ class Issue:
         self.attempts = [(a, sidecar.attempts.get((name, n))) for n, a in ran.items()]
         self.known = [m for _, m in self.attempts if m]
         self.on = [m for m in self.known if m["memory"] == "on"]
-        self.running = any(a["stop"] is None for a, _ in self.attempts)
+        spans = [(a["start"] is not None, a["stop"] is not None) for a, _ in self.attempts]
+        self.running = (True, False) in spans
+        # With neither end recorded, nothing says whether the attempt has finished.
+        self.lost_span = (False, False) in spans
+        self.complete = not raw["unstarted"] and len(self.known) == len(self.attempts)
         self.accepted = row["accepted_minute"] is not None
         arms = {m["memory"] for m in self.known}
         models = {m["model"] for m in self.known}
         self.arm = self.cohort = None
-        if raw["unstarted"] or len(self.known) < len(self.attempts):
+        if not self.complete:
             self.excluded = "arm_not_recorded"
         elif not self.attempts:
             self.excluded = "not_started"
@@ -251,7 +255,8 @@ class Issue:
             self.arm, self.cohort = arms.pop(), sidecar.cohorts[name] + (models.pop(),)
 
     def observed(self, stage):
-        return all(m["stages"][stage] is not None for m in self.on)
+        """An attempt with no assignment may have had memory, so it leaves every stage missing."""
+        return self.complete and all(m["stages"][stage] is not None for m in self.on)
 
     def reached(self, stage):
         """Evidence that reached a stage in any attempt, once each, with its closest relation."""
@@ -269,7 +274,7 @@ class Issue:
         """Add one value per attempt. A running or unrecorded attempt leaves no total."""
         if self.running:
             return "open", None
-        return ("missing", None) if None in values else ("observed", sum(values))
+        return ("missing", None) if self.lost_span or None in values else ("observed", sum(values))
 
 
 def is_degraded(attempt):
@@ -439,7 +444,16 @@ def gaps(row):
 
 
 def usd(micros):
+    """Show whole micros with 6 places. A median between two of them needs a seventh."""
+    if micros % 1:
+        return "%d.%07d" % divmod(int(micros * 10), 10**7)
     return "%d.%06d" % divmod(int(micros), 10**6)
+
+
+def show_count(row, key, form="%d of %d"):
+    if not row["applicable"]:
+        return "not applicable"
+    return (form % (row[key], row["observed"]) if row["observed"] else "- over 0") + gaps(row)
 
 
 def show_median(row, form=str):
@@ -459,13 +473,11 @@ def stage_rows(stages):
 
 
 def arm_cells(arm):
-    first, retries, repeats, attempts = (
-        arm["first_check"], arm["retries"], arm["repeat_failures"], arm["degraded"])
+    attempts = arm["degraded"]
     return [
         arm["issues"], arm["attempts"], ratio(arm["accepted"], arm["issues"]), arm["running"],
-        ratio(first["passed"], first["observed"]) + gaps(first),
-        "%d over %d%s" % (retries["count"], retries["observed"], gaps(retries)),
-        arm["reopened"], ratio(repeats["issues"], repeats["observed"]) + gaps(repeats),
+        show_count(arm["first_check"], "passed"), show_count(arm["retries"], "count", "%d over %d"),
+        arm["reopened"], show_count(arm["repeat_failures"], "issues"),
         show_median(arm["active_minutes"]), show_median(arm["tokens"]),
         show_median(arm["actual_usd_micros"], usd),
         ratio(attempts["degraded"], attempts["observed"]) + gaps(attempts)

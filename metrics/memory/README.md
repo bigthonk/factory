@@ -15,7 +15,7 @@ python3 -m unittest discover -s metrics/memory
 python3 -m unittest discover -s examples/replay
 ```
 
-The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json), byte for byte. Expect 29 and 4 tests, both `OK`. Use `--events` and `--memory` to read other files, and `--as-of` to set the last observed minute. Invalid input exits with status 2 and prints no report.
+The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json), byte for byte. Expect 32 and 4 tests, both `OK`. Use `--events` and `--memory` to read other files, and `--as-of` to set the last observed minute. Invalid input exits with status 2 and prints no report.
 
 ## Stages
 
@@ -30,7 +30,7 @@ The first two commands print the published [Markdown](fixtures/report.md) and [J
 - **Unit.** Evidence counts once per issue, however many retries, lookups or records carry it.
 - **Between workers.** Evidence comes from another worker if someone else had written it before this attempt first met it, and this worker had not. It is the worker's own if they had written it. With no earlier write in the log the author is unknown. Only the first group counts as reuse.
 - **Independence.** A check by the attempt's own worker, or by anyone who had already written evidence it lists, is set aside and counted.
-- **Coverage.** An issue is observed at a stage only if every one of its memory-on attempts recorded that stage. Totals use observed issues, with the count printed beside them. An empty list is an observed zero. No record is missing.
+- **Coverage.** An issue is observed at a stage only if every one of its memory-on attempts recorded that stage and no attempt lacks an assignment, since that one may have had memory too. Totals use observed issues, with the count printed beside them. An empty list is an observed zero. No record is missing.
 - **Kept from previous** compares two stages over issues observed at both. **Skipped previous** counts evidence that reached a stage without the one before, such as a citation of something never read.
 
 A **missed handoff** is evidence from another worker that was available and never read. The reason is that it was retrieved and not read, not retrieved, or not retrieved on an issue with a degraded lookup.
@@ -43,7 +43,7 @@ A **missed handoff** is evidence from another worker that was available and neve
 | Latency and tokens returned | Added up over lookups. A null is missing. Retried lookups each count, because each one cost something. |
 | Repeat failure | An attempt recorded a failure that another attempt, on any issue, had recorded earlier. Each failure counts once per attempt. Lost records make this a lower bound. |
 | Rework | First check, retries and reopened issues, as the scorecard defines them. |
-| Tokens and actual USD | Totals per issue over all its attempts. An issue is open while an attempt runs and missing if any attempt lacks a figure. Tokens returned by lookups are normally part of an attempt's tokens, so do not add them. |
+| Tokens and actual USD | Totals per issue over all its attempts. An issue is open while an attempt runs. It is missing if any attempt lacks a figure, or has neither a start nor a stop to show whether it finished. Tokens returned by lookups are normally part of an attempt's tokens, so do not add them. |
 
 Records written are reported as volume only. Writing more changes no other figure, and there is no figure per worker. Do not use this report to rank or promote workers.
 
@@ -88,7 +88,7 @@ The sidecar trusts whoever decides what was available, which records share evide
 
 ## Privacy
 
-The report contains counts, fixed words and labels such as `issue-3`, `evidence-2` and `model-1`. Labels number names in order of first mention, so someone holding the inputs can trace them and nobody else can. No worker, record, checker or failure is labelled. Unknown fields are refused, so a prompt or note text has nowhere to go. Errors give a line and a rule and never repeat a value or a file path. The inputs do hold the original names, so keep real ones out of this repository.
+The report contains counts, fixed words and labels such as `issue-3`, `evidence-2` and `model-1`. Labels number names in order of first mention, so someone holding the inputs can trace them and nobody else can. No worker, record, checker or failure is labelled. Unknown fields are refused, so a prompt or note text has nowhere to go. Sidecar errors give a line and a rule. An event log that breaks a scorecard rule is refused without details, so run the scorecard on it to see why. No error repeats a value or a file path from the inputs. The inputs do hold the original names, so keep real ones out of this repository.
 
 ## Fixture worked by hand
 
