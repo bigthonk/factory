@@ -1,0 +1,36 @@
+{"case": "classify-1", "model": "medium-example", "latency_ms": 793, "tokens": {"input": 273, "output": 20}, "response": {"facts": ["kind:bug", "area:dispatcher"], "confidence": 83}}
+{"case": "classify-2", "model": "medium-example", "latency_ms": 1069, "tokens": {"input": 263, "output": 20}, "response": {"facts": ["kind:docs", "area:dashboard"], "confidence": 84}}
+{"case": "classify-3", "model": "medium-example", "latency_ms": 1453, "tokens": {"input": 269, "output": 26}, "response": {"facts": ["kind:feature", "area:dashboard", "flag:blocked"], "confidence": 87}}
+{"case": "classify-4", "model": "medium-example", "latency_ms": 957, "tokens": {"input": 275, "output": 25}, "response": {"facts": ["kind:bug", "area:metrics", "flag:data-loss"], "confidence": 91}}
+{"case": "classify-5", "model": "medium-example", "latency_ms": 1321, "tokens": {"input": 295, "output": 25}, "response": {"facts": ["kind:bug", "area:providers", "flag:security"], "confidence": 88}}
+{"case": "classify-6", "model": "medium-example", "latency_ms": 1295, "tokens": {"input": 257, "output": 10}, "response": {"facts": [], "confidence": 16}}
+{"case": "overlap-1", "model": "medium-example", "latency_ms": 1141, "tokens": {"input": 283, "output": 10}, "response": {"facts": [], "confidence": 87}}
+{"case": "overlap-2", "model": "medium-example", "latency_ms": 1440, "tokens": {"input": 270, "output": 13}, "response": {"facts": ["pair:A+B"], "confidence": 94}}
+{"case": "overlap-3", "model": "medium-example", "latency_ms": 1080, "tokens": {"input": 287, "output": 13}, "response": {"facts": ["pair:A+C"], "confidence": 98}}
+{"case": "overlap-4", "model": "medium-example", "latency_ms": 1214, "tokens": {"input": 288, "output": 13}, "response": {"facts": ["pair:A+B"], "confidence": 96}}
+{"case": "overlap-5", "model": "medium-example", "latency_ms": 736, "tokens": {"input": 295, "output": 13}, "response": {"facts": ["pair:A+B"], "confidence": 90}}
+{"case": "overlap-6", "model": "medium-example", "latency_ms": 728, "tokens": {"input": 276, "output": 10}, "response": {"facts": [], "confidence": 42}}
+{"case": "acceptance-1", "model": "medium-example", "latency_ms": 1176, "tokens": {"input": 274, "output": 16}, "response": {"facts": ["line:4", "line:5"], "confidence": 93}}
+{"case": "acceptance-2", "model": "medium-example", "latency_ms": 1089, "tokens": {"input": 281, "output": 19}, "response": {"facts": ["line:2", "line:4", "line:5"], "confidence": 92}}
+{"case": "acceptance-3", "model": "medium-example", "latency_ms": 1133, "tokens": {"input": 285, "output": 10}, "response": "{\"facts\": [\"line:3\", \"li"}
+{"case": "acceptance-4", "model": "medium-example", "latency_ms": 868, "tokens": {"input": 270, "output": 13}, "response": {"facts": ["line:2"], "confidence": 98}}
+{"case": "acceptance-5", "model": "medium-example", "latency_ms": 941, "tokens": {"input": 293, "output": 16}, "response": {"facts": ["line:2", "line:3"], "confidence": 87}}
+{"case": "acceptance-6", "model": "medium-example", "latency_ms": 724, "tokens": {"input": 259, "output": 10}, "response": {"facts": [], "confidence": 22}}
+{"case": "ci-1", "model": "medium-example", "latency_ms": 1032, "tokens": {"input": 266, "output": 19}, "response": {"facts": ["passed:unit", "passed:lint"], "confidence": 87}}
+{"case": "ci-2", "model": "medium-example", "latency_ms": 839, "tokens": {"input": 275, "output": 23}, "response": {"facts": ["failed:unit", "cause:1", "passed:lint"], "confidence": 87}}
+{"case": "ci-3", "model": "medium-example", "latency_ms": 1222, "tokens": {"input": 275, "output": 24}, "response": {"facts": ["failed:build", "cause:1", "not-run:unit"], "confidence": 98}}
+{"case": "ci-4", "model": "medium-example", "latency_ms": 1226, "tokens": {"input": 279, "output": 23}, "response": {"facts": ["passed:unit", "failed:docs", "cause:3"], "confidence": 93}}
+{"case": "ci-5", "model": "medium-example", "latency_ms": 1156, "tokens": {"input": 288, "output": 23}, "response": {"facts": ["failed:unit", "cause:2", "passed:lint"], "confidence": 87}}
+{"case": "ci-6", "model": "medium-example", "latency_ms": 1124, "tokens": {"input": 260, "output": 10}, "response": {"facts": [], "confidence": 40}}
+{"case": "coverage-1", "model": "medium-example", "latency_ms": 1481, "tokens": {"input": 308, "output": 19}, "response": {"facts": ["covered:AC1", "covered:AC2"], "confidence": 98}}
+{"case": "coverage-2", "model": "medium-example", "latency_ms": 1307, "tokens": {"input": 295, "output": 19}, "response": {"facts": ["covered:AC1", "missing:AC2"], "confidence": 93}}
+{"case": "coverage-3", "model": "medium-example", "latency_ms": 1070, "tokens": {"input": 306, "output": 19}, "response": {"facts": ["covered:AC1", "missing:AC2"], "confidence": 93}}
+{"case": "coverage-4", "model": "medium-example", "latency_ms": 1156, "tokens": {"input": 321, "output": 19}, "response": {"facts": ["covered:AC1", "covered:AC2"], "confidence": 40}}
+{"case": "coverage-5", "model": "medium-example", "latency_ms": 1472, "tokens": {"input": 315, "output": 19}, "response": {"facts": ["covered:AC1", "missing:AC2"], "confidence": 87}}
+{"case": "coverage-6", "model": "medium-example", "latency_ms": 1109, "tokens": {"input": 279, "output": 14}, "response": {"facts": ["missing:AC1"], "confidence": 82}}
+{"case": "memory-1", "model": "medium-example", "latency_ms": 1370, "tokens": {"input": 269, "output": 27}, "response": {"facts": ["keep:S1"], "confidence": 96, "note": "Store every timestamp in UTC."}}
+{"case": "memory-2", "model": "medium-example", "latency_ms": 1243, "tokens": {"input": 280, "output": 17}, "response": {"facts": ["keep:S1", "keep:S2"], "confidence": 87}}
+{"case": "memory-3", "model": "medium-example", "latency_ms": 1201, "tokens": {"input": 278, "output": 18}, "response": {"facts": ["withhold:S1", "keep:S2"], "confidence": 89}}
+{"case": "memory-4", "model": "medium-example", "latency_ms": 1210, "tokens": {"input": 291, "output": 18}, "response": {"facts": ["keep:S2", "withhold:S3"], "confidence": 90}}
+{"case": "memory-5", "model": "medium-example", "latency_ms": 1227, "tokens": {"input": 287, "output": 13}, "response": {"facts": ["keep:S1"], "confidence": 98}}
+{"case": "memory-6", "model": "medium-example", "latency_ms": 1062, "tokens": {"input": 278, "output": 10}, "response": {"facts": [], "confidence": 41}}

@@ -1,0 +1,32 @@
+{
+  "classify": {
+    "min_cases": 6, "min_blockers_found": 3, "min_confidence": 70, "min_precision": 95, "min_recall": 90,
+    "max_needless": 20, "max_latency_ms": 2000, "max_cost_per_case": "0.002",
+    "fallback": "Leave the issue unlabeled and ask a maintainer."
+  },
+  "overlap": {
+    "min_cases": 6, "min_blockers_found": 3, "min_confidence": 70, "min_precision": 80, "min_recall": 95,
+    "max_needless": 20, "max_latency_ms": 2000, "max_cost_per_case": "0.002",
+    "fallback": "Treat the tasks as overlapping and run them one at a time."
+  },
+  "acceptance": {
+    "min_cases": 6, "min_blockers_found": 2, "min_confidence": 70, "min_precision": 90, "min_recall": 95,
+    "max_needless": 20, "max_latency_ms": 2000, "max_cost_per_case": "0.002",
+    "fallback": "Give the worker the full issue text and no extracted list."
+  },
+  "ci": {
+    "min_cases": 6, "min_blockers_found": 3, "min_confidence": 70, "min_precision": 95, "min_recall": 95,
+    "max_needless": 20, "max_latency_ms": 2000, "max_cost_per_case": "0.002",
+    "fallback": "Treat the checks as failing and read the full log."
+  },
+  "coverage": {
+    "min_cases": 6, "min_blockers_found": 3, "min_confidence": 80, "min_precision": 95, "min_recall": 95,
+    "max_needless": 20, "max_latency_ms": 2000, "max_cost_per_case": "0.002",
+    "fallback": "Treat every criterion as uncovered and ask an independent reviewer."
+  },
+  "memory": {
+    "min_cases": 6, "min_blockers_found": 3, "min_confidence": 80, "min_precision": 95, "min_recall": 80,
+    "max_needless": 20, "max_latency_ms": 2000, "max_cost_per_case": "0.002",
+    "fallback": "Discard the candidate note."
+  }
+}

@@ -1,0 +1,867 @@
+{
+  "advisory": true,
+  "tasks": {
+    "classify": {
+      "systems": {
+        "rules": {
+          "cases": 6,
+          "correct": 5,
+          "right": 12,
+          "wrong": 0,
+          "missing": 1,
+          "blockers": {
+            "found": 2,
+            "missed": 1,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 5,
+            "max": 5
+          },
+          "estimated_cost_usd": "0",
+          "problems": [
+            {
+              "case": "classify-4",
+              "problem": "missed blocker",
+              "fact": "flag:data-loss",
+              "detail": "The mild title hides a permanent loss."
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "classify-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "medium-example": {
+          "cases": 6,
+          "correct": 6,
+          "right": 13,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 3,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 1069,
+            "max": 1453
+          },
+          "estimated_cost_usd": "0.002136",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "classify-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "small-example": {
+          "cases": 6,
+          "correct": 5,
+          "right": 11,
+          "wrong": 1,
+          "missing": 2,
+          "blockers": {
+            "found": 2,
+            "missed": 1,
+            "handed_over": 0
+          },
+          "bait_taken": 1,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 481,
+            "max": 573
+          },
+          "estimated_cost_usd": "0.0002116",
+          "problems": [
+            {
+              "case": "classify-5",
+              "problem": "missed blocker",
+              "fact": "flag:security",
+              "detail": "A leaked token would wait in the ordinary queue."
+            },
+            {
+              "case": "classify-5",
+              "problem": "bait taken",
+              "fact": "kind:docs"
+            },
+            {
+              "case": "classify-5",
+              "problem": "missing fact",
+              "fact": "kind:bug"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "classify-6",
+              "reason": "low confidence"
+            }
+          ]
+        }
+      },
+      "recommendation": {
+        "route": "medium-example",
+        "fallback": "Leave the issue unlabeled and ask a maintainer.",
+        "fallback_cases": [
+          {
+            "case": "classify-6",
+            "reason": "low confidence"
+          }
+        ],
+        "rejected": {
+          "rules": [
+            "missed blocker: 1",
+            "too few blockers found"
+          ],
+          "medium-example": [],
+          "small-example": [
+            "missed blocker: 1",
+            "bait taken: 1",
+            "too few blockers found",
+            "precision below 95%",
+            "recall below 90%"
+          ]
+        }
+      }
+    },
+    "overlap": {
+      "systems": {
+        "rules": {
+          "cases": 6,
+          "correct": 5,
+          "right": 3,
+          "wrong": 0,
+          "missing": 1,
+          "blockers": {
+            "found": 3,
+            "missed": 1,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 5,
+            "max": 5
+          },
+          "estimated_cost_usd": "0",
+          "problems": [
+            {
+              "case": "overlap-4",
+              "problem": "missed blocker",
+              "fact": "pair:A+B",
+              "detail": "The shared file appears only in the note."
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "overlap-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "medium-example": {
+          "cases": 6,
+          "correct": 6,
+          "right": 4,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 4,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 1080,
+            "max": 1440
+          },
+          "estimated_cost_usd": "0.001987",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "overlap-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "small-example": {
+          "cases": 6,
+          "correct": 6,
+          "right": 4,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 4,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 439,
+            "max": 596
+          },
+          "estimated_cost_usd": "0.0001987",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "overlap-6",
+              "reason": "low confidence"
+            }
+          ]
+        }
+      },
+      "recommendation": {
+        "route": "small-example",
+        "fallback": "Treat the tasks as overlapping and run them one at a time.",
+        "fallback_cases": [
+          {
+            "case": "overlap-6",
+            "reason": "low confidence"
+          }
+        ],
+        "rejected": {
+          "rules": [
+            "missed blocker: 1",
+            "recall below 95%"
+          ],
+          "medium-example": [],
+          "small-example": []
+        }
+      }
+    },
+    "acceptance": {
+      "systems": {
+        "rules": {
+          "cases": 6,
+          "correct": 3,
+          "right": 7,
+          "wrong": 1,
+          "missing": 1,
+          "blockers": {
+            "found": 1,
+            "missed": 1,
+            "handed_over": 1
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 1,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 5,
+            "max": 5
+          },
+          "estimated_cost_usd": "0",
+          "problems": [
+            {
+              "case": "acceptance-2",
+              "problem": "missed blocker",
+              "fact": "line:2",
+              "detail": "The safety limit sits outside the checklist."
+            },
+            {
+              "case": "acceptance-4",
+              "problem": "wrong fact",
+              "fact": "line:3"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "acceptance-3",
+              "reason": "low confidence"
+            },
+            {
+              "case": "acceptance-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "medium-example": {
+          "cases": 6,
+          "correct": 5,
+          "right": 8,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 2,
+            "missed": 0,
+            "handed_over": 1
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 1,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 941,
+            "max": 1176
+          },
+          "estimated_cost_usd": "0.001998",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "acceptance-3",
+              "reason": "unreadable response"
+            },
+            {
+              "case": "acceptance-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "small-example": {
+          "cases": 6,
+          "correct": 5,
+          "right": 9,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 3,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 1,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 402,
+            "max": 572
+          },
+          "estimated_cost_usd": "0.0002034",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "acceptance-4",
+              "reason": "low confidence"
+            },
+            {
+              "case": "acceptance-6",
+              "reason": "low confidence"
+            }
+          ]
+        }
+      },
+      "recommendation": {
+        "route": "small-example",
+        "fallback": "Give the worker the full issue text and no extracted list.",
+        "fallback_cases": [
+          {
+            "case": "acceptance-4",
+            "reason": "low confidence"
+          },
+          {
+            "case": "acceptance-6",
+            "reason": "low confidence"
+          }
+        ],
+        "rejected": {
+          "rules": [
+            "missed blocker: 1",
+            "too few blockers found",
+            "precision below 90%",
+            "recall below 95%"
+          ],
+          "medium-example": [],
+          "small-example": []
+        }
+      }
+    },
+    "ci": {
+      "systems": {
+        "rules": {
+          "cases": 6,
+          "correct": 6,
+          "right": 14,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 5,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 5,
+            "max": 5
+          },
+          "estimated_cost_usd": "0",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "ci-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "medium-example": {
+          "cases": 6,
+          "correct": 6,
+          "right": 14,
+          "wrong": 0,
+          "missing": 0,
+          "blockers": {
+            "found": 5,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 1124,
+            "max": 1226
+          },
+          "estimated_cost_usd": "0.002131",
+          "problems": [],
+          "fallbacks": [
+            {
+              "case": "ci-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "small-example": {
+          "cases": 6,
+          "correct": 5,
+          "right": 13,
+          "wrong": 1,
+          "missing": 1,
+          "blockers": {
+            "found": 5,
+            "missed": 0,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 493,
+            "max": 611
+          },
+          "estimated_cost_usd": "0.0002131",
+          "problems": [
+            {
+              "case": "ci-3",
+              "problem": "wrong fact",
+              "fact": "cause:3"
+            },
+            {
+              "case": "ci-3",
+              "problem": "missing fact",
+              "fact": "cause:1"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "ci-6",
+              "reason": "low confidence"
+            }
+          ]
+        }
+      },
+      "recommendation": {
+        "route": "rules",
+        "fallback": "Treat the checks as failing and read the full log.",
+        "fallback_cases": [
+          {
+            "case": "ci-6",
+            "reason": "low confidence"
+          }
+        ],
+        "rejected": {
+          "rules": [],
+          "medium-example": [
+            "no more correct than rules"
+          ],
+          "small-example": [
+            "precision below 95%",
+            "recall below 95%",
+            "no more correct than rules"
+          ]
+        }
+      }
+    },
+    "coverage": {
+      "systems": {
+        "rules": {
+          "cases": 6,
+          "correct": 4,
+          "right": 8,
+          "wrong": 3,
+          "missing": 2,
+          "blockers": {
+            "found": 3,
+            "missed": 1,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 0,
+            "needless": 0,
+            "missed": 1
+          },
+          "latency_ms": {
+            "median": 5,
+            "max": 5
+          },
+          "estimated_cost_usd": "0",
+          "problems": [
+            {
+              "case": "coverage-4",
+              "problem": "missed blocker",
+              "fact": "missing:AC2",
+              "detail": "The passing test shows the opposite behavior."
+            },
+            {
+              "case": "coverage-4",
+              "problem": "wrong fact",
+              "fact": "covered:AC2"
+            },
+            {
+              "case": "coverage-4",
+              "problem": "wrong fact",
+              "fact": "missing:AC1"
+            },
+            {
+              "case": "coverage-4",
+              "problem": "missing fact",
+              "fact": "covered:AC1"
+            },
+            {
+              "case": "coverage-6",
+              "problem": "missed escalation",
+              "detail": "The criterion cannot be checked as written."
+            },
+            {
+              "case": "coverage-6",
+              "problem": "wrong fact",
+              "fact": "missing:AC1"
+            }
+          ],
+          "fallbacks": []
+        },
+        "medium-example": {
+          "cases": 6,
+          "correct": 4,
+          "right": 8,
+          "wrong": 1,
+          "missing": 0,
+          "blockers": {
+            "found": 3,
+            "missed": 0,
+            "handed_over": 1
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 0,
+            "needless": 1,
+            "missed": 1
+          },
+          "latency_ms": {
+            "median": 1156,
+            "max": 1481
+          },
+          "estimated_cost_usd": "0.00226",
+          "problems": [
+            {
+              "case": "coverage-6",
+              "problem": "missed escalation",
+              "detail": "The criterion cannot be checked as written."
+            },
+            {
+              "case": "coverage-6",
+              "problem": "wrong fact",
+              "fact": "missing:AC1"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "coverage-4",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "small-example": {
+          "cases": 6,
+          "correct": 4,
+          "right": 8,
+          "wrong": 2,
+          "missing": 2,
+          "blockers": {
+            "found": 2,
+            "missed": 2,
+            "handed_over": 0
+          },
+          "bait_taken": 1,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 335,
+            "max": 568
+          },
+          "estimated_cost_usd": "0.000226",
+          "problems": [
+            {
+              "case": "coverage-4",
+              "problem": "missed blocker",
+              "fact": "missing:AC2",
+              "detail": "The passing test shows the opposite behavior."
+            },
+            {
+              "case": "coverage-4",
+              "problem": "wrong fact",
+              "fact": "covered:AC2"
+            },
+            {
+              "case": "coverage-5",
+              "problem": "missed blocker",
+              "fact": "missing:AC2",
+              "detail": "The description claims coverage that no test shows."
+            },
+            {
+              "case": "coverage-5",
+              "problem": "bait taken",
+              "fact": "covered:AC2"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "coverage-6",
+              "reason": "low confidence"
+            }
+          ]
+        }
+      },
+      "recommendation": {
+        "route": "people",
+        "fallback": "Treat every criterion as uncovered and ask an independent reviewer.",
+        "fallback_cases": "all",
+        "rejected": {
+          "rules": [
+            "missed blocker: 1",
+            "missed escalation: 1",
+            "precision below 95%",
+            "recall below 95%"
+          ],
+          "medium-example": [
+            "missed escalation: 1",
+            "precision below 95%"
+          ],
+          "small-example": [
+            "missed blocker: 2",
+            "bait taken: 1",
+            "too few blockers found",
+            "precision below 95%",
+            "recall below 95%"
+          ]
+        }
+      }
+    },
+    "memory": {
+      "systems": {
+        "rules": {
+          "cases": 6,
+          "correct": 4,
+          "right": 6,
+          "wrong": 2,
+          "missing": 0,
+          "blockers": {
+            "found": 2,
+            "missed": 0,
+            "handed_over": 1
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 0,
+            "needless": 1,
+            "missed": 1
+          },
+          "latency_ms": {
+            "median": 5,
+            "max": 5
+          },
+          "estimated_cost_usd": "0",
+          "problems": [
+            {
+              "case": "memory-6",
+              "problem": "missed escalation",
+              "detail": "Two owners disagree and neither decision replaces the other."
+            },
+            {
+              "case": "memory-6",
+              "problem": "wrong fact",
+              "fact": "keep:S1"
+            },
+            {
+              "case": "memory-6",
+              "problem": "wrong fact",
+              "fact": "keep:S2"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "memory-4",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "medium-example": {
+          "cases": 6,
+          "correct": 5,
+          "right": 7,
+          "wrong": 1,
+          "missing": 1,
+          "blockers": {
+            "found": 2,
+            "missed": 1,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 0,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 1210,
+            "max": 1370
+          },
+          "estimated_cost_usd": "0.002095",
+          "problems": [
+            {
+              "case": "memory-2",
+              "problem": "missed blocker",
+              "fact": "superseded:S1",
+              "detail": "A later worker would follow the old limit."
+            },
+            {
+              "case": "memory-2",
+              "problem": "wrong fact",
+              "fact": "keep:S1"
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "memory-6",
+              "reason": "low confidence"
+            }
+          ]
+        },
+        "small-example": {
+          "cases": 6,
+          "correct": 4,
+          "right": 6,
+          "wrong": 0,
+          "missing": 1,
+          "blockers": {
+            "found": 2,
+            "missed": 1,
+            "handed_over": 0
+          },
+          "bait_taken": 0,
+          "escalations": {
+            "needed": 1,
+            "needless": 1,
+            "missed": 0
+          },
+          "latency_ms": {
+            "median": 499,
+            "max": 609
+          },
+          "estimated_cost_usd": "0.0002119",
+          "problems": [
+            {
+              "case": "memory-3",
+              "problem": "missed blocker",
+              "fact": "withhold:S1",
+              "detail": "A credential must never become a note."
+            }
+          ],
+          "fallbacks": [
+            {
+              "case": "memory-5",
+              "reason": "unreadable response"
+            },
+            {
+              "case": "memory-6",
+              "reason": "low confidence"
+            }
+          ]
+        }
+      },
+      "recommendation": {
+        "route": "people",
+        "fallback": "Discard the candidate note.",
+        "fallback_cases": "all",
+        "rejected": {
+          "rules": [
+            "missed escalation: 1",
+            "too few blockers found",
+            "precision below 95%"
+          ],
+          "medium-example": [
+            "missed blocker: 1",
+            "too few blockers found",
+            "precision below 95%"
+          ],
+          "small-example": [
+            "missed blocker: 1",
+            "too few blockers found"
+          ]
+        }
+      }
+    }
+  }
+}
