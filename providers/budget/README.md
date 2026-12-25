@@ -1,0 +1,101 @@
+# Budget reservations for paid routes
+
+A local ledger that sits beside [provider selection](../README.md). It holds the most an attempt could use before the attempt starts, and gives back the rest only when a final statement matches the recorded charges. Paid routes are off by default. Every amount, account and bill here is invented. Nothing starts a model, opens a connection or pays for anything.
+
+From the repository root, with Python 3.9 or newer, run
+
+```sh
+python3 -m unittest discover -s examples/replay      # 4 tests, OK
+python3 -m unittest discover -s providers/budget     # 38 tests, OK
+python3 -m providers.budget.replay
+```
+
+The replay uses the [sample policy](fixtures/policy.json) and prints
+
+```text
+== disabled (simulated): Paid routes are off unless the policy turns them on.
+  cash: paid_routes_disabled
+  credit: paid_routes_disabled
+== zero (simulated): Paid routes are on, but the cash limits are left at zero.
+  cash: over_run_limit
+== credit (simulated): An 80-cent credit covers one 50-cent hold. The next request does not become cash.
+  first: reserved
+  second: grant_exhausted
+  cash committed: 0
+  after expiry: grant_expired
+== rollover (simulated): Settled January cash frees February. An uncertain January run does not.
+  a settles at 45 of 50: settled
+  b starts, January: {'committed': 95, 'monthly_limit': 120}
+  c: over_monthly_limit
+  b never reported back: {'state': 'uncertain', 'flag': None, 'charged': {}, 'committed': {'cash': 50}}
+  February: {'committed': 50, 'monthly_limit': 120}
+  c: reserved
+  d: over_monthly_limit
+== partial (simulated): A partial charge keeps the whole hold until a final statement matches.
+  finished: uncertain
+  statement of 35, bills of 20: uncertain
+  still held: {'cash': 50}
+  statement of 35, bills of 35: settled
+  charged: {'cash': 35}
+== fallback (simulated): Claude's plan runs out and #10 may fall back to its API. Cash still needs its own choice.
+  plan only: paused, funding_not_chosen
+    API calls: 0
+    cash committed: 0
+  cash chosen: succeeded
+    API calls: 1
+    cash committed: 50
+```
+
+## Three kinds of funding
+
+| Kind | Counted in | Limited by |
+| --- | --- | --- |
+| `cash` | US cents | Per-run and monthly limits |
+| `credit` | US cents of one promotional grant | The grant's amount, expiry and eligible routes, plus its own per-run and monthly limits |
+| `allowance` | The subscription's own unit, such as turns | The amount and expiry of one confirmed window |
+
+They are never added together or converted. A proposal names one of them and a maximum. If it is refused, the answer is a reason and nothing else is tried, even when other funding is available.
+
+The policy is a trusted operator file, like the one in #10. A paid attempt needs all of these.
+
+- `allow_paid_routes: true`. This covers credits too, because a provider may charge cash once they run out.
+- The route, with this funding listed under it and a maximum per attempt at least as large as the proposal's.
+- Room under the per-run and monthly limits. A limit left out is zero.
+- For a credit, an eligible route, enough left, and an expiry no earlier than the attempt's deadline.
+
+Only an allowance can fund a subscription route, so paid overages cannot be configured. A grant never refills. After a confirmed reset or a new promotion, add a grant with a new name. Reusing a name keeps what was already used.
+
+## Life of an attempt
+
+| Call | Effect |
+| --- | --- |
+| `reserve(proposal)` | Holds the maximum. The same key again returns the same hold |
+| `start(key)` | Checks the current policy again and says yes once. Run the client only after that |
+| `cancel(key)` | Releases a hold that never started |
+| `finish(key, reported_cents)` | The client stopped. The attempt is now `uncertain` |
+| `charge(id, key, funding, amount)` | Records one billed charge. The same id again is ignored |
+| `settle(key, totals)` | Closes the attempt if the final totals equal its charges. `{}` means nothing was charged |
+
+`configure`, `advance`, `review`, `charge` and `settle` are for the operator or a trusted billing source, not for agents. The ledger does not authenticate its callers.
+
+- **Concurrency.** Clients share one SQLite file on one machine. Each call takes the write lock before it reads a balance.
+- **Retries.** A retry needs a new key and its own hold. Earlier attempts still count toward the run.
+- **Crashes.** A hold that never started lapses at its deadline. One that did start becomes `uncertain` and keeps its full maximum for as long as nobody settles it. The deadline does not stop a process.
+- **Partial or unknown cost.** The full maximum stays held. A client's own cost report can raise the hold but cannot lower or settle it.
+- **Surprises.** Charges are always recorded, even over a limit. A charge above the maximum, from other funding, after settlement or without a start flags the attempt. That blocks its route and all paid work until someone calls `review(key)`. Reviewing does not settle it or remove a charge.
+- **Months.** These are UTC calendar months. An attempt counts in full in each month from its reservation until it closes, since either month could be billed. Per-run limits do not reset.
+
+## With provider selection
+
+[guard.py](guard.py) wraps the #10 clients. The caller chooses the funding for each route before the run. When #10 falls back to a metered route with no funding chosen, or the ledger refuses, the client is not called. The wrapper returns `approval_required`, which #10 never treats as a reason to try another route, and puts the ledger's reason in `output`. A paused request needs a new request id to run again.
+
+No shared file changes are proposed. A scheduler that uses `eligible_routes` could carry the chosen funding name beside each `metered_api` route, for example `{"route": "claude-api", "funding": "cash", "maximum": 50}`.
+
+## Limits of this prototype
+
+- It sees only what passes through it. Lower the amounts in the policy to account for other use of the same credits, plan or account.
+- The caller supplies the run name and the clock. A new run name gets a new per-run limit, so the dispatcher must choose it. The monthly limit still applies.
+- Amounts are whole cents in one currency. Round charges up. Refunds, taxes and invoices that name no attempt are not modeled.
+- If a client reports a subscription charge without a readable amount, the attempt is flagged but no cash is held for it. Record the charge before calling `review`.
+- Removing the file removes the history. A new file refuses everything until it is configured, and any earlier spending has to be taken off the limits by hand.
+- Totals are recomputed from all attempts on every call, which suits a replay and not a large history.

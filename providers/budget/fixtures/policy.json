@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "allow_paid_routes": true,
+  "limits": {
+    "credit": {"per_run_cents": 100, "monthly_cents": 200},
+    "cash": {"per_run_cents": 100, "monthly_cents": 120}
+  },
+  "grants": {
+    "claude-window": {
+      "kind": "allowance",
+      "unit": "turns",
+      "amount": 3,
+      "expires": "2026-01-31T23:30:00Z",
+      "routes": ["claude-plan"]
+    },
+    "launch-credit": {
+      "kind": "credit",
+      "amount": 80,
+      "expires": "2026-02-15T00:00:00Z",
+      "routes": ["claude-api"]
+    }
+  },
+  "routes": {
+    "claude-plan": {"access": "subscription", "funding": {"claude-window": 1}},
+    "claude-api": {"access": "metered_api", "funding": {"launch-credit": 50, "cash": 50}}
+  }
+}

@@ -1,0 +1,365 @@
+"""Reserve the worst case before a run, and release it only on a matching bill.
+
+An offline prototype. It decides and records. It never starts a client or pays.
+"""
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import astuple, dataclass
+from time import gmtime, strftime
+from typing import Mapping, Optional
+
+from providers.budget.policy import ALLOWANCE, CASH, MOST, PAID, count, label, parse_policy, seconds
+from providers.contract import ACCESS
+
+# Reserved, started and uncertain attempts hold their full maximum.
+# Settled, cancelled and expired attempts count only what was charged.
+OPEN = ("reserved", "started", "uncertain")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ledger (one INTEGER PRIMARY KEY CHECK (one = 1), now INTEGER, policy TEXT);
+INSERT OR IGNORE INTO ledger VALUES (1, NULL, NULL);
+CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, kind TEXT NOT NULL, unit TEXT NOT NULL);
+INSERT OR IGNORE INTO sources VALUES ('cash', 'cash', 'cents');
+CREATE TABLE IF NOT EXISTS attempts (
+    key TEXT PRIMARY KEY, run TEXT NOT NULL, route TEXT NOT NULL, access TEXT NOT NULL,
+    funding TEXT NOT NULL REFERENCES sources, maximum INTEGER NOT NULL, lasts INTEGER NOT NULL,
+    state TEXT NOT NULL, deadline INTEGER NOT NULL, closed INTEGER,
+    finished INTEGER NOT NULL DEFAULT 0, flag TEXT);
+CREATE TABLE IF NOT EXISTS charges (
+    id TEXT PRIMARY KEY, key TEXT NOT NULL REFERENCES attempts,
+    funding TEXT NOT NULL REFERENCES sources, amount INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS stated (
+    key TEXT NOT NULL REFERENCES attempts, funding TEXT NOT NULL REFERENCES sources,
+    amount INTEGER NOT NULL, PRIMARY KEY (key, funding));
+"""
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """One attempt. The billing mode and the most it may use are always explicit."""
+
+    key: str  # names this attempt; a retry needs a new one
+    run: str  # attempts and fallbacks that share a per-run limit
+    route: str
+    access: str
+    funding: str  # "cash" or the name of one grant
+    maximum: int  # cents, or units of the allowance
+    lasts: int  # seconds the attempt may take
+
+    def __post_init__(self):
+        for name in ("key", "run", "route", "funding"):
+            label(getattr(self, name), name)
+        if self.access not in ACCESS:
+            raise ValueError("unknown access")
+        count(self.maximum, "maximum", 1)
+        count(self.lasts, "lasts", 1)
+
+
+@dataclass(frozen=True)
+class Decision:
+    ok: bool
+    reason: str
+
+    def __bool__(self):
+        return self.ok
+
+
+def _month_start(now):
+    return seconds(strftime("%Y-%m-01T00:00:00Z", gmtime(now)))
+
+
+class Ledger:
+    """Clients opened on the same file share one clock, policy and set of holds."""
+
+    def __init__(self, path):
+        self.path = str(path)
+        with self._transaction() as db:
+            for statement in SCHEMA.split(";"):
+                db.execute(statement)
+
+    @contextmanager
+    def _transaction(self):
+        # Take the write lock before reading a balance, so that two clients
+        # cannot both spend it.
+        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    # Trusted operator inputs
+
+    def configure(self, text):
+        """Replace the policy for every client. Existing holds and charges stay."""
+        policy = parse_policy(text)
+        with self._transaction() as db:
+            for name, grant in policy.grants.items():
+                db.execute("INSERT OR IGNORE INTO sources VALUES (?, ?, ?)", (name, grant.kind, grant.unit))
+                known = db.execute("SELECT kind, unit FROM sources WHERE name = ?", (name,)).fetchone()
+                if tuple(known) != (grant.kind, grant.unit):
+                    raise ValueError("grant %s was already used for another kind or unit" % name)
+            db.execute("UPDATE ledger SET policy = ?", (text,))
+
+    def advance(self, time):
+        """Move the shared clock. Holds past their deadline lapse or become uncertain."""
+        now = seconds(time)
+        with self._transaction() as db:
+            before = db.execute("SELECT now FROM ledger").fetchone()["now"]
+            if before is not None and now < before:
+                raise ValueError("the clock cannot move backwards")
+            db.execute("UPDATE ledger SET now = ?", (now,))
+            # `start` refuses a lapsed hold, so nothing can have been spent on it.
+            db.execute("UPDATE attempts SET state = 'expired', closed = ? "
+                       "WHERE state = 'reserved' AND deadline <= ?", (now, now))
+            db.execute("UPDATE attempts SET state = 'uncertain' "
+                       "WHERE state = 'started' AND deadline <= ?", (now,))
+
+    def review(self, key):
+        """Record that a person looked at a flagged attempt, which lifts its block."""
+        with self._transaction() as db:
+            self._attempt(db, key)
+            db.execute("UPDATE attempts SET flag = NULL WHERE key = ?", (key,))
+
+    # One attempt
+
+    def reserve(self, proposal):
+        """Hold the maximum, or say why not. Asking again never holds twice."""
+        with self._transaction() as db:
+            now, policy = self._context(db)
+            row = db.execute("SELECT * FROM attempts WHERE key = ?", (proposal.key,)).fetchone()
+            if row:
+                if self._proposal(row) != proposal:
+                    raise ValueError("this key names a different attempt")
+                return Decision(row["state"] == "reserved", "already_" + row["state"])
+            reason = self._refusal(db, now, policy, proposal)
+            if reason:
+                return Decision(False, reason)
+            db.execute(
+                "INSERT INTO attempts (key, run, route, access, funding, maximum, lasts, state, deadline) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?)", astuple(proposal) + (now + proposal.lasts,))
+            return Decision(True, "reserved")
+
+    def start(self, key):
+        """Grant permission once, against the current policy, just before the client runs."""
+        with self._transaction() as db:
+            now, policy = self._context(db)
+            row = self._attempt(db, key)
+            if row["state"] != "reserved":
+                return Decision(False, "already_" + row["state"])
+            proposal = self._proposal(row)
+            reason = self._refusal(db, now, policy, proposal)
+            if reason:
+                return Decision(False, reason)
+            db.execute("UPDATE attempts SET state = 'started', deadline = ? WHERE key = ?",
+                       (now + proposal.lasts, key))
+            return Decision(True, "started")
+
+    def cancel(self, key):
+        """Release a hold that never started. A started attempt needs `settle`."""
+        with self._transaction() as db:
+            now, _ = self._context(db)
+            state = self._attempt(db, key)["state"]
+            if state == "reserved":
+                db.execute("UPDATE attempts SET state = 'cancelled', closed = ? WHERE key = ?", (now, key))
+            elif state not in ("cancelled", "expired"):
+                raise ValueError("a started attempt can only be settled")
+
+    def finish(self, key, reported_cents: Optional[int] = None, unexpected_billing=False):
+        """The client stopped. Its own cost report can raise the hold but never lower it."""
+        with self._transaction() as db:
+            self._context(db)
+            row = self._attempt(db, key)
+            if row["state"] not in ("started", "uncertain", "settled"):
+                raise ValueError("this attempt did not start")
+            if row["state"] == "settled" and not row["finished"]:
+                self._reopen(db, key, "ran_past_settlement")
+            elif row["state"] == "started":
+                self._reopen(db, key)
+            db.execute("UPDATE attempts SET finished = 1 WHERE key = ?", (key,))
+            if reported_cents is not None:
+                paid = self._kind(db, row["funding"]) in PAID
+                # An absurd report is capped at what can be stored, not dropped.
+                self._state(db, row, {row["funding"] if paid else CASH: min(reported_cents, MOST)})
+            if unexpected_billing:
+                self._flag(db, key, "unexpected_billing")
+            return self._attempt(db, key)["state"]
+
+    # Trusted billing evidence
+
+    def charge(self, charge_id, key, funding, amount):
+        """Record one charge from a billing source, whatever the policy says. Repeats are ignored."""
+        label(charge_id, "charge id")
+        count(amount, "charge", 1)
+        with self._transaction() as db:
+            self._context(db)
+            row = self._attempt(db, key)
+            self._kind(db, funding)
+            seen = db.execute("SELECT key, funding, amount FROM charges WHERE id = ?", (charge_id,)).fetchone()
+            if seen:
+                if tuple(seen) != (key, funding, amount):
+                    raise ValueError("this charge id names a different charge")
+                return row["state"]
+            db.execute("INSERT INTO charges VALUES (?, ?, ?, ?)", (charge_id, key, funding, amount))
+            if row["state"] not in ("started", "uncertain"):
+                self._reopen(db, key, "charged_while_" + row["state"])
+            self._compare(db, row, self._charged(db, key))
+            return self._attempt(db, key)["state"]
+
+    def settle(self, key, totals: Mapping[str, int]):
+        """Close an attempt when a final statement equals the charges recorded for it.
+
+        `totals` maps each funding source to its final amount. `{}` states that
+        nothing was charged. Any difference keeps the full hold.
+        """
+        with self._transaction() as db:
+            now, _ = self._context(db)
+            row = self._attempt(db, key)
+            for funding, amount in totals.items():
+                self._kind(db, funding)
+                count(amount, "total")
+            totals = {funding: amount for funding, amount in totals.items() if amount}
+            if row["state"] in ("reserved", "started"):
+                raise ValueError("cancel or finish this attempt before settling it")
+            if totals == self._charged(db, key):
+                if row["state"] == "uncertain":
+                    db.execute("UPDATE attempts SET state = 'settled', closed = ? WHERE key = ?", (now, key))
+            else:
+                if row["state"] != "uncertain":
+                    self._reopen(db, key, "statement_changed")
+                self._state(db, row, totals)
+            return self._attempt(db, key)["state"]
+
+    # Reports
+
+    def attempt(self, key):
+        """State, hold and charges of one attempt."""
+        with self._transaction() as db:
+            row = self._attempt(db, key)
+            return {"state": row["state"], "flag": row["flag"], "charged": self._charged(db, key),
+                    "committed": self._committed(db, row)}
+
+    def summary(self):
+        """What counts against each limit now, holds included."""
+        with self._transaction() as db:
+            now, policy = self._context(db)
+            report = {"month": strftime("%Y-%m", gmtime(now)), "paid_routes": policy.allow_paid_routes}
+            for kind in PAID:
+                report[kind] = {"committed": self._total(db, kind=kind, since=_month_start(now)),
+                                "monthly_limit": policy.limits[kind].monthly}
+            report["grants"] = {
+                name: {"kind": grant.kind, "unit": grant.unit, "committed": self._total(db, funding=name),
+                       "amount": grant.amount, "expired": grant.expires <= now}
+                for name, grant in policy.grants.items()}
+            report["flagged"] = [row["key"] for row in db.execute(
+                "SELECT key FROM attempts WHERE flag IS NOT NULL ORDER BY key")]
+            return report
+
+    # Inside a transaction
+
+    def _context(self, db):
+        row = db.execute("SELECT now, policy FROM ledger").fetchone()
+        if row["now"] is None or row["policy"] is None:
+            raise ValueError("configure a policy and advance the clock first")
+        return row["now"], parse_policy(row["policy"])
+
+    def _attempt(self, db, key):
+        row = db.execute("SELECT * FROM attempts WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            raise ValueError("unknown attempt")
+        return row
+
+    def _proposal(self, row):
+        return Proposal(*(row[name] for name in Proposal.__dataclass_fields__))
+
+    def _kind(self, db, funding):
+        row = db.execute("SELECT kind FROM sources WHERE name = ?", (funding,)).fetchone()
+        if row is None:
+            raise ValueError("unknown funding")
+        return row["kind"]
+
+    def _refusal(self, db, now, policy, wanted):
+        """Why this proposal may not go ahead, or None. Never suggests other funding."""
+        route = policy.routes.get(wanted.route)
+        if route is None:
+            return "route_not_authorized"
+        if route.access != wanted.access:
+            return "access_mismatch"
+        if wanted.funding not in route.funding:
+            return "funding_not_authorized"
+        kind = policy.kind(wanted.funding)
+        if kind in PAID and not policy.allow_paid_routes:
+            return "paid_routes_disabled"
+        if wanted.maximum > route.funding[wanted.funding]:
+            return "over_attempt_limit"
+        # An anomaly stops its own route, and all paid work until someone has looked.
+        if db.execute("SELECT 1 FROM attempts WHERE flag IS NOT NULL AND (route = ? OR ?)",
+                      (wanted.route, kind in PAID)).fetchone():
+            return "needs_review"
+
+        def over(limit, **which):
+            return self._total(db, skip=wanted.key, **which) + wanted.maximum > limit
+
+        if kind != CASH:
+            grant = policy.grants[wanted.funding]
+            if wanted.route not in grant.routes:
+                return "grant_not_eligible"
+            if grant.expires <= now:
+                return "grant_expired"
+            if grant.expires < now + wanted.lasts:
+                return "grant_expires_too_soon"
+            if over(grant.amount, funding=wanted.funding):
+                return "grant_exhausted"
+        if kind != ALLOWANCE:
+            if over(policy.limits[kind].per_run, kind=kind, run=wanted.run):
+                return "over_run_limit"
+            if over(policy.limits[kind].monthly, kind=kind, since=_month_start(now)):
+                return "over_monthly_limit"
+        return None
+
+    def _charged(self, db, key):
+        return dict(tuple(row) for row in db.execute(
+            "SELECT funding, sum(amount) FROM charges WHERE key = ? GROUP BY funding", (key,)))
+
+    def _committed(self, db, row):
+        """Charges once closed. Until then, at least the maximum and any larger claim."""
+        amounts = self._charged(db, row["key"])
+        if row["state"] in OPEN:
+            claims = [tuple(claim) for claim in db.execute(
+                "SELECT funding, amount FROM stated WHERE key = ?", (row["key"],))]
+            for funding, amount in claims + [(row["funding"], row["maximum"])]:
+                amounts[funding] = max(amounts.get(funding, 0), amount)
+        return amounts
+
+    def _total(self, db, kind=None, funding=None, run=None, since=None, skip=None):
+        """Committed amounts. With `since`, leave out attempts closed before it."""
+        return sum(
+            amount
+            for row in db.execute("SELECT * FROM attempts").fetchall()
+            if row["key"] != skip and run in (None, row["run"])
+            and (since is None or row["closed"] is None or row["closed"] >= since)
+            for name, amount in self._committed(db, row).items()
+            if funding in (None, name) and kind in (None, self._kind(db, name)))
+
+    def _state(self, db, row, totals):
+        """Keep the largest unconfirmed claim about an attempt."""
+        for funding, amount in totals.items():
+            count(amount, "reported cost")
+            db.execute("INSERT OR IGNORE INTO stated VALUES (?, ?, 0)", (row["key"], funding))
+            db.execute("UPDATE stated SET amount = max(amount, ?) WHERE key = ? AND funding = ?",
+                       (amount, row["key"], funding))
+        self._compare(db, row, totals)
+
+    def _compare(self, db, row, totals):
+        """Flag funding or amounts that nobody authorized."""
+        for funding, amount in totals.items():
+            if amount and funding != row["funding"]:
+                self._flag(db, row["key"], "unexpected_funding")
+            elif amount > row["maximum"]:
+                self._flag(db, row["key"], "over_maximum")
+
+    def _reopen(self, db, key, flag=None):
+        db.execute("UPDATE attempts SET state = 'uncertain', closed = NULL WHERE key = ?", (key,))
+        if flag:
+            self._flag(db, key, flag)
+
+    def _flag(self, db, key, reason):
+        db.execute("UPDATE attempts SET flag = ? WHERE key = ?", (reason, key))
