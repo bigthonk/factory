@@ -57,7 +57,8 @@ def markdown(result):
     out += [f"Sessions with no known end: {windows['sessions']['unknown_sessions']}.", ""]
     out += ["## Flags", ""]
     out += table(["Flag", "Where"], [[words([row["flag"]]), f"{row['kind']} {row['label']}"]
-                                     for row in result["flags"]])
+                                     for row in result["flags"]]) if result["flags"] else [
+        "Nothing is flagged.", ""]
     if "scenario" in result:
         out += scenario(result["scenario"])
     return "\n".join(out).rstrip()

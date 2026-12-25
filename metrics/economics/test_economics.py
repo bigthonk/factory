@@ -331,6 +331,9 @@ class ChargeTests(unittest.TestCase):
             run(rows, [dict(pack, credits_used_before="7")])
         unknown = run(rows, [dict(pack, credits_used_before=None)])
         self.assertEqual(unknown["charges"]["credits"]["known"], {"USD": "1.428571"})
+        self.assertEqual(flags(unknown), {("unknown_balance", "pack")})
+        self.assertEqual(comparison(unknown, "credits")["not_comparable"], ["unknown_balance"])
+        self.assertEqual(flags(run(bills=[dict(pack, credits_used_before=None)])), set())
 
     def test_reported_credits_count_even_when_funding_is_unknown(self):
         rows = [report(funding=None), charge("300", unit="credits")]
@@ -341,6 +344,9 @@ class ChargeTests(unittest.TestCase):
         self.assertEqual(line(result, "plan")["unallocated"], "unclear_usage")
         self.assertIn(("unknown_funding", "codex r1"), flags(result))
         self.assertIn(("missing_bill", "codex r1"), flags(run(rows)))
+        # The purchase was used, so its comparison does not say otherwise.
+        self.assertEqual(comparison(result, "credits")["not_comparable"],
+                         ["nothing_to_compare", "unknown_funding"])
 
     def test_currencies_are_not_mixed(self):
         rows = [report(), report("r2", funding="api"), charge("5", "r2", "EUR")]
@@ -423,7 +429,7 @@ class AllocationTests(unittest.TestCase):
         crossing = [report(state="partial", when=day(9)), report(sequence=1, when=day(11))]
         halves = [bill("early", "compute", "4", end=day(10), denominator="list_value"),
                   bill("late", "compute", "4", start=day(10), denominator="list_value")]
-        result = run(crossing, halves)
+        result = run(crossing, halves, [session("A-1", day(9), day(11))])
         self.assertEqual({line(result, name)["unallocated"] for name in ("early", "late")},
                          {"unknown_denominator"})
 
@@ -475,9 +481,28 @@ class AllocationTests(unittest.TestCase):
         # The sessions feed is complete, so a provider that was not measured changes nothing.
         result = run(bills=bills, sessions=sessions, measured=measured)
         self.assertEqual(line(result, "machines")["shares"], {"A-1": "10"})
-        # Usage without a session shows that the feed was not complete after all.
-        result = run([report(attempt="B-1", when=day(15))], bills, sessions)
-        self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
+        # Usage outside its attempt's sessions shows that the feed was not complete after all.
+        for unit in ("attempts", "attempt_minutes", "list_value"):
+            shared = [dict(bills[0], denominator=unit)]
+            for rows in ([report(attempt="B-1", when=day(15))], [report(when=day(18))]):
+                result = run(rows, shared, sessions)
+                self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
+            result = run([report(when=day(16))], shared, sessions)
+            self.assertEqual(line(result, "machines")["shares"], {"A-1": "10"})
+        plan = [bill("plan", "subscription", "1", denominator="attempt_minutes")]
+        result = run([report(when=day(18))], plan, sessions)
+        self.assertEqual(line(result, "plan")["unallocated"], "unknown_denominator")
+
+    def test_shared_value_also_needs_sessions(self):
+        for category in ("compute", "ci"):
+            shared = [bill("shared", category, "10", denominator="list_value")]
+            result = run([report()], shared, measured=[dict(DAYS, feed="codex")])
+            self.assertEqual(line(result, "shared")["unallocated"], "unmeasured_time")
+            result = run([report()], shared)
+            self.assertEqual(line(result, "shared")["unallocated"], "unknown_denominator")
+            result = run(self.rows, shared, self.sessions)
+            self.assertEqual(line(result, "shared")["shares"],
+                             {"A-1": "3.333333", "B-1": "6.666667"})
 
     def test_snapshots_around_a_bill_do_not_prove_activity_inside_it(self):
         rows = [report(state="partial", when=day(5)), report(sequence=1, when=day(25))]
@@ -629,7 +654,7 @@ class ValueTests(unittest.TestCase):
                              (None, {"unknown_split"}))
         self.assertEqual(self.value(report(usage=dict(CODEX, input_tokens=None)),
                                     prices=[price(context_tiers=[self.tier])]),
-                         (None, {"unknown_split"}))
+                         (None, {"unknown_split", "unknown_tier"}))
 
     def test_stale_and_missing_rates(self):
         def checked(date):
@@ -657,6 +682,47 @@ class ValueTests(unittest.TestCase):
         change = [price(effective_to=day(5)), price(effective_from=day(5))]
         self.assertEqual(self.value(report(when=day(4), state="partial"), report(sequence=1),
                                     prices=change), (None, {"rate_change"}))
+
+    def test_only_counts_that_occur_need_a_rate(self):
+        # Nothing was written to the cache, so the missing lifetime split does not matter.
+        usage = dict(input_tokens=1000000, cache_read_input_tokens=0,
+                     cache_creation_input_tokens=0, output_tokens=0)
+        claude = dict(measured=[dict(DAYS, feed="claude"), dict(DAYS, feed="sessions")])
+        result = run([report(client="claude-messages", usage=usage)],
+                     [dict(self.plan[0], provider="claude")], prices=[price(provider="claude")],
+                     **claude)
+        self.assertEqual((flags(result), comparison(result)["list_value"]), (set(), {"USD": "1"}))
+        hourly = price(per_million=dict(price()["per_million"], cache_write_1h="2"))
+        self.assertEqual(self.value(report(), prices=[hourly]), ("1.6", set()))
+        # All of the input was written to the cache, so no ordinary rate is needed.
+        written = dict(input_tokens=1000000, cached_input_tokens=0,
+                       cache_write_input_tokens=1000000, output_tokens=0)
+        self.assertEqual(self.value(report(usage=written), prices=[price(
+            per_million=dict(cache_write="1.25"))]), ("1.25", set()))
+
+    def test_a_priced_count_that_a_client_does_not_report_is_unknown(self):
+        usage = dict(prompt_tokens=10, prompt_tokens_details=dict(cached_tokens=0),
+                     completion_tokens=0, completion_tokens_details=dict(reasoning_tokens=0),
+                     total_tokens=10)
+        result = run([report(client="grok-chat", usage=usage)],
+                     [dict(self.plan[0], provider="grok")], prices=[price(provider="grok")],
+                     measured=[dict(DAYS, feed="grok"), dict(DAYS, feed="sessions")])
+        self.assertEqual(flags(result), {("unknown_split", "grok r1")})
+
+    def test_every_pricing_problem_is_reported(self):
+        no_output = price(per_million=dict(uncached_input="1", cached_input="0.1",
+                                           cache_write="1.25"))
+        hidden = report(usage=dict(CODEX, cached_input_tokens=None))
+        self.assertEqual(self.value(hidden, prices=[no_output]),
+                         (None, {"unknown_split", "no_rate"}))
+        first = report(when=day(4), state="partial")
+        old = price(effective_to=day(5), checked_at="2026-01-01T00:00:00Z")
+        self.assertEqual(self.value(first, report(sequence=1), prices=[
+            old, price(effective_from=day(5))]), (None, {"rate_change", "stale_rate"}))
+        self.assertEqual(self.value(first, report(sequence=1), prices=[
+            price(effective_from=day(5))]), (None, {"no_rate"}))
+        low = report(sequence=1, state="partial", usage=dict(CODEX, input_tokens=1500000))
+        self.assertEqual(self.value(first, low), (None, {"counter_reset", "partial"}))
 
     def test_counter_resets(self):
         low = dict(CODEX, input_tokens=1500000)
@@ -779,6 +845,12 @@ class ScenarioTests(unittest.TestCase):
         # A charge reported while its invoice is missing belongs to the time left out.
         plan = run([*rows, charge("7", "r2")], bills, scenario=self.plan)["scenario"]
         self.assertEqual(plan["cases"][0]["charged"]["api"], {"USD": "30"})
+        # A charge that reaches into that time cannot be cut, so the rest is a lower bound.
+        crossing = [report(funding="api", when=day(5), state="partial"),
+                    report(funding="api", when=day(20), sequence=1), charge("4")]
+        result = run(crossing, bills[1:], scenario=self.plan)
+        self.assertEqual(result["total_charged"]["known"], {"USD": "4"})
+        self.assertTrue(result["scenario"]["cases"][0]["total_is_a_lower_bound"])
 
     def test_unknown_costs_make_a_lower_bound(self):
         api = [dict(category="api", provider="codex")]
@@ -812,8 +884,18 @@ class ScenarioTests(unittest.TestCase):
                           plan["assumptions"]["charges_known_only_in_part"]],
                          ["credits", "overage", "api"])
 
+    def test_small_charges_do_not_vanish(self):
+        rows = [report(funding="api"), charge("0.0000004")]
+        cases = run(rows, scenario=self.plan)["scenario"]["cases"]
+        self.assertEqual([case["charged"]["api"]["USD"] for case in cases],
+                         ["0.0000004", "0.0000008"])
+
     def test_no_usage_and_no_bills(self):
+        old = dict(feed="sessions", start="2026-02-01T00:00:00Z", end=day(1))
+        plan = run(measured=[dict(DAYS, feed="codex"), old], scenario=self.plan)["scenario"]
+        self.assertEqual(plan["assumptions"]["charges_known_only_in_part"], [])
         result = run(scenario=self.plan)
+        self.assertIn("Nothing is flagged.", markdown(result))
         self.assertEqual(result["scenario"]["cases"][0]["total_charged"], {"USD": "20"})
         self.assertIn("No list value is known.", markdown(result))
 

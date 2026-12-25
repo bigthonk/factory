@@ -7,7 +7,7 @@ From the repository root, with Python 3.9 or newer and no other packages, run
 ```sh
 python3 metrics/economics/reconcile.py                  # prints fixtures/statement.md
 python3 metrics/economics/reconcile.py --format json    # prints fixtures/statement.json
-python3 -m unittest discover -s metrics/economics       # 61 tests, OK
+python3 -m unittest discover -s metrics/economics       # 66 tests, OK
 python3 -m unittest discover -s examples/replay         # 4 tests, OK
 ```
 
@@ -37,7 +37,7 @@ Each bill is divided among attempts once, by the `denominator` written in the le
 | `attempt_minutes` | Its session time. Attempts running side by side each count their own time. |
 | `list_value` | The list value of its usage |
 
-A provider's bill goes to attempts whose usage it paid for. Compute and CI go to attempts with a session in the bill's period, so the `sessions` feed must be complete for all of it. The bill stays whole if usage there has no session, or if a session without an end could have reached it. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. So do a purchase's credits when each statement gives `credits_used_before`. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to at least three digits. The JSON has exact seconds beside each denominator and scenario rate.
+A provider's bill goes to attempts whose usage it paid for. Compute and CI go to attempts with a session in the bill's period, so the `sessions` feed must be complete for all of it. The bill stays whole if usage there falls outside its attempt's sessions, or if a session without an end could have reached it. With `list_value`, every provider must be measured too. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. So do a purchase's credits when each statement gives `credits_used_before`. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to at least three digits. The JSON has exact seconds beside each denominator and scenario rate.
 
 ## List value
 
@@ -48,7 +48,7 @@ The ratio is list value divided by charge. It appears only when nothing below we
 | Flag | Meaning |
 | --- | --- |
 | `unknown_split` | A token count needed for pricing is missing |
-| `unknown_tier` | The context tier cannot be known |
+| `unknown_tier` | The context tier cannot be known, because the size of each request is not |
 | `stale_rate` | The price was last checked more than `rate_max_age_days` before the usage. Its value is shown apart. |
 | `no_rate`, `rate_change` | No price applies, or the price changed during the report |
 | `counter_reset` | A cumulative count fell, so usage between snapshots may be lost |
@@ -57,6 +57,7 @@ The ratio is list value divided by charge. It appears only when nothing below we
 | `ambiguous_bill` | Usage could belong to more than one bill |
 | `bill_difference` | An invoice and the charges in its reports disagree or use different currencies |
 | `no_usage` | An API or overage bill has an amount but no usage report belongs to it |
+| `unknown_balance` | Credits were used from a purchase whose `credits_used_before` is not known, so its limit and rounding cannot be checked |
 | `unknown_funding` | The report does not say what paid for it, or that changed during the report |
 | `unmeasured_time` | Usage or sessions were not recorded for the whole statement |
 | `estimated_session`, `unknown_session` | A session's end was not recorded |
@@ -69,7 +70,7 @@ A reset is found only when a count falls. A counter that restarts and passes its
 
 Only sessions that touch the `sessions` feed's measured time are counted. A session with both ends is measured. If its end is missing, it is taken to end before the attempt's next session and estimated at the last usage seen by then, which is the earliest possible end. Attempt minutes add up attempts that overlap, and clock minutes count shared time once. Estimated rows show only what measured sessions do not already cover.
 
-The scenario repeats daily rates over the stated days. It takes subscriptions, volumes and which categories scale from [scenario.json](fixtures/scenario.json), and prints each rate with the time behind it. That time is every period with a bill, plus measured time that no missing bill covers. A total is marked "at least" when some usage in it has no known cost. **It is an estimate. It is not a quota forecast or guarantee**, because past usage does not show what a plan will allow.
+The scenario repeats daily rates over the stated days. It takes subscriptions, volumes and which categories scale from [scenario.json](fixtures/scenario.json), and prints each rate with the time behind it. That time is every period with a bill, plus measured time that no missing bill covers. A total is marked "at least" when some usage in it has no known cost. Estimates are rounded to six places, or to three digits when they are smaller. **It is an estimate. It is not a quota forecast or guarantee**, because past usage does not show what a plan will allow.
 
 ## Files
 

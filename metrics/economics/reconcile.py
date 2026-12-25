@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:  # so that the documented command works as a scrip
 from metrics.economics.inputs import (CATEGORIES, DAY, PAYS_FOR, SESSIONS, contains, covers,
                                       duration, length, load_activity, load_ledger, load_rates,
                                       load_scenario, money, number, overlap, places, plain,
-                                      rounded, split, touches)
+                                      rounded, significant, split, touches)
 from metrics.economics.render import markdown
 from metrics.economics.scenario import project
 from metrics.economics.value import read_reports
@@ -20,14 +20,6 @@ from metrics.usage.usage import command_line, mapping, parse_json, read_rows
 SCHEMA = "economics/0-draft"
 FIXTURES = Path(__file__).with_name("fixtures")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
-
-
-def significant(value):
-    """Print a ratio to at least three significant digits, so that it is never rounded to zero."""
-    digits = 0
-    while value and value * 10**digits < 100:
-        digits += 1
-    return plain(rounded(value, digits))
 
 
 class Flags:
@@ -97,6 +89,12 @@ class Sessions:
         """Return how many of those seconds rest on an estimated end."""
         return sum(self.seconds(name, span) - length(overlap(overlap(
             self.measured.get(name, []), self.windows), [span])) for name in attempts)
+
+    def explain(self, reports, span):
+        """Say whether every snapshot within a span falls in a session of its attempt."""
+        return all(any(start <= when <= end for start, end in (
+            *self.all.get(report["attempt"], []), *self.unknown.get(report["attempt"], [])))
+            for report in reports for when in report["times"] if span[0] <= when < span[1])
 
     def active(self, span):
         """Return the attempts seen running within a span, and all that could have been."""
@@ -210,6 +208,8 @@ def charge_line(bill, statement, flags):
         used = sum((Fraction(report["credits"]["amount"]) for report in bill["reports"]
                     if report["credits"]), Fraction(0))
         opening = bill["used_before"] or Fraction(0)
+        if bill["used_before"] is None and used:
+            flags.add("unknown_balance", "bill", bill["id"], bill["provider"], "credits")
         if opening + used > bill["size"]:
             raise ValueError("reports use more credits than their purchase holds")
         before, after = (rounded(bill["amount"] * total / bill["size"], places(bill["amount"]))
@@ -268,8 +268,11 @@ def weigh(line, bill, unit, reports, sessions, feeds, providers):
     if bill["unclear"]:
         return {}, "unclear_usage"
     # Dividing a bill over part of its usage would overcharge the attempts that were seen.
-    needed = {provider} if provider else set(providers) if unit == "list_value" else {SESSIONS}
-    needed |= {SESSIONS} if unit == "attempt_minutes" else set()
+    needed = {provider} if provider else {SESSIONS}
+    if unit == "list_value" and not provider:
+        needed |= set(providers)
+    if unit == "attempt_minutes":
+        needed.add(SESSIONS)
     if not all(covers(feeds.get(feed, []), span) for feed in needed):
         return {}, "unmeasured_time"
     if provider:
@@ -277,6 +280,15 @@ def weigh(line, bill, unit, reports, sessions, feeds, providers):
     else:
         reports = [report for report in reports if touches(span, *seen(report))]
     attempts = {report["attempt"] for report in reports}
+    if SESSIONS in needed and not sessions.explain(reports, span):
+        return {}, "unknown_denominator"  # the sessions feed was not complete after all
+    if not provider:
+        # The sessions feed says who was active. A session with no recorded end may or may
+        # not have reached this period, and neither may usage reported on both sides of it.
+        running, possible = sessions.active(span)
+        if attempts | possible != running:
+            return {}, "unknown_denominator"
+        attempts = running
     if unit == "list_value":
         if (any(report["value"] is None or report["stale"]
                 or not contains([span], *seen(report)) for report in reports)
@@ -286,13 +298,6 @@ def weigh(line, bill, unit, reports, sessions, feeds, providers):
         for report in reports:
             weights[report["attempt"]] += report["value"]
         return weights, None
-    if not provider:
-        # The sessions feed says who was active. Usage by anyone else contradicts it, and a
-        # session with no recorded end may or may not have reached this period.
-        running, possible = sessions.active(span)
-        if attempts | possible != running:
-            return {}, "unknown_denominator"
-        attempts = running
     if unit == "attempts":
         return dict.fromkeys(attempts, Fraction(1)), None
     weights = {attempt: sessions.seconds(attempt, span) for attempt in attempts}
@@ -330,7 +335,7 @@ def compare(provider, funding, reports, lines, flags):
     fresh = [report for report in reports if report["value"] is not None and not report["stale"]]
     value = money((report["currency"], report["value"]) for report in fresh)
     reasons = flags.names(provider, funding)
-    if not reports:
+    if not reports and "unknown_funding" not in reasons:
         reasons.add("no_usage")
     if set(charge) != set(value) or len(charge) > 1:
         reasons.add("different_currencies" if charge and value else "nothing_to_compare")
@@ -338,7 +343,7 @@ def compare(provider, funding, reports, lines, flags):
         reasons.add("nothing_to_compare")
     ratio = None
     if not reasons:
-        ratio = significant(Fraction(*value.values()) / Fraction(*charge.values()))
+        ratio = plain(significant(Fraction(*value.values()) / Fraction(*charge.values())))
     return dict(provider=provider, funding=funding, reports=len(reports), charged=charge,
                 list_value=value, list_value_at_stale_rates=money(
                     (report["currency"], report["value"]) for report in reports

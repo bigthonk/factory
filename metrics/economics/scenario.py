@@ -1,11 +1,15 @@
 """Repeat observed daily rates over a stated number of days. This is an estimate only."""
 from fractions import Fraction
 
-from metrics.economics.inputs import (CATEGORIES, DAY, PAYS_FOR, duration, length, money, overlap,
-                                      plain, rounded, touches, union, without)
+from metrics.economics.inputs import (CATEGORIES, DAY, PAYS_FOR, SESSIONS, duration, length, money,
+                                      overlap, plain, significant, touches, union, without)
 
 NOTICE = ("This multiplies past usage by stated assumptions. It does not show that any plan will "
           "allow that much usage. It is not a quota forecast or guarantee.")
+
+
+def reaches(report, spans):
+    return any(touches(span, report["first"], report["last"]) for span in spans)
 
 
 def charge_rates(bills, lines, direct, reports, feeds):
@@ -15,7 +19,7 @@ def charge_rates(bills, lines, direct, reports, feeds):
     Also return each category and provider whose cost is known only in part.
     """
     rates, partial = [], []
-    providers = sorted({report["provider"] for report in reports} | set(feeds)
+    providers = sorted({report["provider"] for report in reports} | set(feeds) - {SESSIONS}
                        | {bill["provider"] for bill in bills if bill["provider"]})
     for category in CATEGORIES[1:]:
         for provider in (providers if category in PAYS_FOR else [None]):
@@ -29,13 +33,13 @@ def charge_rates(bills, lines, direct, reports, feeds):
                        and (line["category"], line["provider"]) == (category, provider)]
             if category == "api":
                 amounts += [(report["billed"]["currency"], Fraction(report["billed"]["amount"]))
-                            for report in direct if report["provider"] == provider and not any(
-                                touches(span, report["first"], report["last"])
-                                for span in pending)]
+                            for report in direct if report["provider"] == provider
+                            and not reaches(report, pending)]
+            # Usage in known time leaves a gap when it has no cost, or when it also reaches
+            # time whose bill is missing, because its charge cannot be cut in two.
             unpriced = any(
-                report["provider"] == provider and report["uncosted"]
-                and report["paid"] in (None, PAYS_FOR.get(category))
-                and any(touches(span, report["first"], report["last"]) for span in known)
+                report["provider"] == provider and report["paid"] in (None, PAYS_FOR.get(category))
+                and reaches(report, known) and (report["uncosted"] or reaches(report, pending))
                 for report in reports)
             if unpriced or overlap(pending, known) or not known:
                 partial.append(dict(category=category, provider=provider))
@@ -67,7 +71,7 @@ def project(plan, bills, lines, direct, reports, feeds, gaps):
         rate["scales_with_volume"] = rate["category"] in plan["scales"]
 
     def over(rate, volume):
-        return rounded(rate["amount"] * plan["days"] * DAY / rate["seconds"] * volume, 6)
+        return significant(rate["amount"] * plan["days"] * DAY / rate["seconds"] * volume, 6)
     cases = []
     for name, volume in plan["volume"].items():
         rows = [("subscription", fee["currency"], fee["amount"]) for fee in plan["subscriptions"]]

@@ -31,6 +31,13 @@ def places(value):
     return digits
 
 
+def significant(value, digits=0):
+    """Round to some places, or to more when three significant digits need them."""
+    while value and abs(value) * 10**digits < 100:
+        digits += 1
+    return rounded(value, digits)
+
+
 def plain(value):
     """Print an exact decimal value."""
     with localcontext() as context:

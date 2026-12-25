@@ -1,5 +1,4 @@
 """Value #7 usage reports at dated list prices. A list value is never spend."""
-from decimal import Decimal
 from fractions import Fraction
 
 from metrics.usage.usage import (CLIENTS, RATES, TOKENS, estimate, find_price, normalize, parse)
@@ -76,21 +75,20 @@ def read_reports(rows, rates, activity, max_age):
                       times=times[key], value=None, currency=None, stale=False, flags=set(),
                       uncosted=False,
                       billed=record["billed"], credits=record["credits"])
-        rate = rate_at(rates, record, report["last"])
-        if rate and report["last"] - rate["checked"] > max_age:
-            report["stale"] = True
-            report["flags"].add("stale_rate")
         if key in resets:
             report["flags"].add("counter_reset")
             if key not in charged:
                 report["billed"] = None  # a cost counter that restarted is not a full bill
-        elif record["state"] == "partial":
+        if record["state"] == "partial":
             report["flags"].add("partial")
-        first = rate_at(rates, record, report["first"])
-        problems, cost = price(record, rate, first, key in activity["single"])
+        found = [(rate_at(rates, record, when), when) for when in report["times"]]
+        report["stale"] = any(rate and when - rate["checked"] > max_age for rate, when in found)
+        problems, cost = price(record, [rate for rate, _ in found], key in activity["single"])
         report["flags"] |= problems
-        if not report["flags"] - {"stale_rate"}:
-            report.update(value=Fraction(cost), currency=rate["price"]["currency"])
+        if not report["flags"]:
+            report.update(value=Fraction(cost), currency=found[-1][0]["price"]["currency"])
+        if report["stale"]:
+            report["flags"].add("stale_rate")
         reports.append(report)
     return reports
 
@@ -100,25 +98,40 @@ def rate_at(rates, record, when):
     return next((rate for rate in rates if rate["price"] is found), None)
 
 
-def price(record, rate, first, single):
-    """Return everything that stops pricing, and the cost of a report when nothing does."""
-    tokens, problems = record["tokens"], set()
+def price(record, found, single):
+    """Return everything that stops pricing, and the cost of a report when nothing does.
+
+    `found` holds the rate that applied at each snapshot, or None.
+    """
+    tokens, problems, rate = record["tokens"], set(), found[-1]
     chosen = rate["price"]["rates"] if rate else {}
-    if not rate:
+    if None in found:
         problems.add("no_rate")
-    elif rate is not first:
+    if len({id(one) for one in found if one}) > 1:
         problems.add("rate_change")
-    if rate and rate["tiers"] and (tokens["input"] or 0) > rate["tiers"][0][0]:
-        # A counter over many requests does not show how large each one was.
-        if single:
-            chosen = [level for above, level in rate["tiers"] if tokens["input"] > above][-1]
-        else:
+    if rate and rate["tiers"]:
+        size = tokens["input"]
+        if size is None or size > rate["tiers"][0][0] and not single:
+            # A counter over many requests does not show how large each one was.
             problems.add("unknown_tier")
+        elif size > rate["tiers"][0][0]:
+            chosen = [level for above, level in rate["tiers"] if size > above][-1]
     absent = set(TOKENS) - set(CLIENTS[record["client"]]["tokens"])
-    cost = estimate(tokens, chosen, absent)
-    if cost is None:
-        # Fill in absent rates. If the counts still do not settle, the split is unknown.
-        filled = {name: Decimal(0) for name in RATES if name in chosen or name not in absent}
-        settled = estimate(tokens, filled, absent) is not None
-        problems.add("no_rate" if settled else "unknown_split")
-    return problems, cost
+    counts = parts(tokens, {name for name in absent if name not in chosen})
+    if None in counts.values():
+        problems.add("unknown_split")
+    if any(count and name not in chosen for name, count in counts.items()):
+        problems.add("no_rate")
+    return problems, None if problems else estimate(tokens, chosen, absent)
+
+
+def parts(tokens, unmetered):
+    """Return the separately priced counts, with None for each that is not settled."""
+    known = {name: 0 if name in unmetered else tokens[name] for name in RATES}
+    fresh, write, long = (known[name] for name in ("uncached_input", "cache_write",
+                                                   "cache_write_1h"))
+    if write == 0:
+        long = 0
+    return dict(cached_input=known["cached_input"], output=known["output"], cache_write_1h=long,
+                uncached_input=None if None in (fresh, write) else fresh - write,
+                cache_write=None if None in (write, long) else write - long)
