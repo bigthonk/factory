@@ -15,7 +15,7 @@ python3 -m experiments.capacity_shadow.replay
 python3 -m experiments.capacity_shadow.replay --scenario burst --trace proposed
 ```
 
-Expect 4 and 29 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
+Expect 4 and 37 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
 
 ## The two schedulers
 
@@ -32,7 +32,7 @@ In the proposed scheduler, a pool that is unknown, or down to its reserve, count
 
 ## Reading the report
 
-**Shadow pass.** The existing scheduler acts. At each simulated minute the proposed one answers the same JSON input and has no way to act. Both cite the SHA-256 digest of the input they read, and the [#13 comparison](../shadow/README.md) flags a digest that does not match, a duplicate claim or a missed blocker. Each entry gives every refusal, reservation, delay and fallback with its reason. `*` marks a different action and `~` the same wait for another reason. For example:
+**Shadow pass.** The existing scheduler acts. At each simulated minute the proposed one answers the same JSON input and has no way to act. Both cite the SHA-256 digest of the input they read. The [#13 comparison](../shadow/README.md) checks each citation against the recorded input, and flags a duplicate claim or a missed blocker. Each entry gives every refusal, reservation, delay and fallback with its reason. `*` marks a different action and `~` the same wait for another reason. For example:
 
 ```text
 * 98 grove/forms#1
@@ -54,7 +54,7 @@ Here the proposal is wrong. Its report was four minutes old and missed a burst o
 
 ## Results
 
-Each row pools 20 seeded variations of a tape, which move arrivals by up to 6 minutes and durations by up to 20%. Review delay runs from the request to the verdict in minutes.
+Each row pools 20 seeded variations of a tape, which move arrivals by up to 6 minutes and scale durations by 80% to 120%, rounded down to whole minutes. Review delay runs from the request to the verdict in minutes.
 
 | Tape | Accepted per hour, existing → proposed | Mean lead time | p90 review delay |
 | --- | ---: | ---: | ---: |
@@ -68,7 +68,7 @@ Each row pools 20 seeded variations of a tape, which move arrivals by up to 6 mi
 - **The proposal costs throughput in two tapes.** Under saturation it delivers 28% less per hour, and 36% less if overload slows nothing. In `reset` it never runs the optional `soak` task, because #44 only allows backlog in the last three minutes of a window and no allowance is spare then.
 - **Review delay alone flatters the proposal.** It starts fewer issues, so fewer reviews are ever requested. Read it beside lead time, which covers every issue offered.
 
-Every run is checked again from its event log: at most one attempt per issue at a time, only routes the operator allows, no reviewer from the author's provider, no metered route and no use beyond an included allowance. All 420 runs have zero violations.
+Every run is checked again from its records, without the selection code. An issue has at most one attempt at a time. Each route is one the operator allows, with overages ruled out. Each fallback has a listed cause, and the input shows that the allowance it left was unknown, too low or reserved. No review runs on the author's provider, no metered route is used and no window's allowance is exceeded. All 420 runs have zero violations.
 
 These five tapes were written to exercise particular behavior. In `burst`, outside use was reduced during development, because with more of it no allowance was left to show builds restarting. The results do not support a switch. They suggest testing the review reserve first, and tuning the build thresholds before using the gate.
 
@@ -76,6 +76,7 @@ These five tapes were written to exercise particular behavior. In `burst`, outsi
 
 - Operator settings, limits and loads are in [rules.json](fixtures/rules.json). Two fictional pools allow 20 and 16 turns per five hours. `codex-plan` and `gemini-plan` share one.
 - A build or recovery adds 15% host load, a light task or review 5%. Above 100%, every job slows in proportion. The last table in the report removes that slowdown.
+- Outside use on a tape is a request. It gets at most the turns that are left, as our own work does.
 - An attempt uses its turns when it starts. The provider refuses a start that its allowance cannot cover, without charge or lost time. This favors the existing scheduler, which is refused more often.
 - Every review accepts the change, and a review takes a slot but no human time. Crashes happen only where a tape says so. A crashed attempt uses its turns.
 - Unfinished issues and reviews count at their age when the tape ends, so long waits are understated. Percentiles use the nearest rank. A single tape has only 4 to 10 reviews.
@@ -90,10 +91,10 @@ These five tapes were written to exercise particular behavior. In `burst`, outsi
 
 ## Proposed interface extensions
 
-No shared file changes. A live shadow pass would need the dispatcher to record, once per pass, the input built by `World.record()` in [world.py](world.py): both queues, active attempts with route, turns and start minute, and the latest host sample and quota reports with their observation times. For example, this active attempt
+No shared file changes. A live shadow pass would need the dispatcher to record, once per pass, the input built by `World.record()` in [world.py](world.py): both queues, active attempts, the latest host sample and quota reports with their observation times, and `unreported`, which lists every attempt started since its pool was last reported. An attempt stays on that list even if it has ended. For example, this entry
 
 ```json
-{"key": "orchard/search#1", "repo": "orchard", "kind": "build", "route": "claude-plan", "turns": 2, "started": 81}
+{"key": "orchard/search#1", "repo": "orchard", "route": "claude-plan", "turns": 2}
 ```
 
-beside a quota report observed at minute 80 should make a consumer hold two more turns than the report shows. With a report observed at minute 82, it should hold none.
+should make a consumer hold two turns of the `claude-plan` pool before it considers new work. The next report includes those turns, so the entry then goes away.

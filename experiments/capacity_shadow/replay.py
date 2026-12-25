@@ -7,8 +7,8 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from experiments.capacity_shadow.schedulers import Existing, Proposed, Rules
-from experiments.capacity_shadow.world import World, audit, jitter, measure, p90, route_problems
+from experiments.capacity_shadow.schedulers import Existing, Proposed, Rules, digest
+from experiments.capacity_shadow.world import World, audit, authority, jitter, measure, p90
 from experiments.shadow.compare import compare
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -23,6 +23,8 @@ def load(name):
 
 def explain(decision):
     """One line with every refusal, reservation, delay and fallback, in the order they arose."""
+    if decision is None:
+        return "no decision"
     parts = []
     for step in decision.steps:
         kind, *rest = step
@@ -37,6 +39,8 @@ def explain(decision):
             parts.append(f"paused ({rest[1]}, {rest[2]})")
         elif kind == "reserved":
             parts.append(f"reserves {rest[0]} for {rest[1]} turns ({rest[2]})")
+        elif kind == "released":
+            parts.append(f"releases {rest[0]} ({rest[1]})")
         else:
             parts.append(f"starts on {rest[0]} for {rest[1]} turns")
     return "; ".join(parts)
@@ -72,7 +76,7 @@ def compare_tick(tick):
     """Diff both answers to one input with the #13 comparison, flags included."""
     record = json.loads(tick["input"])
     items = {work["key"]: work for work in record["followups"] + list(record["work"].values())}
-    digest = tick["actual"][0]
+    source = digest(tick["input"])
     tasks = []
     for key, work in items.items():
         queue = record["queues"][work["repo"]]
@@ -80,14 +84,14 @@ def compare_tick(tick):
         active = [row["key"] for row in record["active"]
                   if row["key"].rpartition("#")[0] == key.rpartition("#")[0]]
         tasks.append(dict(
-            issue=key, claims=active, evidence=[digest],
+            issue=key, claims=active, evidence=[source],
             blocked_by=[i for i in queued["requires"] if i not in queue["completed"]]
             if queued else []))
 
     def stream(name):
         cited, decisions = tick[name]
         for decision in decisions:
-            row = dict(id=f"{name}-{decision.key}", snapshot=digest, minute=record["minute"],
+            row = dict(id=f"{name}-{decision.key}", snapshot=source, minute=record["minute"],
                        issue=decision.key, evidence=[cited])
             if decision.route is None:
                 yield dict(row, kind="defer", reason=decision.reason)
@@ -96,39 +100,39 @@ def compare_tick(tick):
                 yield dict(row, kind="assign", worker=decision.route, policy=work["policy"],
                            budget=work["turns"])
 
-    snapshot = dict(id=digest, minute=record["minute"], tasks=tasks)
+    snapshot = dict(id=source, minute=record["minute"], tasks=tasks)
     return items, compare(snapshot, stream("actual"), stream("shadow"))
 
 
 def shadow(rules, tape):
     """Let the existing scheduler act while the proposed one answers the same inputs."""
-    world = World(rules, tape, Existing(rules), shadow=Proposed(rules)).run()
+    return contrast(rules, World(rules, tape, Existing(rules), shadow=Proposed(rules)).run())
+
+
+def contrast(rules, world):
+    """Compare both answers to every input that offered or received a decision."""
     rows, counts, problems = [], Counter(), []
     for tick in world.ticks:
-        if not tick["actual"][1]:
+        minute, record = tick["minute"], json.loads(tick["input"])
+        existing, proposed = ({d.key: d for d in tick[name][1]} for name in ("actual", "shadow"))
+        if not (record["followups"] or record["work"] or existing or proposed):
             continue
         items, report = compare_tick(tick)
-        counts["decided"] += len(items)
-        problems += [f"{tick['minute']} {f['issue']}: {f['stream']} {f['flag']}, {f['detail']}"
-                     for f in report["flags"]] + [f"{tick['minute']} {key}: undecided"
-                                                  for key in report["undecided"]]
+        problems += [f"{minute} {f['issue']}: {f['stream']} {f['flag']}, {f['detail']}"
+                     for f in report["flags"]]
+        problems += authority(rules, record, tick["shadow"][1])
         differ = {found["issue"] for found in report["differences"]}
-        proposed = {decision.key: decision for decision in tick["shadow"][1]}
-        for decision in proposed.values():
-            if decision.route:
-                work = items[decision.key]
-                problems += [f"{tick['minute']} {decision.key}: {problem}" for problem in
-                             route_problems(rules, work["stage"], decision.route,
-                                            *(work["exclude"] or [None]))]
-        for decision in tick["actual"][1]:
-            other = proposed[decision.key]
-            # Both can wait for different reasons. Only another route, or none, changes the action.
-            change = "none" if decision.key not in differ else (
-                "reason" if decision.route == other.route else "action")
+        for key in items:
+            pair = existing.get(key), proposed.get(key)
+            if None in pair:
+                problems.append(f"{minute} {key}: undecided")
+            # Both can wait for different reasons. Only another route changes the action.
+            change = "none" if key not in differ else (
+                "reason" if None not in pair and pair[0].route == pair[1].route else "action")
             counts[change] += 1
-            rows.append((tick["minute"], decision.key, dict(
-                change=change, existing=explain(decision), proposed=explain(other))))
-    return dict(inputs=len(world.ticks), decided=counts["decided"], same=counts["none"],
+            rows.append((minute, key, dict(
+                change=change, existing=explain(pair[0]), proposed=explain(pair[1]))))
+    return dict(inputs=len(world.ticks), decided=sum(counts.values()), same=counts["none"],
                 reason_only=counts["reason"], action=counts["action"], problems=problems,
                 rows=collapse(rows))
 
@@ -138,7 +142,7 @@ def separate(rules, tape, name, slowdown):
     runs, problems = [], []
     for seed in range(SEEDS + 1):
         world = World(rules, jitter(tape, seed), SCHEDULERS[name](rules), slowdown=slowdown).run()
-        problems += [f"seed {seed}, {found}" for found in audit(rules, world.tape, world.log)]
+        problems += [f"seed {seed}, {found}" for found in audit(rules, world.tape, world.log, world.ticks)]
         runs.append(measure(world))
     return dict(tape=summary(runs[:1]), jittered=summary(runs[1:]), problems=problems)
 

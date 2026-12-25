@@ -54,6 +54,16 @@ class Decision:
     next_waited: Optional[int] = None
 
 
+def item_of(key):
+    """The repository and issue of an attempt key such as orchard/search#2."""
+    return key.rpartition("#")[0]
+
+
+def digest(text):
+    """Identify an input by its exact bytes."""
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
 def quota_rows(record):
     """Turn each pool's last report into the two #7 snapshots that #44 expects."""
     return [
@@ -93,7 +103,7 @@ class Existing:
                     # #3 counts a pass for each ready task that has to wait.
                     decision = replace(decision, next_waited=waited + 1)
                 decisions.append(decision)
-        return hashlib.sha256(text.encode()).hexdigest()[:12], decisions
+        return digest(text), decisions
 
     def _prepare(self, record):
         """Read #7 snapshots once per record, with their default 15-minute age limit."""
@@ -141,34 +151,39 @@ class Existing:
         observed = {name: {"state": self._state(name, record),
                            "overages_off": record["overages_off"].get(name) is True}
                     for name in self.rules.config.routes}
-        details = {}
+        steps, seen, details = [], [], {}
         while True:
             choice = run(self.rules.config, request, observed)
-            steps = tuple(self._steps(choice.log, details))
+            # Each pass repeats the log of the one before, so keep only what is new.
+            for entry in choice.log:
+                if entry not in seen:
+                    seen.append(entry)
+                    steps += self._steps(entry, details)
             if choice.state != "selected":
-                return Decision(work["key"], None, choice.reason, steps)
+                return Decision(work["key"], None, choice.reason, tuple(steps))
             route = choice.route
             cause, reason, step = self._reserve(work, route, record)
             if reason is None and (start is None or start(work, route)):
-                return Decision(work["key"], route, "start", steps + (step,))
+                return Decision(work["key"], route, "start", (*steps, step))
             if reason is None:
-                self._release(work)
                 cause, reason = "quota_exhausted", "provider refused the start"
+                if step[0] == "reserved":
+                    self._release(work)
+                    steps += step, ("released", route, reason)
                 self._refused[route] = self._report_minute(route, record)
             if cause is None:
-                return Decision(work["key"], None, reason, steps + (step,))
+                return Decision(work["key"], None, reason, (*steps, step))
             observed[route] = dict(observed[route], state=cause)
             details[route] = reason
 
     @staticmethod
-    def _steps(log, details):
-        for entry in log:
-            if entry["event"] in ("unavailable", "passed_over"):
-                yield "refused", entry["route"], entry["reason"], details.get(entry["route"], "")
-            elif entry["event"] == "switched":
-                yield "fallback", entry["source"], entry["route"], entry["reason"]
-            elif entry["event"] == "paused":
-                yield "paused", entry["route"], entry["reason"], entry["why"]
+    def _steps(entry, details):
+        if entry["event"] in ("unavailable", "passed_over"):
+            yield "refused", entry["route"], entry["reason"], details.get(entry["route"], "")
+        elif entry["event"] == "switched":
+            yield "fallback", entry["source"], entry["route"], entry["reason"]
+        elif entry["event"] == "paused":
+            yield "paused", entry["route"], entry["reason"], entry["why"]
 
     def _report_minute(self, route, record):
         report = record["reports"].get(self.rules.route_pool.get(route))
@@ -229,11 +244,9 @@ class Proposed(Existing):
             for key in self._turns:
                 self._quota.settle(key, cancelled=True)
             self._slots, self._turns, self._closed = {}, set(), {}
-            # A report misses anything started since it was taken. Hold those turns first.
-            for row in record["active"]:
+            # Hold the turns of everything the last report could not show, finished or not.
+            for row in record["unreported"]:
                 pool = self.rules.route_pool[row["route"]]
-                if row["started"] < self._report_minute(row["route"], record):
-                    continue
                 hold = Task(row["key"], row["repo"], 0,
                             (Offer(row["route"], UNIT, row["turns"]),), kind="review")
                 decision = self._quota.poll(minute, [hold], rows)[0]
@@ -244,19 +257,26 @@ class Proposed(Existing):
         self._minute = minute
         self._rows = rows
         host = record["host"]
-        self._sample = Snapshot(
+        # The gate matches claims to attempts by exact key, but a claim names an issue.
+        # `_duplicate` compares issues instead.
+        self._sample = host and Snapshot(
             host["observed"], host["host_percent"], host["ci_wait"], host["pending_reviews"],
-            tuple(self._slot(row, row["route"]) for row in host["running"]), (),
-            tuple((repo, issue) for repo, issue in host["claims"]))
+            tuple(self._slot(row, row["route"]) for row in host["running"]), (), ())
         # Both must see every minute, even one with nothing to decide.
-        self._gate.poll(minute, self._sample, ())
+        if self._sample:
+            self._gate.poll(minute, self._sample, ())
         self._quota.poll(minute, [], rows)
 
     def _slot(self, row, route):
         return Work(row["repo"], row["key"], self.rules.config.routes[route].provider, row["kind"])
 
     def _reserve(self, work, route, record):
-        key, slot = work["key"], self._slot(work, route)
+        key, slot, retry = work["key"], self._slot(work, route), record["minute"] + 1
+        reason = self._duplicate(work, record)
+        if reason:
+            return None, reason, ("delayed", "claims", reason, retry)
+        if not self._sample:
+            return None, "missing_sample", ("delayed", "pressure", "missing_sample", retry)
         result = self._gate.poll(record["minute"], self._sample, (slot,))
         reason = result.decisions[0].reason
         if reason != "admitted":
@@ -265,7 +285,7 @@ class Proposed(Existing):
         reason = self._over_cap(work, record)
         if reason:
             self._release(work)
-            return None, reason, ("delayed", "cap", reason, record["minute"] + 1)
+            return None, reason, ("delayed", "cap", reason, retry)
         pool = self.rules.route_pool[route]
         reason = self._closed.get(pool)
         if not reason:
@@ -280,7 +300,17 @@ class Proposed(Existing):
             reason = decision.reason.partition(": ")[2] or decision.reason
         self._release(work)
         cause = next((c for text, c in QUOTA_CAUSES if reason.startswith(text)), None)
-        return cause, reason, ("delayed", "quota", reason, record["minute"] + 1)
+        return cause, reason, ("delayed", "quota", reason, retry)
+
+    def _duplicate(self, work, record):
+        """Allow one attempt per issue at a time, and only follow-ups on a claimed issue."""
+        item = item_of(work["key"])
+        busy = [row["key"] for row in record["active"]] + list(self._slots)
+        if item in map(item_of, busy):
+            return "already_occupied"
+        follow_up = work["key"] in {row["key"] for row in record["followups"]}
+        claimed = record["host"]["claims"] if record["host"] else ()
+        return "already_claimed" if item in claimed and not follow_up else None
 
     def _over_cap(self, work, record):
         """Check the cap and slot reserves against the dispatcher's own list of active work.
@@ -288,8 +318,6 @@ class Proposed(Existing):
         The gate's sample can be some minutes old and miss work it did not admit itself.
         """
         kinds = {row["key"]: row["kind"] for row in record["active"]}
-        if work["key"] in kinds:
-            return "already_occupied"
         kinds.update((key, slot.kind) for key, slot in self._slots.items() if key != work["key"])
         free = self.rules.cap - len(kinds)
         if free <= 0:
