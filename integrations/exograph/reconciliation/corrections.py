@@ -58,7 +58,8 @@ def verified_landing(outcome):
 
 
 def _settled(outcome, github):
-    """The last pull request of the chain, the one that reversed it and the settling commit."""
+    """The last pull request of the chain, the one that reversed it and the settling commit.
+    None if nothing has landed for certain. The commit is None if several claim a reversal."""
     last = (outcome["github"]["pulls"] or [dict(outcome="unknown")])[-1]
     if last["outcome"] not in ("landed", "reverted"):
         return None
@@ -104,10 +105,14 @@ def correct(saved, outcome, github, actor, anchor=None):
     if reversed_by is not None:
         finding.append("Pull request %d reversed it later." % reversed_by)
     events = sorted(reviews(outcome, linked["pull"], linked["revision"], linked["finding"]))
+    sources = sorted(row["source"] for row in outcome["github"]["pulls"][-1].get("reverts", ()))
     basis = "the merges on the default branch"
     if events:
+        # Short names help a reader. The landing event below holds all of them in full.
         more = " and %d more" % (len(events) - 3) if len(events) > 3 else ""
-        basis = "review events %s%s and %s" % (", ".join(events[:3]), more, basis)
+        named = " (%s%s)" % (", ".join(events[:3]), more) if max(map(len, events)) <= 16 else ""
+        basis = "%d review decision%s%s and %s" % (
+            len(events), "s" if len(events) > 1 else "", named, basis)
     result = dict(
         outcome="succeeded", basis="reported_observation" if anchor else "agent_hypothesis",
         finding=" ".join(finding), rationale="Taken from %s." % basis,
@@ -116,7 +121,7 @@ def correct(saved, outcome, github, actor, anchor=None):
         next_action="Compare the earlier record with the default branch before using it.")
 
     # The same facts give the same attempt, however often and from whichever snapshot.
-    facts = [actor, record_id(saved), revision, result["finding"], events, anchor and [
+    facts = [actor, record_id(saved), revision, result["finding"], events, sources, anchor and [
         anchor[name] for name in ("path", "line", "origin", "author")]]
     attempt = "outcome-" + sha256(facts)[:32]
     row = dict(version=1, issue=linked["issue"], attempt=attempt, event_ms=0)
@@ -127,7 +132,8 @@ def correct(saved, outcome, github, actor, anchor=None):
                      attempt=attempt, revision=revision, actor=actor),
         events=[dict(row, id="handoff", seq=1, kind="started", **seen),
                 dict(row, id="landing", seq=2, kind="landed", revision=revision,
-                     x_pull=str(reversed_by or pull), x_reviews=" ".join(events))],
+                     x_pull=str(reversed_by or pull), x_reviews=" ".join(events),
+                     x_reversals=" ".join(sources))],
         sources={"event:handoff": dict(origin=locator(saved), author=linked["author"], shared=True),
                  "event:landing": dict(origin="merge:" + revision, author=OBSERVER, shared=True)})
     if anchor:

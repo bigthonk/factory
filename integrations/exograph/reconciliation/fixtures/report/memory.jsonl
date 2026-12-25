@@ -22,11 +22,11 @@
 {"id":"m22","minute":24,"issue":"7","kind":"read","attempt":"7:3","evidence":["handoff:1339311346261301","handoff:3626560464392806"]}
 {"id":"m23","minute":24,"issue":"7","kind":"cited","attempt":"7:3","evidence":["handoff:3626560464392806"]}
 {"id":"m24","minute":24,"issue":"7","kind":"verified","attempt":"7:3","evidence":["handoff:3626560464392806"],"by":"agent:reviewer"}
-{"id":"m25","minute":36,"issue":"7","kind":"wrote","attempt":"7:3","record":"handoff-f5304b3c5e44ddf37bff6bf21c9bcfe1","evidence":"handoff:4313404311725134"}
+{"id":"m25","minute":36,"issue":"7","kind":"wrote","attempt":"7:3","record":"handoff-f4ad845e323c01ce6c1a66875322068d","evidence":"handoff:4304417396564929"}
 {"id":"m26","minute":36,"issue":"7","kind":"failures","attempt":"7:3","failures":[]}
 {"id":"m27","minute":36,"issue":"7","kind":"usage","attempt":"7:3","tokens":1100}
 {"id":"m28","minute":38,"issue":"8","kind":"assigned","attempt":"8:1","worker":"agent:writer-b","memory":"on","model":"sample-model","task":"feature","size":"small","risk":"low"}
-{"id":"m29","minute":38,"issue":"8","kind":"available","attempt":"8:1","evidence":["handoff:3626560464392806","handoff:1339311346261301","handoff:4313404311725134"]}
+{"id":"m29","minute":38,"issue":"8","kind":"available","attempt":"8:1","evidence":["handoff:3626560464392806","handoff:1339311346261301","handoff:4304417396564929"]}
 {"id":"m30","minute":38,"issue":"8","kind":"lookup","attempt":"8:1","status":"unavailable","ms":null,"evidence":[],"tokens":null}
 {"id":"m31","minute":38,"issue":"8","kind":"read","attempt":"8:1","evidence":[]}
 {"id":"m32","minute":38,"issue":"8","kind":"cited","attempt":"8:1","evidence":[]}
@@ -34,5 +34,5 @@
 {"id":"m34","minute":46,"issue":"8","kind":"wrote","attempt":"8:1","record":"handoff-ca038ec70d6a225db6f7c592ce2e976f","evidence":"handoff:3553866065958563"}
 {"id":"m35","minute":51,"issue":"8","kind":"failures","attempt":"8:1","failures":["nested-values"]}
 {"id":"m36","minute":51,"issue":"8","kind":"usage","attempt":"8:1","tokens":1500}
-{"id":"m37","minute":60,"issue":"7","kind":"wrote","attempt":"7:2","record":"handoff-84855daf580178559739974eacd85674","evidence":"handoff:2331333396627480"}
-{"id":"m38","minute":60,"issue":"7","kind":"wrote","attempt":"7:3","record":"handoff-1569d1b8f5a1786f9c071556d209f324","evidence":"handoff:376707748944408"}
+{"id":"m37","minute":60,"issue":"7","kind":"wrote","attempt":"7:2","record":"handoff-020d6c630bbbffb7b7e2b9e37825ef71","evidence":"handoff:36106820172736"}
+{"id":"m38","minute":60,"issue":"7","kind":"wrote","attempt":"7:3","record":"handoff-fa9a1f0adbfccd3b80ed2ece7e8110fe","evidence":"handoff:4408637643407309"}

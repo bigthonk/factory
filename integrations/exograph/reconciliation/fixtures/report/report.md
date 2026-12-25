@@ -36,7 +36,7 @@ Missed: 2 of 4 handoffs from another worker were available and never read. evide
 
 ## Memory failures and job failures
 
-A memory failure is a lookup or a save that did not work. A job failure is a last check that did not pass, a last review that rejected the change or no landing. Neither is counted as the other.
+A memory failure is a lookup or a save that did not work. A job failure is a failed check or a rejection of the last revision, or no landing. Neither is counted as the other.
 
 | Attempt | Issue | Worker | Lookup | Save | Memory failed | Checks | Review | Landed | Job failed |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

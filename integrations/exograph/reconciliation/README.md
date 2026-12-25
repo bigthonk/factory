@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 42 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+The suites run 46 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -66,7 +66,7 @@ python3 -m integrations.exograph.reconciliation.reader --settings settings.json 
 - `previews/` is the operator's folder with the outputs of `worker_write preview`, each named `*.preview.json`. Workers must not be able to write there.
 - `task.json` is the envelope of `worker_read`. Set the credential of this one worker only for this command.
 
-A record reaches the brief only if it equals a preview that the operator's latest decision approves. Any other record gives the warning `unknown_claim`, and other lines of the note are ignored. Records of another revision are marked `drift`. A correction carries `disagrees_with` and the record it contradicts `disputed_by`, each with a list of locators. Both lines stay visible. A worker should ask a person before it follows a disputed one.
+A record reaches the brief only if it equals a preview that the operator's latest decision approves. Any other record gives the warning `unknown_claim`, and other lines of the note are ignored. Records of another revision are marked `drift`. A correction carries `disagrees_with` and the record it contradicts `disputed_by`, each with a list of locators. Both lines stay visible. A worker should ask a person before it follows a disputed one. This comes from the approved previews, so it holds even if the note or the search has lost the correction. An approval counts only for the service that it names.
 
 Pass only `brief` to the worker, as untrusted text. `found` lists the relevant records with the author that the service stamped, for the launcher. An outage or a refused credential gives an empty brief and `"continue_task": true`. The exit status is 2 only for unusable input. In Python, `reader.preflight` also takes a `Supervisor` and the lease check of [workers/memory](../../../workers/memory/README.md).
 
@@ -93,7 +93,7 @@ proposal = correct(record, outcome, github, "agent:writer-a", anchor)
 - The correction cites the earlier record with its author, the merge and, if you pass one, a line of the settled commit as `anchor`. For a stacked merge, that commit is the one of the pull request that carried it to the default branch. Without an anchor it is saved as a hypothesis.
 - The texts are fixed sentences with pull request numbers. No comment or worker text is copied.
 - The author of a record cannot correct it. The policy answers `self_endorsement`.
-- Its attempt ID comes from the facts, not from the snapshot. The same facts find the same record, and a second identity with the same facts gets `duplicate`. Another review or another anchor gives a new proposal, which the policy compares with the saved one.
+- Its attempt ID comes from the facts, not from the snapshot. The same facts find the same record, and a second identity with the same facts gets `duplicate`. Another review, attestation or anchor gives a new proposal, which the policy compares with the saved one. The event `landing` in the task names all reviews and attestations, and the approved record holds its digest. Keep the task file.
 
 ## The report
 
@@ -103,7 +103,7 @@ proposal = correct(record, outcome, github, "agent:writer-a", anchor)
 | --- | --- |
 | Origin | **Made in** is the attempt that wrote the handoff, or `reconciliation` for a correction. **Stored as approved** means exactly one record with this ID that equals the approved one. **Author kept** means that the service's stamp names the worker who was assigned the attempt, or for a correction the identity that proposed it. **Evidence kept** counts citations whose origin, author and digest match both the launcher's sources and the stored record. **Link kept** means that a correction still cites and contradicts its record. |
 | Used | Other workers whose lookup found the record, who were shown it and who cited it, and uses that a reviewer confirmed. A lookup can find a record that the brief leaves out. A worker's own record never counts, and neither does a check by the worker or a writer of the record. |
-| Failures | **Memory failed**: a lookup or save that did not work. **Job failed**: the last check failed, the last independent review of the last revision rejected it, or it did not land. Without a record of the lookup, the handoff or a check the answer is unknown. An earlier failed check is in the list of checks and among the repeat failures. |
+| Failures | **Memory failed**: a lookup or save that did not work. **Job failed**: the last check of the last revision failed, an independent review rejected that revision, or it did not land. Without a record of the lookup, the handoff or that check the answer is unknown. An earlier failed check is in the list of checks and among the repeat failures. |
 | Costs, unavailable | Sums cover only attempts with a figure. What is missing is counted and never estimated. |
 
 Loopback times say nothing about a real service, so lookup latency stays unavailable here. Lookup tokens are the upper bound that the preflight charges, one for each byte. Token and dollar figures of attempts are invented.

@@ -21,7 +21,6 @@ LOOKUPS = {"ok": "ok", "no_hits": "no_hits", "stale": "stale", "partial": "degra
 UNSAVED = ("denied", "unavailable", "unresolved")  # Of `worker_write`. Memory was in the way.
 SAVES = (*UNSAVED, "saved", "no_record", "needs_approval", "approved", "rejected", "duplicate",
          "not_attempted", "disabled")
-DECISIONS = ("reported", "accepted", "rejected")
 LANDINGS = ("landed", "replaced, landed", "landed, reversed", "replaced, landed, reversed")
 STAGES = ("retrieved", "read", "cited", "verified")
 
@@ -32,6 +31,7 @@ class Trace:
     def __init__(self):
         self.job, self.memory, self.runs = [], [], []
         self.minute = 0
+        self.checks = []    # (attempt, revision, result) of each check, in order
         self.saves = {}     # attempt -> last status of its handoff
         self.handoffs = []  # one entry for each saved record, in order
         self.routine = 0    # results and outcomes that held nothing new for memory
@@ -53,7 +53,13 @@ class Trace:
             change = "pull-" + self.pulls()[event["attempt"]]
             self.add("job", kind, issue, change=change)
             if kind == "passed":
+                self.checks.append((event["attempt"], event["revision"], kind))
                 self.add("job", "review_requested", issue, change=change)
+
+    def failed(self, issue, attempt, revision):
+        """Record a failed check. V1 events have no kind for it."""
+        self.checks.append((attempt, revision, "failed"))
+        self.add("job", "failed", issue, change="pull-" + self.pulls()[attempt])
 
     def pulls(self):
         return {event["attempt"]: event["x_pull"] for event in self.runs if event["kind"] == "started"}
@@ -139,38 +145,40 @@ def _handoffs(trace, stored, workers, labels):
         raise ValueError("memory holds a record that nobody approved here")
 
 
-def _reviews(events, author):
-    """The decisions of others about the last revision of one attempt, as `outcomes` counts them."""
-    revisions = [event["revision"] for event in events if "revision" in event]
-    return [_word(event["x_decision"], DECISIONS) for event in events
-            if event["kind"] == "review" and "x_decision" in event
-            and event.get("x_independent") == "true" and event["revision"] == revisions[-1]
-            and event.get("x_reviewer", author).lower() != author.lower()]
+def _review(events, author, head):
+    """What others decided about one revision, by the rules of `outcomes`. A single rejection
+    counts, whatever came later. None without a decision."""
+    found = {event["x_decision"] for event in events
+             if event["kind"] == "review" and event["revision"] == head
+             and event.get("x_independent") == "true" and "x_finding" in event
+             and event.get("x_decision") in ("accepted", "rejected")
+             and event.get("x_reviewer", author).lower() != author.lower()}
+    return "disputed" if len(found) > 1 else found.pop() if found else None
 
 
 def _attempts(trace, workers, labels):
-    pulls = trace.pulls()
     for start in trace.runs:
         if start["kind"] != "started":
             continue
         name = start["attempt"]
         events = [event for event in trace.runs if event["attempt"] == name]
-        checks = [row["kind"] for row in trace.job if row.get("change") == "pull-" + pulls[name]
-                  and row["kind"] in ("passed", "failed")]
+        head = ([event["revision"] for event in events if "revision" in event] or [None])[-1]
+        checks = [(revision, result) for attempt, revision, result in trace.checks if attempt == name]
+        last = next((result for revision, result in reversed(checks) if revision == head), None)
         looks = [row["status"] for row in trace.memory
                  if row["kind"] == "lookup" and row["attempt"] == name]
         save = _word(trace.saves.get(name), SAVES)
-        review = _reviews(events, start["x_author"])[-1:]
+        review = _review(events, start["x_author"], head)
         landed = any(event["kind"] == "landed" for event in events)
         # None means that the log does not say, which is neither a success nor a failure.
         memory_failed = (True if any(look in reuse.DEGRADED for look in looks) or save in UNSAVED
                          else False if looks and save else None)
-        job_failed = (True if checks[-1:] == ["failed"] or review == ["rejected"] or not landed
-                      else False if checks else None)
+        job_failed = (True if last == "failed" or review in ("rejected", "disputed") or not landed
+                      else False if last else None)
         yield dict(
             attempt=labels["attempt"][name], issue=labels["issue"][start["issue"]],
             worker=labels["worker"][workers[name]], lookup=looks[-1] if looks else None, save=save,
-            checks=checks, review=review[0] if review else None, landed=landed,
+            checks=[result for _, result in checks], last_check=last, review=review, landed=landed,
             memory_failed=memory_failed, job_failed=job_failed)
 
 
@@ -180,7 +188,9 @@ def build(trace, stored):
     labels = dict(
         issue=_labels((row["issue"] for row in trace.job), "issue"),
         attempt=_labels((e["attempt"] for e in trace.runs if e["kind"] == "started"), "attempt"),
-        worker=_labels(workers.values(), "worker"),
+        # An author who was never assigned still gets a label, and is reported as a mismatch.
+        worker=_labels((*workers.values(), *(entry["task"]["attempt"]["actor"]
+                                             for entry in trace.handoffs)), "worker"),
         # The same order of first mention as in the memory report.
         evidence=_labels((name for row in trace.memory for name in (
             [row["evidence"]] if row["kind"] == "wrote" else row.get("evidence", ()))), "evidence"))
@@ -204,7 +214,8 @@ def build(trace, stored):
     gaps = [
         ("lookups", sum(row["lookup"] is None for row in attempts), ran, "attempts"),
         ("handoff results", sum(row["save"] is None for row in attempts), ran, "attempts"),
-        ("checks", sum(not row["checks"] for row in attempts), ran, "attempts"),
+        ("check of the last revision", sum(row["last_check"] is None for row in attempts), ran,
+         "attempts"),
         ("lookup latency", memory["lookups"]["ms"]["missing"], memory["lookups"]["count"], "lookups"),
         ("lookup tokens", memory["lookups"]["tokens"]["missing"], memory["lookups"]["count"], "lookups"),
         ("attempt tokens", ran - sum(c["tokens_covered"] for c in costs), ran, "attempts"),
@@ -279,8 +290,8 @@ def to_markdown(report):
                 "%s on %s (%s)." % (row["evidence"], row["issue"], reuse.REASONS[row["reason"]])
                 for row in missed["handoffs"])), "",
         "## Memory failures and job failures", "",
-        "A memory failure is a lookup or a save that did not work. A job failure is a last check that did "
-        "not pass, a last review that rejected the change or no landing. Neither is counted as the other.", "",
+        "A memory failure is a lookup or a save that did not work. A job failure is a failed check or "
+        "a rejection of the last revision, or no landing. Neither is counted as the other.", "",
     ]
     lines += table(["Attempt", "Issue", "Worker", "Lookup", "Save", "Memory failed", "Checks", "Review",
                     "Landed", "Job failed"], [

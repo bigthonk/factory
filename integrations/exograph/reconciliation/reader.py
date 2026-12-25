@@ -73,6 +73,8 @@ def approved(settings, previews):
             continue
         if sha256(preview) != shown["digest"]:
             raise ValueError("a preview was changed")
+        if preview["destination"]["server"] != settings.client.endpoint:
+            continue  # An approval holds for one service, even if another has a copy.
         decision = latest_decision(settings, preview["handoff"])
         if (decision is not None and decision["decision"] == "approve"
                 and decision["digest"] == shown["digest"]
@@ -96,20 +98,22 @@ class Notes:
 
     def __init__(self, records, allowed, query):
         self.records, self.rows = [], {}
-        self.disagreements = []  # (record, record it disagrees with), only from approved ones
+        # From what the operator approved, not from the notes. A correction that is damaged, not
+        # indexed yet or not relevant itself must not bring a disputed record back.
+        self.disagreements = [
+            (record_id(saved), old) for saved in allowed.values()
+            if saved.candidate["repository"] == query.repository
+            for old in saved.candidate["disagrees_with"]]
         for saved in records:
             if saved.candidate["repository"] != query.repository:
                 raise ValueError("a record of another repository")
-            known = allowed.get(saved.key)
-            usable = known is not None and known.record == saved.record
-            if usable:  # A relevant record may be disputed by one that is not relevant itself.
-                self.disagreements += [(record_id(saved), old)
-                                       for old in saved.candidate["disagrees_with"]]
             paths = [citation["source"].split(":")[1] for citation in saved.candidate["citations"]
                      if citation["source"].startswith("anchor:")]
             path = next((path for path in paths if path in query.paths), None)
             if saved.candidate["issue"] != query.issue and path is None:
                 continue
+            known = allowed.get(saved.key)
+            usable = known is not None and known.record == saved.record
             row = dict(id=record_id(saved), repository=query.repository, visible=True,
                        issue=saved.candidate["issue"], revision=saved.candidate["revision"],
                        path=path or saved.candidate["path"], claim=saved.key if usable else None)

@@ -228,6 +228,27 @@ class ReaderTests(Case):
         self.assertEqual(self.rows(found)[0]["disputed_by"], [locator(self.stored()[-1])])
         self.assertEqual(worker.work({}, found.brief)["cited"], [])
 
+    def test_a_damaged_or_lost_correction_does_not_bring_the_ruling_back(self):
+        saved = self.ruling()
+        outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
+        proposal = correct(saved, outcome, self.reversed, B, ANCHOR)
+        self.offer(proposal.task, proposal.result)
+        place = note_path("sample/export", 7)
+        self.notes[place][-1] = self.notes[place][-1].replace("Taken from", "Copied from")
+        self.assertEqual(len(self.stored()), 2)
+        for warnings in (("unknown_claim:" + locator(self.stored()[-1]),), ()):
+            found = self.look()
+            self.assertEqual(found.warnings, warnings)
+            self.assertEqual(worker.work({}, found.brief)["asks"], [locator(saved)])
+            del self.notes[place][-1]
+
+    def test_an_approval_holds_for_one_service(self):
+        self.ruling()
+        with Relay(self.service.url) as other:  # The same notes at another address.
+            self.configure(endpoint=other.url)
+            found = self.look()
+        self.assertEqual((found.brief, len(found.records), found.reason), ("", 1, "partial"))
+
     def test_a_withdrawal_during_the_lookup_counts(self):
         self.ruling()
         elsewhere = reader.Reader.elsewhere
@@ -313,7 +334,7 @@ class CorrectionTests(Case):
         self.assertEqual([(row["origin"], row["author"]) for row in made.candidate["citations"]], [
             (locator(saved), B), ("merge:" + LANDED, "service:github-outcomes"),
             ("line-check", "agent:checkout")])
-        self.assertIn("e5", made.candidate["rationale"])
+        self.assertIn("1 review decision (e5)", made.candidate["rationale"])
         self.assertEqual(self.stored()[0], saved)
         shown = [json.loads(line) for line in self.look(revision=LANDED).brief.splitlines()]
         self.assertEqual([(row["value"], row.get("disagrees_with"), row.get("disputed_by"))
@@ -460,7 +481,32 @@ class CorrectionTests(Case):
                         self.assertEqual(shown.status, "needs_approval", shown.reasons)
                         content = shown.preview["content"]
                         self.assertEqual(content["kind"], "observation" if anchor else "hypothesis")
-                        self.assertEqual("and 2 more" in content["rationale"], verdict == "rejected")
+                        self.assertIn("5 review decisions (e20, e21, e22 and 2 more)" if verdict == "rejected"
+                                      else "merges", content["rationale"])
+
+    def test_long_names_stay_out_of_the_text_and_in_the_evidence(self):
+        saved = self.shortcut()
+        names = [letter * 128 for letter in "abc"]
+        lines = encode([json.loads(line) for line in self.lines[:4]] + [
+            dict(review(20 + n, "7:2", R2, "rejected"), id=name) for n, name in enumerate(names)])
+        proposal = correct(saved, self.outcome(saved, self.landed, lines), self.landed, A, ANCHOR)
+        self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+        self.assertEqual(proposal.task["events"][1]["x_reviews"], " ".join(names))
+
+    def test_a_reversal_keeps_its_attestation(self):
+        saved = self.shortcut()
+        made = []
+        for source in ("reversal-1", "reversal-1", "reversal-2"):
+            reverts = [dict(self.reverts[0], source=source)]
+            made.append(correct(saved, self.outcome(saved, self.reversed, None, reverts),
+                                self.reversed, A, ANCHOR))
+        self.assertEqual(made[0], made[1])
+        self.assertEqual(made[0].task["events"][1]["x_reversals"], "reversal-1")
+        self.assertEqual([self.offer(one.task, one.result).status for one in made],
+                         ["saved", "saved", "duplicate"])
+        kept = load_task(made[0].task).sources["event:landing"].digest
+        self.assertIn(kept, [row["digest"] for row in self.stored()[-1].candidate["citations"]])
+        self.assertNotEqual(kept, load_task(made[2].task).sources["event:landing"].digest)
 
     def test_new_evidence_is_a_new_proposal_with_the_same_finding(self):
         saved = self.shortcut()
@@ -589,10 +635,11 @@ class StoryTests(unittest.TestCase):
         def kind_words(trace, stored):
             trace.handoffs[0]["saved"].candidate["kind"] = "private-canary"
 
-        for change in (review_words, save_words, outcome_words, landing_words, kind_words):
+        for change in (save_words, outcome_words, landing_words, kind_words):
             with self.assertRaises(ValueError) as caught:
                 self.build(change)
             self.assertNotIn("canary", str(caught.exception))
+        self.assertNotIn("canary", report.to_json(self.build(review_words)))
 
     def test_a_dependent_check_is_no_verified_use(self):
         def dependent(trace, stored):
@@ -643,6 +690,14 @@ class StoryTests(unittest.TestCase):
         self.assertEqual([row["author_kept"] for row in self.build(reassigned)["handoffs"]],
                          [True, False, True, True, True, True])
 
+        def unknown_author(trace, stored):
+            for row in trace.memory:
+                if row.get("worker") == A:
+                    row["worker"] = "agent:writer-c"
+
+        rows = self.build(unknown_author)["handoffs"]
+        self.assertEqual((rows[0]["author_kept"], rows[0]["recorded_by"]), (False, "worker-3"))
+
         def unvouched(trace, stored):
             for source in trace.handoffs[2]["task"]["sources"].values():
                 source["author"] = "agent:someone"
@@ -659,9 +714,7 @@ class StoryTests(unittest.TestCase):
                          dict(neither=0, memory_only=2, job_only=1, both=1, unknown=0))
 
         def red(trace, stored):
-            for row in trace.job:
-                if row["kind"] == "passed" and row["change"] == "pull-15":
-                    row["kind"] = "failed"
+            trace.checks[-1] = (*trace.checks[-1][:2], "failed")
 
         self.assertEqual(self.build(red)["failures"], dict(neither=1, memory_only=0, job_only=2, both=1, unknown=0))
 
@@ -681,21 +734,41 @@ class StoryTests(unittest.TestCase):
             return change
 
         self.assertTrue(self.build(objection())["attempts"][2]["job_failed"])
+        # A later observation without a decision does not take a rejection back.
+        def noted(trace, stored):
+            objection()(trace, stored)
+            at = next(n for n, row in enumerate(trace.runs) if row["id"] == "e9")
+            trace.runs.insert(at, dict(trace.runs[at - 1], x_decision="reported"))
+
+        row = self.build(noted)["attempts"][2]
+        self.assertEqual((row["review"], row["job_failed"]), ("disputed", True))
         for fields in (dict(x_reviewer=A.upper()), dict(x_independent="false"), dict(revision=R2)):
             row = self.build(objection(**fields))["attempts"][2]
             self.assertEqual((row["review"], row["job_failed"]), ("accepted", False))
 
     def test_a_lost_observation_is_neither_success_nor_failure(self):
-        def lose(log, kind, attempt=None, change=None):
-            def run(trace, stored):
-                rows = getattr(trace, log)
-                rows[:] = [row for row in rows if row["kind"] not in kind or (
-                    row.get("attempt"), row.get("change")) != (attempt, change)]
-            return run
+        def no_lookup(trace, stored):
+            trace.memory[:] = [row for row in trace.memory
+                               if (row["kind"], row["attempt"]) != ("lookup", "8:1")]
 
-        for change, measure in ((lose("memory", ["lookup"], "8:1"), "lookups"),
-                                (lambda trace, stored: trace.saves.pop("7:3"), "handoff results"),
-                                (lose("job", ["passed"], None, "pull-13"), "checks")):
+        def no_check(trace, stored):
+            trace.checks[:] = [row for row in trace.checks if row[0] != "7:3"]
+
+        def older_check(trace, stored):  # Of another attempt at the same pull request.
+            no_check(trace, stored)
+            trace.runs[5]["x_pull"] = "12"
+            for row in trace.job:
+                row.update({"change": "pull-12"} if row.get("change") == "pull-13" else {})
+                row.update({"changes": ["pull-12"]} if row.get("changes") == ["pull-13"] else {})
+
+        def other_revision(trace, stored):
+            trace.checks[:] = [(name, "7f" * 20 if name == "7:3" else revision, result)
+                               for name, revision, result in trace.checks]
+
+        missing = "check of the last revision"
+        for change, measure in ((no_lookup, "lookups"), (no_check, missing), (older_check, missing),
+                                (other_revision, missing),
+                                (lambda trace, stored: trace.saves.pop("7:3"), "handoff results")):
             result = self.build(change)
             self.assertEqual(result["failures"]["unknown"], 1, measure)
             self.assertIn(dict(measure=measure, missing=1, of=4, unit="attempts"), result["unavailable"])
@@ -739,6 +812,7 @@ class WorkerTests(unittest.TestCase):
         for brief in ("", json.dumps(dict(row, conflict="unresolved")),
                       json.dumps(dict(row, kind="handoff"))):
             done = worker.work({}, brief)
+            self.assertEqual(worker.work(dict(format="jsonl"), json.dumps(row))["cited"], [])
             self.assertEqual((worker.check(done["change"]), done["cited"]), (["nested-values"], []))
 
 

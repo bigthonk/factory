@@ -231,7 +231,8 @@ def steps(story):
     failed = worker.check(done["change"])
     expect(failed == ["nested-values"], "fail the first check")
     trace.minute = 6
-    trace.add("job", "failed", "7", change="pull-11")
+    first_try = task["attempt"]["revision"]
+    trace.failed("7", "7:1", first_try)
     task["events"] = [story.events["e1"]]
     first = story.save("ruling", task, result, "7:1")
     trace.saves["7:1"] = "saved"
@@ -320,7 +321,7 @@ def steps(story):
     failed = worker.check(done["change"])
     expect(failed == ["nested-values"], "repeat the failure without memory")
     trace.minute = 42
-    trace.add("job", "failed", "8", change="pull-15")
+    trace.failed("8", "8:1", "89" * 20)
     trace.add("job", "intervention", "8")
     change = worker.work(dict(format="jsonl", empty="empty file"), found["brief"])["change"]
     expect(worker.check(change) + worker.examine(change) == [], "fix the repeated failure")

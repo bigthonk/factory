@@ -23,7 +23,7 @@ def work(ticket, brief):
             continue
         if "conflict" in row or "disputed_by" in row:
             asks.append(row["source"])
-        else:
+        elif "format" not in ticket:  # Otherwise the ticket decides and memory changes nothing.
             change["format"] = "jsonl"
             cited.append(row["source"])
     change.update(ticket)
