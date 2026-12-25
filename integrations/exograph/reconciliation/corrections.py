@@ -74,13 +74,15 @@ def _settled(outcome, github):
     return pull, by, github.snapshot["pulls"]["items"][str(via)]["merge_commit"]
 
 
-def correct(saved, outcome, github, actor, anchor=None):
+def correct(saved, outcome, github, actor, vault, anchor=None):
     """Propose what memory should say after `outcome`, the answer of `outcomes.reconcile`
     for this record and this snapshot.
 
-    `actor` is the configured identity that will save it. The policy refuses the author of
-    the record. `anchor` is a line that the launcher found in the settling commit, with
-    `path`, `line`, `origin` and `author`. Without one the record is only a hypothesis.
+    `actor` is the configured identity that will save it, and `vault` the one it writes to.
+    The policy refuses the author of the record, and a record from another vault. `anchor` is
+    a line that the launcher found in the settling commit, with `path`, `line`, `origin`,
+    `author` and `shared`, which says whether everyone who reads the vault may see that line.
+    The policy refuses one that is not shared. Without one the record is only a hypothesis.
     """
     linked = outcome["linked"]
     if linked != link(saved, linked["pull"], linked["finding"]):
@@ -129,12 +131,15 @@ def correct(saved, outcome, github, actor, anchor=None):
                 dict(row, id="landing", seq=2, kind="landed", revision=revision,
                      x_pull=str(reversed_by or pull), x_reviews=" ".join(events),
                      x_reversals=" ".join(sources))],
-        sources={"event:handoff": dict(origin=locator(saved), author=linked["author"], shared=True),
+        sources={"event:handoff": dict(origin=locator(saved), author=linked["author"],
+                                       shared=saved.candidate["vault"] == vault),
+                 # A merge on the default branch of the repository that the note is about.
                  "event:landing": dict(origin="merge:" + revision, author=OBSERVER, shared=True)})
     if anchor:
         place = "anchor:%s:%d@%s" % (anchor["path"], anchor["line"], revision)
         task["anchors"] = [dict(issue=linked["issue"], revision=revision, path=anchor["path"],
                                 line=anchor["line"])]
-        task["sources"][place] = dict(origin=anchor["origin"], author=anchor["author"], shared=True)
+        task["sources"][place] = dict(origin=anchor["origin"], author=anchor["author"],
+                                      shared=anchor.get("shared", False))
         result["evidence"].append(place)
     return Correction("proposed", revision, task, result)

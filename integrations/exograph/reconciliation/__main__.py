@@ -159,9 +159,13 @@ class Story:
         answer = self.desk.run("commit", name)
         expect(answer["status"] == "saved" and answer["author"] == task["attempt"]["actor"]
                and self.relay.appends == appends + 1, name + ": save once under the right author")
-        saved = approved(load_settings(self.folder / "settings.json"), [shown])[answer["handoff"]]
+        saved = approved(load_settings(self.folder / "settings.json"), [shown],
+                         self.vault(task["attempt"]["actor"]))[answer["handoff"]]
         self.trace.saved(task["attempt"]["issue"], attempt, saved, task, corrects)
         return saved
+
+    def vault(self, identity):
+        return load_settings(self.folder / "settings.json").workers[identity].vault
 
     def routine(self, name, attempt, revision):
         """Offer a plain success. The draft finds nothing worth saving."""
@@ -206,8 +210,8 @@ class Story:
         """Propose a correction under the other worker's name and save it once approved."""
         outcome = self.outcome(saved, github, reverts=reverts)
         actor = B if saved.record.author == A else A
-        proposal = correct(saved, outcome, github, actor, dict(
-            path=SOURCE_FILE, line=line, origin=name + "-check", author="agent:checkout"))
+        proposal = correct(saved, outcome, github, actor, self.vault(actor), dict(
+            path=SOURCE_FILE, line=line, origin=name + "-check", author="agent:checkout", shared=True))
         if proposal.status != "unsettled":
             first, last = outcome["github"]["pulls"][0], outcome["github"]["pulls"][-1]
             landing = ["replaced"] * (first is not last) + ["landed"] + [
@@ -309,8 +313,10 @@ def steps(story):
     same = story.outcome(second, again, story.lines[::-1] * 2)
     newer = read_github(story.folder, reordered(story.github), "snapshot-2")
     trace.reads += [True, True]
-    anchor = dict(path=SOURCE_FILE, line=44, origin="correction-check", author="agent:checkout")
-    repeat = correct(second, story.outcome(second, newer), newer, third.record.author, anchor)
+    anchor = dict(path=SOURCE_FILE, line=44, origin="correction-check", author="agent:checkout",
+                  shared=True)
+    repeat = correct(second, story.outcome(second, newer), newer, third.record.author,
+                     story.vault(third.record.author), anchor)
     before = relay.appends
     story.desk.handoff("again", repeat.task, repeat.result)
     answer = story.desk.run("commit", "again")

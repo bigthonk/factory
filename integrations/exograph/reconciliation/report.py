@@ -109,9 +109,47 @@ def _used(attempts, source):
                         and row["relation"][source] == "other"}) for stage in STAGES}
 
 
-def _handoffs(trace, stored, workers, labels):
+def _one_worker(trace, stored, workers):
+    """The memory log with one name for all identities that may be the same worker, and the
+    number of handoffs with more than one.
+
+    The memory report takes the author of a record from the assignment of the attempt. If the
+    record or the service names somebody else, nobody can say which is right, so nothing
+    between these identities may count as reuse or as an independent check.
+    """
+    names = {}  # locator -> everyone who may have written that record
+    for entry in trace.handoffs:
+        found = names.setdefault(locator(entry["saved"]), {})
+        found.update({entry["task"]["attempt"]["actor"]: 1, entry["saved"].record.author: 1})
+        if entry["corrects"] is None:
+            found[workers.get(entry["saved"].candidate["attempt"])] = 1
+    for saved in stored:
+        names.setdefault(locator(saved), {})[saved.record.author] = 1
+    for row in trace.memory:
+        if row["kind"] == "wrote" and row["evidence"] in names:
+            names[row["evidence"]][workers.get(row["attempt"])] = 1
+
+    same = {}
+
+    def first(name):
+        while name in same:
+            name = same[name]
+        return name
+
+    conflicts = 0
+    for found in names.values():
+        known = [name for name in found if name is not None]
+        conflicts += len(known) > 1
+        for name in known[1:]:
+            if first(name) != first(known[0]):
+                same[first(name)] = first(known[0])
+    return [dict(row, **{field: first(row[field]) for field in ("worker", "by") if field in row})
+            for row in trace.memory], conflicts
+
+
+def _handoffs(trace, stored, log, workers, labels):
     ran = {(row["issue"], row["attempt"]) for row in trace.job if row["kind"] == "started"}
-    attempts = reuse.collect(list(enumerate(trace.memory, 1)), ran).attempts.values()
+    attempts = reuse.collect(list(enumerate(log, 1)), ran).attempts.values()
     found = {}
     for saved in stored:
         found.setdefault(record_id(saved), []).append(saved)
@@ -154,12 +192,15 @@ def _handoffs(trace, stored, workers, labels):
 
 def _review(events, author, head):
     """What others decided about one revision, by the rules of `outcomes`. A single rejection
-    counts, whatever came later. None without a decision."""
-    found = {event["x_decision"] for event in events
-             if event["kind"] == "review" and event["revision"] == head
-             and event.get("x_independent") == "true" and "x_finding" in event
-             and event.get("x_decision") in ("accepted", "rejected")
-             and event.get("x_reviewer", author).lower() != author.lower()}
+    counts, whatever came later. None without a decision. Without an author nobody can tell
+    whether a decision was independent, so it is unknown."""
+    claimed = [(event["x_reviewer"], event["x_decision"]) for event in events
+               if event["kind"] == "review" and event["revision"] == head
+               and event.get("x_independent") == "true" and "x_finding" in event
+               and event.get("x_decision") in ("accepted", "rejected") and event.get("x_reviewer")]
+    if claimed and not author:
+        return "unknown"
+    found = {decision for reviewer, decision in claimed if reviewer.lower() != author.lower()}
     return "disputed" if len(found) > 1 else found.pop() if found else None
 
 
@@ -176,13 +217,13 @@ def _attempts(trace, workers, labels):
         looks = [row["status"] for row in trace.memory
                  if row["kind"] == "lookup" and row["attempt"] == name]
         save = _word(trace.saves.get(name), SAVES)
-        review = _review(events, start["x_author"], head)
+        review = _review(events, start.get("x_author"), head)
         landed = any(event["kind"] == "landed" for event in events)
         # None means that the log does not say, which is neither a success nor a failure.
         memory_failed = (True if any(look in reuse.DEGRADED for look in looks) or save in UNSAVED
                          else False if looks and save else None)
         job_failed = (True if last == "failed" or review in ("rejected", "disputed") or not landed
-                      else False if last else None)
+                      else False if last and review != "unknown" else None)
         yield dict(
             attempt=labels["attempt"][name], issue=labels["issue"][start["issue"]],
             worker=labels["worker"].get(workers.get(name)), lookup=looks[-1] if looks else None, save=save,
@@ -207,10 +248,11 @@ def build(trace, stored):
             *(name for entry in trace.handoffs for name in (locator(entry["saved"]), *(
                 [] if entry["corrects"] is None else ["handoff:%d" % entry["corrects"]])))),
             "evidence"))
-    memory = reuse.build(list(enumerate(trace.job, 1)), list(enumerate(trace.memory, 1)))
+    log, conflicts = _one_worker(trace, stored, workers)
+    memory = reuse.build(list(enumerate(trace.job, 1)), list(enumerate(log, 1)))
     card = scorecard.build(trace.job)
     attempts = list(_attempts(trace, workers, labels))
-    handoffs = list(_handoffs(trace, stored, workers, labels))
+    handoffs = list(_handoffs(trace, stored, log, workers, labels))
     quadrants = {name: sum((row["memory_failed"], row["job_failed"]) == pair for row in attempts)
                  for name, pair in dict(neither=(False, False), memory_only=(True, False),
                                         job_only=(False, True), both=(True, True)).items()}
@@ -233,6 +275,8 @@ def build(trace, stored):
         ("handoff results", sum(row["save"] is None for row in attempts), ran, "attempts"),
         ("check of the last revision", sum(row["last_check"] is None for row in attempts), ran,
          "attempts"),
+        ("reviews", sum(row["review"] == "unknown" for row in attempts), ran, "attempts"),
+        ("handoff authors", conflicts, len(handoffs), "handoffs"),
         ("lookup latency", memory["lookups"]["ms"]["missing"], memory["lookups"]["count"], "lookups"),
         ("lookup tokens", memory["lookups"]["tokens"]["missing"], memory["lookups"]["count"], "lookups"),
         ("attempt tokens", ran - sum(c["tokens_covered"] for c in costs), ran, "attempts"),

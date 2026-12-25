@@ -62,8 +62,8 @@ class Reader(Remote):
         raise PermissionError
 
 
-def approved(settings, previews):
-    """The records that the operator's latest decisions allow, by handoff.
+def approved(settings, previews, vault):
+    """The records in this vault that the operator's latest decisions allow, by handoff.
 
     `previews` are outputs of `worker_write preview` from the operator's own folder. A record
     in a note counts only if it equals one of these, so nobody can add words to the brief.
@@ -75,8 +75,9 @@ def approved(settings, previews):
             continue
         if sha256(preview) != shown["digest"]:
             raise ValueError("a preview was changed")
-        if preview["destination"]["server"] != settings.client.endpoint:
-            continue  # An approval holds for one service, even if another has a copy.
+        place = preview["destination"]
+        if (place["server"], place["vault"]) != (settings.client.endpoint, vault):
+            continue  # An approval holds for one vault of one service, even if another has a copy.
         decision = latest_decision(settings, preview["handoff"])
         if (decision is not None and decision["decision"] == "approve"
                 and decision["digest"] == shown["digest"]
@@ -115,10 +116,12 @@ class Notes:
         self.records, self.rows = [], {}
         # From what the operator approved, not from the notes. A correction that is damaged, not
         # indexed yet or not relevant itself must not bring a disputed record back.
+        # A record that neither they nor the notes hold may be in a vault this worker cannot read.
+        known = {record_id(saved) for saved in (*allowed.values(), *records)}
         self.disagreements = [
             (record_id(saved), old) for saved in allowed.values()
             if saved.candidate["repository"] == query.repository
-            for old in disputes(saved.candidate)]
+            for old in disputes(saved.candidate) & known]
         for saved in records:
             if saved.candidate["repository"] != query.repository:
                 raise ValueError("a record of another repository")
@@ -197,7 +200,7 @@ def preflight(task, identity, settings, previews, *, supervisor=None,
         finally:
             remote.close()
         # Last, because a correction may have been approved and saved during the reads.
-        allowed = approved(settings, previews())
+        allowed = approved(settings, previews(), worker.vault)
         notes = Notes(records, allowed, query)
         brief = notes.mark(retrieve(
             query, notes, {key: claim(saved) for key, saved in allowed.items()}, limits=LIMITS))
