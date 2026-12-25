@@ -131,6 +131,8 @@ class LimitTests(ReaderCase):
         self.limited(Response(429, {"retry-after": "30"}, {}), 1030)
         self.limited(Response(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "4000"}, {}), 4000)
         self.limited(Response(429, {}, {}), 1060)
+        self.limited(Response(429, {"retry-after": "Thu, 01 Jan 2026 00:00:00 GMT"}, {}), 1060)
+        self.limited(Response(403, {"x-ratelimit-remaining": "0"}, {}), 1060)
         self.limited(Response(403, {}, {"message": "You have exceeded a secondary rate limit"}), 1060)
 
     def test_server_error_keeps_position(self):
@@ -227,6 +229,7 @@ class ReferenceTests(unittest.TestCase):
     def test_code_and_comments_are_ignored(self):
         self.check("<!-- Closes #1 --> `Closes #2`\n```\nCloses #3\n```\nCloses #4", closes=[4])
         self.check("<!-- Closes #1")
+        self.check("```\r\nCloses #3\r\n```\r\nCloses #4", closes=[4])
         self.check("Closes `the bug` #5", mentions=[5])
 
 

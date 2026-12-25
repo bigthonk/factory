@@ -47,8 +47,9 @@ _REFERENCE = re.compile(
 def references(text, repository):
     """Return the local numbers that text closes, replaces or only mentions."""
     found = {"closes": set(), "replaces": set(), "mentions": set()}
+    text = (text or "").replace("\r\n", "\n")  # GitHub's web editor saves CRLF.
     # A placeholder keeps "Closes `x` #1" from reading as "Closes #1".
-    for match in _REFERENCE.finditer(_NOT_PROSE.sub("\0", text or "")):
+    for match in _REFERENCE.finditer(_NOT_PROSE.sub("\0", text)):
         repo = match["repo"] or match["urlrepo"]
         if repo and repo.lower() != repository.lower():
             continue
@@ -161,14 +162,21 @@ def _next_link(headers):
     return None
 
 
+def _whole(value):
+    """Return a header's whole number, or None. Retry-After may also hold a date."""
+    return int(value) if re.fullmatch(r"[0-9]+", value or "") else None
+
+
 def _rate_limit_wait(response, now):
     """Return the time to resume at, or None when this is not a rate limit."""
     if response.status not in (403, 429):
         return None
     if "retry-after" in response.headers:
-        return now + int(response.headers["retry-after"])
-    if response.headers.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in response.headers:
-        return max(now + 1, int(response.headers["x-ratelimit-reset"]))
+        seconds = _whole(response.headers["retry-after"])
+        return now + (DEFAULT_WAIT if seconds is None else seconds)
+    if response.headers.get("x-ratelimit-remaining") == "0":
+        reset = _whole(response.headers.get("x-ratelimit-reset"))
+        return now + DEFAULT_WAIT if reset is None else max(now + 1, reset)
     message = response.body.get("message", "") if isinstance(response.body, dict) else ""
     if response.status == 429 or "rate limit" in message.lower():
         return now + DEFAULT_WAIT

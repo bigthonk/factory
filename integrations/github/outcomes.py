@@ -17,10 +17,10 @@ def _verdict(entry, sha):
     runs = latest.values()
     failing = sorted({run["name"] for run in runs
                       if run["status"] == "completed" and run["conclusion"] not in ACCEPTABLE})
+    if not entry["complete"]:
+        return "unknown", failing  # What was not read may hold a failure, or a rerun of one.
     if failing:
         return "failed", failing
-    if not entry["complete"]:
-        return "unknown", []
     if not runs:
         return "missing", []
     if any(run["status"] != "completed" for run in runs):
@@ -67,10 +67,9 @@ def _landings(pulls, snapshot):
         if direct and present is False:
             found[pull["number"]] = dict(state="unknown", at=None, via=None,
                                          evidence="merged into the default branch but absent from its history")
-        elif direct:
+        elif direct and present:
             found[pull["number"]] = dict(state="landed", at=pull["merged_at"], via=pull["number"],
-                                         evidence="merge commit on the default branch" if present
-                                         else "recorded base only; branch history unavailable")
+                                         evidence="merge commit on the default branch")
         elif present:
             found[pull["number"]] = dict(state="landed", at=None, via=None,
                                          evidence="merge commit on the default branch; landing time unknown")
@@ -81,7 +80,7 @@ def _landings(pulls, snapshot):
         changed = False
         for pull in merged:
             number = pull["number"]
-            if pull["base"] == default:
+            if pull["base"] == default:  # Only the branch history can confirm these.
                 continue
             landed = [found[other] for other in carriers(pull)
                       if found.get(other, {}).get("state") == "landed"]
@@ -120,7 +119,7 @@ def _associations(number, pulls, events, snapshot):
     for pull in pulls.values():
         if number in pull["closes"]:
             ties[pull["number"]] = ("stated", "closing keyword in the pull request")
-        elif number in pull["mentions"]:
+        elif number in pull["mentions"] + pull["replaces"]:
             ties[pull["number"]] = ("uncertain", "mentioned without a closing keyword")
     orphans = []
     for commit in [event["commit"] for event in events if event["event"] == "closed" and event["commit"]]:
@@ -144,21 +143,25 @@ def _issue(issue, ties, orphans, events, pulls, landings):
     loose = [tie["pull"] for tie in ties if tie["strength"] == "uncertain"]
     landed = [pull for pull in firm if landings[pull]["state"] == "landed"]
     is_open = issue["state"] == "open"
+    unclear = any(landings[pull]["state"] == "unknown" for pull in firm)
     status, reason, landed_at = None, None, None
 
     if landed:
         times = [landings[pull]["at"] for pull in landed]
-        if reopened and None in times:
-            status, reason = "unknown", "a landing has no known time, so its order with a reopen is unknown"
-        else:
-            since = [at for at in times if at is None or not reopened or at > max(reopened)]
-            if since:
-                status, landed_at = "landed", None if None in since else min(since)
-            elif is_open:
-                status = "reopened"
+        since = [at for at in times if at and (not reopened or at > max(reopened))]
+        if since or not reopened:
+            status = "landed"
+            if None in times:
+                reason = "a landing has no known time, so the first landing is unknown"
             else:
-                status, reason = "unknown", "closed again after a reopen without a new landing"
-    elif any(landings[pull]["state"] == "unknown" for pull in firm):
+                landed_at = min(since)
+        elif None in times or unclear:
+            status, reason = "unknown", "cannot tell whether a landing followed the last reopen"
+        elif is_open:
+            status = "reopened"
+        else:
+            status, reason = "unknown", "closed again after a reopen without a new landing"
+    elif unclear:
         status, reason = "unknown", "cannot tell whether a merged pull request reached the default branch"
     elif is_open and any(pulls[pull]["state"] == "open" for pull in firm):
         status = "in_progress"

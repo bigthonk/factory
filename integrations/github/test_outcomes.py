@@ -144,7 +144,7 @@ class StackTests(Case):
             snapshot[name] = {"items": {}, "complete": False}
             result = reconstruct(snapshot)["pulls"]
             self.assertEqual(result[101]["landing"]["state"], "unknown")
-            self.assertEqual(result[100]["landing"]["state"], "landed")
+            self.assertEqual(result[100]["landing"]["state"], "unknown" if name == "commits" else "landed")
 
 
 class IssueTests(Case):
@@ -158,6 +158,35 @@ class IssueTests(Case):
         result = s.outcome()
         self.assertEqual((result["issues"][1]["status"], result["issues"][1]["landed_at"]), ("landed", at(7)))
         self.assertEqual(result["summary"], {"landed": 1})
+
+    def test_dated_landing_after_a_reopen_outranks_an_undated_one(self):
+        s = self.s
+        s.issue(1)
+        s.pull(100, "Closes #1", base="a", merged=3, on_main=True)
+        s.event("reopened", 1, 5)
+        s.pull(101, "Closes #1", created=6, merged=7)
+        row = s.outcome()["issues"][1]
+        self.assertEqual((row["status"], row["landed_at"]), ("landed", None))
+        self.assertIn("no known time", row["reason"])
+
+    def test_unclear_merge_after_a_reopen_is_unknown(self):
+        s = self.s
+        s.issue(1)
+        s.pull(100, "Closes #1", merged=3)
+        s.event("reopened", 1, 5)
+        s.pull(101, "Closes #1", created=6, merged=7, on_main=False)
+        for state in ("open", "closed"):
+            s.issues[0]["state"] = state
+            row = s.outcome()["issues"][1]
+            self.assertEqual((row["status"], row["reason"]),
+                             ("unknown", "cannot tell whether a landing followed the last reopen"))
+
+    def test_superseding_an_issue_is_an_uncertain_association(self):
+        s = self.s
+        s.issue(1, "closed", "completed")
+        s.pull(100, "Supersedes #1", merged=3)
+        row = s.outcome()["issues"][1]
+        self.assertEqual((row["status"], row["associations"][0]["strength"]), ("unknown", "uncertain"))
 
     def test_closed_again_without_a_new_landing(self):
         s = self.s
@@ -274,10 +303,11 @@ class CheckTests(Case):
 
     def test_incomplete_list_is_never_green(self):
         self.s.pull(100)
-        self.s.check("head-100", "success")
-        snapshot = self.s.snapshot()
-        snapshot["commits/head-100/check-runs"]["complete"] = False
-        self.assertEqual(reconstruct(snapshot)["pulls"][100]["checks"]["verdict"], "unknown")
+        for conclusion in ("success", "failure"):
+            self.s.check("head-100", conclusion)
+            snapshot = self.s.snapshot()
+            snapshot["commits/head-100/check-runs"]["complete"] = False
+            self.assertEqual(reconstruct(snapshot)["pulls"][100]["checks"]["verdict"], "unknown")
 
 
 if __name__ == "__main__":

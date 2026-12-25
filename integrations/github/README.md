@@ -29,11 +29,11 @@ The first command exits with status 75 and prints no outcomes, because the read 
 
 | Status | Meaning |
 | --- | --- |
-| `landed` | An associated pull request reached the default branch, after the last reopen if there was one |
-| `reopened` | It landed, was reopened, and nothing has landed since |
+| `landed` | A `confirmed` or `stated` pull request reached the default branch, after the last reopen if there was one |
+| `reopened` | It landed, was reopened, and nothing has landed since, even if a new pull request is open |
 | `merged_elsewhere` | Merged, but the merge commit was not found on the default branch |
-| `in_progress` | The issue and an associated pull request are open |
-| `open` | No associated pull request is open or merged |
+| `in_progress` | The issue and a `confirmed` or `stated` pull request are open |
+| `open` | No `confirmed` or `stated` pull request is open or merged |
 | `closed_without_landing` | Closed with no sign of a landing |
 | `unknown` | The evidence is missing or conflicts. `reason` says why |
 
@@ -57,7 +57,7 @@ A `stated` association also counts for a pull request into another branch. GitHu
 - On a rate limit it saves the time to resume and returns. Called earlier than that, it makes no request.
 - The previous snapshot stays in place until a new read is whole.
 - If checks, commit lists or branch history are refused, the read continues and the affected outcomes become `unknown`. A refused issue or pull request list stops it with an error.
-- Only the fields used here are saved. Names, titles and descriptions are not.
+- Only the fields used here are saved. People, titles and descriptions are not.
 
 ## Limits
 
@@ -71,11 +71,16 @@ A `stated` association also counts for a pull request into another branch. GitHu
 
 ## Proposed interface extension
 
-Nothing shared changes here. The [starter replay](../../examples/replay/events.jsonl) has one attempt per issue, no reopen, and rejects any event after `landed`. If consumers agree on a version, two additions would carry these results:
+Nothing shared changes here, and the adapter does not write [v1 events](../../contracts/events/README.md) yet. A first landing already fits v1, with the extra evidence in extension fields:
 
 ```json
-{"id":"x","minute":6,"issue":"A","kind":"landed","pull":13,"via":12,"association":"stated"}
-{"id":"y","minute":9,"issue":"A","kind":"reopened"}
+{"version":1,"id":"x","seq":2,"issue":"3","attempt":"pr-13","kind":"landed","event_ms":360000,"revision":"head-13","x_via":"pr-12","x_association":"stated"}
 ```
 
-Expected result: issue A counts once and its state is `reopened` until another `landed` event arrives.
+A reopen does not fit, because `landed` ends an issue in v1. A later version could add this record:
+
+```json
+{"version":2,"id":"y","seq":3,"issue":"3","kind":"reopened","event_ms":540000}
+```
+
+Expected result: issue 3 counts once, and its state is `reopened` until a new attempt lands.
