@@ -103,12 +103,16 @@ def trace(row, events, spans, zero, through):
             break
     else:
         return dict(problem="the event log does not accept it at the same minute")
-    own = [s for s in spans if s["kind"] == "clock" or s["issue"] == name]
+    before, whole = ({e["attempt"] for e in group if e["issue"] == name and "attempt" in e}
+                     for group in (known[:end], events))
+    own = [s for s in spans if s["kind"] == "clock" or
+           s["issue"] == name and s.get("attempt") not in whole - before]
     found = timeline.build(known[:end], own, minute)["issues"][name]
     if found["state"] != "accepted":
         return dict(problem="its claim is missing from the event log")
     # With nothing recorded, the timeline's zero says only that no wait was seen.
-    blank = found["elapsed_ms"] and found["unrecorded_ms"] == found["elapsed_ms"]
+    blank = found["unrecorded_ms"] == found["elapsed_ms"] and (
+        found["elapsed_ms"] or all(s["elapsed_ms"] is None for s in found["stages"].values()))
     return dict(
         problem=None, elapsed_ms=found["elapsed_ms"],
         wait_ms=None if blank else found["critical_wait_ms"],
@@ -147,7 +151,8 @@ def summarize_waits(rows):
 def open_reviews(events, close, zero, repositories):
     """Find review requests with no answer at the close of a period."""
     now = seconds(zero, close)
-    past = [e for e in events if e["minute"] * 60 < now]
+    # A minute that the close cuts in two may hold events from after it, so leave it out.
+    past = [e for e in events if (e["minute"] + 1) * 60 <= now]
     issues = scorecard.collect(past)[0]
     seen = {issue_key(name)[0] for name in issues}
     ages, unmatched = [], 0
@@ -259,6 +264,21 @@ def segment_cost(costs, repository, accepted):
 
 # Report ---------------------------------------------------------------------------
 
+def unexplained(row, repository):
+    """List what GitHub shows after the acceptance and no record explains.
+
+    The window lists what falls inside seven days. Later landings are added here.
+    """
+    number, window = row["issue"], row["window"]
+    linked = repository.issues[number]["firm"]
+    known = set(row["pulls"]) | {e["pull"] for e in repository.of("follow_up", issue=number)}
+    known |= {by for pull in linked for _, _, by in repository.reverts.get(pull, ())}
+    late = [n for n in sorted(linked - known) if (
+        repository.pulls[n]["at"] or repository.pulls[n]["not_before"] or "") >= window["ends_at"]]
+    return window["loose_ends"] + [
+        "pull request %d landed after the seven days and is not classified" % n for n in late]
+
+
 def segment(rows, observed, repository, reviews, costs):
     total = verified.summarize(rows, [])
     known = [r["waits"]["retries"] for r in rows if not r["waits"]["problem"]]
@@ -270,7 +290,7 @@ def segment(rows, observed, repository, reviews, costs):
         pending_with_regression=total["pending_with_regression"],
         rework=dict(retried=sum(n > 0 for n in known), retries=sum(known), known=len(known),
                     after=sum(bool(k) for k in kinds),
-                    unclear=sum(not row["regressions"] and bool(row["window"]["loose_ends"])
+                    unclear=sum(not row["regressions"] and bool(row["unexplained"])
                                 for row in rows),
                     kinds={kind: sum(kind in k for k in kinds) for kind in verified.REGRESSIONS}),
         people=total["interventions"], waits=summarize_waits(rows), reviews=reviews,
@@ -284,6 +304,7 @@ def build(inputs):
     repositories = list(outcome["repositories"])
     # One pass checks both files, including rows that no accepted issue uses.
     whole = timeline.build(events, inputs["spans"])
+    events = list({e["id"]: e for e in events}.values())  # Exact repeats, as checked above.
     if not all(issue_key(e["issue"]) for e in events):
         raise ValueError("the event log must name issues like example/api#1")
     named = {issue_key(e["issue"])[0] for e in events} | {
@@ -294,7 +315,14 @@ def build(inputs):
             sorted(named - set(repositories))))
     # Nothing after the oldest GitHub read is known for every repository.
     cut = min(r["read_at"] for r in outcome["repositories"].values())
-    issues = [dict(row, period=None, waits=None) for row in outcome["issues"]]
+    if not all(scorecard.is_name(row["github_status"]) for row in outcome["issues"]):
+        raise ValueError("an issue in the GitHub outcomes has no valid status")
+    log = [r for r in verified.read_log(inputs["log"]) if r["recorded_at"] <= outcome["as_of"]]
+    joined = {name: verified.Repository(name, snapshot, [
+        r for r in log if r["repository"] == name]) for name, snapshot in
+        verified.latest_snapshots(inputs["outcomes"], outcome["as_of"]).items()}
+    issues = [dict(row, period=None, waits=None, unexplained=unexplained(
+        row, joined[row["repository"]]) if row["window"] else []) for row in outcome["issues"]]
     owner = owners(events)
     periods, notes = [], []
     for number, given in enumerate(inputs["periods"]):
@@ -328,8 +356,7 @@ def build(inputs):
                 if row["accepted_at"] >= cut else "outside every period"))
         if row["waits"] and row["waits"]["problem"]:
             notes.append("%s has no known waits: %s." % (name, row["waits"]["problem"]))
-        if row["window"]:
-            notes += ["%s: %s." % (name, text) for text in row["window"]["loose_ends"]]
+        notes += ["%s: %s." % (name, text) for text in row["unexplained"]]
     notes += ["The event log names %s, which the GitHub outcomes do not have." % name
               for name in sorted({e["issue"] for e in events}) if issue_key(name) not in names]
     notes += ["Span %s names %s, which has no events." % (s["id"], s["issue"])

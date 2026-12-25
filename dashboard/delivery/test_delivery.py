@@ -221,6 +221,13 @@ class CostTest(unittest.TestCase):
             for text in (build.show_rate(row), build.show_billed(row, costs)):
                 self.assertEqual(build.ESTIMATED in text, marked)
 
+        for event in data["events"]:
+            if event.get("attempt") == "api-1-a":
+                event["attempt"] = "renamed"
+        page = build.render(report.build(data))
+        row = page[page.index("No known repository"):].split("</tr>")[0]
+        self.assertIn(build.ESTIMATED, row)
+
     def test_zero_charge_gives_no_ratio(self):
         data = inputs()
         for item in data["periods"][0]["ledger"]["bills"]:
@@ -360,6 +367,29 @@ class ReopenTest(unittest.TestCase):
         data["events"].insert(place, dict(id="x1", issue=first["issue"], minute=first["minute"],
                                           kind="started", attempt="api-1-b"))
         self.assertEqual(issue(report.build(data), API, 1)["waits"]["retries"], 0)
+        # Late copies of old events change nothing.
+        data["events"] += data["events"][:2]
+        self.assertEqual(issue(report.build(data), API, 1)["waits"]["retries"], 0)
+
+    def test_a_broken_span_of_later_rework_changes_nothing(self):
+        data = inputs()
+        span = next(s for s in data["spans"] if s.get("attempt") == "api-2-b"
+                    and s["stage"] == "ci_queue")
+        del span["start_ms"]
+        self.assertTrue(issue(report.build(data), API, 2)["waits"]["fully_timed"])
+
+    def test_an_unexplained_landing_after_the_window_is_unclear_rework(self):
+        data = inputs()
+        data["outcomes"][1]["outcomes"]["issues"]["1"]["associations"].append(
+            dict(pull=24, strength="confirmed", basis="invented"))
+        view = report.build(data)
+        row = find(view, 0, WEB)
+        self.assertEqual((row["windows"]["clean"], row["rework"]["unclear"]), (1, 1))
+        self.assertTrue(any("web#1: pull request 24 landed after" in n for n in view["notes"]))
+        data["log"].append(dict(id="x1", repository=WEB, kind="follow_up", issue=1, pull=24,
+                                at="2026-02-17T18:00:00Z", recorded_at="2026-02-17T18:00:00Z"))
+        rework = find(report.build(data), 0, WEB)["rework"]
+        self.assertEqual((rework["after"], rework["unclear"]), (1, 0))
 
     def test_verified_once_however_often_it_is_accepted(self):
         view = report.build(inputs())
@@ -401,6 +431,24 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual((waits["wait"]["issues"], waits["wait"]["unknown"]), (1, 1))
         self.assertEqual(waits["elapsed"]["issues"], 2)
         self.assertIn("no time recorded", build.render(view))
+
+    def test_untimed_delivery_within_one_minute_is_not_zero_waiting(self):
+        data = inputs()
+        kept = [dict(e, minute=750) for e in data["events"] if e["issue"] == "example/api#1"
+                and e["kind"] in ("started", "landed", "accepted")]
+        data["events"] = sorted(kept + [e for e in data["events"] if e["issue"] != "example/api#1"],
+                                key=lambda e: e["minute"])
+        data["spans"] = [s for s in data["spans"] if s["issue"] != "example/api#1"]
+        waits = issue(report.build(data), API, 1)["waits"]
+        self.assertEqual((waits["elapsed_ms"], waits["wait_ms"]), (0, None))
+
+    def test_an_answer_in_the_minute_of_the_read_does_not_resolve_a_review(self):
+        data = inputs()
+        for snapshot in data["outcomes"]:
+            snapshot["read_at"] = "2026-02-18T23:59:30Z"
+        data["events"].append(dict(id="x1", issue="example/web#3", minute=24479, kind="review",
+                                   change="web-pull-23"))
+        self.assertEqual(find(report.build(data), 2)["reviews"]["open"], 1)
 
     def test_an_unusable_span_makes_timing_partial(self):
         data = inputs()
@@ -509,6 +557,12 @@ class SettingsTest(unittest.TestCase):
             edit(settings)
             with self.assertRaisesRegex(ValueError, message):
                 report.check(settings)
+
+    def test_malformed_github_status_is_refused(self):
+        data = inputs()
+        data["outcomes"][0]["outcomes"]["issues"]["1"]["status"] = None
+        with self.assertRaisesRegex(ValueError, "no valid status"):
+            report.build(data)
 
     def test_a_bad_file_writes_no_page(self):
         with tempfile.TemporaryDirectory() as folder:

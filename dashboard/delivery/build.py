@@ -304,7 +304,9 @@ def costs(view):
                          show_billed(segment, cost),
                          show_list_value(segment["cost"], cost["problems"]), gaps])
         if cost["unowned"] or report.has_unattributed(cost):
-            rows.append(["No known repository", cell(money(cost["unattributed"]["billed"])),
+            rows.append(["No known repository", cell(
+                money(cost["unattributed"]["billed"]),
+                cost["unattributed"]["estimated"] and ESTIMATED),
                          show_list_value(cost["unattributed"], cost["problems"]),
                          none("listed for all repositories")])
         groups.append((escape(period_name(period)) + partial(period), rows))
@@ -340,7 +342,7 @@ def show_issue(row, as_of):
     return [issue_name(row), clock(row["accepted_at"]), *times,
             unknown() if row["first_check"] == "missing" else row["first_check"],
             show_window(row["window"], as_of), escape(after) or (
-                unknown("see below") if row["window"]["loose_ends"] else none("none recorded")),
+                unknown("see below") if row["unexplained"] else none("none recorded")),
             unknown() if person is None else person,
             escape(row["github_status"].replace("_", " "))]
 

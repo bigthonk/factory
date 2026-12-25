@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 43 and 4 tests, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 48 and 4 tests, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -65,7 +65,7 @@ Five rules join the files. None changes a shared format.
 
 **Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It is unknown when no time was recorded, and when the event log is not complete up to the acceptance. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
 
-**Unresolved reviews.** Review requests with no answer in the event log when the period closed, for any issue. A request for a change that was later replaced stays unresolved until the log answers it.
+**Unresolved reviews.** Review requests with no answer in the event log when the period closed, for any issue. If a read falls inside a minute, events from that minute are left out. A request for a change that was later replaced stays unresolved until the log answers it.
 
 **Quality and human time.** These follow the issues verified in a period, wherever they are now.
 
