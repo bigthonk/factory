@@ -6,15 +6,16 @@ Issues landed: 2 of 2. Reopened after that: 1. Accepted at the end: 1.
 
 ## Origin of each handoff
 
-Compared with what a separate client read back from memory.
+Compared with what a separate client read back from memory. A reconciliation is no attempt of a worker. It saves a correction after reading what landed.
 
-| Handoff | Issue | Kind | Recorded by | Stored as approved | Author kept | Evidence kept | Corrects | Link kept |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| evidence-1 | issue-1 | decision | worker-1 | yes | yes | 2 of 2 | - | - |
-| evidence-2 | issue-1 | observation | worker-2 | yes | yes | 1 of 1 | - | - |
-| evidence-3 | issue-1 | observation | worker-1 | yes | yes | 3 of 3 | evidence-2 | yes |
-| evidence-4 | issue-1 | observation | worker-2 | yes | yes | 3 of 3 | evidence-1 | yes |
-| evidence-5 | issue-1 | observation | worker-1 | yes | yes | 3 of 3 | evidence-2 | yes |
+| Handoff | Issue | Made in | Kind | Recorded by | Stored as approved | Author kept | Evidence kept | Corrects | Link kept |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| evidence-1 | issue-1 | attempt-1 | decision | worker-1 | yes | yes | 2 of 2 | - | - |
+| evidence-2 | issue-1 | attempt-2 | observation | worker-2 | yes | yes | 1 of 1 | - | - |
+| evidence-3 | issue-1 | reconciliation | observation | worker-1 | yes | yes | 3 of 3 | evidence-2 | yes |
+| evidence-4 | issue-2 | attempt-4 | observation | worker-2 | yes | yes | 1 of 1 | - | - |
+| evidence-5 | issue-1 | reconciliation | observation | worker-2 | yes | yes | 3 of 3 | evidence-1 | yes |
+| evidence-6 | issue-1 | reconciliation | observation | worker-1 | yes | yes | 3 of 3 | evidence-2 | yes |
 
 ## Handoffs actually used
 
@@ -25,8 +26,9 @@ How many **other** workers got how far with each one, then what became of the wo
 | evidence-1 | 1 | 1 | 1 | 1 | accepted | replaced, landed, reversed |
 | evidence-2 | 1 | 1 | 0 | 0 | rejected | replaced, landed, reversed |
 | evidence-3 | 0 | 0 | 0 | 0 | - | - |
-| evidence-4 | 0 | 0 | 0 | 0 | - | - |
+| evidence-4 | 0 | 0 | 0 | 0 | accepted | landed |
 | evidence-5 | 0 | 0 | 0 | 0 | - | - |
+| evidence-6 | 0 | 0 | 0 | 0 | - | - |
 
 Verified uses between workers: 1, in 0 accepted issues. Observed in 2 of 2 issues.
 
@@ -41,7 +43,7 @@ A memory failure is a lookup or a save that did not work. A job failure is a las
 | attempt-1 | issue-1 | worker-1 | no hits | saved | no | failed | accepted | no | yes |
 | attempt-2 | issue-1 | worker-2 | ok | saved | no | passed | rejected | no | yes |
 | attempt-3 | issue-1 | worker-1 | ok | no record | no | passed | accepted | yes | no |
-| attempt-4 | issue-2 | worker-2 | unavailable | no record | yes | failed, passed | accepted | yes | no |
+| attempt-4 | issue-2 | worker-2 | unavailable | saved | yes | failed, passed | accepted | yes | no |
 
 Only memory failed: 1. Only the job failed: 2. Both: 0. Neither: 1.
 
@@ -54,7 +56,7 @@ Repeat failures: 1 of 3 recorded failures had already happened in an earlier att
 | issue-1 | 3 | 3200 (3 of 3) | 0.550000 (2 of 3) |
 | issue-2 | 1 | 1500 (1 of 1) | 0.400000 (1 of 1) |
 
-The brackets show how many attempts have a figure. Lookups returned at most 475 tokens.
+The brackets show how many attempts have a figure. The 3 lookups with a figure returned at most 475 tokens together.
 
 ## Unavailable measurements
 
@@ -63,11 +65,11 @@ The brackets show how many attempts have a figure. Lookups returned at most 475 
 | Lookup latency | 4 of 4 lookups |
 | Lookup tokens | 1 of 4 lookups |
 | Actual cost | 1 of 4 attempts |
-| Landed outcomes | 1 of 5 reads of GitHub |
+| Landed outcomes | 1 of 6 reads of GitHub |
 | Comparison with memory off | 2 of 2 issues |
 
 ## Writes to memory
 
-5 approved records. 3 results and outcomes held nothing new and were not saved. All 82 telemetry events stayed in local files.
+6 approved records. 3 results and outcomes held nothing new and were not saved. All 83 telemetry events stayed in local files.
 
 Evidence available on 2 of 2 issues with memory. This is one invented story. It shows that the measures work and says nothing about how much memory helps.

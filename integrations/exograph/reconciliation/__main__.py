@@ -75,8 +75,8 @@ class Story:
         with open(FIXTURES / "events.jsonl", "rb") as stream:
             self.lines = stream.read().splitlines()
         self.events = {row["id"]: row for row in map(json.loads, self.lines)}
-        self.github, self.reversal = (load_json(FIXTURES / name)
-                                      for name in ("github.json", "reversal.json"))
+        self.github, self.second, self.reversal = (
+            load_json(FIXTURES / name) for name in ("github.json", "second.json", "reversal.json"))
         self.workers = {}  # attempt -> worker
 
     # Processes -----------------------------------------------------------------------------
@@ -102,6 +102,13 @@ class Story:
         place = VAULT, note_path(REPOSITORY, issue)
         return [parse(line, *place) for line in self.desk.lines(issue)]
 
+    def everything(self):
+        return self.stored(7) + self.stored(8)
+
+    def act(self, ticket, brief):
+        """A worker process gets its ticket and the brief, and no credential."""
+        return self._process("worker", dict(ticket=ticket, brief=brief))
+
     # One attempt ---------------------------------------------------------------------------
 
     def begin(self, event, revision, ticket):
@@ -115,7 +122,7 @@ class Story:
         available = [locator(entry["saved"]) for entry in self.trace.handoffs]
         found = self.ask_memory(issue, attempt, revision, identity)
         self.trace.lookup(issue, attempt, available, found)
-        done = self._process("worker", dict(ticket=ticket, brief=found["brief"]))
+        done = self.act(ticket, found["brief"])
         shown = {json.loads(line)["source"] for line in found["brief"].splitlines()}
         expect(set(done["cited"]) <= set(done["read"]) <= shown, "cite only what was shown")
         for kind in ("read", "cited"):
@@ -171,10 +178,18 @@ class Story:
         self.trace.saves[attempt] = answer["status"]
         self.trace.routine += 1
 
+    def accept(self, saved, github):
+        """Accept the issue of a handoff if a landing with checks and review is proven."""
+        outcome = self.outcome(saved, github)
+        pull = verified_landing(outcome)
+        expect(pull is not None, "verify the merge")
+        self.trace.add("job", "accepted", saved.candidate["issue"], changes=["pull-%d" % pull])
+        return pull
+
     def outcome(self, saved, github, lines=None, reverts=()):
         """What became of one handoff, from the review adapter."""
-        pull, finding = {"output-format": (11, "output-format"),
-                         "empty-export": (12, "empty-export")}[saved.candidate["topic"]]
+        pull, finding = {"output-format": (11, "output-format"), "empty-export": (12, "empty-export"),
+                         "nested-rows": (15, "rows-round-trip")}[saved.candidate["topic"]]
         return reconcile(link(saved, pull, finding), self.lines if lines is None else lines,
                          github, reverts=reverts)
 
@@ -237,7 +252,7 @@ def steps(story):
     yield row("worker B retrieves it and acts on it", cites=cited(used), check=[])
 
     trace.observe(story.events["e4"])
-    own = load_json(FIXTURES / "handoff.json")
+    own = load_json(FIXTURES / "shortcut.json")
     own["task"]["events"] = [story.events[name] for name in ("e3", "e4")]
     second = story.save("shortcut", own["task"], own["result"], "7:2")
     trace.saves["7:2"] = "saved"
@@ -267,10 +282,9 @@ def steps(story):
     github = read_github(story.folder, story.github, "snapshot-1")
     trace.reads.append(True)
     trace.minute = 36
-    status, outcome, _ = story.reconcile(first, github, "ruling-landed", 31)
-    expect(status == "routine" and verified_landing(outcome) == 13, "verify the merge")
-    trace.add("job", "accepted", "7", changes=["pull-13"])
-    yield row("the replacement lands", pull=verified_landing(outcome), ruling=status)
+    status, _, _ = story.reconcile(first, github, "ruling-landed", 31)
+    expect(status == "routine", "propose nothing for an expected landing")
+    yield row("the replacement lands", accepted=story.accept(first, github), ruling=status)
 
     status, outcome, third = story.reconcile(second, github, "correction", 44)
     expect(status == "saved" and third.candidate["disagrees_with"] == [record_id(second)],
@@ -311,18 +325,29 @@ def steps(story):
     change = worker.work(dict(format="jsonl", empty="empty file"), found["brief"])["change"]
     expect(worker.check(change) + worker.examine(change) == [], "fix the repeated failure")
     story.verify_use("8", "8:1", done)
-    for name in ("e11", "e12", "e13"):
+    trace.observe(story.events["e11"])
+    own = load_json(FIXTURES / "lesson.json")
+    own["task"]["events"] = [story.events[name] for name in ("e10", "e11")]
+    lesson = story.save("lesson", own["task"], own["result"], "8:1")
+    trace.saves["8:1"] = "saved"
+    names[locator(lesson)] = "lesson"
+    for name in ("e12", "e13"):
         trace.observe(story.events[name])
-    story.routine("outage", "8:1", story.events["e13"]["revision"])
     trace.minute = 51
-    trace.add("job", "accepted", "8", changes=["pull-15"])
+    data = later(story.github, story.second)
+    github = read_github(story.folder, data, "snapshot-3")
+    trace.reads.append(True)
+    landed = story.accept(lesson, github)
+    status, _, _ = story.reconcile(lesson, github, "lesson-landed", 12)
+    expect(status == "routine", "propose nothing for an expected landing")
     story.finish("8", "8:1", 51, 1500, "0.40", failed)
-    yield row("memory is down for issue 8", lookup=found["reason"], repeats=failed, landed=True)
+    yield row("memory is down when issue 8 starts", lookup=found["reason"], repeats=failed,
+              accepted=landed, lesson=status)
 
     # The landing is reversed. Both handoffs get a new correction, and nothing is edited.
     lines = story.desk.lines(7)
-    data = later(story.github, story.reversal)
-    github = read_github(story.folder, reordered(data), "snapshot-3")
+    data = later(data, story.reversal)
+    github = read_github(story.folder, reordered(data), "snapshot-4")
     trace.reads.append(True)
     trace.minute = 60
     trace.add("job", "landed", "7", change="pull-14")
@@ -337,9 +362,8 @@ def steps(story):
     yield row("the merge is reversed", corrects=["ruling", "shortcut"],
               says=made.candidate["finding"])
 
-    report = reports.build(trace, story.stored())
-    expect(len(report["handoffs"]) == relay.appends == 5 and not story.desk.lines(8),
-           "store approved records only")
+    report = reports.build(trace, story.everything())
+    expect(len(report["handoffs"]) == relay.appends == 6, "store approved records only")
     expect(all(entry["stored_as_approved"] and entry["author_kept"]
                and entry["citations_kept"] == entry["citations"] > 0
                and entry["link_kept"] in (None, True) for entry in report["handoffs"]),
@@ -358,9 +382,12 @@ def steps(story):
         and all(entry["revision"] == "current" for entry in text[:2])
         and all(entry["revision"] == "drift" for entry in text[2:]) and len(text) == 5,
         "show the corrections first")
-    yield row("the next worker reads the corrections", current=sorted(
-        cited(entry["source"] for entry in text[:2])), older=sorted(
-        cited(entry["source"] for entry in text[2:])))
+    done = story.act({}, found["brief"])
+    expect(done["cited"] == [] and cited(done["asks"]) == ["ruling"], "ask about a disputed ruling")
+    yield row("the next worker asks before it follows a disputed ruling", asks=cited(done["asks"]),
+              current=sorted(
+                  cited(entry["source"] for entry in text[:2])),
+              older=sorted(cited(entry["source"] for entry in text[2:])))
 
 
 def publish(folder, trace, stored):
@@ -390,12 +417,16 @@ def main(arguments=None):
                 for row in steps(story):
                     print(json.dumps(row), flush=True)
                 if options.report:
-                    publish(options.report, story.trace, story.stored())
+                    publish(options.report, story.trace, story.everything())
     except (Surprise, SmokeFailure) as error:
-        print(json.dumps(dict(step="failed", reason=str(error))))
-        return 1
-    print(json.dumps(dict(step="passed")))
-    return 0
+        reason = str(error)
+    except Exception as error:  # Its text may hold a path or an address.
+        reason = "unexpected " + type(error).__name__
+    else:
+        print(json.dumps(dict(step="passed")))
+        return 0
+    print(json.dumps(dict(step="failed", reason=reason)))
+    return 1
 
 
 if __name__ == "__main__":

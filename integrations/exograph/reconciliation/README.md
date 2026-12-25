@@ -14,20 +14,20 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 28 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+The suites run 38 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
 {"step": "worker B retrieves it and acts on it", "cites": ["ruling"], "check": [], "records": 1, "appends": 1}
 {"step": "review rejects worker B's change", "finding": "shortcut", "problem": ["empty-export"], "records": 2, "appends": 2}
 {"step": "GitHub is unreachable", "outcome": "unknown", "correction": "unsettled", "records": 2, "appends": 2}
-{"step": "the replacement lands", "pull": 13, "ruling": "routine", "records": 2, "appends": 2}
+{"step": "the replacement lands", "accepted": 13, "ruling": "routine", "records": 2, "appends": 2}
 {"step": "a correction goes through approval", "author": "agent:writer-a", "corrects": ["shortcut"], "says": "Review rejected the finding behind pull request 12. Pull request 13 landed in its place.", "records": 3, "appends": 3}
 {"step": "reordered and repeated events", "same_candidate": true, "commit": "saved", "records": 3, "appends": 3}
-{"step": "memory is down for issue 8", "lookup": "unavailable", "repeats": ["nested-values"], "landed": true, "records": 3, "appends": 3}
-{"step": "the merge is reversed", "corrects": ["ruling", "shortcut"], "says": "Review rejected the finding behind pull request 12. Pull request 13 landed in its place. Pull request 14 reversed it later.", "records": 5, "appends": 5}
-{"step": "the report is ready", "verified_uses": 1, "missed": 2, "failures": {"neither": 1, "memory_only": 1, "job_only": 2, "both": 0}, "records": 5, "appends": 5}
-{"step": "the next worker reads the corrections", "current": ["ruling-reversed", "shortcut-reversed"], "older": ["correction", "ruling", "shortcut"], "records": 5, "appends": 5}
+{"step": "memory is down when issue 8 starts", "lookup": "unavailable", "repeats": ["nested-values"], "accepted": 15, "lesson": "routine", "records": 4, "appends": 4}
+{"step": "the merge is reversed", "corrects": ["ruling", "shortcut"], "says": "Review rejected the finding behind pull request 12. Pull request 13 landed in its place. Pull request 14 reversed it later.", "records": 6, "appends": 6}
+{"step": "the report is ready", "verified_uses": 1, "missed": 2, "failures": {"neither": 1, "memory_only": 1, "job_only": 2, "both": 0}, "records": 6, "appends": 6}
+{"step": "the next worker asks before it follows a disputed ruling", "asks": ["ruling"], "current": ["ruling-reversed", "shortcut-reversed"], "older": ["correction", "ruling", "shortcut"], "records": 6, "appends": 6}
 {"step": "passed"}
 ```
 
@@ -37,8 +37,8 @@ The suites run 28 and 4 tests and each prints `OK`. The first command follows tw
 2. Worker B is a new process with its own credential and no chat. It finds the ruling, exports JSON Lines and passes. Without the brief the same worker writes CSV.
 3. A reviewer rejects B's shortcut for empty files. A replacement lands, and it counts as accepted only with passing checks and an independent review of that very revision.
 4. B's saved shortcut is now wrong. A correction goes through the same `preview`, `decide` and `commit`. Events in another order, sent twice or read again later lead to the same record.
-5. Memory is down for issue 8. The worker repeats A's failure, fixes it and lands anyway.
-6. The merge is reversed. Both handoffs get a new correction, and the next worker reads those first.
+5. Memory is down when issue 8 starts. The worker repeats A's failure and fixes it. Memory is back in time for its handoff, and the change lands after the same proof as the first one.
+6. The merge is reversed. Both handoffs of issue 7 get a new correction. The next worker reads those first, and asks about the ruling instead of following it.
 
 If you have an Exograph binary, the same steps run against the real thing in a temporary folder, with the same output:
 
@@ -66,7 +66,7 @@ python3 -m integrations.exograph.reconciliation.reader --settings settings.json 
 - `previews/` is the operator's folder with the outputs of `worker_write preview`, each named `*.preview.json`. Workers must not be able to write there.
 - `task.json` is the envelope of `worker_read`. Set the credential of this one worker only for this command.
 
-A record reaches the brief only if it equals a preview that the operator's latest decision approves. Any other record gives the warning `unknown_claim`, and other lines of the note are ignored. Records of another revision are marked `drift`. A correction names the records it disagrees with, and both stay visible.
+A record reaches the brief only if it equals a preview that the operator's latest decision approves. Any other record gives the warning `unknown_claim`, and other lines of the note are ignored. Records of another revision are marked `drift`. A correction carries `disagrees_with` and the record it contradicts `disputed_by`, each with a list of locators. Both lines stay visible. A worker should ask a person before it follows a disputed one.
 
 Pass only `brief` to the worker, as untrusted text. `found` lists the relevant records with the author that the service stamped, for the launcher. An outage or a refused credential gives an empty brief and `"continue_task": true`. The exit status is 2 only for unusable input. In Python, `reader.preflight` also takes a `Supervisor` and the lease check of [workers/memory](../../../workers/memory/README.md).
 
@@ -90,10 +90,10 @@ proposal = correct(record, outcome, github, "agent:writer-a", anchor)
 | `unsettled` | No landing is certain. This includes open or closed pull requests, green checks and a GitHub outage |
 | `ambiguous` | Several pull requests claim to reverse the landing. A person has to look |
 
-- The correction cites the earlier record with its author, the merge and, if you pass one, a line of the settled commit as `anchor`. Without an anchor it is saved as a hypothesis.
+- The correction cites the earlier record with its author, the merge and, if you pass one, a line of the settled commit as `anchor`. For a stacked merge, that commit is the one of the pull request that carried it to the default branch. Without an anchor it is saved as a hypothesis.
 - The texts are fixed sentences with pull request numbers. No comment or worker text is copied.
 - The author of a record cannot correct it. The policy answers `self_endorsement`.
-- Its attempt ID comes from the facts, not from the snapshot. The same facts find the same record, and a second identity with the same facts gets `duplicate`. Another review gives a new proposal, marked `same_finding` for the operator.
+- Its attempt ID comes from the facts, not from the snapshot. The same facts find the same record, and a second identity with the same facts gets `duplicate`. Another review or another anchor gives a new proposal, which the policy compares with the saved one.
 
 ## The report
 
@@ -101,14 +101,14 @@ proposal = correct(record, outcome, github, "agent:writer-a", anchor)
 
 | Section | Meaning |
 | --- | --- |
-| Origin | **Stored as approved** means exactly one record with this ID that equals the approved one. **Author kept** compares the service's stamp with the worker who ran the attempt. **Evidence kept** counts citations whose origin, author and digest match both the launcher's sources and the stored record. **Link kept** means that a correction still cites and contradicts its record. |
-| Used | Other workers who retrieved, read or cited the record, and uses that a reviewer confirmed. A worker's own record never counts. |
+| Origin | **Made in** is the attempt that wrote the handoff, or `reconciliation` for a correction. **Stored as approved** means exactly one record with this ID that equals the approved one. **Author kept** compares the service's stamp with the worker who ran the attempt. **Evidence kept** counts citations whose origin, author and digest match both the launcher's sources and the stored record. **Link kept** means that a correction still cites and contradicts its record. |
+| Used | Other workers who retrieved, read or cited the record, and uses that a reviewer confirmed. A worker's own record never counts, and neither does a check by the worker or a writer of the record. |
 | Failures | **Memory failed**: a lookup or save that did not work. **Job failed**: the last check did not pass, the last review rejected it, or it did not land. An earlier failed check is in the list of checks and among the repeat failures. |
 | Costs, unavailable | Sums cover only attempts with a figure. What is missing is counted and never estimated. |
 
 Loopback times say nothing about a real service, so lookup latency stays unavailable here. Lookup tokens are the upper bound that the preflight charges, one for each byte. Token and dollar figures of attempts are invented.
 
-The report has counts, fixed words and labels such as `evidence-2`, which is the label the memory report uses for the same record. Whoever holds the logs can trace a label. Keep real logs out of this repository. Neither the logs nor the report are written to memory.
+The report has counts, fixed words and labels such as `evidence-2`, which is the label the memory report uses for the same record. A word that is not on the list stops the report. The memory log has no place for work outside an attempt, so it files a correction under the latest attempt of its writer. Whoever holds the logs can trace a label. Keep real logs out of this repository. Neither the logs nor the report are written to memory.
 
 ## Limits
 

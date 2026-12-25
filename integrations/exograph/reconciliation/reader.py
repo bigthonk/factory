@@ -6,19 +6,19 @@ else. The other fields are for the launcher.
 import argparse
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from integrations.exograph import worker_read
 from integrations.exograph.client.hosted import HostedClient
-from integrations.exograph.preflight import Claim, Limits, Query, retrieve
+from integrations.exograph.preflight import Claim, Limits, Query, Status, retrieve
 from integrations.exograph.worker_write.record import build, sha256
 from integrations.exograph.worker_write.remote import Remote, WrongWorker
 from integrations.exograph.worker_write.settings import latest_decision, load_settings
 from integrations.exograph.worker_write.task import ISSUE, decode, load_json
 from workers.memory import State, Supervisor
 
-LIMITS = Limits(tokens=4096)  # A correction names the records it disagrees with.
+LIMITS = Limits(tokens=4096)
 
 
 def record_id(saved):
@@ -85,13 +85,10 @@ def approved(settings, previews):
 def claim(saved):
     """What the brief says about one approved record."""
     candidate = saved.candidate
-    value, kind = candidate["finding"], candidate["kind"]
-    if kind != "decision":
-        value = "%s: %s" % (kind.capitalize(), value)
-    if candidate["disagrees_with"]:
-        value += " (disagrees with %s)" % ", ".join(
-            "handoff:%d" % number for number in candidate["disagrees_with"])
-    return Claim("decision" if kind == "decision" else "handoff", candidate["topic"], value)
+    if candidate["kind"] == "decision":
+        return Claim("decision", candidate["topic"], candidate["finding"])
+    return Claim("handoff", candidate["topic"],
+                 "%s: %s" % (candidate["kind"].capitalize(), candidate["finding"]))
 
 
 class Notes:
@@ -99,20 +96,25 @@ class Notes:
 
     def __init__(self, records, allowed, query):
         self.records, self.rows = [], {}
+        self.disagreements = []  # (record, record it disagrees with), only from approved ones
         for saved in records:
+            if saved.candidate["repository"] != query.repository:
+                raise ValueError("a record of another repository")
             paths = [citation["source"].split(":")[1] for citation in saved.candidate["citations"]
                      if citation["source"].startswith("anchor:")]
             path = next((path for path in paths if path in query.paths), None)
             if saved.candidate["issue"] != query.issue and path is None:
                 continue
             known = allowed.get(saved.key)
+            usable = known is not None and known.record == saved.record
             row = dict(id=record_id(saved), repository=query.repository, visible=True,
                        issue=saved.candidate["issue"], revision=saved.candidate["revision"],
-                       path=path or saved.candidate["path"],
-                       claim=saved.key if known and known.record == saved.record else None)
+                       path=path or saved.candidate["path"], claim=saved.key if usable else None)
             if self.rows.setdefault(row["id"], row) != row:
                 raise ValueError("two records share an ID")
             self.records.append(saved)
+            if usable:
+                self.disagreements += [(row["id"], old) for old in saved.candidate["disagrees_with"]]
 
     def search(self, query, *, limit, timeout):
         def rank(row):
@@ -122,6 +124,27 @@ class Notes:
 
     def read(self, repository, number, *, timeout):
         return self.rows[number]
+
+    def mark(self, brief):
+        """Say on both sides which records disagree, even if one side was cut off. A worker
+        should not follow a `disputed_by` line without asking."""
+        lines, left, warnings = [], LIMITS.tokens, brief.warnings
+        for line in brief.text.splitlines():
+            row = json.loads(line)
+            number = int(row["source"].partition(":")[2])
+            for name, others in (
+                    ("disagrees_with", {old for new, old in self.disagreements if new == number}),
+                    ("disputed_by", {new for new, old in self.disagreements if old == number})):
+                if others:
+                    row[name] = ["handoff:%d" % other for other in sorted(others)]
+            line = json.dumps(row, separators=(",", ":")) + "\n"
+            left -= len(line)
+            if left < 0:
+                warnings = tuple(sorted({*warnings, "token_limit"}))
+                break
+            lines.append(line)
+        status = Status.DEGRADED if warnings else brief.status
+        return replace(brief, status=status, text="".join(lines), warnings=warnings)
 
 
 def preflight(task, identity, settings, previews, *, supervisor=None,
@@ -153,8 +176,8 @@ def preflight(task, identity, settings, previews, *, supervisor=None,
             raise PermissionError from None
         finally:
             remote.close()
-        brief = retrieve(query, notes, {key: claim(saved) for key, saved in allowed.items()},
-                         limits=LIMITS)
+        brief = notes.mark(retrieve(
+            query, notes, {key: claim(saved) for key, saved in allowed.items()}, limits=LIMITS))
         seen.append((brief, tuple(notes.records)))
         return brief
 

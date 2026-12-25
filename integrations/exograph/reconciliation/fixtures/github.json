@@ -5,17 +5,15 @@
   "lists": {
     "issues": [
       {"number": 7, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-05T08:35:00Z"},
-      {"number": 8, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-05T08:50:00Z"}
+      {"number": 8, "state": "open", "state_reason": null, "updated_at": "2026-01-05T08:30:00Z"}
     ],
     "issues/events": [
-      {"id": 501, "event": "closed", "created_at": "2026-01-05T08:35:00Z", "issue": {"number": 7}, "commit_id": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"},
-      {"id": 502, "event": "closed", "created_at": "2026-01-05T08:50:00Z", "issue": {"number": 8}, "commit_id": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"}
+      {"id": 501, "event": "closed", "created_at": "2026-01-05T08:35:00Z", "issue": {"number": 7}, "commit_id": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"}
     ],
     "pulls": [
       {"number": 11, "state": "closed", "created_at": "2026-01-05T08:05:00Z", "updated_at": "2026-01-05T08:10:00Z", "merged_at": null, "merge_commit_sha": null, "head": {"sha": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"}, "base": {"ref": "main"}, "body": "Closes #7"},
       {"number": 12, "state": "closed", "created_at": "2026-01-05T08:17:00Z", "updated_at": "2026-01-05T08:24:00Z", "merged_at": null, "merge_commit_sha": null, "head": {"sha": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b"}, "base": {"ref": "main"}, "body": "Closes #7\n\nReplaces #11"},
-      {"number": 13, "state": "closed", "created_at": "2026-01-05T08:29:00Z", "updated_at": "2026-01-05T08:35:00Z", "merged_at": "2026-01-05T08:35:00Z", "merge_commit_sha": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3", "head": {"sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"}, "base": {"ref": "main"}, "body": "Closes #7\n\nReplaces #12"},
-      {"number": 15, "state": "closed", "created_at": "2026-01-05T08:45:00Z", "updated_at": "2026-01-05T08:50:00Z", "merged_at": "2026-01-05T08:50:00Z", "merge_commit_sha": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5", "head": {"sha": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a"}, "base": {"ref": "main"}, "body": "Closes #8"}
+      {"number": 13, "state": "closed", "created_at": "2026-01-05T08:29:00Z", "updated_at": "2026-01-05T08:35:00Z", "merged_at": "2026-01-05T08:35:00Z", "merge_commit_sha": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3", "head": {"sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"}, "base": {"ref": "main"}, "body": "Closes #7\n\nReplaces #12"}
     ],
     "pulls/11/commits": [
       {"sha": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"}
@@ -26,11 +24,7 @@
     "pulls/13/commits": [
       {"sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"}
     ],
-    "pulls/15/commits": [
-      {"sha": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a"}
-    ],
     "commits": [
-      {"sha": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"},
       {"sha": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"},
       {"sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"}
     ]
@@ -38,7 +32,6 @@
   "check_runs": [
     {"id": 901, "name": "tests", "head_sha": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1001}},
     {"id": 902, "name": "tests", "head_sha": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b", "status": "completed", "conclusion": "success", "check_suite": {"id": 1002}},
-    {"id": 903, "name": "tests", "head_sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c", "status": "completed", "conclusion": "success", "check_suite": {"id": 1003}},
-    {"id": 905, "name": "tests", "head_sha": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a", "status": "completed", "conclusion": "success", "check_suite": {"id": 1005}}
+    {"id": 903, "name": "tests", "head_sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c", "status": "completed", "conclusion": "success", "check_suite": {"id": 1003}}
   ]
 }

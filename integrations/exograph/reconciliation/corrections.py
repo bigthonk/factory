@@ -8,6 +8,7 @@ from typing import Optional
 
 from integrations.exograph.reconciliation.reader import locator, record_id
 from integrations.exograph.worker_write.record import sha256
+from integrations.github.outcomes import reconstruct
 
 RUN = "outcomes"  # Corrections are no attempt of a worker, so they have a run of their own.
 OBSERVER = "service:github-outcomes"
@@ -59,15 +60,19 @@ def verified_landing(outcome):
 def _settled(outcome, github):
     """The last pull request of the chain, the one that reversed it and the settling commit."""
     last = (outcome["github"]["pulls"] or [dict(outcome="unknown")])[-1]
-    if last["outcome"] == "landed":
-        return last["pull"], None, last["merge"]
-    if last["outcome"] != "reverted":
+    if last["outcome"] not in ("landed", "reverted"):
         return None
-    by = {row["by_pull"] for row in last["reverts"]}
-    if len(by) > 1:
-        return last["pull"], by, None
-    [by] = by
-    return last["pull"], by, github.snapshot["pulls"]["items"][str(by)]["merge_commit"]
+    pull, by = last["pull"], None
+    if last["outcome"] == "reverted":
+        reversals = {row["by_pull"] for row in last["reverts"]}
+        if len(reversals) > 1:
+            return pull, reversals, None
+        [by] = reversals
+    # A stacked merge reaches the default branch with the pull request that carries it.
+    via = reconstruct(github.snapshot)["pulls"][by or pull]["landing"]["via"]
+    if via is None:  # It landed, but nobody can say with which commit.
+        return None
+    return pull, by, github.snapshot["pulls"]["items"][str(via)]["merge_commit"]
 
 
 def correct(saved, outcome, github, actor, anchor=None):
@@ -111,7 +116,8 @@ def correct(saved, outcome, github, actor, anchor=None):
         next_action="Compare the earlier record with the default branch before using it.")
 
     # The same facts give the same attempt, however often and from whichever snapshot.
-    facts = [actor, record_id(saved), revision, result["finding"], events]
+    facts = [actor, record_id(saved), revision, result["finding"], events, anchor and [
+        anchor[name] for name in ("path", "line", "origin", "author")]]
     attempt = "outcome-" + sha256(facts)[:32]
     row = dict(version=1, issue=linked["issue"], attempt=attempt, event_ms=0)
     seen = dict(x_handoff=locator(saved), x_author=linked["author"], x_attempt=linked["attempt"])

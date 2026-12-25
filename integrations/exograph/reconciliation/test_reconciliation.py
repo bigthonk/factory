@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import re
+import secrets
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +20,7 @@ from integrations.exograph.reconciliation.corrections import (
 from integrations.exograph.reconciliation.reader import locator, preflight, record_id
 from integrations.exograph.worker_write import Writer
 from integrations.exograph.worker_write.demo import example
-from integrations.exograph.worker_write.record import note_path, parse
+from integrations.exograph.worker_write.record import build, note_path, parse, sha256
 from integrations.exograph.worker_write.service import Relay, TeamService
 from integrations.exograph.worker_write.settings import decide, load_settings
 from integrations.exograph.worker_write.task import load_json, load_task
@@ -52,8 +53,9 @@ class Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with TemporaryDirectory() as folder:
-            data = load_json(HERE / "fixtures" / "github.json")
-            more = load_json(HERE / "fixtures" / "reversal.json")
+            data, second, more = (load_json(HERE / "fixtures" / name) for name in (
+                "github.json", "second.json", "reversal.json"))
+            data = demo.later(data, second)
             cls.landed = demo.read_github(folder, data, "snapshot-1")
             cls.newer = demo.read_github(folder, demo.reordered(data), "snapshot-2")
             cls.reversed = demo.read_github(folder, demo.later(data, more), "snapshot-3")
@@ -79,6 +81,7 @@ class Case(unittest.TestCase):
             path.write_text(self.service.tokens[identity], encoding="utf-8")
             path.chmod(0o600)
         self.given, self.previews = given, []
+        [self.approver] = given["approvers"]
         self.configure()
 
     def configure(self, **changes):
@@ -95,7 +98,7 @@ class Case(unittest.TestCase):
         if shown.preview:
             self.previews.append(output)
             if choice is not None:
-                decide(self.settings, output, "person:oscar", choice)
+                decide(self.settings, output, self.approver, choice)
         return writer.commit(load_task(task), result)
 
     def ruling(self):
@@ -103,7 +106,7 @@ class Case(unittest.TestCase):
         return self.stored()[-1]
 
     def shortcut(self):
-        own = load_json(HERE / "fixtures" / "handoff.json")
+        own = load_json(HERE / "fixtures" / "shortcut.json")
         own["task"]["events"] = [json.loads(line) for line in self.lines[2:4]]
         self.assertEqual(self.offer(own["task"], own["result"]).status, "saved")
         return self.stored()[-1]
@@ -147,7 +150,7 @@ class ReaderTests(Case):
     def test_only_approved_content_enters_the_brief(self):
         saved = self.ruling()
         # Another record with words that nobody approved, and prose that gives orders.
-        own = load_json(HERE / "fixtures" / "handoff.json")
+        own = load_json(HERE / "fixtures" / "shortcut.json")
         own["task"]["events"] = [json.loads(line) for line in self.lines[2:4]]
         self.offer(own["task"], own["result"])
         self.previews.pop()
@@ -170,10 +173,22 @@ class ReaderTests(Case):
 
     def test_a_withdrawn_approval_hides_the_record(self):
         self.ruling()
-        decide(self.settings, self.previews[0], "person:oscar", False)
+        decide(self.settings, self.previews[0], self.approver, False)
         self.assertEqual(self.look().brief, "")
-        self.previews[0]["preview"]["revision"] = R2
-        found = self.look()  # A changed preview makes the vocabulary unusable.
+        decide(self.settings, self.previews[0], self.approver, True)
+        self.assertEqual(self.look().reason, "ok")
+        self.configure(approvers=["person:other"])
+        self.assertEqual(self.look().brief, "")
+
+    def test_a_decision_covers_one_preview_and_no_changed_one(self):
+        self.ruling()
+        older = copy.deepcopy(self.previews[0])
+        older["preview"]["content"]["finding"] = "Export rows as CSV"
+        older["digest"] = sha256(older["preview"])
+        self.previews.append(older)  # Same handoff, but never approved in this form.
+        self.assertEqual([row["value"] for row in self.rows(self.look())], ["Export rows as JSON Lines"])
+        self.previews[:] = [dict(older, digest=self.previews[0]["digest"]), self.previews[0]]
+        found = self.look()  # A preview that was changed later makes the whole folder unusable.
         self.assertEqual((found.state, found.brief, found.continue_task), ("degraded", "", True))
 
     def test_other_issue_on_the_same_file_and_unrelated_work(self):
@@ -184,6 +199,33 @@ class ReaderTests(Case):
         self.assertEqual(found.records, (saved,))
         found = self.look(issue="8", revision=R3, paths=["src/import.py"])
         self.assertEqual((found.reason, found.brief, found.records), ("no_hits", "", ()))
+
+    def test_a_reversal_stops_a_worker_from_following_the_ruling(self):
+        saved = self.ruling()
+        self.assertEqual(worker.work({}, self.look().brief)["cited"], [locator(saved)])
+        outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
+        proposal = correct(saved, outcome, self.reversed, B, ANCHOR)
+        self.offer(proposal.task, proposal.result)
+        for changes in (dict(revision=REVERSED), dict(revision=R1)):
+            done = worker.work({}, self.look(**changes).brief)
+            self.assertEqual((done["cited"], done["asks"], done["change"]["format"]),
+                             ([], [locator(saved)], "csv"))
+        with patch.object(reader, "LIMITS", reader.Limits(tokens=300)):
+            found = self.look(revision=R1)  # The correction itself no longer fits.
+        self.assertEqual(found.warnings, ("token_limit",))
+        self.assertEqual([len(row["disputed_by"]) for row in self.rows(found)], [1])
+        with patch.object(reader, "LIMITS", reader.Limits(tokens=160)):
+            found = self.look(revision=R1)  # The line fits only without its mark.
+        self.assertEqual((found.state, found.brief, found.warnings), ("degraded", "", ("token_limit",)))
+
+    def test_an_approved_record_of_another_repository_is_refused(self):
+        saved = self.ruling()
+        place = saved.candidate["path"].replace("export", "other")
+        candidate = dict(saved.candidate, repository="sample/other", path=place)
+        foreign = build(candidate, "0" * 64)
+        with patch.object(reader.Reader, "elsewhere", lambda remote: (foreign,)):
+            found = self.look()
+        self.assertEqual((found.state, found.brief, found.records), ("degraded", "", ()))
 
     def test_disabled_and_unusable_input_send_nothing(self):
         self.ruling()
@@ -252,6 +294,11 @@ class CorrectionTests(Case):
             ("line-check", "agent:checkout")])
         self.assertIn("e5", made.candidate["rationale"])
         self.assertEqual(self.stored()[0], saved)
+        shown = [json.loads(line) for line in self.look(revision=LANDED).brief.splitlines()]
+        self.assertEqual([(row["value"], row.get("disagrees_with"), row.get("disputed_by"))
+                          for row in shown], [
+            ("Observation: " + made.candidate["finding"], [locator(saved)], None),
+            ("Observation: An empty export needs no file", None, [locator(made)])])
 
         # The same facts in another order, twice and from a later snapshot.
         same = self.outcome(saved, self.newer, self.lines[::-1] * 2)
@@ -270,7 +317,7 @@ class CorrectionTests(Case):
         saved = self.ruling()
         given = copy.deepcopy(self.given)
         given["workers"]["agent:writer-c"] = given["workers"][A]
-        self.service.tokens["agent:writer-c"] = "fixture-" + "c" * 32
+        self.service.tokens["agent:writer-c"] = secrets.token_hex(16)
         given["workers"]["agent:writer-c"] = dict(given["workers"][A], token_file="token-c")
         path = self.folder / "token-c"
         path.write_text(self.service.tokens["agent:writer-c"], encoding="utf-8")
@@ -288,7 +335,7 @@ class CorrectionTests(Case):
         saved = self.shortcut()
         early = correct(saved, self.outcome(saved, self.landed), self.landed, A, ANCHOR)
         self.offer(early.task, early.result, None)
-        decide(self.settings, self.previews[-1], "person:oscar", True)
+        decide(self.settings, self.previews[-1], self.approver, True)
         now = correct(saved, self.outcome(saved, self.reversed, None, self.reverts), self.reversed,
                       A, ANCHOR)
         self.assertEqual(now.revision, REVERSED)
@@ -313,6 +360,48 @@ class CorrectionTests(Case):
         for lines in (rows[:4] + kept + rows[5:], rows[:4] + rows[5:]):
             outcome = self.outcome(saved, self.landed, encode(lines))
             self.assertEqual(correct(saved, outcome, self.landed, A, ANCHOR).status, "routine")
+
+    def test_a_stacked_merge_is_settled_by_the_one_that_carried_it(self):
+        saved = self.shortcut()
+        carrier = "d5" * 20
+        github = copy.deepcopy(self.landed)
+        pulls, history = github.snapshot["pulls"]["items"], github.snapshot["commits"]["items"]
+        pulls["13"]["base"] = "stack"
+        del history[LANDED]
+        github.snapshot["pulls/15/commits"]["items"][LANDED] = dict(sha=LANDED)
+        outcome = self.outcome(saved, github)
+        self.assertEqual(outcome["github"]["pulls"][-1]["via"], 15)
+        proposal = correct(saved, outcome, github, A, ANCHOR)
+        self.assertEqual((proposal.status, proposal.revision), ("proposed", carrier))
+        self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+        # Without a certain carrier there is a landing and no commit to name.
+        outcome["github"]["pulls"][-1]["outcome"] = "landed"
+        github.snapshot["commits"]["complete"] = False
+        github.snapshot["pulls/15/commits"]["items"].pop(LANDED)
+        self.assertEqual(correct(saved, outcome, github, A, ANCHOR).status, "unsettled")
+
+        github = copy.deepcopy(self.reversed)
+        pulls, history = github.snapshot["pulls"]["items"], github.snapshot["commits"]["items"]
+        pulls["14"]["base"] = "stack"
+        del history[REVERSED]
+        last = "d6" * 20
+        pulls["16"] = dict(pulls["14"], number=16, base="main", head=REVERSED, merge_commit=last,
+                           merged_at="2026-01-05T09:30:00Z")
+        github.snapshot["pulls/16/commits"] = dict(items={REVERSED: dict(sha=REVERSED)}, complete=True)
+        history[last] = dict(sha=last)
+        outcome = self.outcome(saved, github, None, self.reverts)
+        self.assertEqual(correct(saved, outcome, github, A, ANCHOR).revision, last)
+
+    def test_an_anchor_found_later_makes_a_correction_of_its_own(self):
+        saved = self.shortcut()
+        outcome = self.outcome(saved, self.landed)
+        for anchor, kind in ((None, "hypothesis"), (ANCHOR, "observation")):
+            proposal = correct(saved, outcome, self.landed, A, anchor)
+            self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+            self.assertEqual(self.stored()[-1].candidate["kind"], kind)
+        moved = correct(saved, outcome, self.landed, A, dict(ANCHOR, line=45))
+        self.assertEqual(self.offer(moved.task, moved.result).status, "duplicate")
+        self.assertEqual(len(self.stored()), 3)
 
     def test_several_reversals_are_left_to_a_person(self):
         saved = self.shortcut()
@@ -388,6 +477,31 @@ class CorrectionTests(Case):
         self.assertIsNone(verified_landing(self.outcome(saved, github)))
 
 
+class AcceptanceTests(Case):
+    def test_an_issue_is_accepted_only_with_proof(self):
+        lesson = load_json(HERE / "fixtures" / "lesson.json")
+        lesson["task"]["events"] = [json.loads(line) for line in self.lines[9:11]]
+        self.offer(lesson["task"], lesson["result"])
+        [saved] = self.stored(8)
+        story = demo.Story(self.folder, self.service, self.relay)
+        self.assertEqual(story.accept(saved, self.landed), 15)
+        self.assertEqual([row["kind"] for row in story.trace.job], ["accepted"])
+
+        unmerged, red = copy.deepcopy(self.landed), copy.deepcopy(self.landed)
+        unmerged.snapshot["pulls"]["items"]["15"].update(
+            state="closed", merged_at=None, merge_commit=None)
+        for run in red.snapshot["commits/%s/check-runs" % ("8a" * 20)]["items"].values():
+            run["conclusion"] = "failure"
+        own_review = [line.replace(b'"x_reviewer":"agent:reviewer"', b'"x_reviewer":"agent:writer-b"')
+                      for line in story.lines]
+        for github, lines in ((None, story.lines), (unmerged, story.lines), (red, story.lines),
+                              (self.landed, own_review)):
+            story.lines = lines
+            with self.assertRaises(demo.Surprise):
+                story.accept(saved, github)
+        self.assertEqual(len(story.trace.job), 1)
+
+
 class StoryTests(unittest.TestCase):
     """One run of the whole command, and what the report makes of a damaged one."""
 
@@ -430,12 +544,53 @@ class StoryTests(unittest.TestCase):
         published = "".join((self.out / name).read_text(encoding="utf-8")
                             for name in ("report.json", "report.md"))
         private = {"agent:", "person:", "service:", "handoff:", "merge:", "outcome-", "sample", "7:1",
-                   "pull-1", "src/", "127.0.0.1", "http", "team/", "nested-values", "empty-export",
+                   "pull-1", "src/", "http", "team/", "nested-values", "empty-export",
                    "JSON Lines", "Pull request", "snapshot"}
         for saved in self.stored:
             private |= {saved.key, saved.candidate["revision"], saved.candidate["finding"],
                         saved.candidate["topic"], str(record_id(saved))}
         self.assertEqual([word for word in private if word in published], [])
+        self.assertIsNone(re.search(r"\d+\.\d+\.\d+\.\d+|[0-9a-f]{12}", published))
+
+    def test_only_fixed_words_enter_the_report(self):
+        def review_words(trace, stored):
+            trace.runs[-2]["x_decision"] = "private-canary"
+
+        def save_words(trace, stored):
+            trace.saves["7:2"] = "private-canary"
+
+        def outcome_words(trace, stored):
+            trace.handoffs[0]["outcome"] = ("private-canary", "landed")
+
+        def landing_words(trace, stored):
+            trace.handoffs[0]["outcome"] = ("accepted", "private-canary")
+
+        for change in (review_words, save_words, outcome_words, landing_words):
+            with self.assertRaises(ValueError) as caught:
+                self.build(change)
+            self.assertNotIn("canary", str(caught.exception))
+
+    def test_a_dependent_check_is_no_verified_use(self):
+        def dependent(trace, stored):
+            for row in trace.memory:
+                if row["kind"] == "verified" and row["attempt"] == "7:2":
+                    row["by"] = B
+
+        result = self.build(dependent)
+        self.assertEqual(self.build()["handoffs"][0]["other_workers"]["verified"], 1)
+        self.assertEqual(result["handoffs"][0]["other_workers"],
+                         dict(retrieved=1, read=1, cited=1, verified=0))
+        self.assertEqual(result["memory"]["reuse"]["pairs"], 0)
+
+    def test_markdown_does_not_depend_on_key_order(self):
+        result = self.build()
+        self.assertEqual(report.to_markdown(json.loads(report.to_json(result))),
+                         report.to_markdown(result))
+
+    def test_corrections_are_no_work_of_an_attempt(self):
+        self.assertEqual([row["made_in"] for row in self.build()["handoffs"]], [
+            "attempt-1", "attempt-2", "reconciliation", "attempt-4", "reconciliation",
+            "reconciliation"])
 
     def test_lost_changed_or_foreign_records_show(self):
         def lost(trace, stored):
@@ -450,7 +605,7 @@ class StoryTests(unittest.TestCase):
         for change in (lost, twice, other_author):
             rows = self.build(change)["handoffs"]
             self.assertEqual([row["stored_as_approved"] for row in rows],
-                             [True, False, True, True, True])
+                             [True, False, True, True, True, True])
             self.assertEqual((rows[1]["author_kept"], rows[1]["citations_kept"]), (False, 0))
         with self.assertRaises(ValueError):
             self.build(lambda trace, stored: trace.handoffs.pop())
@@ -477,6 +632,14 @@ class StoryTests(unittest.TestCase):
 
         self.assertEqual(self.build(red)["failures"], dict(neither=1, memory_only=0, job_only=2, both=1))
 
+        def objection(trace, stored):
+            for row in trace.runs:
+                if row["id"] == "e8":
+                    row["x_decision"] = "rejected"
+
+        self.assertEqual(self.build(objection)["failures"],
+                         dict(neither=0, memory_only=1, job_only=3, both=0))
+
     def test_missing_measurements_are_counted_and_never_filled_in(self):
         def lose(trace, stored):
             trace.memory[:] = [row for row in trace.memory if row["kind"] not in ("usage", "cited")]
@@ -486,7 +649,7 @@ class StoryTests(unittest.TestCase):
         gaps = {row["measure"]: (row["missing"], row["of"]) for row in result["unavailable"]}
         self.assertEqual(gaps, {
             "lookup latency": (4, 4), "lookup tokens": (1, 4), "attempt tokens": (4, 4),
-            "actual cost": (4, 4), "evidence cited": (2, 2), "landed outcomes": (1, 5),
+            "actual cost": (4, 4), "evidence cited": (2, 2), "landed outcomes": (1, 6),
             "comparison with memory off": (2, 2)})
         self.assertEqual([(row["tokens"], row["actual_usd"]) for row in result["costs"]],
                          [(None, None)] * 2)
@@ -501,6 +664,10 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue().splitlines()[-1])["step"], "failed")
         with contextlib.redirect_stdout(output):
             self.assertEqual(demo.main(["--exograph", "no-such-binary"]), 1)
+            with patch.object(demo, "steps", lambda story: []):
+                self.assertEqual(demo.main(["--report", __file__]), 1)
+        self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),
+                         dict(step="failed", reason="unexpected FileExistsError"))
 
 
 class WorkerTests(unittest.TestCase):

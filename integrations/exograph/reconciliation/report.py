@@ -6,6 +6,7 @@ fixed words and labels. Names, text, commits and locators stay in the trace.
 """
 import json
 
+from integrations.exograph.reconciliation.corrections import RUN, VERDICTS
 from integrations.exograph.reconciliation.reader import locator, record_id
 from integrations.exograph.worker_write.task import load_task
 from metrics.memory import report as reuse
@@ -15,7 +16,13 @@ from metrics.scorecard.scorecard import table
 SCHEMA = "handoff-reuse/0-draft"
 LOOKUPS = {"ok": "ok", "no_hits": "no_hits", "stale": "stale", "partial": "degraded",
            "timeout": "timeout", "denied": "denied", "credentials": "denied"}
+# The only words from outside that may enter the report, all of them fixed.
 UNSAVED = ("denied", "unavailable", "unresolved")  # Of `worker_write`. Memory was in the way.
+SAVES = (*UNSAVED, "saved", "no_record", "needs_approval", "approved", "rejected", "duplicate",
+         "not_attempted", "disabled")
+DECISIONS = ("reported", "accepted", "rejected")
+LANDINGS = ("landed", "replaced, landed", "landed, reversed", "replaced, landed, reversed")
+STAGES = ("retrieved", "read", "cited", "verified")
 
 
 class Trace:
@@ -61,7 +68,8 @@ class Trace:
                  tokens=len(result["brief"]) if usable or status == "no_hits" else None)
 
     def saved(self, issue, attempt, saved, task, corrects=None):
-        """Record a landed write under the latest attempt of the worker who wrote it."""
+        """Record a write that landed. The memory log knows only attempts of the job, so a
+        correction goes under the latest attempt of its writer. The report tells them apart."""
         self.add("memory", "wrote", issue, attempt=attempt, record=saved.key, evidence=locator(saved))
         self.handoffs.append(dict(saved=saved, task=task, corrects=corrects, outcome=None))
 
@@ -75,13 +83,23 @@ def _labels(names, prefix):
     return {name: "%s-%d" % (prefix, n) for n, name in enumerate(dict.fromkeys(names), 1)}
 
 
-def _used(memory, workers, kind, source, author):
-    """How many other workers got this far with the record."""
-    return len({workers[row["attempt"]] for row in memory if row["kind"] == kind
-                and source in row["evidence"]} - {author})
+def _word(value, allowed):
+    """Pass on a fixed word. Anything else could be a name or a text."""
+    if value is not None and value not in allowed:
+        raise ValueError("unexpected word in the trace")
+    return value
 
 
-def _handoffs(trace, stored, workers, labels):
+def _used(attempts, source):
+    """How many other workers got this far with the record, by the rules of the memory report.
+    A check by the worker or by a writer of the evidence is no verification there."""
+    return {stage: len({row["worker"] for row in attempts if source in (row["stages"][stage] or ())
+                        and row["relation"][source] == "other"}) for stage in STAGES}
+
+
+def _handoffs(trace, stored, labels):
+    ran = {(row["issue"], row["attempt"]) for row in trace.job if row["kind"] == "started"}
+    attempts = reuse.collect(list(enumerate(trace.memory, 1)), ran).attempts.values()
     found = {}
     for saved in stored:
         found.setdefault(record_id(saved), []).append(saved)
@@ -99,16 +117,17 @@ def _handoffs(trace, stored, workers, labels):
                  for row in have.candidate["citations"]} if have else set()
         author = entry["task"]["attempt"]["actor"]
         decision, landing = entry["outcome"] or (None, None)
+        origin = (None if want.candidate["run"] == RUN else
+                  labels["attempt"][want.candidate["attempt"]])
         old = entry["corrects"]
         yield dict(
             handoff=labels["evidence"][source], issue=labels["issue"][want.candidate["issue"]],
             kind=want.candidate["kind"], recorded_by=labels["worker"][author],
+            made_in=origin or "reconciliation",
             stored_as_approved=kept, author_kept=bool(have) and have.record.author == author,
             citations=len(cited), citations_kept=len(cited & vouched & still),
-            other_workers=dict({name: _used(trace.memory, workers, kind, source, author)
-                                for name, kind in (("retrieved", "lookup"), ("read", "read"),
-                                                   ("cited", "cited"), ("verified", "verified"))}),
-            review=decision, landing=landing,
+            other_workers=_used(attempts, source),
+            review=_word(decision, VERDICTS), landing=_word(landing, LANDINGS),
             corrects=None if old is None else labels["evidence"]["handoff:%d" % old],
             link_kept=None if old is None else bool(have) and (
                 old in have.candidate["disagrees_with"]
@@ -132,8 +151,8 @@ def _attempts(trace, workers, labels):
                   and row["kind"] in ("passed", "failed")]
         looks = [row["status"] for row in trace.memory
                  if row["kind"] == "lookup" and row["attempt"] == name]
-        save = trace.saves.get(name)
-        reviewed = decisions.get(name, [])
+        save = _word(trace.saves.get(name), SAVES)
+        reviewed = [_word(decision, DECISIONS) for decision in decisions.get(name, [])]
         yield dict(
             attempt=labels["attempt"][name], issue=labels["issue"][event["issue"]],
             worker=labels["worker"][workers[name]], lookup=looks[-1] if looks else None, save=save,
@@ -183,7 +202,7 @@ def build(trace, stored):
     ]
     return dict(
         schema=SCHEMA, simulated=True, as_of_minute=memory["as_of_minute"],
-        handoffs=list(_handoffs(trace, stored, workers, labels)), attempts=attempts,
+        handoffs=list(_handoffs(trace, stored, labels)), attempts=attempts,
         failures=quadrants, costs=costs,
         unavailable=[dict(measure=name, missing=missing, of=of, unit=unit)
                      for name, missing, of, unit in gaps if missing],
@@ -216,11 +235,13 @@ def to_markdown(report):
         "Issues landed: %d of %d. Reopened after that: %d. Accepted at the end: %d."
         % (outcomes["landed"], outcomes["issues"], outcomes["reopened"], outcomes["accepted"]), "",
         "## Origin of each handoff", "",
-        "Compared with what a separate client read back from memory.", "",
+        "Compared with what a separate client read back from memory. A reconciliation is no attempt of a "
+        "worker. It saves a correction after reading what landed.", "",
     ]
-    lines += table(["Handoff", "Issue", "Kind", "Recorded by", "Stored as approved", "Author kept",
+    lines += table(["Handoff", "Issue", "Made in", "Kind", "Recorded by", "Stored as approved", "Author kept",
                     "Evidence kept", "Corrects", "Link kept"], [
-        [row["handoff"], row["issue"], row["kind"], row["recorded_by"], _say(row["stored_as_approved"]),
+        [row["handoff"], row["issue"], row["made_in"], row["kind"], row["recorded_by"],
+         _say(row["stored_as_approved"]),
          _say(row["author_kept"]), "%d of %d" % (row["citations_kept"], row["citations"]),
          _say(row["corrects"]), _say(row["link_kept"])] for row in report["handoffs"]])
     lines += [
@@ -228,8 +249,8 @@ def to_markdown(report):
         "How many **other** workers got how far with each one, then what became of the work it came from.", "",
     ]
     lines += table(["Handoff", "Retrieved", "Read", "Cited", "Verified", "Review", "Landing"], [
-        [row["handoff"], *row["other_workers"].values(), _say(row["review"]), _say(row["landing"])]
-        for row in report["handoffs"]])
+        [row["handoff"], *(row["other_workers"][stage] for stage in STAGES), _say(row["review"]),
+         _say(row["landing"])] for row in report["handoffs"]])
     lines += [
         "Verified uses between workers: %d, in %d accepted issues. Observed in %d of %d issues."
         % (used["pairs"], used["in_accepted_issues"], used["observed"], used["issues"]), "",
@@ -260,8 +281,9 @@ def to_markdown(report):
          "%s (%d of %d)" % (_say(row["actual_usd"]), row["usd_covered"], row["attempts"])]
         for row in report["costs"]])
     lines += [
-        "The brackets show how many attempts have a figure. Lookups returned at most %s tokens."
-        % _say(memory["lookups"]["tokens"]["total"]), "",
+        "The brackets show how many attempts have a figure. The %d lookups with a figure returned at most "
+        "%s tokens together." % (memory["lookups"]["tokens"]["recorded"],
+                                 _say(memory["lookups"]["tokens"]["total"])), "",
         "## Unavailable measurements", "",
     ]
     lines += table(["Measure", "Missing"], [

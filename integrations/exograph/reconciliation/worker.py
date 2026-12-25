@@ -13,16 +13,21 @@ RULING = ("output-format", "Export rows as JSON Lines")
 
 
 def work(ticket, brief):
-    """Follow the ticket first, then an undisputed decision in the brief, then old habits."""
-    change, read, cited = dict(format="csv", empty="no file"), [], []
+    """Follow the ticket first, then a decision in the brief, then old habits. A decision that
+    another record disputes is a question for a person."""
+    change, read, cited, asks = dict(format="csv", empty="no file"), [], [], []
     for line in brief.splitlines():
         row = json.loads(line)
         read.append(row["source"])
-        if (row["kind"], row["topic"], row["value"]) == ("decision", *RULING) and "conflict" not in row:
+        if (row["kind"], row["topic"], row["value"]) != ("decision", *RULING):
+            continue
+        if "conflict" in row or "disputed_by" in row:
+            asks.append(row["source"])
+        else:
             change["format"] = "jsonl"
             cited.append(row["source"])
     change.update(ticket)
-    return dict(change=change, read=read, cited=cited)
+    return dict(change=change, read=read, cited=cited, asks=asks)
 
 
 def export(change, rows):

@@ -55,7 +55,7 @@
       "lookup": "unavailable",
       "memory_failed": true,
       "review": "accepted",
-      "save": "no_record",
+      "save": "saved",
       "worker": "worker-2"
     }
   ],
@@ -94,6 +94,7 @@
       "kind": "decision",
       "landing": "replaced, landed, reversed",
       "link_kept": null,
+      "made_in": "attempt-1",
       "other_workers": {
         "cited": 1,
         "read": 1,
@@ -114,6 +115,7 @@
       "kind": "observation",
       "landing": "replaced, landed, reversed",
       "link_kept": null,
+      "made_in": "attempt-2",
       "other_workers": {
         "cited": 0,
         "read": 1,
@@ -134,6 +136,7 @@
       "kind": "observation",
       "landing": null,
       "link_kept": true,
+      "made_in": "reconciliation",
       "other_workers": {
         "cited": 0,
         "read": 0,
@@ -146,14 +149,36 @@
     },
     {
       "author_kept": true,
+      "citations": 1,
+      "citations_kept": 1,
+      "corrects": null,
+      "handoff": "evidence-4",
+      "issue": "issue-2",
+      "kind": "observation",
+      "landing": "landed",
+      "link_kept": null,
+      "made_in": "attempt-4",
+      "other_workers": {
+        "cited": 0,
+        "read": 0,
+        "retrieved": 0,
+        "verified": 0
+      },
+      "recorded_by": "worker-2",
+      "review": "accepted",
+      "stored_as_approved": true
+    },
+    {
+      "author_kept": true,
       "citations": 3,
       "citations_kept": 3,
       "corrects": "evidence-1",
-      "handoff": "evidence-4",
+      "handoff": "evidence-5",
       "issue": "issue-1",
       "kind": "observation",
       "landing": null,
       "link_kept": true,
+      "made_in": "reconciliation",
       "other_workers": {
         "cited": 0,
         "read": 0,
@@ -169,11 +194,12 @@
       "citations": 3,
       "citations_kept": 3,
       "corrects": "evidence-2",
-      "handoff": "evidence-5",
+      "handoff": "evidence-6",
       "issue": "issue-1",
       "kind": "observation",
       "landing": null,
       "link_kept": true,
+      "made_in": "reconciliation",
       "other_workers": {
         "cited": 0,
         "read": 0,
@@ -370,8 +396,8 @@
       }
     },
     "writes": {
-      "distinct_evidence": 5,
-      "records": 5
+      "distinct_evidence": 6,
+      "records": 6
     }
   },
   "outcomes": {
@@ -404,7 +430,7 @@
     {
       "measure": "landed outcomes",
       "missing": 1,
-      "of": 5,
+      "of": 6,
       "unit": "reads of GitHub"
     },
     {
@@ -415,8 +441,8 @@
     }
   ],
   "writes": {
-    "records": 5,
+    "records": 6,
     "routine_not_saved": 3,
-    "telemetry_events_kept_local": 82
+    "telemetry_events_kept_local": 83
   }
 }

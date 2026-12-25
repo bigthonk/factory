@@ -1,0 +1,43 @@
+{
+  "task": {
+    "version": 1,
+    "attempt": {
+      "repository": "sample/export",
+      "issue": "8",
+      "run": "run-1",
+      "attempt": "8:1",
+      "revision": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a",
+      "actor": "agent:writer-b",
+      "model": "sample-model"
+    },
+    "topic": "nested-rows",
+    "decisions": [],
+    "reproductions": [],
+    "anchors": [
+      {
+        "issue": "8",
+        "revision": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a",
+        "path": "src/rows.py",
+        "line": 12
+      }
+    ],
+    "sources": {
+      "anchor:src/rows.py:12@8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a": {
+        "origin": "rows-reader",
+        "author": "agent:checkout",
+        "shared": true
+      }
+    }
+  },
+  "result": {
+    "outcome": "succeeded",
+    "basis": "reported_observation",
+    "finding": "Reading rows back from CSV turns nested tags into text",
+    "rationale": "The reader has no type for a list, so the comparison fails.",
+    "evidence": [
+      "anchor:src/rows.py:12@8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a"
+    ],
+    "uncertainty": "Only the sample rows were checked.",
+    "next_action": "Look for other readers of nested rows."
+  }
+}
