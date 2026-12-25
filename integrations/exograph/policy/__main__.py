@@ -21,7 +21,8 @@ CONTEXT = Context(
 
 def cite(source):
     found = CONTEXT.sources[source]
-    return {"source": source, "origin": found.origin, "digest": found.digest}
+    return dict(source=source, origin=found.origin, author=found.author,
+                revision=found.revision, digest=found.digest)
 
 
 def candidate(**changes):

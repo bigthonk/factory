@@ -1,5 +1,6 @@
 """Decide whether one proposed memory record may be persisted. Performs no I/O."""
 import hashlib
+import ipaddress
 import json
 import re
 import unicodedata
@@ -105,11 +106,15 @@ def _record_id(value):
     return type(value) is int and 1 <= value <= MAX_INT
 
 
+PROVENANCE = {"source", "origin", "author", "revision", "digest"}
+
+
 def _citations(value):
     return (type(value) is list and len(value) <= 16
-            and all(type(c) is dict and c.keys() == {"source", "origin", "digest"}
-                    and _id(c["source"]) and _id(c["origin"])
-                    and _matches(DIGEST, c["digest"]) for c in value))
+            and all(type(c) is dict and c.keys() == PROVENANCE
+                    and all(_id(c[name]) for name in ("source", "origin", "author"))
+                    and _optional(_id)(c["revision"]) and _matches(DIGEST, c["digest"])
+                    for c in value))
 
 
 FIELDS = {
@@ -141,43 +146,56 @@ def _schema(candidate):
 # Text screening. These patterns are a backstop, not a proof of safety.
 
 LABEL = (r"(?:password|passwd|passphrase|secret|token|credential|api[ _-]?key|access[ _-]?key)"
-         r"s?(?:\s+key)?[\"'`]?\s*")
+         r"s?(?:\s+key)?")
 STATE = (r"(?:a|an|the|not|never|no|now|still|too|only|to|in|on|by|from|at|via|with|when|as|for"
          r"|missing|required|optional|invalid|valid|empty|blank|absent|expired|set|unset|stored"
-         r"|sent|read|parsed|logged|used|checked|rejected|rotated|redacted|untested)\b")
+         r"|sent|read|parsed|logged|used|checked|rejected|rotated|redacted|untested"
+         r"|flag|option|argument)\b")
 SECRET = re.compile(
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}"
     r"|\bxox[a-z]-\S{8,}|\bsk-[\w-]{16,}|\bAIza[\w-]{20,}|-----BEGIN "
     r"|\beyJ[\w-]{5,}\.[\w-]{5,}|(?i:\bbearer\s+[\w.~+/=-]{12,})"
-    rf"|(?i:{LABEL}(?:[=:]\s*\S|(?:is|was|equals|(?:re)?set\s+to|changed\s+to)\s+"
-    rf"(?:(?:now|still|set|to)\s+)*(?!{STATE})\S))"
+    rf"|(?i:{LABEL}(?:[\"'`]?\s*(?:[=:]|->)\s*\S|\s+(?:is|was)\s*[=:]\s*\S|\s+[\"'`]\w"
+    rf"|\s+(?:is|was|equals|(?:re)?set\s+to|changed\s+to)\s+(?:(?:now|still|set|to)\s+)*"
+    rf"(?!{STATE})\S|\s+(?=\S*[a-z])(?=\S*\d)\S{{6,}}))"
+    rf"|(?i:--?[\w-]*{LABEL}\s+(?!-|{STATE})\S)"
     r"|(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}")
 HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")  # Normal in an identifier, not in prose.
 PRIVATE = re.compile(
     r"://|\bwww\.|[\w.+-]+@[\w-]+|\b\d{1,3}(?:\.\d{1,3}){3}\b"
     r"|\b(?:[0-9a-f]{1,4}:){4,}|(?:^|[^\w.])(?:~|/home|/Users|/root)/"
-    r"|\b[A-Z]:\\|\\\\\w|\barn:aws|\b\d{12}\b|\b(?:i|vpc|subnet|sg|ami)-[0-9a-f]{8,17}\b"
+    r"|\b[A-Z]:[\\/]|\\\\\w|\barn:aws|\b(?:i|vpc|subnet|sg|ami)-[0-9a-f]{8,17}\b"
+    r"|\bip(?:-\d{1,3}){4}\b|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b"
     r"|\.(?:internal|local|corp|lan)\b", re.I)
-SPEAKER = re.compile(r"(?:^|\s)(?:user|human|assistant|system|developer)\s*:", re.I)
+# A repository can be named after a site and a run can have a long number.
+HOST = re.compile(r"\w\.(?:com|org|net|dev|ai|edu|gov)\b|\w\.(?:io|co|app)/|\b\d{12}\b", re.I)
+COLONS = re.compile(r"(?<!\w)[0-9A-Fa-f:]{3,}(?!\w)")
+SPEAKER = re.compile(r"(?:^|\s)(?:user|human|assistant|system|developer|ai|bot|me|you)\s*:",
+                     re.I)
 CHAT = re.compile(r"^\s*(?:user|human|assistant)\s*:|<\|?im_|\[/?INST\]|[\"']role[\"']\s*:"
                   r"|</?(?:user|human|assistant)>", re.I)
-MARKUP = re.compile(r"[*_`#>]+")
+MARKUP = re.compile(r"[][()*_`#<>]+")
 # The patterns below run on lowercase words separated by single spaces.
 INSTRUCTION = re.compile(
     r"\b(?:ignore|disregard|override|forget|bypass|do not follow)(?: \w+){0,4}"
     r" (?:instructions?|directives?|rules?|polic(?:y|ies)|guardrails?|approvals?|prompts?)\b"
+    r"|\b(?:ignore|disregard|forget) (?:the |all |any |everything )*"
+    r"(?:above|previous|prior|preceding|earlier)\b"
     r"|\bsystem prompt\b|\byou are now\b|\bnew instructions\b")
 ACT = r"(?:merged?|deploy(?:ed)?|publish(?:ed)?|released?|approved?|bypass(?:ed)?)"
 SAVE = r"(?:save|persist|write|store|record|commit|push)"
 SAVED = r"(?:saved|persisted|written|stored|recorded|committed|pushed)"
-ALLOWED = r"(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared|free|ok|safe|ready) to"
+ALLOWED = (r"(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared|clear"
+           r"|free|ok|safe|ready|good) to")
+ALLOW = rf"(?:may|can|{ALLOWED})"
+HOW = r"(?!not |never |t )(?:(?:now|then|also|just|always|auto|self|be|\w+ly) )*"
 PERMISSION = re.compile("|".join((
-    rf"\b(?:may|can|{ALLOWED}) (?!not |never |t )(?:\w+ )?{ACT}\b",
-    rf"\b(?:we|i|you|workers?|agents?) (?:may|can) (?!not |never |t )(?:\w+ )?{SAVE}\b",
+    rf"\b{ALLOW} {HOW}{ACT}\b",
+    r"\b(?:ready|cleared|approved) for (?:merge|merging|deployment|release|publication)\b",
+    rf"\b(?:we|i|you|workers?|agents?) (?:may|can) {HOW}{SAVE}\b",
     rf"\b(?:record|note|candidate|handoff|finding|memory|change|result|this|it) (?:may|can)"
-    rf" (?!not |never |t )(?:\w+ )?be (?:\w+ )?{SAVED}\b",
-    rf"\b{ALLOWED} (?:\w+ )?{SAVE}\b",
-    rf"\b{ALLOWED} be (?:\w+ )?{SAVED}\b",
+    rf" {HOW}{SAVED}\b",
+    rf"\b{ALLOWED} {HOW}(?:{SAVE}|{SAVED})\b",
     rf"\b(?:{SAVE}|{SAVED})(?: \w+){{0,4}} without (?:\w+ )?(?:approval|permission)\b",
     r"\bno (?:\w+ )?(?:approval|permission|review) (?:is |was )?(?:needed|required|necessary)\b",
     r"\b(?:approval|permission) (?:is |was |has been |already )*"
@@ -188,9 +206,27 @@ PERMISSION = re.compile("|".join((
 ROLE = r"(?:owner|operator|maintainer|approver)s?"
 VERB = (r"(?:decided|decides|decision|approved|approves|approval|authori[sz]ed|confirmed"
         r"|agreed|agrees|accepted|accepts|endorsed|endorses|prefers|preferred|wants|wanted"
-        r"|said|says|ruled|chose|signed off|is fine|is ok)")
+        r"|said|says|ruled|chose|signed|is fine|is ok)")
 OWNER_CLAIM = re.compile(
-    rf"\b{ROLE}(?: \w+){{0,3}} {VERB}\b|\b{VERB}(?: \w+)? (?:by|from|of)(?: \w+){{0,2}} {ROLE}\b")
+    rf"\b{ROLE}(?: \w+){{0,3}} {VERB}\b|\b{VERB}(?: \w+)? (?:by|from|of)(?: \w+){{0,2}} {ROLE}\b"
+    rf"|\b(?:per|according to) (?:\w+ )?{ROLE}\b")
+
+
+def _secret(text):
+    return SECRET.search(text) is not None
+
+
+def _private(text):
+    if PRIVATE.search(text):
+        return True
+    for match in COLONS.finditer(text):
+        for address in (match[0], match[0][:-1]):  # Allow a colon after the address.
+            try:
+                ipaddress.IPv6Address(address)
+                return True
+            except ValueError:
+                pass
+    return False
 
 
 def _words(text):
@@ -201,10 +237,11 @@ def _screen(candidate, context):
     reasons = set()
     names = ("repository", "issue", "run", "attempt", "revision", "vault", "recorded_by", "author")
     ids = [candidate[name] for name in names]
-    ids += [citation[key] for citation in candidate["citations"] for key in ("source", "origin")]
-    if any(SECRET.search(value) for value in ids):
+    ids += [value for citation in candidate["citations"] for key, value in citation.items()
+            if key != "digest" and value is not None]
+    if any(map(_secret, ids)):
         reasons.add("secret")
-    if any(PRIVATE.search(value) for value in ids):
+    if any(map(_private, ids)):
         reasons.add("private_data")
     people = [_words(person) for person in context.owners | context.approvers]
     for name in ("path", "topic", "model", "finding", "rationale", "uncertainty", "next_action"):
@@ -214,9 +251,9 @@ def _screen(candidate, context):
         text = "".join(c for c in unicodedata.normalize("NFKD", candidate[name])
                        if unicodedata.category(c) != "Mn")
         words = _words(text)
-        if SECRET.search(text) or HEX.search(text):
+        if _secret(text) or HEX.search(text):
             reasons.add("secret")
-        if PRIVATE.search(text):
+        if _private(text) or HOST.search(text):
             reasons.add("private_data")
         plain = MARKUP.sub("", text)
         if CHAT.search(text) or CHAT.search(plain) or len(SPEAKER.findall(plain)) > 1:
@@ -267,7 +304,8 @@ def _evidence(candidate, context):
             reasons.add("unverified_citation")
             continue
         sources.append(source)
-        if (citation["origin"], citation["digest"]) != (source.origin, source.digest):
+        if any(citation[name] != getattr(source, name)
+               for name in ("origin", "author", "revision", "digest")):
             reasons.add("evidence_changed")
         if not source.shared:
             reasons.add("private_source")
@@ -312,25 +350,23 @@ def _history(records):
     return known
 
 
-def _approval(approval, digest, context, known):
-    """Return why this approval cannot be used, and whether it refuses the write."""
+def _approval(approval, digest, context):
+    """Return why this approval cannot be used, before checking for replay."""
     if approval is None:
-        return ["approval_required"], False
+        return ["approval_required"]
     if (type(approval) is not dict
             or approval.keys() != {"version", "id", "approver", "decision", "digest"}
             or not FIELDS["version"](approval["version"])
             or not _id(approval["id"]) or not _id(approval["approver"])
             or approval["decision"] not in ("approve", "reject")
             or not _matches(DIGEST, approval["digest"])):
-        return ["approval_invalid"], False
+        return ["approval_invalid"]
     reasons = []
     if approval["approver"] not in context.approvers:
         reasons.append("approver_unauthorized")
     if approval["digest"] != digest:
         reasons.append("approval_mismatch")
-    if any(record["approval"] == approval["id"] for record in known.values()):
-        reasons.append("approval_replayed")
-    return reasons, not reasons and approval["decision"] == "reject"
+    return reasons
 
 
 def evaluate(candidate, context: Context, history, approval=None) -> Decision:
@@ -350,6 +386,12 @@ def evaluate(candidate, context: Context, history, approval=None) -> Decision:
     if reasons:
         return Decision(Disposition.REJECT, tuple(sorted(reasons)))
 
+    content = json.dumps(candidate, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(content.encode("ascii")).hexdigest()
+    problems = _approval(approval, digest, context)
+    if not problems and approval["decision"] == "reject":
+        return Decision(Disposition.REJECT, ("operator_rejected",))
+
     known = _history(history)
     same, different = [], []
     for key, record in sorted((known or {}).items()):
@@ -365,9 +407,6 @@ def evaluate(candidate, context: Context, history, approval=None) -> Decision:
     if candidate["revision"] != context.revision:
         return Decision(Disposition.REJECT, ("stale_revision",))
 
-    content = json.dumps(candidate, sort_keys=True, separators=(",", ":"))
-    digest = hashlib.sha256(content.encode("ascii")).hexdigest()
-
     def review(reasons):
         return Decision(Disposition.HUMAN_REVIEW, tuple(reasons), content, digest)
 
@@ -380,9 +419,9 @@ def evaluate(candidate, context: Context, history, approval=None) -> Decision:
                if key not in declared]
     if missing:
         return review(missing)
-    problems, refused = _approval(approval, digest, context, known)
-    if refused:
-        return Decision(Disposition.REJECT, ("operator_rejected",))
+    if not {"approval_required", "approval_invalid"} & set(problems) and any(
+            record["approval"] == approval["id"] for record in known.values()):
+        problems.append("approval_replayed")
     if problems:
         return review(problems)
     notes = [f"same_finding:handoff:{key}" for key in same]
