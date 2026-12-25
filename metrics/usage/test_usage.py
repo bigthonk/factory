@@ -107,6 +107,20 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             self.assertIsInstance(json.loads(done.stdout), list)
 
+    def test_unreadable_files_are_not_named(self):
+        root, missing = Path(__file__).parent, "CANARY-location/missing"
+        for command in (["usage.py", missing], ["usage.py", "--prices", missing],
+                        ["quota.py", missing]):
+            done = subprocess.run([sys.executable, str(root / command[0]), *command[1:]],
+                                  capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr),
+                             (1, "error: cannot read an input file\n"))
+
+    def test_import_from_repository_root(self):
+        done = subprocess.run([sys.executable, "-c", "from metrics.usage.quota import assess"],
+                              cwd=Path(__file__).parents[2], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
 
 class StreamTests(unittest.TestCase):
     start = report("claude-messages", dict(input_tokens=7, cache_read_input_tokens=0,
@@ -145,6 +159,28 @@ class StreamTests(unittest.TestCase):
                       dict(row, sequence=1, observed_at="2026-02-10T08:59:59Z")):
             with self.assertRaises(ValueError):
                 normalize([row, other])
+
+    def test_derived_counts_cannot_fall(self):
+        # Input stays at 100 while cached input grows, so uncached input would shrink.
+        with self.assertRaises(ValueError):
+            one(report("codex-exec", CODEX, state="partial"),
+                report("codex-exec", dict(CODEX, cached_input_tokens=90), sequence=1))
+
+    def test_old_cache_lifetimes_do_not_describe_new_writes(self):
+        first = dict(input_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=100,
+                     cache_creation=dict(ephemeral_5m_input_tokens=80,
+                                         ephemeral_1h_input_tokens=20))
+        def finish(**usage):
+            return one(report("claude-messages", first, state="partial"),
+                       report("claude-messages", dict(usage, output_tokens=0), sequence=1))
+        grown = finish(cache_creation_input_tokens=200)
+        self.assertEqual((grown["tokens"]["cache_write"], grown["tokens"]["cache_write_1h"]),
+                         (200, None))
+        self.assertIsNone(grown["list_price_estimate"])
+        for same in (finish(), finish(cache_creation_input_tokens=100)):
+            self.assertEqual(same["tokens"]["cache_write_1h"], 20)
+            # 80*5 + 20*8 = 560 millionths
+            self.assertEqual(same["list_price_estimate"]["amount"], "0.00056")
 
     def test_separate_reports_from_one_attempt_both_count(self):
         records = normalize([report("codex-exec", CODEX), report("codex-exec", CODEX, report="r2")])
@@ -214,9 +250,20 @@ class CacheTests(unittest.TestCase):
             ("antigravity-cli", dict(output_tokens=1, thinking_tokens=2)),
             ("claude-messages", dict(cache_creation_input_tokens=5, cache_creation=dict(
                 ephemeral_5m_input_tokens=1, ephemeral_1h_input_tokens=1))),
+            ("claude-messages", dict(cache_creation_input_tokens=0, cache_creation=dict(
+                ephemeral_5m_input_tokens=5))),
+            ("codex-exec", dict(input_tokens=1, cache_write_input_tokens=2)),
+            ("grok-chat", dict(prompt_tokens=100, completion_tokens=40, total_tokens=140,
+                               completion_tokens_details=dict(reasoning_tokens=50))),
+            ("gemini-api", dict(candidatesTokenCount=5, thoughtsTokenCount=0, totalTokenCount=1)),
         ):
             with self.subTest(client), self.assertRaises(ValueError):
                 tokens(client, **usage)
+
+    def test_codex_writes_that_overlap_cached_input(self):
+        found = tokens("codex-exec", input_tokens=100, cached_input_tokens=90,
+                       cache_write_input_tokens=20)
+        self.assertEqual((found["uncached_input"], found["cache_write"]), (10, None))
 
     def test_unpriceable_cache_writes(self):
         codex, claude = (load_prices(PRICES)[index]["rates"] for index in (1, 0))
@@ -253,6 +300,21 @@ class CostTests(unittest.TestCase):
         for funding, billed in (("api", "0.0000000005"), ("allowance", None), (None, None)):
             record = one(report("grok-chat", dict(cost_in_usd_ticks=5), funding=funding))
             self.assertEqual(record["billed"] and record["billed"]["amount"], billed)
+
+    def test_a_bill_does_not_need_a_model(self):
+        row = report("grok-chat", dict(cost_in_usd_ticks=90000000), model=None)
+        for rows in ([row], [dict(row, model="a"), dict(row, sequence=1, model="b")]):
+            record = one(*rows)
+            self.assertEqual((record["model"], record["billed"]["amount"]), (None, "0.009"))
+
+    def test_mixed_funding_still_limits_charges(self):
+        rows = [report("codex-exec", CODEX, funding="allowance"),
+                report("codex-exec", CODEX, funding="credits", sequence=1)]
+        charge = dict(kind="charge", client="codex-exec", report="r1", amount="5",
+                      unit="credits", source="invented-export")
+        self.assertEqual(one(*rows, charge)["credits"]["amount"], "5")
+        with self.assertRaises(ValueError):
+            one(*rows, dict(charge, unit="USD"))
 
     def test_client_cost_estimate_is_not_billed(self):
         record = one(dict(report("claude-messages", dict(input_tokens=1, total_cost_usd=9)),

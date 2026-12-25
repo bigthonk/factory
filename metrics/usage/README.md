@@ -44,18 +44,18 @@ Null means not established. It never means zero. Amounts are decimal strings.
 
 A `usage` row carries the fields above plus a `sequence` and the provider's own `usage` object. [reports.jsonl](fixtures/reports.jsonl) has an example of each client.
 
-- `report` names one cumulative counter, such as a message, a turn or a session. Snapshots of that counter share the name and increase `sequence`. The highest one wins, so repeats and reordering change nothing. Two different rows with the same sequence, or a count that falls, raise an error.
+- `report` names one cumulative counter, such as a message, a turn or a session. Snapshots of that counter share the name and increase `sequence`. The highest one wins, so repeats and reordering change nothing. Two different rows with the same sequence, or a count that falls, raise an error. So do counts that contradict each other.
 - Use a new `report` for each counter that starts again from zero. If a client reports a running session total, name the session, not the turn. A counter that spans two attempts is rejected because its tokens cannot be divided.
 - A `charge` row attaches one billed amount or credit amount to a report. It comes from a billing source. Leave it out when a bill cannot be tied to a single report.
 
-Only listed fields are copied. Prompts, transcripts, paths and account fields are dropped, and errors name a field without repeating its value. Labels cannot contain spaces, slashes or `@`. That does not make a label anonymous, so use local pseudonyms for `attempt`, `report`, `source` and `pool`.
+Only listed fields are copied. Prompts, transcripts, paths and account fields are dropped, and errors name a field without repeating its value or a file path. Labels cannot contain spaces, slashes or `@`. That does not make a label anonymous, so use local pseudonyms for `attempt`, `report`, `source` and `pool`.
 
 ## How each client is read
 
 | Client | Reading |
 | --- | --- |
 | `claude-messages` | `input_tokens` excludes cache reads and writes, so they are added. A final snapshot that repeats only output keeps the input counts from the start of the stream. ([caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)) |
-| `codex-exec` | `input_tokens` includes cached input, and output includes reasoning. ([usage](https://openai.github.io/openai-agents-python/beta/v1/ref/codex/usage/)) |
+| `codex-exec` | `input_tokens` includes cached input, and output includes reasoning. Whether cache writes can overlap cached input is not documented, so `cache_write` is null when the two cannot fit side by side. ([usage](https://openai.github.io/openai-agents-python/beta/v1/ref/codex/usage/)) |
 | `grok-chat` | `prompt_tokens` includes cached input. Reasoning may sit inside or outside `completion_tokens`, so `total_tokens` decides. Without it, output is null unless reasoning is zero. ([caching](https://docs.x.ai/developers/advanced-api-usage/prompt-caching/usage-and-pricing), [cost](https://docs.x.ai/developers/cost-tracking)) |
 | `antigravity-cli` | Cache reads are added to `input_tokens`, and thinking is taken as part of output. The [headless guide](https://antigravity.google/docs/cli/headless/) does not define either relationship. Its multi-turn example reports more cache reads than input, which rules out the opposite reading for cache. Check this again before live use. |
 | `gemini-api` | The prompt includes cached input. Tool-use prompts and thoughts are separate. A missing part counts as zero only when `totalTokenCount` leaves no room for it. Missing cache counts stay null. ([reference](https://ai.google.dev/api/generate-content)) |
@@ -78,9 +78,9 @@ A snapshot has `provider`, `pool`, `funding`, `units`, `source`, `observed_at`, 
 | --- | --- |
 | `available` | Fresh, complete and above zero |
 | `exhausted` | Fresh, complete and exactly zero |
-| `unknown` | A field is missing, the snapshot is stale or from the future, or its reset time has passed |
+| `unknown` | A field other than `provider` is missing, the snapshot is stale or from the future, or its reset time has passed |
 
-`reasons` explains an unknown status, and `usable` is null. `resets_at` is optional. A passed reset time does not prove a refill, so a new observation is needed. The default maximum age is 15 minutes.
+`reasons` explains an unknown status, and `usable` is null. `resets_at` is optional and `provider` is required. A missing provider or a malformed value raises an error. A passed reset time does not prove a refill, so a new observation is needed. The default maximum age is 15 minutes.
 
 ## Proposed interface extensions
 

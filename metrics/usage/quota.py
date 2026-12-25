@@ -5,7 +5,10 @@ import sys
 from datetime import timedelta
 from decimal import Decimal
 
-from usage import CLIENTS, FIXTURES, FUNDING, amount, instant, mapping, read_rows, show, text
+if __package__:  # imported from the repository root as metrics.usage.quota
+    from .usage import CLIENTS, FIXTURES, FUNDING, amount, instant, mapping, read_rows, show, text
+else:
+    from usage import CLIENTS, FIXTURES, FUNDING, amount, instant, mapping, read_rows, show, text
 
 SCHEMA = "quota/0-draft"
 PROVIDERS = {provider for provider, _, _ in CLIENTS.values()}
@@ -16,7 +19,7 @@ OPTIONAL = {"resets_at"}
 def assess(row, now, max_age=timedelta(minutes=15)):
     """Return the allowlisted snapshot with a status at `now`.
 
-    Malformed values raise ValueError. Missing, stale or superseded ones are
+    Malformed values and a missing provider raise ValueError. Missing, stale or superseded ones are
     unknown. Only a fresh, fully described observation can be available or
     exhausted, and `usable` is null for everything else.
     """
@@ -60,6 +63,8 @@ def main():
         now = instant({"now": args.now}, "now")
         rows = [assess(row, now, timedelta(minutes=args.max_age_minutes))
                 for row in read_rows(args.snapshots)]
+    except OSError:
+        sys.exit("error: cannot read an input file")
     except ValueError as error:
         sys.exit(f"error: {error}")
     print(json.dumps(rows, indent=2))

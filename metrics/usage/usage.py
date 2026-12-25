@@ -89,6 +89,7 @@ def read_claude(raw):
                    raw["cache_creation.ephemeral_1h_input_tokens"])
     if None not in (write, short, long) and short + long != write:
         raise ValueError("cache_creation does not add up to cache_creation_input_tokens")
+    remainder(write, short, "ephemeral_5m_input_tokens")
     remainder(write, long, "ephemeral_1h_input_tokens")
     return dict(input=total(fresh, cached, write), uncached_input=total(fresh, write),
                 cached_input=cached, cache_write=write,
@@ -96,10 +97,14 @@ def read_claude(raw):
 
 
 def read_codex(raw):
-    sent, cached = raw["input_tokens"], raw["cached_input_tokens"]
+    sent, cached, write = (raw["input_tokens"], raw["cached_input_tokens"],
+                           raw["cache_write_input_tokens"])
+    remainder(sent, write, "cache_write_input_tokens")
     remainder(raw["output_tokens"], raw["reasoning_output_tokens"], "reasoning_output_tokens")
-    return dict(input=sent, uncached_input=remainder(sent, cached, "cached_input_tokens"),
-                cached_input=cached, cache_write=raw["cache_write_input_tokens"],
+    fresh = remainder(sent, cached, "cached_input_tokens")
+    if None not in (write, fresh) and write > fresh:
+        write = None  # some writes overlap cached input, so the uncached part is not known
+    return dict(input=sent, uncached_input=fresh, cached_input=cached, cache_write=write,
                 output=raw["output_tokens"])
 
 
@@ -111,6 +116,7 @@ def read_grok(raw):
     output = reply if reasoning == 0 else None
     if None not in (sent, reply, every):
         output = every - sent if every - sent in (reply, reply + (reasoning or 0)) else None
+    remainder(output, reasoning, "reasoning_tokens")
     return dict(input=sent, uncached_input=remainder(sent, cached, "cached_tokens"),
                 cached_input=cached, output=output)
 
@@ -126,11 +132,11 @@ def read_gemini(raw):
     names = ("promptTokenCount", "toolUsePromptTokenCount", "candidatesTokenCount",
              "thoughtsTokenCount")
     parts, every = [raw[name] for name in names], raw["totalTokenCount"]
-    if every is not None and parts[0] is not None:
+    if every is not None:
         known = sum(part or 0 for part in parts)
         if known > every or (None not in parts and known != every):
             raise ValueError("totalTokenCount does not match its parts")
-        if known == every:  # the documented sum leaves no room for omitted parts
+        if known == every and parts[0] is not None:  # the documented sum leaves no room for omitted parts
             parts = [part or 0 for part in parts]
     prompt, tool, reply, thoughts = parts
     cached = raw["cachedContentTokenCount"]
@@ -212,37 +218,48 @@ def settle(values):
     return known.pop() if len(known) == 1 else None
 
 
+def check_growth(old, new):
+    """A cumulative count may appear or grow. It never falls."""
+    for name, value in new.items():
+        if None not in (value, old.get(name)) and value < old[name]:
+            raise ValueError(f"{name} decreases within a report")
+    return {**old, **{name: value for name, value in new.items() if value is not None}}
+
+
+def carry_claude_input(old, new):
+    """Fill the input side from message_start when message_delta repeats only output."""
+    write, lifetimes = CLAUDE_INPUT[2], CLAUDE_INPUT[3:]
+    carried = {name: old[name] if new[name] is None else new[name] for name in CLAUDE_INPUT}
+    if carried[write] != old[write]:  # the old lifetime split describes the old total
+        carried.update((name, new[name]) for name in lifetimes)
+    return dict(new, **carried)
+
+
 def fold(snapshots, charge, prices):
     """Turn every snapshot of one cumulative counter into one record."""
     snapshots = sorted(snapshots, key=lambda row: row["sequence"])
-    for old, new in zip(snapshots, snapshots[1:]):
-        if (old["attempt"], old["client"]) != (new["attempt"], new["client"]):
-            raise ValueError("one report spans different attempts or clients")
-        if new["observed_at"] < old["observed_at"]:
-            raise ValueError("observed_at goes backwards within a report")
-    highest = {}
-    for row in snapshots:
-        for name, value in row["raw"].items():
-            if value is not None:
-                if value < highest.get(name, 0):
-                    raise ValueError(f"{name} decreases within a report")
-                highest[name] = value
     first, last = snapshots[0], snapshots[-1]
-    raw = dict(last["raw"])
-    if last["client"] == "claude-messages":
-        # message_start carries the input side; message_delta may repeat only output.
-        raw.update((name, highest.get(name)) for name in CLAUDE_INPUT)
-    tokens = dict.fromkeys(TOKENS)
-    tokens.update(CLIENTS[last["client"]][1](raw))
-    model = settle(row["model"] for row in snapshots)
+    raw, highest_raw, highest = None, {}, {}
+    for old, row in zip([first] + snapshots, snapshots):
+        if (old["attempt"], old["client"]) != (row["attempt"], row["client"]):
+            raise ValueError("one report spans different attempts or clients")
+        if row["observed_at"] < old["observed_at"]:
+            raise ValueError("observed_at goes backwards within a report")
+        highest_raw = check_growth(highest_raw, row["raw"])
+        carry = raw is not None and row["client"] == "claude-messages"
+        raw = carry_claude_input(raw, row["raw"]) if carry else row["raw"]
+        tokens = dict(dict.fromkeys(TOKENS), **CLIENTS[row["client"]][1](raw))
+        highest = check_growth(highest, tokens)
     # A counter that ran under two models or two kinds of funding cannot be split.
-    funding = settle(row["funding"] for row in snapshots)
+    model = settle(row["model"] for row in snapshots)
+    fundings = {row["funding"] for row in snapshots} - {None}
+    funding = settle(fundings)
     record = dict(schema=SCHEMA, provider=last["provider"], client=last["client"], model=model,
                   attempt=last["attempt"], report=last["report"], state=last["state"],
                   observed_at=last["observed_at"].strftime("%Y-%m-%dT%H:%M:%SZ"),
                   funding=funding, tokens=tokens, list_price_estimate=None, billed=None,
                   credits=None)
-    if last["state"] == "complete" and model is not None:
+    if last["state"] == "complete":
         price = find_price(prices, last["provider"], model, last["observed_at"])
         if price and price is find_price(prices, last["provider"], model, first["observed_at"]):
             cost = estimate(tokens, price["rates"])
@@ -255,7 +272,7 @@ def fold(snapshots, charge, prices):
                                     source="response:cost_in_usd_ticks")
     if charge:
         in_credits = charge["unit"] == "credits"
-        if funding is not None and funding != ("credits" if in_credits else "api"):
+        if fundings and ("credits" if in_credits else "api") not in fundings:
             raise ValueError("charge unit does not match the funding of its report")
         if in_credits:
             record["credits"] = dict(amount=show(charge["amount"]), source=charge["source"])
@@ -417,7 +434,11 @@ def main():
     try:
         prices = json.loads(Path(args.prices).read_text(encoding="utf-8"))
         records = normalize(read_rows(args.reports), mapping(prices, "price file")["prices"])
-    except (ValueError, KeyError) as error:
+    except OSError:
+        sys.exit("error: cannot read an input file")
+    except KeyError:
+        sys.exit("error: price file has no prices")
+    except ValueError as error:
         sys.exit(f"error: {error}")
     print(json.dumps(summarize(records) if args.summary else records, indent=2))
 
