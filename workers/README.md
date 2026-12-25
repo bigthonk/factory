@@ -39,12 +39,15 @@ with TemporaryDirectory() as root:
   operations and heartbeats return `False` for unknown or inactive attempts.
   Expiry prevents late results from counting. It cannot stop a running process,
   so a replacement always works in a separate directory.
-- `cleanup(attempt_id)` returns `True` only when it removes an empty, inactive
-  directory. It keeps all files in place, including hidden and uncommitted
-  edits. The directory name is the attempt ID. A crash between directory
-  creation and database commit can leave an unclaimed directory. Cleanup
-  skips unknown directories. The test fixture disposes of the entire root
-  only after checking preservation.
+- Wait for the worker to stop before calling `cleanup(attempt_id)` so it
+  cannot lose its working directory mid-write. Cleanup returns `True` only
+  when it removes an empty, inactive directory. It keeps all files in place,
+  including hidden and uncommitted edits. The test fixture disposes of the
+  entire root only after checking preservation.
+
+The directory name is the attempt ID. A crash between directory creation
+and database commit can leave an unclaimed directory. Cleanup skips unknown
+directories.
 
 These calls are local to the simulation. Completion records a worker result
 and grants no authority to land a change. The shared replay format is unchanged.

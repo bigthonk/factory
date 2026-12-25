@@ -12,7 +12,7 @@ class LeaseTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         self.leases = Leases(self.root)
 
     def race(self):
