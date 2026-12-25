@@ -44,13 +44,14 @@ def decisions(world, key):
     return {tick["minute"]: d for tick in world.ticks for d in tick["actual"][1] if d.key == key}
 
 
+def refusal(decision):
+    """The route, cause and detail of the first route turned down."""
+    return next(step[1:] for step in decision.steps if step[0] == "refused")
+
+
 def first_record(*tasks, **changes):
     """The input a scheduler would get at minute 60 for these tasks."""
     return json.loads(play(Existing, tape(*tasks, end=61, **changes)).ticks[0]["input"])
-
-
-def check(world):
-    return audit(world.rules, world.tape, world.log, world.ticks)
 
 
 def decide(scheduler, record):
@@ -138,6 +139,15 @@ class ShadowTests(unittest.TestCase):
                          {(name, flag) for name in ("existing", "proposed")
                           for flag in ("duplicate claim", "absent evidence")})
 
+    def test_a_repeated_shadow_assignment_is_reported(self):
+        settings = rules()
+        world = World(settings, tape(task("a")), Existing(settings), Proposed(settings)).run()
+        cited, answers = world.ticks[0]["shadow"]
+        world.ticks[0]["shadow"] = (cited, answers * 2)
+        self.assertEqual(contrast(settings, world)["problems"], [
+            "60 orchard/a#1: proposed duplicate claim, already assigned by shadow-0",
+            "60 orchard/a#1: double claim"])
+
     def test_a_missing_answer_is_reported(self):
         settings = rules()
         for name in ("actual", "shadow"):
@@ -186,7 +196,7 @@ class QuotaTests(unittest.TestCase):
         for scheduler in SCHEDULERS.values():
             world = play(scheduler, late)
             first = decisions(world, "orchard/a#1")[301]
-            self.assertEqual(first.steps[0][:3], ("refused", "claude-plan", "quota_unavailable"))
+            self.assertEqual(refusal(first)[:2], ("claude-plan", "quota_unavailable"))
             self.assertIn(("fallback", "claude-plan", "codex-plan", "quota_unavailable"),
                           first.steps)
             self.assertEqual(decisions(world, "orchard/b#1")[304].route, "claude-plan")
@@ -224,7 +234,7 @@ class QuotaTests(unittest.TestCase):
             record["unreported"] = [active("grove/x#1", turns=turns)]
             decision = decide(Proposed(rules()), record)["orchard/a#1"]
             self.assertEqual(decision.route, "codex-plan")
-            self.assertEqual(decision.steps[0][3], detail)
+            self.assertEqual(refusal(decision)[2], detail)
 
     def test_ended_attempts_count_until_a_report_shows_them(self):
         # Alpha has four turns, one kept for reviews, and no report from 61 to 64.
@@ -236,11 +246,21 @@ class QuotaTests(unittest.TestCase):
             self.assertNotIn("orchard/a#1", [r["key"] for r in second["active"]])
             decision = decisions(world, "orchard/b#1")[62]
             self.assertEqual(decision.route, "codex-plan")
-            self.assertIn(decision.steps[0][3], ("protected reserve", "insufficient allowance"))
+            self.assertIn(refusal(decision)[2], ("protected reserve", "insufficient allowance"))
             self.assertEqual(json.loads(world.ticks[5]["input"])["reports"]["alpha"]["observed"], 65)
             alpha = [r for r in json.loads(world.ticks[5]["input"])["unreported"]
                      if r["route"] == "claude-plan"]
             self.assertEqual(alpha, [])
+
+    def test_ended_attempts_do_not_count_as_busy_workers(self):
+        quick = [task(f"n{i}", 60 + i // 2, kind="light", turns=1, work=1, review=1)
+                 for i in range(6)]
+        world = play(Proposed, tape(*quick, task("last", 63, kind="light", turns=1),
+                                    quota_gaps={"alpha": [[61, 64]]},
+                                    used_before={"alpha": {"5h": 0, "week": 0},
+                                                 "beta": {"5h": 0, "week": 0}}))
+        self.assertEqual(len(json.loads(world.ticks[3]["input"])["unreported"]), 6)
+        self.assertEqual(decisions(world, "orchard/last#1")[63].route, "claude-plan")
 
     def test_outside_use_cannot_exceed_the_allowance(self):
         world = play(Existing, load("stale"))
@@ -277,19 +297,25 @@ class StaleTests(unittest.TestCase):
     def test_every_step_of_a_refused_start_is_kept(self):
         forms = decisions(play(Proposed, load("stale")), "grove/forms#1")[98]
         self.assertEqual([step[:2] for step in forms.steps], [
-            ("reserved", "claude-plan"), ("released", "claude-plan"), ("refused", "claude-plan"),
-            ("refused", "claude-api"), ("fallback", "claude-plan"), ("reserved", "codex-plan")])
+            ("slot",), ("reserved", "claude-plan"), ("released", "the slot and turns"),
+            ("refused", "claude-plan"), ("refused", "claude-api"), ("fallback", "claude-plan"),
+            ("slot",), ("reserved", "codex-plan")])
         # Here the fallback is refused as well, so both attempts must stay on record.
         row = tape(task("a", 63), quota_gaps={"alpha": [[61, 66]], "beta": [[61, 66]]},
                    outside={"alpha": [[62, 17]], "beta": [[62, 13]]})
         expected = [("refused", "claude-plan"), ("refused", "claude-api"),
                     ("fallback", "claude-plan"), ("refused", "codex-plan"), ("paused", "codex-plan")]
-        for scheduler, held in ((Existing, False), (Proposed, True)):
+        hold = [("slot",), ("reserved", "claude-plan"), ("released", "the slot and turns")]
+        for scheduler, held in ((Existing, []), (Proposed, hold + [
+                hold[0], ("reserved", "codex-plan"), hold[2]])):
             steps = [step[:2] for step in decisions(play(scheduler, row), "orchard/a#1")[63].steps]
-            self.assertEqual([s for s in steps if s[0] not in ("reserved", "released")], expected)
-            self.assertEqual([s for s in steps if s[0] in ("reserved", "released")],
-                             [(kind, route) for route in ("claude-plan", "codex-plan")
-                              for kind in ("reserved", "released")] if held else [])
+            kinds = ("slot", "reserved", "released")
+            self.assertEqual([s for s in steps if s[0] not in kinds], expected)
+            self.assertEqual([s for s in steps if s[0] in kinds], held)
+        # A slot held while the quota check fails is on record too.
+        icons = decisions(play(Proposed, load("reset")), "grove/icons#1")[246]
+        self.assertEqual([step[:2] for step in icons.steps if step[0] in kinds],
+                         [("slot",), ("released", "the slot")] * 2)
 
     def test_no_host_sample_yet_delays_the_proposal_only(self):
         row = dict(load("control"), host_gaps=[[60, 62]])
@@ -332,7 +358,8 @@ class BurstTests(unittest.TestCase):
         self.assertEqual(cache[-2],
                          ("112-115 orchard/cache#1", "delayed by pressure (cooldown)"))
         self.assertTrue(cache[-1][0].startswith("116 "))
-        self.assertIn("fallback to codex-plan (quota_exhausted); reserves codex-plan", cache[-1][1])
+        self.assertIn("fallback to codex-plan (quota_exhausted); holds a slot; reserves codex-plan",
+                      cache[-1][1])
 
 
 class AuthorityTests(unittest.TestCase):
@@ -401,45 +428,82 @@ class AuthorityTests(unittest.TestCase):
 
     def test_audit_finds_each_planted_violation_in_the_log(self):
         world = play(Proposed, tape(task("a"), outside={"alpha": [[60, 1]]}))
-        self.assertEqual(check(world), [])
+        self.assertEqual(audit(world), [])
         log = world.log
         outside, build = (next(i for i, e in enumerate(log) if e["event"] == kind)
                           for kind in ("outside_use", "start"))
         review = next(i for i, e in enumerate(log) if e["event"] == "start" and i > build)
         for at, change, expected in (
                 (build, {"route": "codex-plan"}, "without that decision"),
+                (build, {"turns": 1}, "without that decision"),
+                (build, {"turns": 1}, "not started that way"),
+                (build, {"stage": "review"}, "without that decision"),
                 (build, {"turns": 19}, "over the 5h allowance"),
                 (outside, {"turns": 19}, "over the 5h allowance"),
+                (outside, {"turns": -1}, "negative use"),
                 (review, {"route": "claude-plan"}, "review by the author's provider")):
             world.log = [dict(e, **change) if i == at else e for i, e in enumerate(log)]
-            self.assertTrue(any(expected in p for p in check(world)), (expected, check(world)))
+            self.assertTrue(any(expected in p for p in audit(world)), (expected, audit(world)))
+        world.log = log[:build] + log[build + 1:]
+        self.assertEqual(audit(world), ["60 orchard/a#1: decided but not started that way"])
         world.log = log[:build + 1] + [dict(log[build], key="orchard/a#2")] + log[build + 1:]
-        self.assertIn("60 orchard/a#2: double claim", check(world))
+        self.assertIn("60 orchard/a#2: double claim", audit(world))
+        world.log = log[:build + 1] + [
+            dict(log[build], key=f"grove/{n}#1", turns=0) for n in range(6)] + log[build + 1:]
+        self.assertIn("60 grove/5#1: over the global cap", audit(world))
 
     def test_audit_judges_routes_and_fallbacks_from_the_input(self):
-        def judge(settings, record, route, *steps, **changes):
+        def policy(*causes):
+            def edit(row):
+                row["operator"]["policies"]["implement"]["fallback_on"] = list(causes)
+            return rules(edit)
+
+        def judge(record, route, *steps, settings=rules(), scheduler=Proposed):
             decision = replace(decide(Existing(rules()), record)["orchard/a#1"], route=route,
                                steps=steps)
             return [p.partition(": ")[2] for p in
-                    authority(settings, dict(record, **changes), [decision])]
+                    authority(settings, scheduler, record, [decision])]
 
-        def pin(row):
-            row["operator"]["policies"]["implement"]["fallback_on"] = []
-        record, switch = first_record(task("a")), ("fallback", "claude-plan", "codex-plan",
-                                                   "quota_exhausted")
-        self.assertEqual(judge(rules(), record, "claude-plan"), [])
-        self.assertEqual(judge(rules(), record, "gemini-plan"), ["unauthorized route on gemini-plan"])
-        self.assertIn("added spend on claude-api", judge(rules(), record, "claude-api"))
-        self.assertEqual(judge(rules(), record, "claude-plan", overages_off={}),
+        def switch(cause, source="claude-plan"):
+            return "fallback", source, "codex-plan", cause
+
+        def alpha(record, remaining):
+            row = copy.deepcopy(record)
+            row["reports"]["alpha"]["windows"]["5h"]["remaining"] = remaining
+            return row
+
+        ample = first_record(task("a"))
+        self.assertEqual(judge(ample, "claude-plan"), [])
+        self.assertEqual(judge(ample, "gemini-plan"),
+                         ["unauthorized route gemini-plan", "permission not granted on gemini-plan"])
+        self.assertIn("added spend on claude-api", judge(ample, "claude-api"))
+        self.assertEqual(judge(dict(ample, overages_off={}), "claude-plan"),
                          ["overages not ruled out on claude-plan"])
-        # The allowance is ample, so nothing justifies a switch.
-        self.assertEqual(judge(rules(), record, "codex-plan"), ["unauthorized fallback on codex-plan"])
-        self.assertEqual(judge(rules(), record, "codex-plan", switch),
-                         ["fallback without evidence on codex-plan"])
-        record["reports"]["alpha"]["windows"]["5h"]["remaining"] = 0
-        self.assertEqual(judge(rules(), record, "codex-plan", switch), [])
-        self.assertEqual(judge(rules(pin), record, "codex-plan", switch),
-                         ["unauthorized fallback on codex-plan"])
+        self.assertEqual(judge(dict(ample, active=[active("orchard/a#2")]), "claude-plan"),
+                         ["double claim"])
+        # A switch must be on record, for the cause that the input shows and the operator lists.
+        self.assertEqual(judge(alpha(ample, 0), "codex-plan"),
+                         ["unauthorized fallback to codex-plan"])
+        past = "unauthorized fallback past claude-plan"
+        unsupported = "fallback from claude-plan for an unsupported cause"
+        self.assertEqual(judge(ample, "codex-plan", switch("quota_exhausted")), [unsupported, past])
+        silent = dict(ample, reports={"beta": ample["reports"]["beta"]})
+        for record, cause, other in ((alpha(ample, 0), "quota_exhausted", "quota_unavailable"),
+                                     (alpha(ample, 2), "quota_unavailable", "quota_exhausted"),
+                                     (silent, "quota_unavailable", "quota_exhausted")):
+            only_cause, only_other = policy(cause), policy(other)
+            for route in ("codex-plan", None):  # A switch that ends in a pause counts too.
+                self.assertEqual(judge(record, route, switch(cause), settings=only_cause), [])
+                self.assertEqual(judge(record, route, switch(other)), [unsupported])
+                self.assertEqual(judge(record, route, switch(cause), settings=only_other), [past])
+        # The existing scheduler keeps no reserve, so two turns left are no reason to switch.
+        self.assertEqual(judge(alpha(ample, 2), "codex-plan", switch("quota_unavailable"),
+                               scheduler=Existing), [unsupported, past])
+        # Backlog leaves both reserves. Two turns cover one and the review reserve only.
+        soak = first_record(task("a", turns=1, backlog=True))
+        self.assertEqual(judge(alpha(soak, 2), "codex-plan", switch("quota_unavailable")), [])
+        self.assertEqual(judge(alpha(soak, 3), "codex-plan", switch("quota_unavailable")),
+                         [unsupported, past])
 
     def test_audit_checks_the_input_each_decision_cites(self):
         world = play(Proposed, tape(task("a")))
@@ -447,11 +511,13 @@ class AuthorityTests(unittest.TestCase):
         record["host"]["host_percent"] += 1
         world.ticks[0]["input"] = json.dumps(record, sort_keys=True)
         self.assertNotEqual(digest(world.ticks[0]["input"]), world.ticks[0]["actual"][0])
-        self.assertEqual(check(world), ["60 decided from another input"])
+        self.assertEqual(audit(world), ["60 decided from another input"])
 
     def test_impossible_tapes_are_errors(self):
         beyond = {"alpha": {"5h": 21, "week": 21}, "beta": {"5h": 0, "week": 0}}
-        for row in (tape(task("a"), task("a")), tape(task("a"), used_before=beyond)):
+        for row in (tape(task("a"), task("a")), tape(task("a"), used_before=beyond),
+                    tape(task("a"), outside={"alpha": [[60, -3]]}), tape(task("a", 140)),
+                    tape(task("a", turns=0)), tape(task("a", crash=0))):
             with self.assertRaises(ValueError):
                 play(Existing, row)
 
@@ -462,6 +528,8 @@ class FairnessTests(unittest.TestCase):
         self.assertEqual(jitter(row, 0), row)
         self.assertEqual(jitter(row, 3), jitter(row, 3))
         self.assertNotEqual(jitter(row, 3), jitter(row, 4))
+        last = tape(task("a", 139))
+        self.assertEqual({jitter(last, seed)["tasks"][0]["arrives"] for seed in range(20)}, {139})
 
     def test_differences_are_split_into_actions_and_reasons(self):
         found = shadow(rules(), load("saturation"))

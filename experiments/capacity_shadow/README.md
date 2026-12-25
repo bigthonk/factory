@@ -15,7 +15,7 @@ python3 -m experiments.capacity_shadow.replay
 python3 -m experiments.capacity_shadow.replay --scenario burst --trace proposed
 ```
 
-Expect 4 and 37 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
+Expect 4 and 39 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
 
 ## The two schedulers
 
@@ -37,10 +37,10 @@ In the proposed scheduler, a pool that is unknown, or down to its reserve, count
 ```text
 * 98 grove/forms#1
       existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
-      proposed: reserves claude-plan for 3 turns (4 left in 5h, reserve reached idle)
+      proposed: holds a slot; reserves claude-plan for 3 turns (4 left in 5h, reserve reached idle)
 ```
 
-Here the proposal is wrong. Its report was four minutes old and missed a burst of outside use. The provider would have refused that start.
+Here the proposal is wrong. Its report was four minutes old and missed a burst of outside use. In its own run the provider refuses that start, so it releases the slot and turns and falls back too.
 
 **Separate runs.** Throughput depends on what a scheduler did earlier, so each one also gets its own run of the same tape. Arrivals, outside use, background load and report times are identical. Queues and allowance then diverge.
 
@@ -68,7 +68,11 @@ Each row pools 20 seeded variations of a tape, which move arrivals by up to 6 mi
 - **The proposal costs throughput in two tapes.** Under saturation it delivers 28% less per hour, and 36% less if overload slows nothing. In `reset` it never runs the optional `soak` task, because #44 only allows backlog in the last three minutes of a window and no allowance is spare then.
 - **Review delay alone flatters the proposal.** It starts fewer issues, so fewer reviews are ever requested. Read it beside lead time, which covers every issue offered.
 
-Every run is checked again from its records, without the selection code. An issue has at most one attempt at a time. Each route is one the operator allows, with overages ruled out. Each fallback has a listed cause, and the input shows that the allowance it left was unknown, too low or reserved. No review runs on the author's provider, no metered route is used and no window's allowance is exceeded. All 420 runs have zero violations.
+Every separate run is checked again from its records, without the selection code. The shadow pass gets the same checks on each minute's decisions. There were no violations in 420 runs:
+
+- **No double claims.** An issue has at most one attempt at a time, and only follow-ups may start on a claimed issue.
+- **No unauthorized models.** Every route is one the operator allows for that work, and no review runs on the author's provider. Every fallback cites the cause that the input shows, and the operator lists that cause.
+- **No added spend.** No metered route is used, overages are ruled out, and use never exceeds a window's allowance.
 
 These five tapes were written to exercise particular behavior. In `burst`, outside use was reduced during development, because with more of it no allowance was left to show builds restarting. The results do not support a switch. They suggest testing the review reserve first, and tuning the build thresholds before using the gate.
 

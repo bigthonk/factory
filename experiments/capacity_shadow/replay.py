@@ -7,7 +7,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from experiments.capacity_shadow.schedulers import Existing, Proposed, Rules, digest
+from experiments.capacity_shadow.schedulers import Existing, Proposed, Rules, digest, item_of
 from experiments.capacity_shadow.world import World, audit, authority, jitter, measure, p90
 from experiments.shadow.compare import compare
 
@@ -41,6 +41,8 @@ def explain(decision):
             parts.append(f"reserves {rest[0]} for {rest[1]} turns ({rest[2]})")
         elif kind == "released":
             parts.append(f"releases {rest[0]} ({rest[1]})")
+        elif kind == "slot":
+            parts.append("holds a slot")
         else:
             parts.append(f"starts on {rest[0]} for {rest[1]} turns")
     return "; ".join(parts)
@@ -81,17 +83,20 @@ def compare_tick(tick):
     for key, work in items.items():
         queue = record["queues"][work["repo"]]
         queued = next((t for t in queue["tasks"] if t["issue"] == work["issue"]), None)
-        active = [row["key"] for row in record["active"]
-                  if row["key"].rpartition("#")[0] == key.rpartition("#")[0]]
+        claims = [row["key"] for row in record["active"] if item_of(row["key"]) == item_of(key)]
+        if work not in record["followups"] and (
+                work["issue"] in [claim["issue"] for claim in queue["claims"]]
+                or item_of(key) in (record["host"] or {}).get("claims", ())):
+            claims.append("an earlier claim")
         tasks.append(dict(
-            issue=key, claims=active, evidence=[source],
+            issue=key, claims=claims, evidence=[source],
             blocked_by=[i for i in queued["requires"] if i not in queue["completed"]]
             if queued else []))
 
     def stream(name):
         cited, decisions = tick[name]
-        for decision in decisions:
-            row = dict(id=f"{name}-{decision.key}", snapshot=source, minute=record["minute"],
+        for position, decision in enumerate(decisions):
+            row = dict(id=f"{name}-{position}", snapshot=source, minute=record["minute"],
                        issue=decision.key, evidence=[cited])
             if decision.route is None:
                 yield dict(row, kind="defer", reason=decision.reason)
@@ -120,7 +125,7 @@ def contrast(rules, world):
         items, report = compare_tick(tick)
         problems += [f"{minute} {f['issue']}: {f['stream']} {f['flag']}, {f['detail']}"
                      for f in report["flags"]]
-        problems += authority(rules, record, tick["shadow"][1])
+        problems += authority(rules, world.shadow, record, tick["shadow"][1])
         differ = {found["issue"] for found in report["differences"]}
         for key in items:
             pair = existing.get(key), proposed.get(key)
@@ -142,7 +147,7 @@ def separate(rules, tape, name, slowdown):
     runs, problems = [], []
     for seed in range(SEEDS + 1):
         world = World(rules, jitter(tape, seed), SCHEDULERS[name](rules), slowdown=slowdown).run()
-        problems += [f"seed {seed}, {found}" for found in audit(rules, world.tape, world.log, world.ticks)]
+        problems += [f"seed {seed}, {found}" for found in audit(world)]
         runs.append(measure(world))
     return dict(tape=summary(runs[:1]), jittered=summary(runs[1:]), problems=problems)
 

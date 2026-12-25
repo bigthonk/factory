@@ -23,6 +23,7 @@ from contract import Budget, Request  # noqa: E402
 from selection import run  # noqa: E402
 
 UNIT = "turns"
+UNLIMITED = 10 ** 9  # For limits that the global cap already covers.
 # Selection needs an attempt budget. These values never bind, and spend stays at zero.
 BUDGET = Budget(attempt_seconds=60, total_seconds=600, attempt_tokens=1, total_tokens=10)
 # Runway reasons that are quota causes. The operator decides whether each one permits a
@@ -81,6 +82,8 @@ class Existing:
     An issue keeps its claim, and so its slot, until its change is accepted. Its review
     and any recovery run in that slot.
     """
+    # What the audit should hold this scheduler to.
+    max_age, keeps_reserves, keeps_cap = 15, False, False
 
     def __init__(self, rules):
         self.rules = rules
@@ -116,11 +119,12 @@ class Existing:
         return queue["capacity"]
 
     def _reserve(self, work, route, record):
-        """Return (quota cause, reason, step). A reason means the work cannot start here."""
-        return None, None, ("started", route, work["turns"])
+        """Return (quota cause, reason, steps). A reason means the work cannot start here."""
+        return None, None, [("started", route, work["turns"])]
 
-    def _release(self, work):
-        pass
+    def _release(self, work, taken, reason):
+        """Undo a reservation and return the steps to record. Here nothing was held."""
+        return []
 
     def _ready(self, record):
         """Claimed follow-ups first, then each repository's plan, merged by its ranking."""
@@ -162,17 +166,16 @@ class Existing:
             if choice.state != "selected":
                 return Decision(work["key"], None, choice.reason, tuple(steps))
             route = choice.route
-            cause, reason, step = self._reserve(work, route, record)
+            cause, reason, taken = self._reserve(work, route, record)
             if reason is None and (start is None or start(work, route)):
-                return Decision(work["key"], route, "start", (*steps, step))
+                return Decision(work["key"], route, "start", (*steps, *taken))
             if reason is None:
                 cause, reason = "quota_exhausted", "provider refused the start"
-                if step[0] == "reserved":
-                    self._release(work)
-                    steps += step, ("released", route, reason)
+                taken = self._release(work, taken, reason)
                 self._refused[route] = self._report_minute(route, record)
+            steps += taken
             if cause is None:
-                return Decision(work["key"], None, reason, (*steps, step))
+                return Decision(work["key"], None, reason, tuple(steps))
             observed[route] = dict(observed[route], state=cause)
             details[route] = reason
 
@@ -211,16 +214,18 @@ class Proposed(Existing):
     Holds last for one minute. Everything started earlier is in the record, so the same
     code serves a shadow pass over another scheduler's work and a run of its own.
     """
+    max_age, keeps_reserves, keeps_cap = 5, True, True
 
     def __init__(self, rules):
         super().__init__(rules)
         self._policy = Policy(cap=rules.cap)
         self._gate = Gate(self._policy)
-        # Worker and repository shares are left to the global cap.
+        # Holds here include turns used by attempts that have ended, so they say nothing about
+        # busy workers. The global cap limits those.
         self._quota = Runway(
-            {name: Pool(UNIT, rules.cap, pool["review_reserve"], pool["priority_reserve"])
+            {name: Pool(UNIT, UNLIMITED, pool["review_reserve"], pool["priority_reserve"])
              for name, pool in rules.pools.items()},
-            rules.route_pool, dict.fromkeys(rules.repos, rules.cap * len(rules.pools)))
+            rules.route_pool, dict.fromkeys(rules.repos, UNLIMITED), max_age=self.max_age)
         self._minute = -1
         self._slots, self._turns = {}, set()  # this minute's holds
         self._closed = {}  # pool -> why earlier starts could not be covered
@@ -274,18 +279,19 @@ class Proposed(Existing):
         key, slot, retry = work["key"], self._slot(work, route), record["minute"] + 1
         reason = self._duplicate(work, record)
         if reason:
-            return None, reason, ("delayed", "claims", reason, retry)
+            return None, reason, [("delayed", "claims", reason, retry)]
         if not self._sample:
-            return None, "missing_sample", ("delayed", "pressure", "missing_sample", retry)
+            return None, "missing_sample", [("delayed", "pressure", "missing_sample", retry)]
         result = self._gate.poll(record["minute"], self._sample, (slot,))
         reason = result.decisions[0].reason
         if reason != "admitted":
-            return None, reason, ("delayed", "pressure", reason, result.next_evaluation)
+            return None, reason, [("delayed", "pressure", reason, result.next_evaluation)]
         self._slots[key] = slot
+        taken = [("slot",)]
         reason = self._over_cap(work, record)
         if reason:
-            self._release(work)
-            return None, reason, ("delayed", "cap", reason, retry)
+            return None, reason, (self._release(work, taken, reason)
+                                  + [("delayed", "cap", reason, retry)])
         pool = self.rules.route_pool[route]
         reason = self._closed.get(pool)
         if not reason:
@@ -296,11 +302,12 @@ class Proposed(Existing):
             decision = self._quota.poll(record["minute"], [task], self._rows)[0]
             if decision.proposal:
                 self._turns.add(key)
-                return None, None, ("reserved", route, work["turns"], self._runway(pool))
+                return None, None, taken + [
+                    ("reserved", route, work["turns"], self._runway(pool))]
             reason = decision.reason.partition(": ")[2] or decision.reason
-        self._release(work)
+        taken = self._release(work, taken, reason)
         cause = next((c for text, c in QUOTA_CAUSES if reason.startswith(text)), None)
-        return cause, reason, ("delayed", "quota", reason, retry)
+        return cause, reason, taken + ([] if cause else [("delayed", "quota", reason, retry)])
 
     def _duplicate(self, work, record):
         """Allow one attempt per issue at a time, and only follow-ups on a claimed issue."""
@@ -331,10 +338,11 @@ class Proposed(Existing):
         name, tight = min(forecasts.items(), key=lambda pair: pair[1].free)
         return f"{tight.free} left in {name}, reserve reached {tight.outlook}"
 
-    def _release(self, work):
-        key = work["key"]
-        if key in self._slots:
-            self._gate.cancel(self._slots.pop(key))
+    def _release(self, work, taken, reason):
+        key, held = work["key"], "the slot"
+        self._gate.cancel(self._slots.pop(key))
         if key in self._turns:
             self._turns.remove(key)
             self._quota.settle(key, cancelled=True)
+            held = "the slot and turns"
+        return taken + [("released", held, reason)]
