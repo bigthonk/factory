@@ -109,6 +109,6 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 
 - The page trusts its inputs and adds no evidence. The limits of the three reports apply.
 - Evidence that arrives late changes past periods. Quote the read time with any figure.
-- If the event log and the acceptance records both miss the same acceptance and reopen, they agree and a retry can go uncounted. When GitHub shows that reopen, the issue is listed as unclear.
+- If the event log and the acceptance records both miss a reopen, and each misses the acceptance on a different side of it, they still seem to agree and a retry can go uncounted. When GitHub shows that reopen, the issue is listed as unclear.
 - An issue can be verified in one period and paid for in an earlier one. Compare several periods before drawing a conclusion.
 - The tool stops on an issue name without a repository, a repository without outcomes, or a change that lands twice. If only minutes or attempt names disagree, the waits or the repository are unknown and the page lists the record.
