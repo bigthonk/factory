@@ -1,5 +1,6 @@
 """Predict how worker capacity affects review queues. Synthetic, offline, no external actions."""
 import argparse
+import copy
 import hashlib
 import heapq
 import json
@@ -213,7 +214,7 @@ def experiment(worker_counts=(4, 8, 16), seeds=range(1, 21), assumptions=ASSUMPT
     return {
         "result_type": "simulated prediction",
         "observed_performance": None,
-        "assumptions": assumptions,
+        "assumptions": copy.deepcopy(assumptions),
         "seeds": seeds,
         "by_workers": {
             str(count): {name: spread([row[name] for row in rows]) for name in rows[0]}

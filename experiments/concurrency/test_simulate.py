@@ -161,6 +161,13 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(sim.main(["--seeds", "2", "--check"]), 1)
         self.assertTrue(output.getvalue().startswith("SIMULATED PREDICTION"))
 
+    def test_result_keeps_its_own_assumptions(self):
+        settings = small()
+        result = sim.experiment([3], [1], settings)
+        settings["reviewers"] = 3
+        settings["minutes"]["first"][0] = 5
+        self.assertEqual(result["assumptions"], small())
+
     def test_seeds_without_a_value_stay_visible(self):
         self.assertEqual(sim.spread([None, 4])["seeds"], 1)
         self.assertIsNone(sim.spread([None])["mean"])
