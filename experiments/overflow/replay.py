@@ -43,6 +43,8 @@ def fail_first(given, case, times):
 
 def off(given):
     """The committed settings. Paid overflow is off, so every case stays with the frontier model."""
+    given["settings"]["paid_overflow"] = False
+    given["budget"]["allow_paid_routes"] = False
 
 
 def funded(given):

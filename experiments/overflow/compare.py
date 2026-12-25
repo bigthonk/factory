@@ -77,7 +77,7 @@ def compare_task(trial, task, chosen, cases, key, limits):
 
 
 def degraded(accepted, baseline, limits):
-    """List where the accepted results are worse than the baseline, and what they no longer show.
+    """List where the accepted results are worse than the baseline, and where they fall short but are no worse.
 
     Both come from `score_each`. A gain in one case never offsets a lost blocker or a new mandatory failure in another.
     """
@@ -92,10 +92,13 @@ def degraded(accepted, baseline, limits):
     if accepted[None]["correct"] < baseline[None]["correct"]:
         bad.append("fewer correct results than baseline")
     short, unclear = quality(accepted[None], limits)
-    short_before, unclear_before = quality(baseline[None], limits)
-    bad += [f"accepted results: {reason}" for reason in short
-            if reason not in short_before and not reason.startswith(MANDATORY)]
-    return bad, [f"accepted results: {reason}" for reason in unclear if reason not in unclear_before]
+    before, shared = quality(baseline[None], limits)[0], []
+    for reason in short:
+        if not reason.startswith(MANDATORY):
+            (shared if reason in before else bad).append(f"accepted results: {reason}")
+        elif not reason.startswith(tuple(kinds)):  # otherwise it is listed above
+            shared.append(f"accepted results: {reason}")
+    return bad, shared + [f"accepted results: {reason}" for reason in unclear]
 
 
 def verdict(row, worse, limits, stopped, most):

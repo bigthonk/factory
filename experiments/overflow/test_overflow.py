@@ -140,6 +140,9 @@ class OptInTests(TrialCase):
         self.assertEqual((trial.keys, trial.started), ({}, []))
         self.assertEqual({entry["verdict"] for entry in report["tasks"].values()}, {UNTRIED})
 
+    def test_the_off_scenario_turns_both_switches_off(self):
+        self.assertEqual(replay.scenario("off", given("overlap-1"))[0].started, [])
+
     def test_each_switch_alone_is_not_enough(self):
         for place, name, reason in (("settings", "paid_overflow", "not opted in"),
                                     ("budget", "allow_paid_routes", "paid_routes_disabled")):
@@ -270,8 +273,25 @@ class CompareTests(TrialCase):
                                blockers=dict(found=0, missed=0), escalations=dict(needed=1, needless=0, missed=0))
                     for name in (None, "overlap-1")}
         accepted = {name: dict(scored, right=0) for name, scored in baseline.items()}
-        bad, unclear = degraded(accepted, baseline, base()["policy"]["overlap"])
-        self.assertEqual((bad, unclear), ([], ["accepted results: precision unknown", "accepted results: recall unknown"]))
+        bad, thin = degraded(accepted, baseline, base()["policy"]["overlap"])
+        self.assertEqual(bad, [])
+        self.assertIn("accepted results: precision unknown", thin)
+        self.assertIn("accepted results: recall unknown", thin)
+
+    def test_a_shortfall_that_baseline_shares_is_inconclusive(self):
+        unsure, silent = dict(facts=[], confidence=20), dict(facts=[], confidence=95)
+        for response, cases, reason in (
+                (unsure, ("2", "3", "6", "7", "8", "9"), "accepted results: precision unknown"),
+                (silent, ("2",), "accepted results: missed blocker: 1")):
+            data = given()
+            for number in cases:
+                saved = row(data, "tape", f"overlap-{number}")
+                saved["frontier"]["response"] = response
+                if saved["review"]:
+                    saved["review"].update(blockers=[], response=response, redo_minutes=2)
+            entry = result(data)[1]["tasks"]["overlap"]
+            self.assertEqual(entry["verdict"], INCONCLUSIVE)
+            self.assertIn(reason, entry["reasons"])
 
     def test_accepted_results_must_meet_the_thresholds_that_baseline_meets(self):
         data = given()
