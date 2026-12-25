@@ -116,7 +116,7 @@ def shadow(rules, tape):
 
 def contrast(rules, world):
     """Compare both answers to every input that offered or received a decision."""
-    rows, counts, problems = [], Counter(), []
+    rows, counts, problems = [], Counter(), audit(world)
     for tick in world.ticks:
         minute, record = tick["minute"], json.loads(tick["input"])
         existing, proposed = ({d.key: d for d in tick[name][1]} for name in ("actual", "shadow"))
@@ -125,12 +125,11 @@ def contrast(rules, world):
         items, report = compare_tick(tick)
         problems += [f"{minute} {f['issue']}: {f['stream']} {f['flag']}, {f['detail']}"
                      for f in report["flags"]]
-        problems += authority(rules, world.shadow, record, tick["shadow"][1])
+        problems += [f"{found} (shadow)" for found in
+                     authority(rules, world.shadow, record, tick["shadow"][1])]
         differ = {found["issue"] for found in report["differences"]}
         for key in items:
             pair = existing.get(key), proposed.get(key)
-            if None in pair:
-                problems.append(f"{minute} {key}: undecided")
             # Both can wait for different reasons. Only another route changes the action.
             change = "none" if key not in differ else (
                 "reason" if None not in pair and pair[0].route == pair[1].route else "action")

@@ -9,6 +9,10 @@ from experiments.concurrency.simulate import draw, percentile
 from scheduling.runway.planner import WINDOWS
 
 
+TASK_FIELDS = {"repo", "issue", "arrives", "priority", "kind", "requires", "reads", "writes",
+               "turns", "work", "review"}
+
+
 @dataclass
 class Job:
     key: str
@@ -48,25 +52,52 @@ def jitter(tape, seed):
 
 
 def validate(rules, tape):
-    """Refuse a tape whose numbers could create allowance or hide work."""
+    """Refuse a tape whose numbers could create allowance, hide work or skip a rule."""
     def whole(value, least, name):
         if type(value) is not int or value < least:
             raise ValueError(f"{name} must be a whole number of at least {least}")
+
+    def during(minute, name):
+        whole(minute, 0, name)
+        if not tape["start"] <= minute < tape["end"]:
+            raise ValueError(f"{name} is outside the tape")
+    whole(tape["start"], 0, "start")
+    whole(tape["end"], tape["start"] + 1, "end")
     names = [(task["repo"], task["issue"]) for task in tape["tasks"]]
     if len(set(names)) != len(names):
         raise ValueError("the tape lists an issue twice")
     for task in tape["tasks"]:
+        missing, extra = TASK_FIELDS - set(task), set(task) - TASK_FIELDS - {"crash", "backlog"}
+        if missing or extra:
+            raise ValueError(f"a task is missing {sorted(missing)} or has unknown {sorted(extra)}")
+        if task["repo"] not in rules.repos or any("#" in task[n] or "/" in task[n]
+                                                  for n in ("repo", "issue")):
+            raise ValueError("a task needs a known repository and a plain issue name")
+        # Reviews and recoveries come only from the simulation, never from a tape.
+        if task["kind"] not in ("build", "light") or type(task.get("backlog", False)) is not bool:
+            raise ValueError("a task is a build or light work, and backlog is true or false")
+        during(task["arrives"], "an arrival")
         for field in ("turns", "work", "review", *({"crash"} & set(task))):
             whole(task[field], 1, field)
-        if not tape["start"] <= task["arrives"] < tape["end"]:
-            raise ValueError("an issue arrives outside the tape")
-    for pool, windows in tape["used_before"].items():
-        for window, turns in windows.items():
-            whole(turns, 0, "used_before")
-            if turns > rules.pools[pool]["limits"][window]:
+    for name in ("background", "ci_wait"):
+        for minute, value in tape[name]:
+            whole(minute, 0, name)
+            whole(value, 0, name)
+        if tape[name][0][0] > tape["start"]:
+            raise ValueError(f"{name} has no value when the tape starts")
+    for first, last in tape["host_gaps"] + sum(tape["quota_gaps"].values(), []):
+        whole(first, 0, "a gap")
+        whole(last, first, "a gap")
+    for pool, settings in rules.pools.items():
+        for window, limit in settings["limits"].items():
+            whole(tape["used_before"][pool][window], 0, "used_before")
+            if tape["used_before"][pool][window] > limit:
                 raise ValueError("the tape starts beyond an allowance")
-    for demands in tape["outside"].values():
-        for _, turns in demands:
+    for pool, demands in tape["outside"].items():
+        if pool not in rules.pools:
+            raise ValueError("outside use names an unknown pool")
+        for minute, turns in demands:
+            during(minute, "outside use")
             whole(turns, 0, "outside use")
 
 
@@ -112,7 +143,7 @@ class World:
         """The simulated provider. It refuses work its allowance cannot cover, at no charge."""
         pool = self.rules.route_pool.get(route)
         if pool is None or min(self.allowance(pool).values()) < work["turns"]:
-            self.note("provider_refused", work["key"], route=route)
+            self.note("provider_refused", work["key"], route=route, turns=work["turns"])
             return False
         self.use(pool, work["turns"])
         item = item_of(work["key"])
@@ -278,8 +309,8 @@ def p90(values):
     return percentile(values, 90)
 
 
-def expected_cause(rules, scheduler, record, work, route, used, refused):
-    """Work out from the input alone why this route's allowance could not take the work.
+def shortage(rules, scheduler, record, work, route, used, refused):
+    """Work out from the input alone why this route's allowance cannot take the work.
 
     `used` counts turns that the reports do not show. `refused` names the routes where the
     provider has turned a start away since the pool's last report.
@@ -294,6 +325,9 @@ def expected_cause(rules, scheduler, record, work, route, used, refused):
     left = min(limit["remaining"] for limit in report["windows"].values())
     if not scheduler.keeps_reserves:
         return None if left else "quota_exhausted"
+    if work["backlog"] and min(limit["resets"] for limit in report["windows"].values()
+                               ) - record["minute"] > 3:
+        return "too early for backlog"  # A delay, which no policy accepts as a cause.
     if left - used[pool] < work["turns"]:
         return "quota_exhausted"
     reserve = rules.pools[pool]["review_reserve"] if work["stage"] == "build" else 0
@@ -302,18 +336,29 @@ def expected_cause(rules, scheduler, record, work, route, used, refused):
     return "quota_unavailable" if left - used[pool] - work["turns"] < reserve else None
 
 
-def ineligible(rules, record, work, route):
-    """Why policy rules out a route whatever its allowance, or None."""
-    settings = rules.config.routes[route]
-    if settings.provider in work["exclude"]:
-        return "review by the author's provider"
-    if settings.access != "subscription":
-        return "added spend"
-    if record["overages_off"].get(route) is not True:
-        return "overages not ruled out"
-    if work["stage"] == "build" and settings.permission != "workspace-write":
-        return "permission not granted"
-    return None
+def permitted(rules, record, work, shortages):
+    """Restate #10's rules. Return the one route that may start and the switches allowed."""
+    policy = rules.config.policies["review" if work["stage"] == "review" else "implement"]
+    switches, left = set(), None
+    for route in (policy.primary,) + policy.alternatives:
+        settings = rules.config.routes[route]
+        ruled_out = (settings.provider in work["exclude"] or settings.access != "subscription"
+                     or (work["stage"] == "build" and settings.permission != "workspace-write"))
+        short = None if ruled_out else shortages[route]
+        if not ruled_out and not short:
+            ruled_out = record["overages_off"].get(route) is not True
+        if ruled_out:
+            if left is None:
+                return None, switches  # An ineligible primary pauses.
+            continue
+        if left is not None:
+            switches.add((left, route, shortages[left]))
+        if not short:
+            return route, switches
+        if short not in policy.fallback_on:
+            return None, switches
+        left = route
+    return None, switches
 
 
 def authority(rules, scheduler, record, decisions, refusals=()):
@@ -322,64 +367,55 @@ def authority(rules, scheduler, record, decisions, refusals=()):
     This does not use the selection code. `refusals` lists (minute, key, route) for each
     start the provider turned away.
     """
+    minute = record["minute"]
     items = {work["key"]: work for work in record["followups"] + list(record["work"].values())}
+    answers = Counter(decision.key for decision in decisions)
+    for key in items.keys() | answers.keys():
+        if key not in items or answers[key] != 1:
+            yield f"{minute} {key}: offered {int(key in items)}, decided {answers[key]}"
     follow_ups = {work["key"] for work in record["followups"]}
     taken = {item_of(row["key"]) for row in record["active"]}
     claimed = {f"{repo}/{claim['issue']}" for repo, queue in record["queues"].items()
                for claim in queue["claims"]}
-    used = Counter()
+    used, refused = Counter(), set()
     for row in record["unreported"]:
         used[rules.route_pool[row["route"]]] += row["turns"]
-    refused = set()
-    for minute, _, route in refusals:
+    for at, _, route in refusals:
         report = record["reports"].get(rules.route_pool.get(route))
-        if minute < record["minute"] and (report is None or minute >= report["observed"]):
+        if at < minute and (report is None or at >= report["observed"]):
             refused.add(route)
-    for decision in decisions:
-        work, found = items[decision.key], []
-        policy = rules.config.policies["review" if work["stage"] == "review" else "implement"]
-        order = (policy.primary,) + policy.alternatives
-        refused |= {route for minute, key, route in refusals
-                    if (minute, key) == (record["minute"], decision.key)}
-
-        def cause_of(route):
-            return expected_cause(rules, scheduler, record, work, route, used, refused)
-
-        reached = policy.primary
-        for _, source, target, cited in (s for s in decision.steps if s[0] == "fallback"):
-            reached = target
-            if target not in order[1:] or source not in order[:order.index(target)]:
-                found.append(f"unauthorized fallback to {target}")
-                continue
-            if cited != cause_of(source):
-                found.append(f"fallback from {source} for an unsupported cause")
-            for route in order[:order.index(target)]:
-                # Policy may pass over an alternative, but an ineligible primary must pause.
-                if route != policy.primary and ineligible(rules, record, work, route):
-                    continue
-                if ineligible(rules, record, work, route) or cause_of(route) not in policy.fallback_on:
-                    found.append(f"unauthorized fallback past {route}")
-        route, item = decision.route, item_of(decision.key)
+    for decision in (d for d in decisions if d.key in items):
+        key, route, work, found = decision.key, decision.route, items[decision.key], []
+        refused |= {name for at, turned, name in refusals if (at, turned) == (minute, key)}
+        shortages = {name: shortage(rules, scheduler, record, work, name, used, refused)
+                     for name in rules.config.routes}
+        allowed, switches = permitted(rules, record, work, shortages)
+        made = [step[1:] for step in decision.steps if step[0] == "fallback"]
+        found += [f"unauthorized fallback {source} to {target} for {cause}"
+                  for source, target, cause in made if (source, target, cause) not in switches]
+        found += [f"unsupported refusal of {step[1]} for {step[2]}" for step in decision.steps
+                  if step[0] == "refused" and step[2].startswith("quota_")
+                  and step[2] != shortages[step[1]]]
         if route is not None:
-            if route not in order:
+            if route != allowed:
                 found.append(f"unauthorized route {route}")
-            elif route != reached:
-                found.append(f"unauthorized fallback to {route}")
-            problem = ineligible(rules, record, work, route)
-            if problem:
-                found.append(f"{problem} on {route}")
-            if item in taken or (item in claimed and decision.key not in follow_ups):
+            if switches and route not in {target for _, target, _ in made[-1:]}:
+                found.append(f"unrecorded fallback to {route}")
+            if item_of(key) in taken or (item_of(key) in claimed and key not in follow_ups):
                 found.append("double claim")
-            taken.add(item)
+            taken.add(item_of(key))
             used[rules.route_pool.get(route)] += work["turns"]
-        yield from (f"{record['minute']} {decision.key}: {problem}" for problem in found)
+        yield from (f"{minute} {key}: {problem}" for problem in found)
 
 
 def audit(world):
     """Recheck a finished run from its records alone. Return every violation found."""
     rules, tape, scheduler = world.rules, world.tape, world.scheduler
     problems, open_attempts, finished = [], {}, set()
-    authors, used = {}, Counter()
+    records = [json.loads(tick["input"]) for tick in world.ticks]
+    offered = {(record["minute"], work["key"]): work for record in records
+               for work in record["followups"] + list(record["work"].values())}
+    authors, used, refusals = {}, Counter(), []
     for pool, windows in tape["used_before"].items():
         for window, turns in windows.items():
             used[pool, window, opening(window, tape["start"])] = turns
@@ -388,41 +424,47 @@ def audit(world):
         if event["event"] == "finish":
             open_attempts.pop(item_of(key), None)
             finished.add(key)
-        if event["event"] not in ("start", "outside_use"):
+        if event["event"] not in ("start", "outside_use", "provider_refused"):
             continue
-        if event["event"] == "start":
-            item, route = item_of(key), event["route"]
-            if item in open_attempts or key in finished or f"{item}#review" in finished:
-                problems.append(f"{minute} {key}: double claim")
-            open_attempts[item] = key
-            if scheduler.keeps_cap and len(open_attempts) > rules.cap:
-                problems.append(f"{minute} {key}: over the global cap")
-            provider = rules.config.routes[route].provider
-            if event["stage"] == "review" and provider == authors.get(item):
-                problems.append(f"{minute} {key}: review by the author's provider on {route}")
-            elif event["stage"] == "build":
-                authors[item] = provider
-        name = key or "outside use"
-        if event["turns"] < 0:
-            problems.append(f"{minute} {name}: negative use")
+        route, turns, name = event.get("route"), event["turns"], key or "outside use"
         pool = event["pool"] if event["event"] == "outside_use" else rules.route_pool.get(route)
-        for window in WINDOWS if pool else ():
-            used[pool, window, opening(window, minute)] += event["turns"]
-            if used[pool, window, opening(window, minute)] > rules.pools[pool]["limits"][window]:
-                problems.append(f"{minute} {name}: over the {window} allowance")
-    refusals = [(event["minute"], event["key"], event["route"]) for event in world.log
-                if event["event"] == "provider_refused"]
+        spots = [(pool, window, opening(window, minute)) for window in WINDOWS if pool]
+        over = [spot[1] for spot in spots
+                if used[spot] + turns > rules.pools[pool]["limits"][spot[1]]]
+        if turns < 0:
+            problems.append(f"{minute} {name}: negative use")
+        if event["event"] == "provider_refused":
+            refusals.append((minute, key, route))
+            work = offered.get((minute, key))
+            if not over or not work or work["turns"] != turns:
+                problems.append(f"{minute} {key}: refusal on {route} without a shortage")
+            continue
+        used.update(dict.fromkeys(spots, turns))
+        problems += [f"{minute} {name}: over the {window} allowance" for window in over]
+        if event["event"] == "outside_use":
+            continue
+        item, provider = item_of(key), rules.config.routes[route].provider
+        if item in open_attempts or key in finished or f"{item}#review" in finished:
+            problems.append(f"{minute} {key}: double claim")
+        open_attempts[item] = key
+        if scheduler.keeps_cap and len(open_attempts) > rules.cap:
+            problems.append(f"{minute} {key}: over the global cap")
+        if event["stage"] == "review" and provider == authors.get(item):
+            problems.append(f"{minute} {key}: review by the author's provider on {route}")
+        elif event["stage"] == "build":
+            authors[item] = provider
     promised = Counter()
-    for tick in world.ticks:
-        record = json.loads(tick["input"])
+    for tick, record in zip(world.ticks, records):
         cited, decisions = tick["actual"]
         if cited != digest(tick["input"]):
             problems.append(f"{tick['minute']} decided from another input")
         problems += authority(rules, scheduler, record, decisions,
                               [row for row in refusals if row[0] <= tick["minute"]])
-        items = {w["key"]: w for w in record["followups"] + list(record["work"].values())}
-        promised.update((tick["minute"], d.key, d.route, items[d.key]["stage"],
-                         items[d.key]["turns"]) for d in decisions if d.route)
+        for decision in decisions:
+            work = offered.get((tick["minute"], decision.key))
+            if decision.route and work:
+                promised[tick["minute"], decision.key, decision.route, work["stage"],
+                         work["turns"]] += 1
     started = Counter((e["minute"], e["key"], e["route"], e["stage"], e["turns"])
                       for e in world.log if e["event"] == "start")
     for name, extra in (("started without that decision", started - promised),
