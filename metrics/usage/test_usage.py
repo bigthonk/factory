@@ -1,4 +1,5 @@
 import copy
+import itertools
 import json
 import random
 import subprocess
@@ -8,7 +9,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-from usage import (CLIENTS, FIXTURES, NO_FIELD, SCHEMA, TOKENS, estimate, load_prices,
+from usage import (CLIENTS, FIXTURES, SCHEMA, TOKENS, count_tokens, estimate, load_prices,
                    normalize, read_rows, summarize)
 
 PRICES = json.loads((FIXTURES / "prices.json").read_text(encoding="utf-8"))["prices"]
@@ -110,6 +111,14 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             self.assertIsInstance(json.loads(done.stdout), list)
 
+    def test_repeated_keys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "rows.jsonl")
+            for line in ('{"remaining": "0", "remaining": "40"}', '{"usage": {"a": 1, "a": 2}}'):
+                path.write_text(line, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "line 1: .*repeated key"):
+                    read_rows(path)
+
     def test_unreadable_files_are_not_named(self):
         root, missing = Path(__file__).parent, "CANARY-location/missing"
         for command in (["usage.py", missing], ["usage.py", "--prices", missing],
@@ -168,12 +177,14 @@ class StreamTests(unittest.TestCase):
 
     def test_placeholder_output_is_not_promoted(self):
         end = dict(self.start, sequence=1, state="complete", usage={})
-        self.assertIsNone(one(self.start, end)["tokens"]["output"])
+        self.assertEqual(set(one(self.start, end)["tokens"].values()), {None})
 
     def test_other_clients_do_not_inherit_old_counts(self):
         early = report("codex-exec", CODEX, state="partial")
-        late = report("codex-exec", dict(CODEX, cached_input_tokens=None), sequence=1)
-        self.assertIsNone(one(early, late)["tokens"]["cached_input"])
+        for sent, cached in ((101, None), (100, 40)):  # no growth leaves only one answer
+            late = report("codex-exec", dict(CODEX, input_tokens=sent, cached_input_tokens=None),
+                          sequence=1)
+            self.assertEqual(one(early, late)["tokens"]["cached_input"], cached)
 
     def test_conflicts(self):
         row = report("codex-exec", CODEX)
@@ -220,6 +231,21 @@ class StreamTests(unittest.TestCase):
             one(report("claude-messages", writes(None, ephemeral_5m_input_tokens=80),
                        state="partial"),
                 report("claude-messages", writes(100, ephemeral_1h_input_tokens=60), sequence=1))
+
+    def test_hidden_counts_do_not_hide_a_fall(self):
+        # Ten more writes in the same input displace something, even with no first cached count.
+        first = dict(CODEX, cached_input_tokens=None)
+        with self.assertRaises(ValueError):
+            one(report("codex-exec", first, state="partial"),
+                report("codex-exec", dict(CODEX, cache_write_input_tokens=10), sequence=1))
+        # Tool input grows by 50 while ordinary prompt input falls from 60 to 10.
+        def gemini(cached, tool):
+            return dict(promptTokenCount=100, cachedContentTokenCount=cached,
+                        toolUsePromptTokenCount=tool, candidatesTokenCount=0,
+                        thoughtsTokenCount=0, totalTokenCount=100 + tool)
+        with self.assertRaises(ValueError):
+            one(report("gemini-api", gemini(40, 0), state="partial"),
+                report("gemini-api", gemini(90, 50), sequence=1))
 
     def test_ordinary_input_cannot_fall(self):
         with self.assertRaises(ValueError):  # ten more writes with no more input
@@ -282,7 +308,7 @@ class CacheTests(unittest.TestCase):
                           completion_tokens_details=dict(reasoning_tokens=reasoning))["output"]
         self.assertEqual(output(170), 70)  # reasoning is separate
         self.assertEqual(output(140), 40)  # reasoning is included
-        self.assertIsNone(output(150, None))  # something is unaccounted for
+        self.assertEqual(output(150, None), 50)  # the rest of the total is reasoning
         with self.assertRaises(ValueError):
             output(150)
         self.assertIsNone(output(None))
@@ -336,20 +362,20 @@ class CacheTests(unittest.TestCase):
         # 50*1 + 40*0.1 + 10*1.25 = 66.5 millionths
         self.assertEqual(record["list_price_estimate"]["amount"], "0.0000665")
 
-    def test_unfamiliar_antigravity_total_is_unknown(self):
+    def test_unfamiliar_antigravity_total_is_rejected(self):
         usage = dict(input_tokens=300, cache_read_tokens=4000, output_tokens=50,
                      thinking_tokens=20)
         self.assertEqual(tokens("antigravity-cli", **usage, total_tokens=350)["input"], 4300)
-        for total in (None, 370, 4350):
-            self.assertEqual(set(tokens("antigravity-cli", **usage, total_tokens=total).values()),
-                             {None})
+        for total in (349, 370, 4350):
+            with self.assertRaises(ValueError):
+                tokens("antigravity-cli", **usage, total_tokens=total)
 
     def test_unpriceable_cache_writes(self):
         claude, codex = (dict(load_prices(PRICES)[index]["rates"]) for index in (0, 1))
         base = dict(uncached_input=60, cached_input=40, cache_write=10, cache_write_1h=None,
                     output=0)
         def codex_cost(**changes):
-            return estimate(dict(base, **changes), codex, NO_FIELD["codex-exec"])
+            return estimate(dict(base, **changes), codex, {"cache_write_1h"})
         # 50*2 + 40*0.2 + 10*2.5 = 133 millionths
         self.assertEqual(str(codex_cost()), "0.000133")
         self.assertIsNone(codex_cost(cache_write=None))
@@ -381,12 +407,12 @@ class RandomHistoryTests(unittest.TestCase):
         values = {
             "claude-messages": (ordinary, cached, short + long, short, long, output),
             "codex-exec": (ordinary + cached + short, cached, short, output, reasoning),
-            "grok-chat": (ordinary + cached, output if inside else reply, every, cached,
+            "grok-chat": (ordinary + cached, cached, output if inside else reply, every,
                           reasoning, None),
             "antigravity-cli": (ordinary, cached, output, reasoning, ordinary + output),
             "gemini-api": (ordinary + cached, cached, tool, reply, reasoning, every),
         }[client]
-        return dict(zip(CLIENTS[client][2], values))
+        return dict(zip((*CLIENTS[client]["layouts"][0], "cost_in_usd_ticks"), values))
 
     def rows(self, client, history):
         rows = []
@@ -444,13 +470,62 @@ class RandomHistoryTests(unittest.TestCase):
         self.assertGreater(min(priced.values()), 100)
 
     def test_a_falling_part_is_always_rejected(self):
-        for source, client, last, inside in self.histories(2, 200):
-            first = self.grow(source, client, last)
-            first[source.choice([name for name in self.parts[:4]
-                                 if name not in self.absent[client]])] += 1
+        for source, client, first, inside in self.histories(2, 300):
+            # Every part moves freely, but one part of the input certainly falls.
+            last = {name: value if name in self.absent[client] else source.choice((0, 1, 2, 9))
+                    for name, value in first.items()}
+            falling = source.choice([name for name in (*self.parts[:4], "tool")
+                                     if name not in self.absent[client]])
+            first[falling] = last[falling] + 1
             history = [self.render(client, true, inside) for true in (first, last)]
             with self.assertRaises(ValueError, msg=(client, history)):
                 one(*self.rows(client, history))
+
+    def test_bounds_match_an_exhaustive_search(self):
+        for name in CLIENTS:
+            check_bounds(self, name, random.Random(3), 60)
+
+
+def check_bounds(test, name, source, count):
+    """Compare count_tokens with every small history that fits what was reported."""
+    client = CLIENTS[name]
+    place = {part: index for index, part in enumerate(client["parts"])}
+
+    def add(vector, parts):
+        return sum(vector[place[part]] for part in parts)
+
+    for _ in range(count):
+        layout = source.choice(client["layouts"])
+        true = [[source.choice((0, 0, 1)) for _ in place]]
+        true.append([value + source.choice((0, 0, 1)) for value in true[0]])
+        history = []
+        for vector in true:
+            raw = {counter: add(vector, parts) if source.random() < 0.7 else None
+                   for counter, parts in layout.items()}
+            if source.random() < 0.25:
+                counter = source.choice(list(raw))
+                raw[counter] = source.randrange(3)
+            history.append(raw)
+        # One more than any reported count, so a part without a limit shows two values.
+        limit = max(value or 0 for raw in history for value in raw.values()) + 2
+        vectors = list(itertools.product(range(limit), repeat=len(place)))
+        found = {field: set() for field in client["tokens"]}
+        for option in client["layouts"]:
+            first, last = ([vector for vector in vectors
+                            if all(value is None or add(vector, option[counter]) == value
+                                   for counter, value in raw.items())] for raw in history)
+            for vector in last:
+                if any(all(map(int.__le__, old, vector)) for old in first):
+                    for field, parts in client["tokens"].items():
+                        found[field].add(add(vector, parts))
+        if not found["input"]:
+            with test.assertRaises(ValueError, msg=(name, history)):
+                count_tokens(client, history)
+            continue
+        expected = {field: values.pop() if len(values) == 1 else None
+                    for field, values in found.items()}
+        actual = count_tokens(client, history)
+        test.assertEqual({field: actual[field] for field in expected}, expected, (name, history))
 
 
 class CostTests(unittest.TestCase):

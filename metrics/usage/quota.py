@@ -12,7 +12,7 @@ else:
                        read_rows, show, text)
 
 SCHEMA = "quota/0-draft"
-PROVIDERS = {provider for provider, _, _ in CLIENTS.values()}
+PROVIDERS = {client["provider"] for client in CLIENTS.values()}
 FIELDS = ("pool", "funding", "units", "source", "observed_at", "remaining", "resets_at")
 OPTIONAL = {"resets_at"}
 
@@ -20,10 +20,10 @@ OPTIONAL = {"resets_at"}
 def assess(row, now, max_age=timedelta(minutes=15)):
     """Return the allowlisted snapshot with a status at `now`.
 
-    Malformed values and a missing provider raise ValueError. Missing, stale or superseded ones are
-    unknown. Only a fresh, fully described observation can be available or
-    exhausted, and `usable` is null for everything else. A `now` without a time
-    zone is taken as UTC.
+    Malformed values and a missing provider raise ValueError. A snapshot that is
+    incomplete, stale or past its reset time is unknown. Only a fresh, fully
+    described observation can be available or exhausted, and `usable` is null for
+    everything else. A `now` without a time zone is taken as UTC.
     """
     if now.tzinfo is not None:
         now = now.astimezone(timezone.utc).replace(tzinfo=None)
