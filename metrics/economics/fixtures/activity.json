@@ -1,0 +1,24 @@
+{
+  "note": "Invented activity. No real session was read.",
+  "measured": [
+    {"feed": "claude", "start": "2026-03-01T00:00:00Z", "end": "2026-03-31T00:00:00Z"},
+    {"feed": "codex", "start": "2026-03-01T00:00:00Z", "end": "2026-03-11T00:00:00Z"},
+    {"feed": "gemini", "start": "2026-03-01T00:00:00Z", "end": "2026-03-31T00:00:00Z"},
+    {"feed": "grok", "start": "2026-03-01T00:00:00Z", "end": "2026-03-31T00:00:00Z"},
+    {"feed": "sessions", "start": "2026-03-01T00:00:00Z", "end": "2026-03-31T00:00:00Z"}
+  ],
+  "sessions": [
+    {"attempt": "A-1", "start": "2026-03-02T09:00:00Z", "end": "2026-03-02T11:00:00Z"},
+    {"attempt": "B-1", "start": "2026-03-02T10:00:00Z", "end": "2026-03-02T11:00:00Z"},
+    {"attempt": "C-1", "start": "2026-03-03T09:00:00Z", "end": "2026-03-03T10:30:00Z"},
+    {"attempt": "D-1", "start": "2026-03-05T12:15:00Z", "end": "2026-03-05T12:45:00Z"},
+    {"attempt": "D-2", "start": "2026-03-05T12:00:00Z", "end": null},
+    {"attempt": "A-2", "start": "2026-03-12T09:00:00Z", "end": "2026-03-12T10:00:00Z"},
+    {"attempt": "B-2", "start": "2026-03-12T09:30:00Z", "end": "2026-03-12T10:30:00Z"},
+    {"attempt": "E-1", "start": "2026-03-24T09:00:00Z", "end": "2026-03-24T10:00:00Z"},
+    {"attempt": "E-2", "start": "2026-03-25T09:00:00Z", "end": "2026-03-25T09:30:00Z"}
+  ],
+  "single_requests": [
+    {"provider": "claude", "report": "large-request"}
+  ]
+}

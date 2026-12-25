@@ -1,0 +1,10 @@
+{
+  "note": "Invented prices for invented models. None of these is a real rate.",
+  "prices": [
+    {"provider": "claude", "model": "claude-large-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-02-20T00:00:00Z", "per_million": {"uncached_input": "4", "cached_input": "0.4", "cache_write": "5", "cache_write_1h": "8", "output": "20"}, "context_tiers": [{"above_input": 200000, "per_million": {"uncached_input": "8", "cached_input": "0.8", "cache_write": "10", "cache_write_1h": "16", "output": "40"}}]},
+    {"provider": "claude", "model": "claude-small-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-02-20T00:00:00Z", "per_million": {"uncached_input": "1", "cached_input": "0.1", "cache_write": "1.25", "cache_write_1h": "2", "output": "5"}, "context_tiers": []},
+    {"provider": "codex", "model": "codex-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-02-20T00:00:00Z", "per_million": {"uncached_input": "2", "cached_input": "0.2", "cache_write": "2.5", "output": "10"}, "context_tiers": [{"above_input": 272000, "per_million": {"uncached_input": "4", "cached_input": "0.4", "cache_write": "5", "output": "15"}}]},
+    {"provider": "gemini", "model": "gemini-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-01-05T00:00:00Z", "per_million": {"uncached_input": "1", "cached_input": "0.25", "output": "8"}, "context_tiers": []},
+    {"provider": "grok", "model": "grok-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-02-20T00:00:00Z", "per_million": {"uncached_input": "3", "cached_input": "0.75", "output": "15"}, "context_tiers": []}
+  ]
+}
