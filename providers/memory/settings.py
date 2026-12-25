@@ -1,6 +1,6 @@
 """Operator settings, attempt metadata and short-lived credentials for worker memory."""
+import hashlib
 import ipaddress
-import math
 import re
 from dataclasses import asdict, dataclass
 from typing import Optional
@@ -57,6 +57,15 @@ class Problem(Exception):
         self.reason = reason
 
 
+class Rejected(Problem):
+    """The server refused a write before changing anything. Only `append` raises it."""
+
+
+def is_time(value):
+    """True for a usable timestamp. NaN, infinity and huge integers are not."""
+    return type(value) in (int, float) and -1e15 < value < 1e15
+
+
 class Secret:
     """A credential value that does not print, compare or pickle.
 
@@ -68,7 +77,7 @@ class Secret:
     def __init__(self, value, expires_at):
         if not isinstance(value, str) or not re.fullmatch(r"[!-~]{16,4096}", value):
             raise ValueError("a credential must be 16 to 4096 visible ASCII characters")
-        if type(expires_at) not in (int, float) or not math.isfinite(expires_at):
+        if not is_time(expires_at):
             raise ValueError("a credential needs an expiry time")
         self._value, self.expires_at = value, expires_at
 
@@ -189,6 +198,38 @@ def load_config(path):
         return parse_config(strict_json(file.read()))
 
 
+def check_lifetime(secret, now):
+    if secret.expires_at < now + MIN_SECRET_SECONDS:
+        raise Problem("credential_expired")
+    if secret.expires_at > now + MAX_SECRET_SECONDS:
+        raise Problem("credential_not_short_lived")
+
+
+class Fingerprints:
+    """Recognizes credentials issued earlier, without keeping them."""
+
+    def __init__(self):
+        self._known = {}  # digest: (length, expiry)
+
+    def add(self, secret, now):
+        value = secret.reveal()
+        known = {key: item for key, item in self._known.items() if item[1] > now}
+        known[self._digest(value)] = (len(value), secret.expires_at)
+        self._known = known  # replaced, so a reader in another thread sees one or the other
+
+    def found_in(self, text):
+        known = self._known
+        return any(
+            self._digest(text[start:start + length]) in known
+            for length in {length for length, _ in known.values()}
+            for start in range(len(text) - length + 1)
+        )
+
+    @staticmethod
+    def _digest(text):
+        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+
+
 def resolve_secret(config, broker, clock):
     """Ask the operator's broker for the one configured reference. Nothing else is tried."""
     secret, problem = None, None
@@ -197,18 +238,13 @@ def resolve_secret(config, broker, clock):
     except Exception:
         problem = "credential_unavailable"
     # Raised here rather than in the handler, so the broker's error is not chained.
-    if problem is None:
-        now = clock()  # after the broker, which may have been slow
-        if secret is None:
-            problem = "credential_missing"
-        elif not isinstance(secret, Secret):
-            problem = "credential_invalid"
-        elif secret.expires_at < now + MIN_SECRET_SECONDS:
-            problem = "credential_expired"
-        elif secret.expires_at > now + MAX_SECRET_SECONDS:
-            problem = "credential_not_short_lived"
+    if problem is None and not isinstance(secret, Secret):
+        problem = "credential_missing" if secret is None else "credential_invalid"
     if problem:
-        if isinstance(secret, Secret):
-            secret.clear()
         raise Problem(problem)
+    try:
+        check_lifetime(secret, clock())  # after the broker, which may have been slow
+    except Problem:
+        secret.clear()
+        raise
     return secret

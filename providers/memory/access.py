@@ -1,21 +1,30 @@
 """Open, use and tear down one attempt's access to memory.
 
 `connect(endpoint, secret)` returns a session with `info()`, `search`, `read`,
-`links`, `append` and `close()`. This module has no network client of its own.
+`links`, `append` and `close()`. `append` raises `Rejected` only when the server
+refused before changing anything. Any other error leaves the result unclear. This module has no network client of its own.
 """
 import hashlib
 import json
-import math
 import re
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Optional, Tuple
 
 from providers.memory import launch
 from providers.memory.matrix import Host, choose_path
-from providers.memory.settings import MIN_SECRET_SECONDS, Attempt, Problem, resolve_secret
+from providers.memory.settings import (
+    Attempt,
+    Fingerprints,
+    Problem,
+    Rejected,
+    check_lifetime,
+    is_time,
+    resolve_secret,
+)
 
 BRIEF_BYTES = 16 * 1024
 PROPOSAL_BYTES = 16 * 1024
@@ -46,6 +55,15 @@ class Proposal:
     attempt: Attempt
     note: str
     lines: Tuple[str, ...]
+
+    def __post_init__(self):
+        if not isinstance(self.lines, tuple) or not self.lines:
+            raise ValueError("a proposal needs a tuple of lines")
+        texts = (self.note,) + self.lines
+        if not all(isinstance(text, str) and text.strip() for text in texts):
+            raise ValueError("a proposal needs a note and nonblank lines")
+        if sum(len(text.encode("utf-8", "replace")) for text in texts) > PROPOSAL_BYTES:
+            raise ValueError("the proposal is too large")
 
     @property
     def digest(self):
@@ -96,6 +114,7 @@ class MemoryAdapter:
         self.system = system
         self._live, self._lock, self._closed = {}, threading.Lock(), False
         self._sent = set()  # kept when an attempt is closed and opened again
+        self._issued = Fingerprints()  # shared, so one attempt cannot leak into another
 
     def open(self, attempt, checkout, home, host=Host()):
         access = Access(self, attempt)
@@ -186,6 +205,8 @@ class Access:
     def _start(self, checkout, home, host):
         config, provider = self._adapter.config, self.attempt.provider
         self.arguments, self._settings = launch.isolation(provider)
+        # Absolute, because a relative path would mean another place to the worker.
+        checkout, home = Path(checkout).resolve(), Path(home).resolve()
         self._home = str(home)
         # Checked before any credential is requested, and in every mode. Turning
         # memory off must not leave a worker with someone's personal memory.
@@ -209,7 +230,7 @@ class Access:
                     brief = self._call(self._adapter.retrieve, reader, self.attempt)
                     if not isinstance(brief, str) or len(brief.encode("utf-8", "replace")) > BRIEF_BYTES:
                         raise Problem("brief_invalid")
-                    if live.reveal() in brief:
+                    if self._adapter._issued.found_in(brief):
                         raise Problem("credential_in_brief")
                 else:
                     secret = live.copy()
@@ -244,8 +265,12 @@ class Access:
     def _connected(self):
         """A verified session, for as long as this block and no longer."""
         with self._turn:
+            if self._closed:  # possibly while waiting for the turn
+                raise Problem("cancelled")
             config, adapter = self._adapter.config, self._adapter
             secret = resolve_secret(config, adapter.broker, adapter.clock)
+            with adapter._lock:
+                adapter._issued.add(secret, adapter.clock())
             session, shared = None, False
             try:
                 session = self._connect(secret)
@@ -293,6 +318,8 @@ class Access:
             raise ValueError("pass_names cannot replace a memory setting or move the client's home")
         result = launch.base_environment(ambient, pass_names)
         result.update(self._settings, HOME=self._home)
+        if any(self._adapter._issued.found_in(text) for text in result.values()):
+            raise ValueError("a variable already holds a memory credential")
         # Last, and under the lock, so a cancelled attempt never gets a credential.
         with self._lock:
             if self._closed:
@@ -300,12 +327,8 @@ class Access:
             if self.state == "refused":
                 raise RuntimeError("do not start this worker: " + self.reason)
             if self._secret:
-                if self._secret.expires_at < self._adapter.clock() + MIN_SECRET_SECONDS:
-                    raise Problem("credential_expired")
-                value = self._secret.reveal()
-                if any(value in text for text in result.values()):
-                    raise ValueError("a passed variable holds the memory credential")
-                result[launch.TOKEN_VARIABLE] = value
+                check_lifetime(self._secret, self._adapter.clock())
+                result[launch.TOKEN_VARIABLE] = self._secret.reveal()
         return result
 
     def redact(self, text):
@@ -343,11 +366,8 @@ class Access:
         config = self._adapter.config
         if config.mode != "approved_write":
             raise PermissionError("this memory mode does not write")
-        lines = tuple(lines) if isinstance(lines, (list, tuple)) else ()
-        if not lines or not all(isinstance(text, str) and text.strip() for text in (note,) + lines):
-            raise ValueError("a proposal needs a note and nonblank lines")
-        if sum(len(text.encode("utf-8", "replace")) for text in (note,) + lines) > PROPOSAL_BYTES:
-            raise ValueError("the proposal is too large")
+        if isinstance(lines, list):
+            lines = tuple(lines)
         return Proposal(config.identity, config.vault, self.attempt, note, lines)
 
     def commit(self, proposal):
@@ -387,15 +407,14 @@ class Access:
             and approval.digest == digest
             and isinstance(approval.approver, str)
             and APPROVER.fullmatch(approval.approver)
-            and type(approval.expires_at) in (int, float)
-            and math.isfinite(approval.expires_at)
+            and is_time(approval.expires_at)
         )
         if not valid:
             raise Problem("approval_invalid")
         with self._connected() as (session, info, secret):
             if proposal.vault not in info.write_vaults:
                 raise Problem("vault_not_granted")
-            if any(secret.reveal() in text for text in (proposal.note,) + proposal.lines):
+            if any(adapter._issued.found_in(text) for text in (proposal.note,) + proposal.lines):
                 raise Problem("credential_in_payload")
             if not approval.expires_at > adapter.clock():
                 raise Problem("approval_expired")
@@ -406,10 +425,9 @@ class Access:
                     vault=proposal.vault, note=proposal.note, lines=proposal.lines,
                     claimed=asdict(proposal.attempt),
                 )
+            except Rejected as error:
+                return WriteResult("not_written", error.reason)
             except Problem as error:
-                # Only a refusal says for certain that nothing was written.
-                if error.reason in ("auth_failed", "denied"):
-                    return WriteResult("not_written", error.reason)
                 return WriteResult("uncertain", error.reason)
             except Exception:
                 return WriteResult("uncertain", "memory_unavailable")

@@ -2,7 +2,7 @@
 import itertools
 
 from providers.memory.access import SessionInfo
-from providers.memory.settings import Problem, Secret
+from providers.memory.settings import Problem, Rejected, Secret
 
 NOW = 1000.0
 
@@ -59,7 +59,7 @@ class SyntheticSession:
     def append(self, vault, note, lines, claimed):
         self._call("append", vault)
         if vault not in self.memory.info.write_vaults:
-            raise Problem("denied")
+            raise Rejected("denied")
         old = self.memory.notes[vault].get(note, "")
         self.memory.notes[vault][note] = "\n".join(([old] if old else []) + list(lines))
         if self.memory.append_error:

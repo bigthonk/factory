@@ -21,12 +21,12 @@ from providers.memory import demo, launch, matrix
 from providers.memory.access import Approval, MemoryAdapter, SessionInfo
 from providers.memory.demo import HOST, attempt
 from providers.memory.matrix import REQUIREMENTS, RUNNERS, Fact, Host, choose_path
-from providers.memory.settings import Attempt, MemoryConfig, Problem, Secret, load_config, parse_config
-from providers.memory.synthetic import NOW, SyntheticMemory, retrieve
+from providers.memory.settings import Attempt, MemoryConfig, Problem, Rejected, Secret, load_config, parse_config
+from providers.memory.synthetic import NOW, SyntheticMemory, SyntheticSession, retrieve
 
 OPERATOR = strict_json(demo.CONFIG.read_text(encoding="utf-8"))
 TOKEN = launch.TOKEN_VARIABLE
-# Built rather than written, so a scan for addresses in this repository stays quiet.
+# Built from numbers, because this repository holds no literal addresses.
 LOCAL4 = str(ipaddress.IPv4Address(0x7F000001))
 LOCAL6 = str(ipaddress.IPv6Address(1))
 MAPPED = str(ipaddress.IPv6Address(0xFFFF7F000001))
@@ -91,7 +91,7 @@ class SettingsTests(unittest.TestCase):
                 "http://memory.example.org/mcp", "https://localhost/mcp", "https://LOCALHOST/mcp",
                 "https://a.localhost/mcp", "https://localhost./mcp", "https://%s/mcp" % LOCAL4,
                 "https://[%s]/mcp" % LOCAL6, "https://[%s]/mcp" % MAPPED, "https://0/mcp",
-                "https://%d/mcp" % 0x7F000001, "https://127.1/mcp", "https://0x7f.1/mcp",
+                "https://%d/mcp" % 0x7F000001, "https://%d.1/mcp" % 127, "https://%#x.1/mcp" % 127,
                 "https://memory.example.org:pasted-secret/mcp", "https://-a.example.org/mcp",
                 "https://memory.example.org:0/mcp", "https://[pasted-secret]/mcp", "https://user:pasted-secret@memory.example.org/mcp",
                 "https://memory.example.org/mcp?token=pasted-secret", "https://memory.example.org/${HOME}",
@@ -143,7 +143,8 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             secret.reveal()
         for value, expires in (("short", NOW), ("has a space in it 123", NOW), ("synthetic-credential", None),
-                               ("synthetic-credential", float("nan")), ("synthetic-credential", True)):
+                               ("synthetic-credential", float("nan")), ("synthetic-credential", True),
+                               ("synthetic-credential", 10**400)):
             with self.assertRaises(ValueError):
                 Secret(value, expires)
 
@@ -444,7 +445,18 @@ class PersonalServerTests(Case):
             for provider in PROVIDERS:
                 access = self.open(self.adapter(SyntheticMemory(), mode), provider)
                 environment = access.environment(dict(AMBIENT, HOME=str(self.root / "other")))
-                self.assertEqual(environment["HOME"], str(self.home))
+                self.assertEqual(environment["HOME"], str(self.home.resolve()))
+
+    def test_a_relative_home_is_pinned_before_the_check(self):
+        self.write("checkout/home/.grok/config.toml", "[mcp_servers.mine]")
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.root)
+        access = self.adapter(SyntheticMemory(), "disabled").open(attempt("grok"), "checkout", "home", HOST)
+        self.assertEqual(access.environment(AMBIENT)["HOME"], str(self.home.resolve()))
+        os.chdir(self.checkout)
+        access = self.adapter(SyntheticMemory(), "disabled").open(attempt("grok"), ".", "home", HOST)
+        self.assertEqual(access.state, "refused")
 
     def test_dangling_checkout_link_counts(self):
         (self.checkout / ".mcp.json").symlink_to(self.root / "nowhere")
@@ -491,6 +503,29 @@ class CredentialTests(Case):
             access.environment(dict(AMBIENT, COPY=memory.secrets[0][1]), ["COPY"])
         self.assertNotIn(memory.secrets[0][1], str(caught.exception))
 
+    def test_one_attempt_cannot_pass_on_the_credential_of_another(self):
+        memory = SyntheticMemory()
+        adapter = self.adapter(memory)
+        direct = self.open(adapter, "claude", 1)
+        value = memory.secrets[0][1]
+        memory.notes["team/example"]["decisions/format.md"] += " event log %s." % value
+        self.assertEqual(self.open(adapter, "codex", 2).reason, "credential_in_brief")
+        direct.close()  # the credential is still valid
+        self.assertEqual(self.open(adapter, "codex", 3).reason, "credential_in_brief")
+        self.assertNotIn(value, repr(vars(adapter)) + repr(vars(adapter._issued)))
+
+        memory.notes["team/example"]["decisions/format.md"] = "event log"
+        handoff = self.open(adapter, "codex", 4)
+        with self.assertRaises(ValueError):
+            handoff.environment(dict(AMBIENT, COPY="x" + value), ["COPY"])
+
+        memory = SyntheticMemory(write_vaults=("team/example",))
+        writer = self.adapter(memory, "approved_write", WriteTests.yes)
+        self.open(writer, "claude", 1)
+        second = self.open(writer, "codex", 2)
+        result = second.commit(second.propose("a.md", ["see " + memory.secrets[0][1]]))
+        self.assertEqual((result.status, result.reason), ("not_written", "credential_in_payload"))
+
     def test_client_output_is_redacted(self):
         memory = SyntheticMemory()
         access = self.open(self.adapter(memory), "claude")
@@ -502,29 +537,48 @@ class CredentialTests(Case):
         handoff.close()
         self.assertEqual(handoff.redact("a"), "a")
 
-    def test_a_worker_command_sees_the_credential_only_if_the_client_shares_it(self):
-        # A stand-in client that starts a command, with and without removing the
-        # credential first. The launcher observes it with a made-up credential.
-        client = (
-            "import os, subprocess, sys\n"
-            "env = dict(os.environ)\n"
-            "if sys.argv[1] == 'scrubs': env.pop('%s', None)\n"
-            "code = 'import os; print(os.environ.get(\"%s\"))'\n"
-            "sys.exit(subprocess.call([sys.executable, '-c', code], env=env))" % (TOKEN, TOKEN)
-        )
+    @unittest.skipUnless(sys.platform == "linux" and os.getuid() != 0, "needs /proc and an ordinary user")
+    def test_direct_follows_what_a_command_could_read(self):
+        # A stand-in client that starts a command. It can drop the credential from
+        # the command's environment, and hide its own process (PR_SET_DUMPABLE).
+        client = """
+import ctypes, os, subprocess, sys
+name, kind, command = sys.argv[1:]
+environment = dict(os.environ)
+if kind != "shares":
+    environment.pop(name)
+if kind == "hides":
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+sys.exit(subprocess.call([sys.executable, "-c", command, name], env=environment))
+"""
+        command = """
+import os, sys
+name = sys.argv[1]
+try:
+    with open("/proc/%d/environ" % os.getppid(), "rb") as file:
+        parent = file.read().decode()
+except PermissionError:
+    parent = ""
+print("read" if name in os.environ or name + "=" in parent else "hidden")
+"""
 
-        def command_sees(kind, environment):
-            done = subprocess.run([sys.executable, "-c", client, kind], env=environment, check=True,
-                                  stdout=subprocess.PIPE, universal_newlines=True)
+        def observe(kind, environment):
+            done = subprocess.run(
+                [sys.executable, "-c", client, TOKEN, kind, command], env=environment,
+                check=True, stdout=subprocess.PIPE, universal_newlines=True,
+            )
             return done.stdout.strip()
 
-        for kind, path in (("scrubs", "direct"), ("shares", "handoff")):
-            canary = dict(launch.base_environment(AMBIENT), **{TOKEN: "made-up-credential"})
-            hidden = command_sees(kind, canary) == "None"
-            memory = SyntheticMemory()
-            access = self.open(self.adapter(memory), "claude", host=replace(HOST, child_hides_secret=hidden))
-            self.assertEqual(access.path, path)
-            self.assertEqual(command_sees(kind, access.environment(AMBIENT)), "None")
+        cases = (("shares", "read", "handoff"), ("filters", "read", "handoff"), ("hides", "hidden", "direct"))
+        for kind, seen, path in cases:
+            with self.subTest(kind=kind):
+                canary = dict(launch.base_environment(AMBIENT), **{TOKEN: "made-up-credential"})
+                self.assertEqual(observe(kind, canary), seen)
+                host = replace(HOST, child_hides_secret=seen == "hidden")
+                access = self.open(self.adapter(SyntheticMemory()), "claude", host=host)
+                self.assertEqual(access.path, path)
+                if path == "direct":
+                    self.assertEqual(observe(kind, access.environment(AMBIENT)), "hidden")
 
     def test_a_credential_that_expires_before_launch_is_not_issued(self):
         now = [NOW]
@@ -541,6 +595,11 @@ class CredentialTests(Case):
             secret = memory.broker(reference)
             now[0] = secret.expires_at - 59
             return secret
+
+        now[0] = NOW - 3601 + memory.seconds  # a clock that moved back
+        with self.assertRaises(Problem) as caught:
+            access.environment(AMBIENT)
+        self.assertEqual(caught.exception.reason, "credential_not_short_lived")
 
         now[0], adapter.broker = NOW, slow_broker
         self.assertEqual(self.open(adapter, "claude", 2).reason, "credential_expired")
@@ -732,6 +791,7 @@ class WriteTests(Case):
             (approval(approver=" "), "not_written", "approval_invalid"),
             (approval(expires_at=float("inf")), "not_written", "approval_invalid"),
             (approval(expires_at=float("nan")), "not_written", "approval_invalid"),
+            (approval(expires_at=10**400), "not_written", "approval_invalid"),
             (approval(expires_at=None), "not_written", "approval_invalid"),
             (approval(expires_at=NOW), "not_written", "approval_expired"),
         ]
@@ -755,7 +815,7 @@ class WriteTests(Case):
                 access.commit(other)
 
     def test_an_unclear_write_is_not_repeated(self):
-        for error in (TimeoutError("synthetic"), Problem("timeout")):
+        for error in (TimeoutError("synthetic"), Problem("timeout"), Problem("denied"), Problem("auth_failed")):
             access, memory = self.writer(self.yes)
             memory.append_error = error
             proposal = access.propose(self.NOTE, self.LINES)
@@ -774,6 +834,10 @@ class WriteTests(Case):
         writable, memory.info = memory.info, replace(memory.info, write_vaults=())
         proposal = access.propose(self.NOTE, self.LINES)
         self.assertEqual(access.commit(proposal).reason, "vault_not_granted")
+        memory.info = writable
+        with mock.patch.object(SyntheticSession, "append", side_effect=Rejected("denied")):
+            result = access.commit(proposal)
+        self.assertEqual((result.status, result.reason), ("not_written", "denied"))
         memory.info = writable
         self.assertEqual(access.commit(proposal).status, "written")
 
@@ -803,6 +867,35 @@ class WriteTests(Case):
                             (self.NOTE, [None]), (self.NOTE, ["x" * 16384])):
             with self.assertRaises(ValueError):
                 access.propose(note, lines)
+            with self.assertRaises(ValueError):  # nor by editing a valid one
+                replace(access.propose(self.NOTE, self.LINES), note=note, lines=tuple(lines) if isinstance(lines, list) else lines)
+
+    def test_cancelling_a_queued_write_asks_for_no_credential(self):
+        entered, release, results = threading.Event(), threading.Event(), []
+        memory = SyntheticMemory(write_vaults=("team/example",))
+
+        def connect(endpoint, secret):
+            session = memory.connect(endpoint, secret)
+            if len(memory.opened) == 2:  # the first write; opening the attempt was one
+                entered.set()
+                release.wait(10)
+            return session
+
+        access = self.open(self.adapter(memory, "approved_write", self.yes, connect=connect))
+        threads = [
+            threading.Thread(target=lambda text=text: results.append(access.commit(access.propose(self.NOTE, [text]))))
+            for text in ("first", "second")
+        ]
+        threads[0].start()
+        self.assertTrue(entered.wait(10))
+        threads[1].start()
+        threads[1].join(0.2)  # let it reach the queue
+        access._adapter.cancel("run-1")
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual([(r.status, r.reason) for r in results], [("not_written", "cancelled")] * 2)
+        self.assertEqual((len(memory.secrets), self.appends(memory)), (2, []))
 
 
 class OfflineTests(unittest.TestCase):

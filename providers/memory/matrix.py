@@ -48,7 +48,8 @@ class Host:
 
     Set `child_hides_secret` only after running this client, at this version and
     on this machine, with a made-up credential and seeing that a command it
-    started could not read it. Documentation alone is not an observation.
+    started could read it neither from its own environment nor from the client's
+    process. Documentation, or a check that could not finish, is not enough.
     """
 
     system: str = "unknown"

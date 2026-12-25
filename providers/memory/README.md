@@ -12,7 +12,7 @@ python3 -m providers.memory.demo
 python3 -m providers.memory.matrix
 ```
 
-Expect 4, 53 and 55 passing tests respectively. The demo prints
+Expect 4, 53 and 58 passing tests respectively. The demo prints
 
 ```text
 worker                   state     path     why
@@ -67,7 +67,7 @@ A direct connection means the client holds the credential and talks to the serve
 Claude Code gets a direct connection only if all of these also hold. Otherwise it gets a handoff and `path_reasons` says why.
 
 - The launcher observed version 2.1.251 or newer on Linux. An unknown value counts as no.
-- The launcher ran that client on that machine with a made-up credential, had it start a command, and saw that the command could not read the credential. This is `Host.child_hides_secret`. The documentation is not enough.
+- The launcher ran that client on that machine with a made-up credential, had it start a command, and saw that the command could read the credential neither from its own environment nor from the client's process. This is `Host.child_hides_secret`. The documentation is not enough.
 - The mode is `retrieval_only`.
 - The server says the credential reaches the configured vault, no other vault, and cannot write.
 
@@ -95,7 +95,7 @@ with adapter.open(attempt, checkout, home, host) as access:
 | `refused` | The client could load a server Factory did not name. Do not start it |
 | `cancelled` | The attempt was cancelled |
 
-`broker`, `connect`, `retrieve` and `approve` belong to the operator. The [adapter](access.py) documents their shapes and [synthetic.py](synthetic.py) implements them. They should set their own time limits. Cancelling closes an open session and discards whatever arrives later, but it cannot interrupt a callback that ignores the close. Nothing is retried.
+`broker`, `connect`, `retrieve` and `approve` belong to the operator. The [adapter](access.py) documents their shapes and [synthetic.py](synthetic.py) implements them. They should set their own time limits. Cancelling closes an open session and discards whatever arrives later, but it cannot interrupt a callback that ignores the close. `append` should raise `Rejected` only if the server refused before changing anything. Nothing is retried.
 
 Each attempt gets its own credential request, session and state. Moving to another provider is a new attempt, chosen by the [provider policy](../selection.py). It keeps the same endpoint, vault and identity, and its path is worked out again.
 
@@ -116,7 +116,7 @@ Factory compares the identity the server reports with the configured one before 
 | Commands the client starts | No | No, if the launcher's observation holds |
 | Builds and tests Factory starts with `launch.base_environment` | No | No |
 
-Workers get a short list of ordinary variables, with `HOME` set to the directory that was checked. Anything else has to be named in `pass_names`, and that is the launcher's responsibility: only on the direct path can the adapter notice that a passed value contains the credential. Use `access.redact(text)` on output from a direct client before storing it. It finds exact copies only. Read all output before closing: afterwards `redact` raises an error, and output that arrives late has to be discarded. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
+Workers get a short list of ordinary variables, with `HOME` set to the directory that was checked. Anything else has to be named in `pass_names`, and that is the launcher's responsibility. The adapter remembers a hash of each credential it handled until it expires, and refuses a brief, a write or a variable that contains one, even from another attempt. Use `access.redact(text)` on output from a direct client before storing it. It finds exact copies only. Read all output before closing: afterwards `redact` raises an error, and output that arrives late has to be discarded. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
 
 ## Personal servers
 
