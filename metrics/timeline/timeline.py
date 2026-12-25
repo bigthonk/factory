@@ -99,7 +99,9 @@ def critical_path(spans, window, tolerance):
     while True:
         # A span still running when the next step began did not hold that step up. The
         # tolerance forgives small clock errors and events rounded to whole minutes.
-        ended = [s for s in spans if s["start"] < now and s["end"] <= now + tolerance]
+        # An instant holds nothing up.
+        ended = [s for s in spans
+                 if s["start"] < min(now, s["end"]) and s["end"] <= now + tolerance]
         if not ended:
             return steps[::-1]
         span = min(ended, key=lambda s: (
@@ -352,12 +354,12 @@ def to_markdown(result):
          for name, i in issues.items()],
     )
     lines += ["## Stages by issue", "", "Each cell is elapsed / on the critical path.", ""]
-    lines += scorecard.table(
+    lines += table_or_none(
         ["Issue"] + [heading(s) for s in STAGES],
         [["`%s`" % name] + [show_stage(i["stages"][s]) for s in STAGES] for name, i in traced.items()],
     )
     waits = [(s["start_ms"] - s["end_ms"], name, s["start_ms"], s, i) for name, i in traced.items()
-             for s in i["critical_path"] if STAGES[s["stage"]] == "wait" and s["end_ms"] > s["start_ms"]]
+             for s in i["critical_path"] if STAGES[s["stage"]] == "wait"]
     waits.sort(key=lambda w: w[:3])
     lines += ["## Waits that delayed delivery", "", "Longest first. An open issue is still being delayed.", ""]
     lines += table_or_none(

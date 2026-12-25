@@ -12,7 +12,7 @@ python3 -m metrics.timeline.timeline --format json
 python3 -m metrics.timeline.timeline metrics/scorecard/fixtures/events.jsonl
 ```
 
-Expect 4 and 23 tests, both `OK`. The third command prints the published [report](fixtures/timeline.md) for the fixture [events](fixtures/events.jsonl) and [spans](fixtures/spans.jsonl). The last one has no spans, so it can time only reviews and shows how much is unknown. For your own data, pass an event file and `--spans`.
+Expect 4 and 24 tests, both `OK`. The third command prints the published [report](fixtures/timeline.md) for the fixture [events](fixtures/events.jsonl) and [spans](fixtures/spans.jsonl). The last one has no spans, so it can time only reviews and shows how much is unknown. For your own data, pass an event file and `--spans`.
 
 ## Inputs
 

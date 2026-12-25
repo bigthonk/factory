@@ -161,6 +161,14 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(steps(issue), ["queue"])
         self.assertEqual((issue["ambiguous_ms"], issue["coverage"]), (5 * M, 1.0))
 
+    def test_instant_span_never_joins_the_path(self):
+        spans = [span("work", "inference", 0, 6.2), span("instant", "ci_queue", 5, 5),
+                 span("merge", "merge", 5.3, 10)]
+        issue, _ = trace(delivered(10), spans)
+        self.assertEqual(steps(issue), ["work", "merge"])
+        self.assertEqual(issue["ambiguous_ms"], 0)
+        self.assertEqual(issue["stages"]["ci_queue"]["status"], "observed")
+
     def test_wait_that_outlasts_acceptance_did_not_delay_it(self):
         spans = [span("work", "inference", 0, 10), span("optional", "ci_queue", 2, 30)]
         issue, _ = trace(delivered(10), spans)
@@ -206,6 +214,7 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(result["summary"]["issues"]["not_claimed"], 1)
         self.assertEqual([p["reason"] for p in result["excluded_spans"]], ["not_claimed", "no_events"])
         self.assertIn("not claimed", timeline.to_markdown(result))
+        self.assertIn("on the critical path.\n\nNone.\n", timeline.to_markdown(result))
 
     def test_instant_acceptance_has_no_share(self):
         issue, _ = trace(delivered(0), [])
