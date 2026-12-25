@@ -1,0 +1,24 @@
+{"id":"e01","minute":0,"issue":"late-blocker","kind":"started","author":"worker-a","revision":"a1"}
+{"id":"e02","minute":1,"issue":"repeated-nits","kind":"started","author":"worker-b","revision":"b1"}
+{"id":"e03","minute":2,"issue":"changed-revision","kind":"started","author":"worker-c","revision":"c1"}
+{"id":"e04","minute":3,"issue":"repeated-nits","kind":"passed","revision":"b1"}
+{"id":"e05","minute":3,"issue":"passing-test","kind":"started","author":"worker-d","revision":"d1"}
+{"id":"e06","minute":4,"issue":"late-blocker","kind":"passed","revision":"a1"}
+{"id":"e07","minute":5,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-1","revision":"b1","findings":[{"id":"comma-style","severity":"nit","scope":"in","claim":"Prefer a trailing comma"}]}
+{"id":"e08","minute":5,"issue":"changed-revision","kind":"passed","revision":"c1"}
+{"id":"e09","minute":6,"issue":"late-blocker","kind":"review","reviewer":"reviewer-1","revision":"a1","findings":[{"id":"wide-names","severity":"should-fix","scope":"in","claim":"Long names overflow the table","evidence":{"command":"table --name-length 80","observed":"columns no longer line up"}},{"id":"rename-helper","severity":"nit","scope":"in","claim":"The helper could have a shorter name"}]}
+{"id":"e10","minute":7,"issue":"passing-test","kind":"passed","revision":"d1"}
+{"id":"e11","minute":8,"issue":"changed-revision","kind":"review","reviewer":"reviewer-1","revision":"c1","findings":[{"id":"lost-update","severity":"blocker","scope":"in","claim":"Two writers lose an update","evidence":{"command":"counter --writers 2","observed":"count is 1, expected 2"}}]}
+{"id":"e12","minute":9,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-2","revision":"b1","findings":[{"id":"comma-style","severity":"nit","scope":"in","claim":"Prefer a trailing comma"}]}
+{"id":"e13","minute":10,"issue":"late-blocker","kind":"revised","author":"worker-a","revision":"a2"}
+{"id":"e14","minute":11,"issue":"late-blocker","kind":"passed","revision":"a2"}
+{"id":"e15","minute":12,"issue":"changed-revision","kind":"revised","author":"worker-c","revision":"c2"}
+{"id":"e16","minute":13,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-3","revision":"b1","findings":[{"id":"comma-style","severity":"nit","scope":"in","claim":"Prefer a trailing comma"}]}
+{"id":"e17","minute":14,"issue":"late-blocker","kind":"review","reviewer":"reviewer-2","revision":"a2","findings":[{"id":"rename-helper","severity":"nit","scope":"in","claim":"The helper could have a shorter name"},{"id":"color-theme","severity":"should-fix","scope":"out","claim":"Add a color theme"}],"fixed":[{"id":"wide-names","evidence":{"command":"table --name-length 80","observed":"columns line up"}}]}
+{"id":"e18","minute":17,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-4","revision":"b1","findings":[{"id":"comma-style","severity":"nit","scope":"in","claim":"Prefer a trailing comma"}]}
+{"id":"e19","minute":18,"issue":"late-blocker","kind":"review","reviewer":"reviewer-3","revision":"a2","findings":[{"id":"rename-helper","severity":"nit","scope":"in","claim":"The helper could have a shorter name"}]}
+{"id":"e20","minute":21,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-5","revision":"b1","findings":[{"id":"comma-style","severity":"nit","scope":"in","claim":"Prefer a trailing comma"}]}
+{"id":"e21","minute":22,"issue":"late-blocker","kind":"review","reviewer":"reviewer-4","revision":"a2","findings":[{"id":"color-theme","severity":"should-fix","scope":"out","claim":"Add a color theme"}]}
+{"id":"e22","minute":25,"issue":"repeated-nits","kind":"adjudication","adjudicator":"adjudicator-1","revision":"b1","decisions":[]}
+{"id":"e23","minute":26,"issue":"late-blocker","kind":"review","reviewer":"reviewer-5","revision":"a2","findings":[{"id":"rename-helper","severity":"nit","scope":"in","claim":"The helper could have a shorter name"},{"id":"empty-input","severity":"blocker","scope":"in","claim":"An empty table crashes","evidence":{"command":"table --rows 0","observed":"exit 1, division by zero"}}]}
+{"id":"e24","minute":28,"issue":"late-blocker","kind":"adjudication","adjudicator":"worker-a","revision":"a2","decisions":[{"id":"empty-input","decision":"dismiss","reason":"Nobody prints an empty table"}]}
