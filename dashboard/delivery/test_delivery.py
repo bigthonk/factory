@@ -1,0 +1,396 @@
+import contextlib
+import copy
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+
+from dashboard.delivery import build, report
+from metrics.economics.reconcile import reconcile
+from metrics.verified import report as verified
+
+ROOT = Path(__file__).resolve().parents[2]
+PAGE = build.HERE / "fixtures" / "dashboard.html"
+INPUTS = report.load(build.SETTINGS)
+API, WEB = "example/api", "example/web"
+HOUR = 3_600_000
+VOID = {"meta"}
+
+
+def inputs():
+    return copy.deepcopy(INPUTS)
+
+
+def find(view, period, repository=None):
+    return next(s for s in view["periods"][period]["segments"] if s["repository"] == repository)
+
+
+def issue(view, repository, number):
+    return next(i for i in view["issues"] if (i["repository"], i["issue"]) == (repository, number))
+
+
+def bill(data, period, name):
+    return next(b for b in data["periods"][period]["ledger"]["bills"] if b["id"] == name)
+
+
+class Text(HTMLParser):
+    """Collect tags and text, and check that tags nest."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.tags, self.open, self.text = [], [], ""
+        self.feed(page)
+        self.close()
+        assert not self.open, self.open
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+        if tag not in VOID:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.open.pop() == tag, tag
+
+    def handle_data(self, data):
+        self.text += data
+
+
+class PageTest(unittest.TestCase):
+    def test_page_matches_the_published_one_in_any_process(self):
+        for seed in ("0", "7"):
+            with tempfile.TemporaryDirectory() as folder:
+                subprocess.run(
+                    [sys.executable, "-m", "dashboard.delivery.build", "--out", folder], cwd=ROOT,
+                    check=True, stdout=subprocess.DEVNULL,
+                    env=dict(os.environ, PYTHONHASHSEED=seed, TZ="Pacific/Auckland"))
+                self.assertEqual((Path(folder) / "index.html").read_bytes(), PAGE.read_bytes())
+
+    def test_input_order_does_not_matter(self):
+        data = inputs()
+        for name in ("outcomes", "log", "spans"):
+            data[name].reverse()
+        for period in data["periods"]:
+            period["usage"].reverse()
+        self.assertEqual(build.render(report.build(data)), PAGE.read_text(encoding="utf-8"))
+
+    def test_page_is_static_and_well_formed(self):
+        page = Text(PAGE.read_text(encoding="utf-8"))
+        names = {tag for tag, _ in page.tags}
+        self.assertFalse(names & {"script", "link", "img", "iframe", "form"})
+        ids = [attrs["id"] for _, attrs in page.tags if "id" in attrs]
+        self.assertEqual(len(ids), len(set(ids)))
+        for tag, attrs in page.tags:
+            if tag == "a":
+                self.assertIn(attrs["href"][1:], ids)
+            if tag == "th":
+                self.assertIn("scope", attrs)
+
+    def test_names_and_notes_are_escaped(self):
+        data = inputs()
+        data["note"] = "<b>note</b> & more"
+        page = build.render(report.build(data))
+        self.assertIn("&lt;b&gt;note&lt;/b&gt; &amp; more", page)
+        self.assertNotIn("<b>note", page)
+
+
+class WorkedFixtureTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.view = report.build(inputs())
+
+    def test_throughput_and_cost(self):
+        expected = {
+            (0, None): (3, "0.429", "39", "0.0769", "13"),
+            (0, API): (2, "0.286", "20", "0.1", "10"),
+            (0, WEB): (1, "0.143", "19", "0.0526", "19"),
+            (1, None): (2, "0.286", "33", None, None),
+            (1, API): (1, "0.143", "18", None, None),
+            (1, WEB): (1, "0.143", "15", None, None),
+            (2, None): (1, "0.333", "16", "0.0625", "16"),
+            (2, API): (1, "0.333", "4.5", None, None),
+            (2, WEB): (0, "0", "4.5", None, None),
+        }
+        for (period, repository), figures in expected.items():
+            row = find(self.view, period, repository)
+            cost = row["cost"]
+            self.assertEqual((row["accepted"], row["per_day"], cost["billed"]["USD"],
+                              cost["per_usd"], cost["usd_each"]), figures, (period, repository))
+
+    def test_waits(self):
+        first = find(self.view, 0)["waits"]
+        self.assertEqual(first["elapsed"], dict(issues=3, median_ms=6.75 * HOUR, p90_ms=11 * HOUR))
+        self.assertEqual(first["wait"], dict(issues=3, median_ms=265 * 60_000, p90_ms=8 * HOUR))
+        second = find(self.view, 1)["waits"]
+        self.assertEqual(second["wait"], dict(issues=2, median_ms=847.5 * 60_000, p90_ms=24 * HOUR))
+        self.assertEqual(second["fully_timed"], 1)
+        self.assertEqual(second["stages"]["merge"]["missing"], 1)
+
+    def test_unresolved_reviews(self):
+        ages = [find(self.view, n, WEB)["reviews"]["oldest_ms"] for n in range(3)]
+        self.assertEqual(ages, [None, 38 * HOUR, 110 * HOUR])
+
+    def test_quality(self):
+        first, second, third = (find(self.view, n) for n in range(3))
+        self.assertEqual(first["first_check"], dict(passed=2, observed=3, missing=0))
+        self.assertEqual(first["windows"], dict(pending=0, regressed=1, clean=2, unclear=0))
+        self.assertEqual((first["rework"]["retried"], first["rework"]["after"]), (1, 1))
+        self.assertEqual(first["people"]["minutes"], 50)
+        self.assertEqual(second["people"]["issues"], dict(observed=1, incomplete=0, missing=1))
+        self.assertEqual(third["windows"]["pending"], 1)
+
+    def test_figures_agree_with_the_upstream_reports(self):
+        cohorts = verified.build(INPUTS["outcomes"], INPUTS["log"], INPUTS["as_of"])["cohorts"]
+        for cohort in cohorts:
+            period = next(n for n, p in enumerate(self.view["periods"])
+                          if p["start"][:10] == cohort["week"])
+            row = find(self.view, period, cohort["repository"])
+            self.assertEqual(
+                (row["accepted"], row["windows"], row["first_check"], row["people"]),
+                (cohort["accepted_issues"], cohort["windows"], cohort["first_check"],
+                 cohort["interventions"]))
+        for number, period in enumerate(INPUTS["periods"]):
+            statement = reconcile(period["usage"], period["ledger"], period["activity"],
+                                  INPUTS["prices"])
+            self.assertEqual(find(self.view, number)["cost"]["billed"],
+                             statement["total_charged"]["known"])
+
+
+class CostTest(unittest.TestCase):
+    def test_missing_bill_is_unknown_until_it_arrives(self):
+        data = inputs()
+        row = find(report.build(data), 1)
+        self.assertEqual(row["cost"]["problems"], ["missing bill"])
+        self.assertIn("at least 33 USD", build.show_billed(row, dict(problems=["missing bill"])))
+        bill(data, 1, "ci-2").update(amount="7", source="invented-invoice-9")
+        cost = find(report.build(data), 1)["cost"]
+        self.assertEqual((cost["billed"], cost["per_usd"], cost["usd_each"]),
+                         ({"USD": "40"}, "0.05", "20"))
+
+    def test_no_statement_is_not_zero_spend(self):
+        data = inputs()
+        data["periods"][0].update(ledger=None, usage=None, activity=None)
+        view = report.build(data)
+        for repository in (None, API):
+            row = find(view, 0, repository)
+            self.assertIsNone(row["cost"]["billed"])
+            self.assertEqual(row["cost"]["problems"], ["there is no cost statement"])
+            self.assertIn("Unknown", build.show_billed(row, view["periods"][0]["costs"]))
+        self.assertEqual(find(view, 0)["accepted"], 3)
+        build.render(view)
+
+    def test_replacement_value_never_changes_spend_or_rates(self):
+        data = inputs()
+        for price in data["prices"]["prices"]:
+            price["per_million"] = {name: "999" for name in price["per_million"]}
+        view, usual = report.build(data), report.build(inputs())
+        for period in range(3):
+            for repository in (None, API, WEB):
+                new, old = (find(v, period, repository)["cost"] for v in (view, usual))
+                self.assertNotEqual(new["list_value"], old["list_value"])
+                for field in ("billed", "per_usd", "usd_each", "problems"):
+                    self.assertEqual(new[field], old[field])
+
+    def test_zero_charge_gives_no_ratio(self):
+        data = inputs()
+        for item in data["periods"][0]["ledger"]["bills"]:
+            item["amount"] = "0"
+        view = report.build(data)
+        for repository in (None, API):
+            cost = find(view, 0, repository)["cost"]
+            self.assertIsNone(cost["per_usd"])
+            self.assertIn("no USD was charged", cost["problems"])
+        build.render(view)
+
+    def test_another_currency_gives_no_ratio(self):
+        data = inputs()
+        bill(data, 0, "ci-1")["currency"] = "EUR"
+        cost = find(report.build(data), 0)["cost"]
+        self.assertEqual(cost["billed"], {"EUR": "4", "USD": "35"})
+        self.assertEqual(cost["problems"], ["some charges are not in USD"])
+
+    def test_charges_without_a_repository_block_only_repository_rates(self):
+        data = inputs()
+        for event in data["events"]:
+            if event.get("attempt") == "web-1-b":
+                event["attempt"] = "renamed"
+        view = report.build(data)
+        self.assertEqual(find(view, 0)["cost"]["per_usd"], "0.0769")
+        for repository in (API, WEB):
+            self.assertEqual(find(view, 0, repository)["cost"]["problems"],
+                             ["some charges have no known repository"])
+        self.assertEqual(view["periods"][0]["costs"]["unattributed"], {"USD": "9"})
+        self.assertTrue(any("Attempt web-1-b" in note for note in view["notes"]))
+
+    def test_an_attempt_name_shared_by_two_issues_has_no_repository(self):
+        data = inputs()
+        for event in data["events"]:
+            if event.get("attempt") in ("api-1-a", "web-1-a"):
+                event["attempt"] = "a"
+        for span in data["spans"]:
+            if span.get("attempt") in ("api-1-a", "web-1-a"):
+                span["attempt"] = "a"
+        self.assertIsNone(report.owners(data["events"], [API, WEB])["a"])
+
+    def test_no_verified_issue_gives_no_cost_each(self):
+        data = inputs()
+        data["log"] = [r for r in data["log"] if r["kind"] != "accepted"]
+        view = report.build(data)
+        cost = find(view, 0)["cost"]
+        self.assertEqual((cost["per_usd"], cost["usd_each"]), ("0", None))
+        self.assertIn("no verified issue to divide by", build.render(view))
+
+
+class PeriodTest(unittest.TestCase):
+    def test_partial_period_divides_by_observed_days(self):
+        view = report.build(inputs())
+        self.assertEqual([p["partial"] for p in view["periods"]], [False, False, True])
+        self.assertEqual((view["periods"][2]["days"], view["periods"][2]["whole_days"]), ("3", 7))
+        self.assertIn("Partial, 3 of 7 days observed", build.render(view))
+
+    def test_statement_must_cover_the_observed_time(self):
+        data = inputs()
+        for snapshot in data["outcomes"]:
+            snapshot["read_at"] = "2026-02-18T12:00:00Z"
+        view = report.build(data)
+        self.assertEqual(view["periods"][2]["days"], "2.5")
+        self.assertIn("not the observed time", find(view, 2)["cost"]["problems"][0])
+        self.assertIsNone(find(view, 2)["cost"]["per_usd"])
+
+    def test_oldest_read_limits_every_repository(self):
+        data = inputs()
+        web = data["outcomes"][1]
+        web["read_at"] = "2026-02-17T00:00:00Z"
+        web["outcomes"]["issues"]["4"].update(status="in_progress")
+        web["outcomes"]["pulls"]["24"].update(state="open", landing=dict(
+            state="not_merged", at=None, not_before=None, via=None))
+        view = report.build(data)
+        self.assertEqual(find(view, 2)["accepted"], 0)
+        self.assertTrue(any("example/api#4 was accepted" in n and "after the oldest GitHub read" in n
+                            for n in view["notes"]))
+
+    def test_period_that_has_not_started_has_no_rates(self):
+        data = inputs()
+        data["periods"].append(dict(start="2026-02-23T00:00:00Z", end="2026-03-02T00:00:00Z",
+                                    ledger=None, usage=None, activity=None))
+        view = report.build(data)
+        row = find(view, 3)
+        self.assertIsNone(row["per_day"])
+        self.assertIsNone(row["reviews"])
+        self.assertIn("not observed yet", build.render(view))
+
+    def test_issue_outside_every_period_is_listed(self):
+        data = inputs()
+        del data["periods"][1]
+        view = report.build(data)
+        self.assertEqual(sum("outside every period" in n for n in view["notes"]), 2)
+        self.assertIn("outside the counted periods", build.render(view))
+
+
+class ReopenTest(unittest.TestCase):
+    def test_reopened_issue_stays_in_its_period_with_its_first_waits(self):
+        data = inputs()
+        view = report.build(data)
+        row = issue(view, API, 2)
+        self.assertEqual((row["period"], row["window"]["status"]), (0, "regressed"))
+        self.assertEqual(row["waits"]["elapsed_ms"], 6.75 * HOUR)
+        self.assertEqual(row["waits"]["retries"], 0)
+        # Remove everything after the reopen, so that the issue is still open again.
+        reopen = next(e["minute"] for e in data["events"] if e["kind"] == "reopened")
+        data["events"] = [e for e in data["events"] if e["issue"] != "example/api#2"
+                          or e["minute"] <= reopen]
+        self.assertEqual(issue(report.build(data), API, 2)["waits"], row["waits"])
+
+    def test_verified_once_however_often_it_is_accepted(self):
+        view = report.build(inputs())
+        self.assertEqual(sum(find(view, n, API)["accepted"] for n in range(3)), 4)
+
+
+class EvidenceTest(unittest.TestCase):
+    def test_waits_need_logs_that_agree(self):
+        data = inputs()
+        for event in data["events"]:
+            if event["issue"] == "example/web#2" and event["kind"] == "accepted":
+                event["minute"] += 1
+        view = report.build(data)
+        self.assertEqual(issue(view, WEB, 2)["waits"]["problem"],
+                         "the event log does not accept it at the same minute")
+        self.assertEqual(find(view, 1)["waits"]["unknown"], 1)
+        self.assertIn("1 more unknown", build.render(view))
+
+    def test_no_events_means_unknown_waits_and_reviews(self):
+        data = inputs()
+        data["events"] = [e for e in data["events"] if e["issue"].startswith(API)]
+        view = report.build(data)
+        row = find(view, 0, WEB)
+        self.assertEqual(row["waits"]["wait"]["issues"], 0)
+        self.assertIn("Unknown", build.show_spread(row["waits"]["wait"], row["waits"]))
+        self.assertIn("Unknown", build.show_reviews(row, view))
+        self.assertIn("no events for example/web", build.show_reviews(find(view, 0), view))
+
+    def test_reviews_are_unknown_after_the_event_log_ends(self):
+        data = inputs()
+        data["events_through"] = "2026-02-12T00:00:00Z"
+        view = report.build(data)
+        self.assertIsNotNone(find(view, 0)["reviews"])
+        self.assertIsNone(find(view, 1)["reviews"])
+        self.assertIn("complete only to 2026-02-12", build.render(view))
+
+    def test_unmatched_records_are_listed(self):
+        data = inputs()
+        data["events"].append(dict(id="x1", issue="example/web#99", minute=24480, kind="queued"))
+        data["spans"].append(dict(kind="span", id="x2", issue="example/web#98", stage="merge"))
+        notes = report.build(data)["notes"]
+        self.assertTrue(any("example/web#99" in note for note in notes))
+        self.assertTrue(any("Span x2" in note for note in notes))
+
+    def test_landing_of_another_issue_can_complete_an_acceptance(self):
+        data = inputs()
+        # web#2 now lands inside a parent change that belongs to web#4.
+        for event in data["events"]:
+            if event["issue"] == "example/web#2" and event["kind"] == "landed":
+                event["into"] = "web-parent"
+                at = event["minute"]
+        place = 1 + max(n for n, e in enumerate(data["events"]) if e["minute"] <= at)
+        data["events"].insert(place, dict(id="x1", issue="example/web#4", minute=at, kind="landed",
+                                          change="web-parent"))
+        self.assertIsNone(issue(report.build(data), WEB, 2)["waits"]["problem"])
+
+
+class SettingsTest(unittest.TestCase):
+    def test_bad_settings_are_refused(self):
+        def change(**fields):
+            return lambda s: s.update(fields)
+
+        def period(**fields):
+            return lambda s: s["periods"][1].update(fields)
+        cases = [
+            (change(extra=1), "exactly these fields"), (change(note=" "), "note"),
+            (change(as_of="today"), "as_of"), (change(log=3), "file names"),
+            (change(periods=[]), "at least one"),
+            (change(minute_zero="2026-02-03T00:00:00Z"), "follow minute_zero"),
+            (period(start="2026-02-08T00:00:00Z"), "without overlaps"),
+            (period(end="2026-02-16T01:00:00Z"), "midnights"),
+            (period(ledger=None), "or set all to null"), (period(more=1), "exactly these fields"),
+        ]
+        for edit, message in cases:
+            settings = report.load_json(build.SETTINGS)
+            edit(settings)
+            with self.assertRaisesRegex(ValueError, message):
+                report.check(settings)
+
+    def test_a_bad_file_writes_no_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            settings = Path(folder) / "settings.json"
+            settings.write_text("{}", encoding="utf-8")
+            with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+                build.main(["--settings", str(settings), "--out", folder + "/out"])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertFalse((Path(folder) / "out").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

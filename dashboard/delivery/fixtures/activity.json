@@ -1,0 +1,22 @@
+{
+  "note": "Invented activity. No real session was read.",
+  "measured": [
+    {"feed": "claude", "start": "2026-02-02T00:00:00Z", "end": "2026-02-19T00:00:00Z"},
+    {"feed": "grok", "start": "2026-02-02T00:00:00Z", "end": "2026-02-19T00:00:00Z"},
+    {"feed": "sessions", "start": "2026-02-02T00:00:00Z", "end": "2026-02-19T00:00:00Z"}
+  ],
+  "sessions": [
+    {"attempt": "api-1-a", "start": "2026-02-02T09:00:00Z", "end": "2026-02-02T10:20:00Z"},
+    {"attempt": "web-1-a", "start": "2026-02-03T09:00:00Z", "end": "2026-02-03T11:00:00Z"},
+    {"attempt": "web-1-b", "start": "2026-02-03T12:00:00Z", "end": "2026-02-03T13:45:00Z"},
+    {"attempt": "api-2-a", "start": "2026-02-05T09:00:00Z", "end": "2026-02-05T11:30:00Z"},
+    {"attempt": "api-2-b", "start": "2026-02-10T11:00:00Z", "end": "2026-02-10T12:30:00Z"},
+    {"attempt": "api-3-a", "start": "2026-02-10T09:00:00Z", "end": "2026-02-10T12:20:00Z"},
+    {"attempt": "web-2-a", "start": "2026-02-12T09:00:00Z", "end": "2026-02-12T12:30:00Z"},
+    {"attempt": "web-3-a", "start": "2026-02-14T09:00:00Z", "end": "2026-02-14T10:00:00Z"},
+    {"attempt": "web-3-a", "start": "2026-02-16T09:00:00Z", "end": null},
+    {"attempt": "api-4-a", "start": "2026-02-17T09:00:00Z", "end": "2026-02-17T10:25:00Z"},
+    {"attempt": "web-4-a", "start": "2026-02-17T12:00:00Z", "end": "2026-02-17T14:25:00Z"}
+  ],
+  "single_requests": []
+}

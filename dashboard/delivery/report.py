@@ -1,0 +1,302 @@
+"""Join accepted issues, waits and cost statements by period and repository. No external actions."""
+from datetime import datetime
+from fractions import Fraction
+from pathlib import Path
+
+from metrics.economics.inputs import DAY, money, plain, significant
+from metrics.economics.reconcile import load_json, reconcile
+from metrics.scorecard import scorecard
+from metrics.timeline import timeline
+from metrics.usage.usage import read_rows
+from metrics.verified import report as verified
+
+WAITS = [stage for stage, kind in timeline.STAGES.items() if kind == "wait"]
+FILES = ("outcomes", "log", "events", "spans", "prices")
+TOP = {"note", "as_of", "minute_zero", "events_through", "periods", *FILES}
+COSTS = ("ledger", "usage", "activity")
+PERIOD = {"start", "end", *COSTS}
+
+
+# Input ----------------------------------------------------------------------------
+
+def seconds(start, end):
+    """Whole seconds from one UTC time to another."""
+    first, last = (datetime.strptime(stamp, verified.STAMP) for stamp in (start, end))
+    return int((last - first).total_seconds())
+
+
+def check(config):
+    """Check the settings that this page adds. Each upstream tool checks its own files."""
+    if not isinstance(config, dict) or set(config) != TOP:
+        raise ValueError("settings need exactly these fields: " + ", ".join(sorted(TOP)))
+    if not isinstance(config["note"], str) or not config["note"].strip():
+        raise ValueError("note must say where the data comes from")
+    for field in ("as_of", "minute_zero", "events_through"):
+        if not verified.is_time(config[field]):
+            raise ValueError(field + " must be a UTC time such as 2026-01-20T00:00:00Z")
+    if not all(isinstance(config[field], str) for field in FILES):
+        raise ValueError("file names must be strings")
+    periods = config["periods"]
+    if not isinstance(periods, list) or not periods:
+        raise ValueError("periods must be a list with at least one period")
+    last = config["minute_zero"]
+    for number, period in enumerate(periods, 1):
+        where = "period %d: " % number
+        if not isinstance(period, dict) or set(period) != PERIOD:
+            raise ValueError(where + "needs exactly these fields: " + ", ".join(sorted(PERIOD)))
+        start, end = period["start"], period["end"]
+        if not all(verified.is_time(t) and t.endswith("T00:00:00Z") for t in (start, end)):
+            raise ValueError(where + "start and end must be UTC midnights")
+        if not last <= start < end:
+            raise ValueError(where + "periods must follow minute_zero in order without overlaps")
+        names = [period[name] for name in COSTS]
+        if any(names) and not all(isinstance(name, str) for name in names):
+            raise ValueError(where + "name all of ledger, usage and activity, or set all to null")
+        last = end
+
+
+def load(path):
+    """Read the settings and every file they name. Paths are relative to the settings."""
+    config = load_json(path)
+    check(config)
+    folder = Path(path).parent
+    inputs = dict(config, prices=load_json(folder / config["prices"]))
+    for name in ("outcomes", "log", "events", "spans"):
+        inputs[name] = scorecard.load(folder / config[name])
+    inputs["periods"] = [period if period["ledger"] is None else dict(
+        period, ledger=load_json(folder / period["ledger"]),
+        usage=read_rows(folder / period["usage"]),
+        activity=load_json(folder / period["activity"])) for period in config["periods"]]
+    return inputs
+
+
+# Waits ----------------------------------------------------------------------------
+
+def issue_key(name):
+    """Split an event log's issue name, such as example/api#1, or return None."""
+    repository, mark, number = name.rpartition("#")
+    if not mark or not number.isdecimal() or str(int(number)) != number:
+        return None
+    return repository, int(number)
+
+
+def trace(row, events, spans, zero):
+    """Time one issue from its claim to its first verified acceptance, whatever happened later."""
+    name = "%s#%d" % (row["repository"], row["issue"])
+    minute = seconds(zero, row["accepted_at"]) // 60
+    # Another issue's landing can carry this issue's change to the default branch.
+    known = [e for e in events if e["minute"] <= minute and (
+        e["issue"] == name or e["kind"] == "landed")]
+    if not any(e["issue"] == name for e in known):
+        return dict(problem="no events before its acceptance")
+    card = scorecard.build(known, minute)["issues"][name]
+    if card["accepted_minute"] != minute:
+        return dict(problem="the event log does not accept it at the same minute")
+    own = [s for s in spans if s["kind"] == "clock" or s["issue"] == name]
+    found = timeline.build(known, own, minute)["issues"][name]
+    if found["state"] != "accepted":
+        return dict(problem="its claim is missing from the event log")
+    return dict(
+        problem=None, elapsed_ms=found["elapsed_ms"], wait_ms=found["critical_wait_ms"],
+        # Without this, more of the elapsed time could have been spent waiting.
+        fully_timed=not found["ambiguous_ms"] and not found["unrecorded_ms"],
+        stages={stage: {key: found["stages"][stage][key] for key in ("status", "elapsed_ms")}
+                for stage in WAITS},
+        retries=card["retries"]["count"])
+
+
+def spread(values):
+    """Return the median, and the nearest-rank p90, which is a value that occurred."""
+    return dict(issues=len(values), median_ms=scorecard.median(values),
+                p90_ms=timeline.percentile(values, 90))
+
+
+def summarize_waits(rows):
+    known = [row["waits"] for row in rows if not row["waits"]["problem"]]
+    stages = {}
+    for stage in WAITS:
+        found = [w["stages"][stage] for w in known]
+        stages[stage] = dict(
+            spread([s["elapsed_ms"] for s in found if s["status"] == "observed"]),
+            missing=sum(s["status"] == "missing" for s in found))
+    return dict(
+        unknown=len(rows) - len(known),
+        fully_timed=sum(w["fully_timed"] for w in known),
+        elapsed=spread([w["elapsed_ms"] for w in known]),
+        wait=spread([w["wait_ms"] for w in known]),
+        stages=stages)
+
+
+def open_reviews(events, close, zero, repositories):
+    """Find review requests with no answer at the close of a period."""
+    now = seconds(zero, close)
+    past = [e for e in events if e["minute"] * 60 < now]
+    issues = scorecard.collect(past)[0]
+    seen = {key[0] for key in map(issue_key, issues) if key}
+    ages, unmatched = [], 0
+    for name, row in issues.items():
+        if issue_key(name) and issue_key(name)[0] in repositories:
+            ages += [now - minute * 60 for minute in row["requests"].values()]
+            unmatched += row["unmatched_reviews"]
+    return dict(open=len(ages), oldest_ms=max(ages) * 1000 if ages else None,
+                unmatched=unmatched, without_events=sorted(set(repositories) - seen))
+
+
+# Cost -----------------------------------------------------------------------------
+
+def owners(events, repositories):
+    """Map each attempt to its repository, or None if two issues use one name."""
+    found = {}
+    for event in events:
+        key = issue_key(event["issue"])
+        if "attempt" in event:
+            found.setdefault(event["attempt"], set()).add(key or (None, None))
+    return {name: next(iter(keys))[0] if len(keys) == 1 and next(iter(keys))[0] in repositories
+            else None for name, keys in found.items()}
+
+
+def add_up(amounts):
+    """Add {currency: decimal string} records without mixing currencies."""
+    return money((name, Fraction(value)) for amount in amounts for name, value in amount.items())
+
+
+def read_costs(period, close, prices, owner):
+    """Return what one statement knows about all repositories, and about each."""
+    if period["ledger"] is None:
+        return dict(statement=None, problems=["there is no cost statement"], flags=[],
+                    unowned=[], total=None, repositories={})
+    result = reconcile(period["usage"], period["ledger"], period["activity"], prices)
+    span = [result["statement"][key] for key in ("start", "end")]
+    problems = []
+    if span != [period["start"], close]:
+        problems.append("the statement covers %s to %s and not the observed time" % tuple(span))
+    problems += [flag.replace("_", " ") for flag in result["total_charged"]["may_be_incomplete"]]
+
+    def part(attempts, billed=None):
+        return dict(
+            billed=add_up(c for a in attempts for c in a["charged"].values())
+            if billed is None else billed,
+            list_value=add_up(a["list_value"] for a in attempts),
+            reports=sum(a["reports"] for a in attempts),
+            without_list_value=sum(a["reports_without_list_value"] for a in attempts))
+
+    attempts = result["attempts"]
+    groups = {}
+    for attempt in attempts:
+        groups.setdefault(owner.get(attempt["attempt"]), []).append(attempt)
+    unowned = groups.pop(None, [])
+    whole = [{line["currency"]: line["amount"]} for line in result["lines"]
+             if line["unallocated"]]
+    return dict(
+        statement=span, problems=problems,
+        flags=[" ".join((f["flag"].replace("_", " "), "for", f["kind"], f["label"]))
+               for f in result["flags"]],
+        bills=sum(c["bills"] for c in result["charges"].values()),
+        bills_missing=sum(c["bills_not_received"] for c in result["charges"].values()),
+        unattributed=add_up(whole + [part(unowned)["billed"]]),
+        unowned=[a["attempt"] for a in unowned],
+        total=part(attempts, result["total_charged"]["known"]),
+        repositories={name: part(group) for name, group in groups.items()})
+
+
+def rate(accepted, billed, problems):
+    """Divide only when the charge is complete, in USD and above zero."""
+    problems = list(problems)
+    if billed is not None:
+        amount = Fraction(billed.get("USD", "0"))
+        if set(billed) - {"USD"}:
+            problems.append("some charges are not in USD")
+        if not problems and not amount:
+            problems.append("no USD was charged")
+    if problems:
+        return dict(per_usd=None, usd_each=None, problems=problems)
+    return dict(per_usd=plain(significant(accepted / amount)),
+                usd_each=plain(significant(amount / accepted, 2)) if accepted else None,
+                problems=[])
+
+
+def segment_cost(costs, repository, accepted):
+    if repository is None:
+        part, problems = costs["total"], costs["problems"]
+    else:
+        nothing = dict(billed={}, list_value={}, reports=0, without_list_value=0)
+        part = costs["repositories"].get(repository, nothing) if costs["statement"] else None
+        problems = list(costs["problems"])
+        if costs["statement"] and any(map(Fraction, costs["unattributed"].values())):
+            problems.append("some charges have no known repository")
+    return dict(part or dict(billed=None, list_value=None, reports=None, without_list_value=None),
+                **rate(accepted, part and part["billed"], problems))
+
+
+# Report ---------------------------------------------------------------------------
+
+def segment(rows, observed, repository, reviews, costs):
+    total = verified.summarize(rows, [])
+    known = [r["waits"]["retries"] for r in rows if not r["waits"]["problem"]]
+    kinds = [{r["kind"] for r in row["regressions"]} for row in rows]
+    return dict(
+        repository=repository, accepted=len(rows),
+        per_day=plain(significant(Fraction(len(rows) * DAY, observed))) if observed else None,
+        first_check=total["first_check"], windows=total["windows"],
+        pending_with_regression=total["pending_with_regression"],
+        rework=dict(retried=sum(n > 0 for n in known), retries=sum(known), known=len(known),
+                    after=sum(bool(k) for k in kinds),
+                    kinds={kind: sum(kind in k for k in kinds) for kind in verified.REGRESSIONS}),
+        people=total["interventions"], waits=summarize_waits(rows), reviews=reviews,
+        cost=segment_cost(costs, repository, len(rows)))
+
+
+def build(inputs):
+    """Return everything the page shows. The same inputs always give the same result."""
+    zero, events = inputs["minute_zero"], inputs["events"]
+    outcome = verified.build(inputs["outcomes"], inputs["log"], inputs["as_of"])
+    repositories = list(outcome["repositories"])
+    # Nothing after the oldest GitHub read is known for every repository.
+    cut = min(r["read_at"] for r in outcome["repositories"].values())
+    # One full pass checks both files, including rows that no accepted issue uses.
+    whole = timeline.build(events, inputs["spans"])
+    issues = [dict(row, period=None, waits=None) for row in outcome["issues"]]
+    owner = owners(events, repositories)
+    periods, notes = [], []
+    for number, given in enumerate(inputs["periods"]):
+        start, end = given["start"], given["end"]
+        close = max(start, min(end, cut))
+        observed = seconds(start, close)
+        rows = [r for r in issues if r["accepted_at"] and start <= r["accepted_at"] < close]
+        for row in rows:
+            row.update(period=number, waits=trace(row, events, inputs["spans"], zero))
+        costs = read_costs(given, close, inputs["prices"], owner)
+        segments = []
+        for repository in [None] + repositories:
+            names = repositories if repository is None else [repository]
+            reviews = (open_reviews(events, close, zero, names)
+                       if observed and close <= inputs["events_through"] else None)
+            segments.append(segment([r for r in rows if r["repository"] in names], observed,
+                                    repository, reviews, costs))
+        periods.append(dict(
+            start=start, end=end, close=close, partial=close < end,
+            days=plain(significant(Fraction(observed, DAY), 2)),
+            whole_days=seconds(start, end) // DAY, segments=segments, costs=costs))
+        notes += ["Attempt %s has charges or usage from %s but no single issue in the event log."
+                  % (name, start[:10]) for name in costs["unowned"]]
+    names = {(r["repository"], r["issue"]) for r in issues}
+    for row in issues:
+        name = "%s#%d" % (row["repository"], row["issue"])
+        if row["accepted_at"] and row["period"] is None:
+            notes.append("%s was accepted at %s, which is %s. It is not counted." % (
+                name, row["accepted_at"], "after the oldest GitHub read"
+                if row["accepted_at"] >= cut else "outside every period"))
+        if row["waits"] and row["waits"]["problem"]:
+            notes.append("%s has no known waits: %s." % (name, row["waits"]["problem"]))
+        if row["window"]:
+            notes += ["%s: %s." % (name, text) for text in row["window"]["loose_ends"]]
+    notes += ["The event log names %s, which the GitHub outcomes do not have." % name
+              for name in sorted({e["issue"] for e in events}) if issue_key(name) not in names]
+    notes += ["Span %s names %s, which has no events." % (s["id"], s["issue"])
+              for s in whole["excluded_spans"] if s["reason"] == "no_events"]
+    notes += ["Log record %s for %s: %s." % (u["id"], u["repository"], u["reason"])
+              for u in outcome["unmatched_records"]]
+    return dict(
+        note=inputs["note"], as_of=outcome["as_of"], cut=cut,
+        events_through=inputs["events_through"], repositories=outcome["repositories"],
+        periods=periods, issues=issues, notes=notes)

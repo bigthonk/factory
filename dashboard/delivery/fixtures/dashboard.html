@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verified throughput and cost · Factory</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --muted: #595959;
+  --line: #c2c2c2; --hair: #e7e7e7; --link: #1757ac; --bar: #257de0; --warn: #fbb315;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --muted: #a6a6a6;
+    --line: #474747; --hair: #303030; --link: #84b9f3; --bar: #338ced;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; max-width: 72rem; padding: 1rem 1.25rem 4rem;
+  background: var(--page); color: var(--ink);
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+h1 { font-size: 1.6rem; margin: 0; }
+h2 { font-size: 1.2rem; margin: 2.25rem 0 0; }
+h3 { font-size: 1rem; margin: 1.5rem 0 0; }
+p { margin: .25rem 0; max-width: 48rem; }
+a { color: var(--link); }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.about, small { color: var(--muted); }
+small { display: block; font-size: .8125rem; line-height: 1.4; }
+.headline { font-size: 1.15rem; margin: 1rem 0; }
+.skip { position: absolute; left: -100rem; }
+.skip:focus { left: 1rem; top: .5rem; background: var(--surface); padding: .5rem 1rem; }
+nav ul { list-style: none; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; padding: 0; }
+.cards {
+  list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: .75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+}
+.cards li { background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  padding: .75rem 1rem; }
+.cards h2 { font-size: 1rem; margin: 0; }
+.hero { font-size: 1.1rem; margin: .5rem 0; }
+.hero b { font-size: 2rem; line-height: 1.2; }
+.cards dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem .75rem; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+.mark { white-space: nowrap; }
+.icon {
+  display: inline-block; width: 1.4em; text-align: center; border-radius: 4px;
+  font-weight: 700; line-height: 1.3; background: var(--warn); color: #0b0b0b;
+}
+.scroll { overflow-x: auto; margin: .75rem 0 0; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px; }
+table { width: 100%; min-width: 46rem; border-collapse: collapse; }
+caption { position: absolute; left: -100rem; }
+th, td { text-align: left; vertical-align: top; padding: .5rem .75rem;
+  border-bottom: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
+tbody:last-child tr:last-child > * { border-bottom: 0; }
+thead th { color: var(--muted); font-weight: 600; font-size: .875rem; }
+tbody th { font-weight: 400; white-space: nowrap; }
+.period th { font-weight: 600; background: var(--page); }
+.period .mark { font-weight: 400; margin-left: .5rem; }
+td small { min-width: 7rem; }
+.bar { display: block; width: 7rem; height: .5rem; margin-top: .35rem; }
+.bar span { display: block; height: 100%; min-width: 1px; background: var(--bar);
+  border-radius: 0 4px 4px 0; }
+.notes li { overflow-wrap: anywhere; max-width: 48rem; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<h1>Verified throughput and cost</h1>
+<p class="about">Synthetic example. Every repository, issue, time and amount is invented.</p>
+<nav aria-label="Sections"><ul><li><a href="#throughput">Throughput and cost</a></li><li><a href="#waits">Waits</a></li><li><a href="#causes">Waits by cause</a></li><li><a href="#quality">Quality and human time</a></li><li><a href="#costs">Billed spend and replacement value</a></li><li><a href="#issues">Issues</a></li></ul></nav>
+</header>
+<main id="main" tabindex="-1">
+<p class="headline">6 verified issues in 3 periods. 1 issue landed without verification. Periods without a cost rate: 1 of 3.</p>
+<ul class="cards"><li><h2>2 Feb to 8 Feb 2026</h2><p class="hero"><b>3</b> verified issues</p><dl><dt>Per day</dt><dd>0.429</dd><dt>Per USD billed</dt><dd>0.0769<small>13 USD each</small></dd><dt>Waiting, median / p90</dt><dd>4.4 h / 8.0 h<small>3 issues</small></dd><dt>Regressed in 7 days</dt><dd>1 of 3</dd></dl></li>
+<li><h2>9 Feb to 15 Feb 2026</h2><p class="hero"><b>2</b> verified issues</p><dl><dt>Per day</dt><dd>0.286</dd><dt>Per USD billed</dt><dd><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>missing bill</small></dd><dt>Waiting, median / p90</dt><dd>at least 14.1 h / 24.0 h<small>2 issues</small></dd><dt>Regressed in 7 days</dt><dd>0 of 1<small>1 pending</small></dd></dl></li>
+<li><h2>16 Feb to 22 Feb 2026</h2> <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span><p class="hero"><b>1</b> verified issue</p><dl><dt>Per day</dt><dd>0.333</dd><dt>Per USD billed</dt><dd>0.0625<small>16 USD each</small></dd><dt>Waiting, median / p90</dt><dd>1.3 h / 1.3 h<small>1 issue</small></dd><dt>Regressed in 7 days</dt><dd><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>no window is complete</small><small>1 pending</small></dd></dl></li></ul>
+<section aria-labelledby="throughput"><h2 id="throughput" tabindex="-1">Throughput and cost</h2><p class="about">An issue counts once, when evidence shows that its accepted change reached the default branch. Spend covers all work in the period, including work that was not verified.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="Verified issues per day and per USD"><table><caption>Verified issues per day and per USD</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">Verified issues</th><th scope="col">Per day</th><th scope="col">Billed spend</th><th scope="col">Verified issues per USD</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="5">2 Feb to 8 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>3</td><td>0.429<span class="bar" aria-hidden="true"><span style="width:100.0%"></span></span></td><td>39 USD</td><td>0.0769<small>13 USD each</small></td></tr>
+<tr><th scope="row">example/api</th><td>2</td><td>0.286<span class="bar" aria-hidden="true"><span style="width:66.7%"></span></span></td><td>20 USD</td><td>0.1<small>10 USD each</small></td></tr>
+<tr><th scope="row">example/web</th><td>1</td><td>0.143<span class="bar" aria-hidden="true"><span style="width:33.3%"></span></span></td><td>19 USD</td><td>0.0526<small>19 USD each</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="5">9 Feb to 15 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>2</td><td>0.286<span class="bar" aria-hidden="true"><span style="width:66.7%"></span></span></td><td>at least 33 USD</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>missing bill</small></td></tr>
+<tr><th scope="row">example/api</th><td>1</td><td>0.143<span class="bar" aria-hidden="true"><span style="width:33.3%"></span></span></td><td>at least 18 USD</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>missing bill</small></td></tr>
+<tr><th scope="row">example/web</th><td>1</td><td>0.143<span class="bar" aria-hidden="true"><span style="width:33.3%"></span></span></td><td>at least 15 USD</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>missing bill</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="5">16 Feb to 22 Feb 2026 <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span></th></tr>
+<tr><th scope="row">All repositories</th><td>1</td><td>0.333<span class="bar" aria-hidden="true"><span style="width:77.6%"></span></span></td><td>16 USD</td><td>0.0625<small>16 USD each</small></td></tr>
+<tr><th scope="row">example/api</th><td>1</td><td>0.333<span class="bar" aria-hidden="true"><span style="width:77.6%"></span></span></td><td>at least 4.5 USD</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>some charges have no known repository</small></td></tr>
+<tr><th scope="row">example/web</th><td>0</td><td>0</td><td>at least 4.5 USD</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>some charges have no known repository</small></td></tr>
+</tbody>
+</table></div></section>
+<section aria-labelledby="waits"><h2 id="waits" tabindex="-1">Waits</h2><p class="about">Time from the first claim to the first acceptance, and the part of it that was held up by a wait. Later rework is not included.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="Waits before acceptance, and unresolved reviews"><table><caption>Waits before acceptance, and unresolved reviews</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">Claim to acceptance, median / p90</th><th scope="col">Waiting, median / p90</th><th scope="col">Unresolved reviews at close</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">2 Feb to 8 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>6.8 h / 11.0 h<small>3 issues</small></td><td>4.4 h / 8.0 h<small>3 issues</small></td><td>0</td></tr>
+<tr><th scope="row">example/api</th><td>5.1 h / 6.8 h<small>2 issues</small></td><td>3.3 h / 4.4 h<small>2 issues</small></td><td>0</td></tr>
+<tr><th scope="row">example/web</th><td>11.0 h / 11.0 h<small>1 issue</small></td><td>8.0 h / 8.0 h<small>1 issue</small></td><td>0</td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">9 Feb to 15 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>16.8 h / 28.0 h<small>2 issues</small></td><td>at least 14.1 h / 24.0 h<small>2 issues</small></td><td>1<small>oldest open for 38.0 h</small></td></tr>
+<tr><th scope="row">example/api</th><td>5.5 h / 5.5 h<small>1 issue</small></td><td>4.2 h / 4.2 h<small>1 issue</small></td><td>0</td></tr>
+<tr><th scope="row">example/web</th><td>28.0 h / 28.0 h<small>1 issue</small></td><td>at least 24.0 h / 24.0 h<small>1 issue</small></td><td>1<small>oldest open for 38.0 h</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">16 Feb to 22 Feb 2026 <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span></th></tr>
+<tr><th scope="row">All repositories</th><td>2.6 h / 2.6 h<small>1 issue</small></td><td>1.3 h / 1.3 h<small>1 issue</small></td><td>1<small>oldest open for 110.0 h</small></td></tr>
+<tr><th scope="row">example/api</th><td>2.6 h / 2.6 h<small>1 issue</small></td><td>1.3 h / 1.3 h<small>1 issue</small></td><td>0</td></tr>
+<tr><th scope="row">example/web</th><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>1<small>oldest open for 110.0 h</small></td></tr>
+</tbody>
+</table></div></section>
+<section aria-labelledby="causes"><h2 id="causes" tabindex="-1">Waits by cause</h2><p class="about">All waiting time of each kind. Causes can overlap, so do not add them.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="Waits by cause, median / p90"><table><caption>Waits by cause, median / p90</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">Quota</th><th scope="col">CI queue</th><th scope="col">Review</th><th scope="col">Merge</th><th scope="col">A person</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="6">2 Feb to 8 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>–<small>none recorded</small></td><td>10 min / 45 min<small>3 issues</small></td><td>4.0 h / 6.0 h<small>3 issues</small></td><td>15 min / 15 min<small>3 issues</small></td><td>1.0 h / 1.0 h<small>1 issue</small></td></tr>
+<tr><th scope="row">example/api</th><td>–<small>none recorded</small></td><td>7.5 min / 10 min<small>2 issues</small></td><td>3.0 h / 4.0 h<small>2 issues</small></td><td>12.5 min / 15 min<small>2 issues</small></td><td>–<small>none recorded</small></td></tr>
+<tr><th scope="row">example/web</th><td>–<small>none recorded</small></td><td>45 min / 45 min<small>1 issue</small></td><td>6.0 h / 6.0 h<small>1 issue</small></td><td>15 min / 15 min<small>1 issue</small></td><td>1.0 h / 1.0 h<small>1 issue</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="6">9 Feb to 15 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>2.0 h / 2.0 h<small>1 issue</small></td><td>5 min / 5 min<small>1 issue</small><small>1 more not timed</small></td><td>13.0 h / 24.0 h<small>2 issues</small></td><td>10 min / 10 min<small>1 issue</small><small>1 more not timed</small></td><td>–<small>none recorded</small></td></tr>
+<tr><th scope="row">example/api</th><td>2.0 h / 2.0 h<small>1 issue</small></td><td>5 min / 5 min<small>1 issue</small></td><td>2.0 h / 2.0 h<small>1 issue</small></td><td>10 min / 10 min<small>1 issue</small></td><td>–<small>none recorded</small></td></tr>
+<tr><th scope="row">example/web</th><td>–<small>none recorded</small></td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>not timed for 1 issue</small></td><td>24.0 h / 24.0 h<small>1 issue</small></td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>not timed for 1 issue</small></td><td>–<small>none recorded</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="6">16 Feb to 22 Feb 2026 <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span></th></tr>
+<tr><th scope="row">All repositories</th><td>–<small>none recorded</small></td><td>10 min / 10 min<small>1 issue</small></td><td>1.0 h / 1.0 h<small>1 issue</small></td><td>10 min / 10 min<small>1 issue</small></td><td>–<small>none recorded</small></td></tr>
+<tr><th scope="row">example/api</th><td>–<small>none recorded</small></td><td>10 min / 10 min<small>1 issue</small></td><td>1.0 h / 1.0 h<small>1 issue</small></td><td>10 min / 10 min<small>1 issue</small></td><td>–<small>none recorded</small></td></tr>
+<tr><th scope="row">example/web</th><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td></tr>
+</tbody>
+</table></div></section>
+<section aria-labelledby="quality"><h2 id="quality" tabindex="-1">Quality and human time</h2><p class="about">Each figure follows the issues verified in the period, wherever they are now.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="First pass, rework, regressions and human time"><table><caption>First pass, rework, regressions and human time</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">First check passed</th><th scope="col">Regressed in 7 days</th><th scope="col">Retried before acceptance</th><th scope="col">Reworked after acceptance</th><th scope="col">Human time</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="6">2 Feb to 8 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>2 of 3</td><td>1 of 3</td><td>1 of 3<small>1 retry</small></td><td>1 of 3<small>1 reopened</small></td><td>50 min<small>complete for 3 of 3 issues</small></td></tr>
+<tr><th scope="row">example/api</th><td>2 of 2</td><td>1 of 2</td><td>0 of 2</td><td>1 of 2<small>1 reopened</small></td><td>20 min<small>complete for 2 of 2 issues</small></td></tr>
+<tr><th scope="row">example/web</th><td>0 of 1</td><td>0 of 1</td><td>1 of 1<small>1 retry</small></td><td>0 of 1</td><td>30 min<small>complete for 1 of 1 issue</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="6">9 Feb to 15 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>2 of 2</td><td>0 of 1<small>1 pending</small></td><td>0 of 2</td><td>0 of 2</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>complete for 1 of 2 issues</small></td></tr>
+<tr><th scope="row">example/api</th><td>1 of 1</td><td>0 of 1</td><td>0 of 1</td><td>0 of 1</td><td>0 min<small>complete for 1 of 1 issue</small></td></tr>
+<tr><th scope="row">example/web</th><td>1 of 1</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>no window is complete</small><small>1 pending</small></td><td>0 of 1</td><td>0 of 1</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>complete for 0 of 1 issue</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="6">16 Feb to 22 Feb 2026 <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span></th></tr>
+<tr><th scope="row">All repositories</th><td>1 of 1</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>no window is complete</small><small>1 pending</small></td><td>0 of 1</td><td>0 of 1</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>complete for 0 of 1 issue</small></td></tr>
+<tr><th scope="row">example/api</th><td>1 of 1</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>no window is complete</small><small>1 pending</small></td><td>0 of 1</td><td>0 of 1</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>complete for 0 of 1 issue</small></td></tr>
+<tr><th scope="row">example/web</th><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td><td>–<small>no verified issues</small></td></tr>
+</tbody>
+</table></div></section>
+<section aria-labelledby="costs"><h2 id="costs" tabindex="-1">Billed spend and replacement value</h2><p class="about">Billed spend is what was charged. Replacement value is what the same tokens would cost at API list prices. It was never paid, so do not add or subtract the two.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="Billed spend and replacement value"><table><caption>Billed spend and replacement value</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">Billed spend</th><th scope="col">Replacement value</th><th scope="col">Coverage and unknowns</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">2 Feb to 8 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>39 USD</td><td>51.5 USD<small>covers 4 of 4 usage reports</small></td><td>4 of 4 bills received</td></tr>
+<tr><th scope="row">example/api</th><td>20 USD</td><td>36 USD<small>covers 2 of 2 usage reports</small></td><td>–<small>listed for all repositories</small></td></tr>
+<tr><th scope="row">example/web</th><td>19 USD</td><td>15.5 USD<small>covers 2 of 2 usage reports</small></td><td>–<small>listed for all repositories</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">9 Feb to 15 Feb 2026</th></tr>
+<tr><th scope="row">All repositories</th><td>at least 33 USD</td><td>at least 18.5 USD<small>covers 3 of 4 usage reports</small></td><td>3 of 4 bills received<small>missing bill for bill ci-2</small><small>no rate for report claude session-web-2-a</small></td></tr>
+<tr><th scope="row">example/api</th><td>at least 18 USD</td><td>14 USD<small>covers 2 of 2 usage reports</small></td><td>–<small>listed for all repositories</small></td></tr>
+<tr><th scope="row">example/web</th><td>at least 15 USD</td><td>at least 4.5 USD<small>covers 1 of 2 usage reports</small></td><td>–<small>listed for all repositories</small></td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">16 Feb to 22 Feb 2026 <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span></th></tr>
+<tr><th scope="row">All repositories</th><td>16 USD</td><td>14 USD<small>covers 2 of 2 usage reports</small></td><td>3 of 3 bills received<small>unknown session for attempt web-3-a</small></td></tr>
+<tr><th scope="row">example/api</th><td>at least 4.5 USD</td><td>6 USD<small>covers 1 of 1 usage report</small></td><td>–<small>listed for all repositories</small></td></tr>
+<tr><th scope="row">example/web</th><td>at least 4.5 USD</td><td>8 USD<small>covers 1 of 1 usage report</small></td><td>–<small>listed for all repositories</small></td></tr>
+<tr><th scope="row">No known repository</th><td>7 USD</td><td>–</td><td>–</td></tr>
+</tbody>
+</table></div></section>
+<section aria-labelledby="issues"><h2 id="issues" tabindex="-1">Issues</h2><p class="about">The evidence behind the counts.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="Verified issues"><table><caption>Verified issues</caption>
+<thead><tr><th scope="col">Issue</th><th scope="col">Accepted</th><th scope="col">Claim to acceptance</th><th scope="col">Waiting</th><th scope="col">First check</th><th scope="col">7-day window</th><th scope="col">After acceptance</th><th scope="col">Human time</th><th scope="col">On GitHub now</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="9">2 Feb to 8 Feb 2026</th></tr>
+<tr><th scope="row">example/api#1</th><td>2026-02-02 12:30 UTC</td><td>3.5 h</td><td>2.2 h</td><td>passed</td><td>clean</td><td>–</td><td>0 min</td><td>landed</td></tr>
+<tr><th scope="row">example/api#2</th><td>2026-02-05 15:45 UTC</td><td>6.8 h</td><td>4.4 h</td><td>passed</td><td>regressed</td><td>reopened 10 Feb</td><td>20 min</td><td>landed</td></tr>
+<tr><th scope="row">example/web#1</th><td>2026-02-03 20:00 UTC</td><td>11.0 h</td><td>8.0 h</td><td>failed</td><td>clean</td><td>–</td><td>30 min</td><td>landed</td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="9">9 Feb to 15 Feb 2026</th></tr>
+<tr><th scope="row">example/api#3</th><td>2026-02-10 14:30 UTC</td><td>5.5 h</td><td>4.2 h</td><td>passed</td><td>clean</td><td>–</td><td>0 min</td><td>landed</td></tr>
+<tr><th scope="row">example/web#2</th><td>2026-02-13 13:00 UTC</td><td>28.0 h</td><td>at least 24.0 h</td><td>passed</td><td>pending until 20 Feb</td><td>–</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span></td><td>landed</td></tr>
+</tbody>
+<tbody><tr class="period"><th scope="rowgroup" colspan="9">16 Feb to 22 Feb 2026</th></tr>
+<tr><th scope="row">example/api#4</th><td>2026-02-17 11:35 UTC</td><td>2.6 h</td><td>1.3 h</td><td>passed</td><td>pending until 24 Feb</td><td>–</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span></td><td>landed</td></tr>
+</tbody>
+</table></div>
+<div class="scroll" role="region" tabindex="0" aria-label="Other issues"><table><caption>Other issues</caption>
+<thead><tr><th scope="col">Issue</th><th scope="col">State</th><th scope="col">Reason</th><th scope="col">On GitHub now</th></tr></thead>
+<tbody><tr class="period"><th scope="rowgroup" colspan="4">Not counted as verified</th></tr>
+<tr><th scope="row">example/web#3</th><td>not landed</td><td>no acceptance record</td><td>in progress</td></tr>
+<tr><th scope="row">example/web#4</th><td>unverified</td><td>no acceptance record</td><td>landed</td></tr>
+</tbody>
+</table></div></section>
+<section aria-labelledby="observed"><h2 id="observed" tabindex="-1">What was observed</h2>
+<p class="about">Log records up to 2026-02-19 00:00 UTC. Periods are counted up to 2026-02-19 00:00 UTC, the oldest GitHub read.
+The event log is complete to 2026-02-19 00:00 UTC.</p>
+<div class="scroll" role="region" tabindex="0" aria-label="Observation by repository"><table><caption>Observation by repository</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">GitHub read</th><th scope="col">Regressions watched to</th></tr></thead>
+<tbody><tr><th scope="row">example/api</th><td>2026-02-19 00:00 UTC</td><td>2026-02-19 00:00 UTC</td></tr>
+<tr><th scope="row">example/web</th><td>2026-02-19 00:00 UTC</td><td>2026-02-19 00:00 UTC</td></tr>
+</tbody>
+</table></div>
+<h3>Left out or unresolved</h3>
+<p>Nothing.</p>
+</section>
+</main>
+</body>
+</html>
