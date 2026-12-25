@@ -3,10 +3,12 @@ import json
 import random
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-from usage import FIXTURES, SCHEMA, TOKENS, estimate, load_prices, normalize, read_rows, summarize
+from usage import (CLIENTS, FIXTURES, NO_FIELD, SCHEMA, TOKENS, estimate, load_prices,
+                   normalize, read_rows, summarize)
 
 PRICES = json.loads((FIXTURES / "prices.json").read_text(encoding="utf-8"))["prices"]
 PROVIDER_MODELS = {"claude-messages": "claude-example", "codex-exec": "codex-example",
@@ -116,6 +118,25 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual((done.returncode, done.stderr),
                              (1, "error: cannot read an input file\n"))
 
+    def test_malformed_files_and_options(self):
+        root = Path(__file__).parent
+        with tempfile.TemporaryDirectory() as folder:
+            for content in ('{"prices": null}', "{}", "[]", "CANARY", "[" * 100000):
+                path = Path(folder, "CANARY.json")
+                path.write_text(content, encoding="utf-8")
+                for command in (["usage.py", "--prices", str(path)], ["usage.py", str(path)],
+                                ["quota.py", str(path)]):
+                    self.check_clean_failure(root, command)
+        for minutes in ("0", "1440000000000"):
+            self.check_clean_failure(root, ["quota.py", "--max-age-minutes", minutes])
+
+    def check_clean_failure(self, root, command):
+        done = subprocess.run([sys.executable, str(root / command[0]), *command[1:]],
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertRegex(done.stderr, r"\Aerror: [^\n]+\n\Z")
+        self.assertNotIn("CANARY", done.stderr)
+
     def test_import_from_repository_root(self):
         done = subprocess.run([sys.executable, "-c", "from metrics.usage.quota import assess"],
                               cwd=Path(__file__).parents[2], capture_output=True, text=True)
@@ -182,6 +203,15 @@ class StreamTests(unittest.TestCase):
             # 80*5 + 20*8 = 560 millionths
             self.assertEqual(same["list_price_estimate"]["amount"], "0.00056")
 
+    def test_short_cache_writes_cannot_fall(self):
+        def writes(total, **split):
+            return dict(input_tokens=0, cache_read_input_tokens=0, output_tokens=0,
+                        cache_creation_input_tokens=total, cache_creation=split)
+        with self.assertRaises(ValueError):  # five-minute writes would go from 80 to 10
+            one(report("claude-messages", writes(100, ephemeral_5m_input_tokens=80,
+                                                 ephemeral_1h_input_tokens=20), state="partial"),
+                report("claude-messages", writes(110, ephemeral_1h_input_tokens=100), sequence=1))
+
     def test_separate_reports_from_one_attempt_both_count(self):
         records = normalize([report("codex-exec", CODEX), report("codex-exec", CODEX, report="r2")])
         self.assertEqual(summarize(records)[0]["tokens"]["output"]["known"], 20)
@@ -201,7 +231,8 @@ class CacheTests(unittest.TestCase):
                                     cache_creation_input_tokens=0),
             "codex-exec": dict(input_tokens=150, cached_input_tokens=100),
             "grok-chat": dict(prompt_tokens=150, prompt_tokens_details=dict(cached_tokens=100)),
-            "antigravity-cli": dict(input_tokens=50, cache_read_tokens=100),
+            "antigravity-cli": dict(input_tokens=50, cache_read_tokens=100, output_tokens=0,
+                                    total_tokens=50),
             "gemini-api": dict(promptTokenCount=150, cachedContentTokenCount=100,
                                toolUsePromptTokenCount=0),
         }.items():
@@ -227,7 +258,9 @@ class CacheTests(unittest.TestCase):
                           completion_tokens_details=dict(reasoning_tokens=reasoning))["output"]
         self.assertEqual(output(170), 70)  # reasoning is separate
         self.assertEqual(output(140), 40)  # reasoning is included
-        self.assertIsNone(output(150))
+        self.assertIsNone(output(150, None))  # something is unaccounted for
+        with self.assertRaises(ValueError):
+            output(150)
         self.assertIsNone(output(None))
         self.assertEqual(output(None, 0), 40)
 
@@ -253,6 +286,13 @@ class CacheTests(unittest.TestCase):
             ("claude-messages", dict(cache_creation_input_tokens=0, cache_creation=dict(
                 ephemeral_5m_input_tokens=5))),
             ("codex-exec", dict(input_tokens=1, cache_write_input_tokens=2)),
+            ("codex-exec", dict(input_tokens=100, cached_input_tokens=90,
+                                cache_write_input_tokens=20)),
+            ("grok-chat", dict(prompt_tokens=100, completion_tokens=40, total_tokens=99)),
+            ("grok-chat", dict(prompt_tokens_details=dict(cached_tokens=9), total_tokens=5)),
+            ("antigravity-cli", dict(input_tokens=300, output_tokens=50, total_tokens=1)),
+            ("gemini-api", dict(cachedContentTokenCount=10, candidatesTokenCount=5,
+                                thoughtsTokenCount=0, totalTokenCount=5)),
             ("grok-chat", dict(prompt_tokens=100, completion_tokens=40, total_tokens=140,
                                completion_tokens_details=dict(reasoning_tokens=50))),
             ("gemini-api", dict(candidatesTokenCount=5, thoughtsTokenCount=0, totalTokenCount=1)),
@@ -260,21 +300,81 @@ class CacheTests(unittest.TestCase):
             with self.subTest(client), self.assertRaises(ValueError):
                 tokens(client, **usage)
 
-    def test_codex_writes_that_overlap_cached_input(self):
-        found = tokens("codex-exec", input_tokens=100, cached_input_tokens=90,
-                       cache_write_input_tokens=20)
-        self.assertEqual((found["uncached_input"], found["cache_write"]), (10, None))
+    def test_codex_reads_and_writes_are_separate(self):
+        record = one(report("codex-exec", dict(
+            input_tokens=100, cached_input_tokens=40, cache_write_input_tokens=10,
+            output_tokens=0)))
+        self.assertEqual((record["tokens"]["uncached_input"], record["tokens"]["cache_write"]),
+                         (60, 10))
+        # 50*1 + 40*0.1 + 10*1.25 = 66.5 millionths
+        self.assertEqual(record["list_price_estimate"]["amount"], "0.0000665")
+
+    def test_unfamiliar_antigravity_total_is_unknown(self):
+        usage = dict(input_tokens=300, cache_read_tokens=4000, output_tokens=50,
+                     thinking_tokens=20)
+        self.assertEqual(tokens("antigravity-cli", **usage, total_tokens=350)["input"], 4300)
+        for total in (None, 370, 4350):
+            self.assertEqual(set(tokens("antigravity-cli", **usage, total_tokens=total).values()),
+                             {None})
 
     def test_unpriceable_cache_writes(self):
-        codex, claude = (load_prices(PRICES)[index]["rates"] for index in (1, 0))
+        claude, codex = (dict(load_prices(PRICES)[index]["rates"]) for index in (0, 1))
         base = dict(uncached_input=60, cached_input=40, cache_write=10, cache_write_1h=None,
                     output=0)
+        def codex_cost(**changes):
+            return estimate(dict(base, **changes), codex, NO_FIELD["codex-exec"])
         # 50*2 + 40*0.2 + 10*2.5 = 133 millionths
-        self.assertEqual(str(estimate(base, codex)), "0.000133")
-        self.assertIsNone(estimate(dict(base, cache_write=61), codex))  # overlaps cached input
-        self.assertIsNone(estimate(dict(base, cache_write=None), codex))
-        self.assertIsNone(estimate(dict(base, cache_write_1h=1), codex))  # no such rate
+        self.assertEqual(str(codex_cost()), "0.000133")
+        self.assertIsNone(codex_cost(cache_write=None))
+        self.assertIsNone(codex_cost(cache_write_1h=1))  # no such rate
         self.assertIsNone(estimate(base, claude))  # lifetime split was not reported
+        del claude["cache_write_1h"]
+        self.assertIsNone(estimate(base, claude))  # a missing rate does not settle the split
+        del codex["cache_write"]
+        self.assertIsNone(codex_cost())
+        self.assertIsNone(codex_cost(cache_write=None))
+
+    def test_random_reports_keep_their_promises(self):
+        def cost(client, usage):
+            try:
+                record = one(report(client, usage))
+            except ValueError:
+                return "rejected"
+            found, price = record["tokens"], record["list_price_estimate"]
+            for whole, *parts in (("input", "uncached_input", "cached_input"),
+                                  ("uncached_input", "cache_write"),
+                                  ("cache_write", "cache_write_1h")):
+                counts = [found[name] for name in (whole, *parts)]
+                if None not in counts:
+                    self.assertGreaterEqual(counts[0], sum(counts[1:]))
+            return price and price["amount"]
+
+        def nest(flat):
+            usage = {}
+            for name, value in flat.items():
+                parent, _, child = name.rpartition(".")
+                (usage.setdefault(parent, {}) if parent else usage)[child] = value
+            return usage
+
+        source = random.Random(7)
+        for client, (_, _, names) in CLIENTS.items():
+            priced = 0
+            for _ in range(4000):
+                flat = {name: source.choice((0, 1, 2, 3, 5)) for name in names
+                        if source.random() < 0.9}
+                full = cost(client, nest(flat))
+                priced += full not in (None, "rejected")
+                if full is None:  # leaving a count out never makes a report priceable
+                    for name in flat:
+                        less = {key: value for key, value in flat.items() if key != name}
+                        self.assertIn(cost(client, nest(less)), (None, "rejected"))
+            self.assertGreater(priced, 0, client)
+
+    def test_omitted_half_of_a_lifetime_split_is_derived(self):
+        for split in (dict(ephemeral_5m_input_tokens=80), dict(ephemeral_1h_input_tokens=20)):
+            found = tokens("claude-messages", cache_creation_input_tokens=100,
+                           cache_creation=split)
+            self.assertEqual(found["cache_write_1h"], 20)
 
 
 class CostTests(unittest.TestCase):

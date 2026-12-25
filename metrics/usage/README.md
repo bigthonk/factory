@@ -55,16 +55,16 @@ Only listed fields are copied. Prompts, transcripts, paths and account fields ar
 | Client | Reading |
 | --- | --- |
 | `claude-messages` | `input_tokens` excludes cache reads and writes, so they are added. A final snapshot that repeats only output keeps the input counts from the start of the stream. ([caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)) |
-| `codex-exec` | `input_tokens` includes cached input, and output includes reasoning. Whether cache writes can overlap cached input is not documented, so `cache_write` is null when the two cannot fit side by side. ([usage](https://openai.github.io/openai-agents-python/beta/v1/ref/codex/usage/)) |
+| `codex-exec` | `input_tokens` includes cached input, and output includes reasoning. Cache reads and writes are separate parts of input, so reads, writes and ordinary input add up to it. The report does not say how long a write lasts, so an estimate uses the one write rate in the price table. ([usage](https://openai.github.io/openai-agents-python/beta/v1/ref/codex/usage/), [caching](https://developers.openai.com/api/docs/guides/prompt-caching)) |
 | `grok-chat` | `prompt_tokens` includes cached input. Reasoning may sit inside or outside `completion_tokens`, so `total_tokens` decides. Without it, output is null unless reasoning is zero. ([caching](https://docs.x.ai/developers/advanced-api-usage/prompt-caching/usage-and-pricing), [cost](https://docs.x.ai/developers/cost-tracking)) |
-| `antigravity-cli` | Cache reads are added to `input_tokens`, and thinking is taken as part of output. The [headless guide](https://antigravity.google/docs/cli/headless/) does not define either relationship. Its multi-turn example reports more cache reads than input, which rules out the opposite reading for cache. Check this again before live use. |
+| `antigravity-cli` | Cache reads are added to `input_tokens`, and thinking is taken as part of output. The [headless guide](https://antigravity.google/docs/cli/headless/) does not define either relationship. Its multi-turn example reports more cache reads than input, which rules out the opposite reading for cache. In every published example `total_tokens` is input plus output. If a report omits the total or gives a larger one, all its counts stay null. Check this again before live use. |
 | `gemini-api` | The prompt includes cached input. Tool-use prompts and thoughts are separate. A missing part counts as zero only when `totalTokenCount` leaves no room for it. Missing cache counts stay null. ([reference](https://ai.google.dev/api/generate-content)) |
 
 These readings come from public documentation read in December 2026. They have not been checked against live responses. Assistant messages from Claude Code carry a placeholder output count, so send them as `partial`. Its result `usage` [leaves out subagents](https://code.claude.com/docs/en/agent-sdk/cost-tracking).
 
 ## Estimates, bills and allowances
 
-`list_price_estimate` answers what the tokens would cost at a dated list price. It is not spend, even for `api` usage. Prices match an exact model and time, and each range excludes its end. The estimate is null when a report is partial, a needed count or rate is missing, or a counter crosses a price change. It covers tokens only. Cache storage, tools, taxes, discounts and long-context tiers are left out.
+`list_price_estimate` answers what the tokens would cost at a dated list price. It is not spend, even for `api` usage. Prices match an exact model and time, and each range excludes its end. The estimate is null when a report is partial, a needed count or rate is missing, or a counter crosses a price change. Grok and Gemini reports have no field for cache writes, so those tokens are priced as ordinary input unless the price table has a write rate. It covers tokens only. Cache storage, tools, taxes, discounts and long-context tiers are left out.
 
 `billed` comes from a `charge` row or from Grok's `cost_in_usd_ticks` on a complete `api` report. A `charge` row takes precedence. Claude Code's `total_cost_usd` is a client estimate, so it is dropped. Credits are never converted to money.
 
@@ -78,9 +78,9 @@ A snapshot has `provider`, `pool`, `funding`, `units`, `source`, `observed_at`, 
 | --- | --- |
 | `available` | Fresh, complete and above zero |
 | `exhausted` | Fresh, complete and exactly zero |
-| `unknown` | A field other than `provider` is missing, the snapshot is stale or from the future, or its reset time has passed |
+| `unknown` | A required field other than `provider` is missing, the snapshot is stale or from the future, or its reset time has passed |
 
-`reasons` explains an unknown status, and `usable` is null. `resets_at` is optional and `provider` is required. A missing provider or a malformed value raises an error. A passed reset time does not prove a refill, so a new observation is needed. The default maximum age is 15 minutes.
+`reasons` explains an unknown status, and `usable` is null. Only `resets_at` is optional. A missing provider or a malformed value raises an error. A passed reset time does not prove a refill, so a new observation is needed. The default maximum age is 15 minutes.
 
 ## Proposed interface extensions
 

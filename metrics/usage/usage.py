@@ -82,6 +82,13 @@ def remainder(whole_count, part, name):
     return whole_count - part
 
 
+def check_total(every, name, *parts):
+    """Reject a total below its parts. Each part lists a count, then counts inside it."""
+    floor = sum(next((count for count in part if count is not None), 0) for part in parts)
+    if every is not None and every < floor:
+        raise ValueError(f"{name} is below its parts")
+
+
 def read_claude(raw):
     fresh, cached, write = (raw["input_tokens"], raw["cache_read_input_tokens"],
                             raw["cache_creation_input_tokens"])
@@ -89,21 +96,20 @@ def read_claude(raw):
                    raw["cache_creation.ephemeral_1h_input_tokens"])
     if None not in (write, short, long) and short + long != write:
         raise ValueError("cache_creation does not add up to cache_creation_input_tokens")
-    remainder(write, short, "ephemeral_5m_input_tokens")
+    rest = remainder(write, short, "ephemeral_5m_input_tokens")
     remainder(write, long, "ephemeral_1h_input_tokens")
     return dict(input=total(fresh, cached, write), uncached_input=total(fresh, write),
                 cached_input=cached, cache_write=write,
-                cache_write_1h=0 if write == 0 else long, output=raw["output_tokens"])
+                cache_write_1h=0 if write == 0 else rest if long is None else long,
+                output=raw["output_tokens"])
 
 
 def read_codex(raw):
     sent, cached, write = (raw["input_tokens"], raw["cached_input_tokens"],
                            raw["cache_write_input_tokens"])
-    remainder(sent, write, "cache_write_input_tokens")
     remainder(raw["output_tokens"], raw["reasoning_output_tokens"], "reasoning_output_tokens")
     fresh = remainder(sent, cached, "cached_input_tokens")
-    if None not in (write, fresh) and write > fresh:
-        write = None  # some writes overlap cached input, so the uncached part is not known
+    remainder(sent if fresh is None else fresh, write, "cache_write_input_tokens")
     return dict(input=sent, uncached_input=fresh, cached_input=cached, cache_write=write,
                 output=raw["output_tokens"])
 
@@ -112,10 +118,13 @@ def read_grok(raw):
     sent, reply, every = raw["prompt_tokens"], raw["completion_tokens"], raw["total_tokens"]
     cached = raw["prompt_tokens_details.cached_tokens"]
     reasoning = raw["completion_tokens_details.reasoning_tokens"]
+    check_total(every, "total_tokens", (sent, cached), (reply, reasoning))
     # Whether completion_tokens contains reasoning is settled by the total.
     output = reply if reasoning == 0 else None
     if None not in (sent, reply, every):
         output = every - sent if every - sent in (reply, reply + (reasoning or 0)) else None
+        if output is None and reasoning is not None:
+            raise ValueError("total_tokens does not match its parts")
     remainder(output, reasoning, "reasoning_tokens")
     return dict(input=sent, uncached_input=remainder(sent, cached, "cached_tokens"),
                 cached_input=cached, output=output)
@@ -123,7 +132,11 @@ def read_grok(raw):
 
 def read_antigravity(raw):
     fresh, cached, output = raw["input_tokens"], raw["cache_read_tokens"], raw["output_tokens"]
-    remainder(output, raw["thinking_tokens"], "thinking_tokens")
+    thinking, every = raw["thinking_tokens"], raw["total_tokens"]
+    remainder(output, thinking, "thinking_tokens")
+    check_total(every, "total_tokens", (fresh,), (output, thinking))
+    if None in (fresh, output, every) or every != fresh + output:
+        return {}  # not the published shape, so this reading may not apply
     return dict(input=total(fresh, cached), uncached_input=fresh, cached_input=cached,
                 output=output)
 
@@ -132,14 +145,15 @@ def read_gemini(raw):
     names = ("promptTokenCount", "toolUsePromptTokenCount", "candidatesTokenCount",
              "thoughtsTokenCount")
     parts, every = [raw[name] for name in names], raw["totalTokenCount"]
-    if every is not None:
-        known = sum(part or 0 for part in parts)
-        if known > every or (None not in parts and known != every):
-            raise ValueError("totalTokenCount does not match its parts")
-        if known == every and parts[0] is not None:  # the documented sum leaves no room for omitted parts
-            parts = [part or 0 for part in parts]
-    prompt, tool, reply, thoughts = parts
     cached = raw["cachedContentTokenCount"]
+    check_total(every, "totalTokenCount", (parts[0], cached), *((part,) for part in parts[1:]))
+    known = sum(part or 0 for part in parts)
+    if None not in (every, *parts) and known != every:
+        raise ValueError("totalTokenCount does not match its parts")
+    if known == every and parts[0] is not None:
+        # The documented sum leaves no room for the omitted parts.
+        parts = [part or 0 for part in parts]
+    prompt, tool, reply, thoughts = parts
     remainder(prompt, cached, "cachedContentTokenCount")
     sent = total(prompt, tool)
     return dict(input=sent, uncached_input=remainder(sent, cached, "cachedContentTokenCount"),
@@ -160,10 +174,20 @@ CLIENTS = {
         "prompt_tokens_details.cached_tokens", "completion_tokens_details.reasoning_tokens",
         "cost_in_usd_ticks")),
     "antigravity-cli": ("gemini", read_antigravity, (
-        "input_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens")),
+        "input_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens",
+        "total_tokens")),
     "gemini-api": ("gemini", read_gemini, (
         "promptTokenCount", "cachedContentTokenCount", "toolUsePromptTokenCount",
         "candidatesTokenCount", "thoughtsTokenCount", "totalTokenCount")),
+}
+# Counts a report format has no field for. They are always null, and a price table
+# without a matching rate charges those tokens at the rate of the count around them.
+NO_FIELD = {
+    "claude-messages": (),
+    "codex-exec": ("cache_write_1h",),
+    "grok-chat": ("cache_write", "cache_write_1h"),
+    "antigravity-cli": ("cache_write", "cache_write_1h"),
+    "gemini-api": ("cache_write", "cache_write_1h"),
 }
 
 
@@ -249,7 +273,9 @@ def fold(snapshots, charge, prices):
         carry = raw is not None and row["client"] == "claude-messages"
         raw = carry_claude_input(raw, row["raw"]) if carry else row["raw"]
         tokens = dict(dict.fromkeys(TOKENS), **CLIENTS[row["client"]][1](raw))
-        highest = check_growth(highest, tokens)
+        write, long = tokens["cache_write"], tokens["cache_write_1h"]
+        shorter = dict(cache_write_short=remainder(write, long, "cache_write_1h"))
+        highest = check_growth(highest, {**tokens, **shorter})
     # A counter that ran under two models or two kinds of funding cannot be split.
     model = settle(row["model"] for row in snapshots)
     fundings = {row["funding"] for row in snapshots} - {None}
@@ -262,7 +288,7 @@ def fold(snapshots, charge, prices):
     if last["state"] == "complete":
         price = find_price(prices, last["provider"], model, last["observed_at"])
         if price and price is find_price(prices, last["provider"], model, first["observed_at"]):
-            cost = estimate(tokens, price["rates"])
+            cost = estimate(tokens, price["rates"], NO_FIELD[last["client"]])
             if cost is not None:
                 record["list_price_estimate"] = dict(
                     amount=show(cost), currency=price["currency"], price_source=price["source"])
@@ -318,6 +344,8 @@ def normalize(rows, prices=()):
 
 def load_prices(entries):
     """Validate dated prices. Ranges include their start and exclude their end."""
+    if type(entries) not in (list, tuple):
+        raise ValueError("prices must be a list")
     prices = []
     for number, entry in enumerate(entries, 1):
         try:
@@ -353,21 +381,16 @@ def find_price(prices, provider, model, when):
     return None
 
 
-def special(count, name, rates):
-    """Tokens charged at a special rate, or None when the split is unknown."""
-    if count is None:
-        return None if name in rates else 0
-    return count
-
-
-def estimate(tokens, rates):
+def estimate(tokens, rates, no_field=()):
     """Price a complete count, or return None if any needed count or rate is missing."""
+    def special(name):
+        unmetered = tokens[name] is None and name in no_field and name not in rates
+        return 0 if unmetered else tokens[name]
+
     fresh, cached, output = tokens["uncached_input"], tokens["cached_input"], tokens["output"]
-    write = special(tokens["cache_write"], "cache_write", rates)
-    if None in (fresh, cached, output, write) or write > fresh:
-        return None
-    long = special(tokens["cache_write_1h"], "cache_write_1h", rates) if write else 0
-    if long is None:
+    write = special("cache_write")
+    long = 0 if write == 0 else special("cache_write_1h")
+    if None in (fresh, cached, output, write, long):
         return None
     counts = dict(uncached_input=fresh - write, cached_input=cached, cache_write=write - long,
                   cache_write_1h=long, output=output)
@@ -414,14 +437,21 @@ def summarize(records):
     return rows
 
 
+def parse_json(data):
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid JSON") from None
+
+
 def read_rows(path):
     rows = []
     with Path(path).open("rb") as stream:
         for number, line in enumerate(stream, 1):
             try:
-                rows.append(json.loads(line))
-            except ValueError:
-                raise ValueError(f"line {number}: invalid JSON") from None
+                rows.append(parse_json(line))
+            except ValueError as error:
+                raise ValueError(f"line {number}: {error}") from None
     return rows
 
 
@@ -432,12 +462,10 @@ def main():
     parser.add_argument("--summary", action="store_true", help="print grouped totals only")
     args = parser.parse_args()
     try:
-        prices = json.loads(Path(args.prices).read_text(encoding="utf-8"))
-        records = normalize(read_rows(args.reports), mapping(prices, "price file")["prices"])
+        prices = mapping(parse_json(Path(args.prices).read_bytes()), "price file").get("prices")
+        records = normalize(read_rows(args.reports), prices)
     except OSError:
         sys.exit("error: cannot read an input file")
-    except KeyError:
-        sys.exit("error: price file has no prices")
     except ValueError as error:
         sys.exit(f"error: {error}")
     print(json.dumps(summarize(records) if args.summary else records, indent=2))

@@ -61,6 +61,8 @@ def main():
     args = parser.parse_args()
     try:
         now = instant({"now": args.now}, "now")
+        if not 0 < args.max_age_minutes <= 60 * 24 * 366:
+            raise ValueError("max-age-minutes must be positive and at most a year")
         rows = [assess(row, now, timedelta(minutes=args.max_age_minutes))
                 for row in read_rows(args.snapshots)]
     except OSError:
