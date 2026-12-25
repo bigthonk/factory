@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from providers.budget import replay
-from providers.budget.guard import attempt_key, budgeted
+from providers.budget.guard import BudgetedClient, attempt_key, budgeted
 from providers.budget.ledger import Ledger, Proposal
 from providers.budget.policy import parse_policy
 from providers.budget.replay import api, ledger, policy, spend
@@ -203,6 +203,28 @@ class LimitTests(LedgerCase):
         book.advance("2026-03-01T00:00:00Z")
         self.assertEqual(self.cash(book), 0)
 
+    def test_settling_before_the_clock_moves_still_counts_in_the_next_month(self):
+        book = self.book(now="2026-01-31T23:59:50Z")
+        self.assertEqual(spend(book, api("a", lasts=60), 50), "settled")
+        book.advance("2026-02-01T00:01:00Z")
+        self.assertEqual(self.cash(book), 50)
+        book.advance("2026-03-01T00:00:00Z")
+        self.assertEqual(self.cash(book), 0)
+
+    def test_request_limit_is_checked_again_at_start(self):
+        book = self.book()
+        first, second = (replace(api(key), request="r", request_cents=50) for key in "ab")
+        spend(book, replace(first, maximum=10), 10)
+        self.refused(book.reserve(second), "over_request_limit")
+        second = replace(second, maximum=40)
+        self.assertTrue(book.reserve(second))
+        book.charge("late", "a", "cash", 5)
+        book.review("a")
+        self.refused(book.start("b"), "over_request_limit")
+        # Credits and cash count together here, and other requests do not.
+        self.refused(book.reserve(replace(second, key="c", funding="launch-credit")), "over_request_limit")
+        self.assertTrue(book.reserve(replace(second, key="d", request="other")))
+
     def test_clock_cannot_go_back_to_an_earlier_budget(self):
         book = self.book()
         book.advance("2026-02-01T00:00:00Z")
@@ -289,9 +311,10 @@ class ReconciliationTests(LedgerCase):
         self.assertEqual(book.charge("late", "a", "cash", 5), "uncertain")
         self.assertEqual(self.cash(book), 50)
         self.refused(book.reserve(api("b", run="run-2")), "needs_review")
-        self.assertEqual(book.settle("a", {"cash": 25}), "settled")
+        self.assertEqual(book.settle("a", {"cash": 25}), "uncertain")
         self.refused(book.reserve(api("b", run="run-2")), "needs_review")
         book.review("a")
+        self.assertEqual(book.settle("a", {"cash": 25}), "settled")
         self.assertTrue(book.reserve(api("b", run="run-2")))
 
     def test_evidence_against_a_released_hold_restores_it(self):
@@ -363,8 +386,22 @@ class ReconciliationTests(LedgerCase):
         self.assertEqual(book.settle("a", {"cash": 20}), "uncertain")
         self.assertEqual(book.attempt("a")["flag"], "statement_lowered")
         self.assertEqual(self.cash(book), 50)
+        # Going back to the newest statement does not skip the review either.
+        book.charge("bill-2", "a", "cash", 15)
+        self.assertEqual(book.settle("a", {"cash": 35}), "uncertain")
+        self.assertEqual(self.cash(book), 50)
         book.review("a")
-        self.assertEqual(book.settle("a", {"cash": 20}), "settled")
+        self.assertEqual(book.settle("a", {"cash": 35}), "settled")
+
+    def test_a_disputed_statement_still_adds_its_claims(self):
+        book = self.book()
+        self.start(book, api("a", "launch-credit"))
+        book.finish("a")
+        book.settle("a", {"launch-credit": 35})
+        self.assertEqual(book.settle("a", {"cash": 90}), "uncertain")
+        book.review("a")
+        self.assertEqual((self.grant(book), self.cash(book)), (50, 90))
+        self.refused(book.reserve(api("b", run="run-2")), "over_monthly_limit")
 
 
 class ConcurrencyTests(LedgerCase):
@@ -526,6 +563,12 @@ class SelectionTests(LedgerCase):
     def test_maximum_must_match_the_operator_file(self):
         with self.assertRaises(ValueError):
             self.play(self.book(), {"claude-api": ("cash", 40)})
+        # The same check guards a wrapper built by hand or kept past a config change.
+        route = parse_config(fixture("operator.json")).routes["claude-api"]
+        client = mock.Mock()
+        outcome = BudgetedClient(client, self.book(), "run-E", ("cash", 1)).invoke(route, implement("E"), 1)
+        self.assertEqual(outcome.output, {"budget": "maximum_mismatch"})
+        client.invoke.assert_not_called()
 
 
 class ReplayTests(unittest.TestCase):

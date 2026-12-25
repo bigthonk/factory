@@ -23,6 +23,7 @@ INSERT OR IGNORE INTO sources VALUES ('cash', 'cash', 'cents');
 CREATE TABLE IF NOT EXISTS attempts (
     key TEXT PRIMARY KEY, run TEXT NOT NULL, route TEXT NOT NULL, access TEXT NOT NULL,
     funding TEXT NOT NULL REFERENCES sources, maximum INTEGER NOT NULL, lasts INTEGER NOT NULL,
+    request TEXT, request_cents INTEGER,
     state TEXT NOT NULL, deadline INTEGER NOT NULL, closed INTEGER,
     finished INTEGER NOT NULL DEFAULT 0, flag TEXT);
 CREATE TABLE IF NOT EXISTS charges (
@@ -45,6 +46,8 @@ class Proposal:
     funding: str  # "cash" or the name of one grant
     maximum: int  # cents, or units of the allowance
     lasts: int  # seconds the attempt may take
+    request: Optional[str] = None  # attempts that share the limit below, if any
+    request_cents: Optional[int] = None
 
     def __post_init__(self):
         for name in ("key", "run", "route", "funding"):
@@ -53,6 +56,11 @@ class Proposal:
             raise ValueError("unknown access")
         count(self.maximum, "maximum", 1)
         count(self.lasts, "lasts", 1)
+        if (self.request is None) != (self.request_cents is None):
+            raise ValueError("request and request_cents go together")
+        if self.request is not None:
+            label(self.request, "request")
+            count(self.request_cents, "request_cents")
 
 
 @dataclass(frozen=True)
@@ -138,8 +146,8 @@ class Ledger:
             if reason:
                 return Decision(False, reason)
             db.execute(
-                "INSERT INTO attempts (key, run, route, access, funding, maximum, lasts, state, deadline) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?)", astuple(proposal) + (now + proposal.lasts,))
+                "INSERT INTO attempts (key, run, route, access, funding, maximum, lasts, "
+                "request, request_cents, state, deadline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)", astuple(proposal) + (now + proposal.lasts,))
             return Decision(True, "reserved")
 
     def start(self, key):
@@ -184,7 +192,9 @@ class Ledger:
             if reported_cents is not None:
                 paid = self._kind(db, row["funding"]) in PAID
                 # An absurd report is capped at what can be stored, not dropped.
-                self._state(db, row, {row["funding"] if paid else CASH: min(reported_cents, MOST)})
+                claim = {row["funding"] if paid else CASH: min(reported_cents, MOST)}
+                self._state(db, row, claim)
+                self._compare(db, row, claim)
             if unexpected_billing:
                 self._flag(db, key, "unexpected_billing")
             return self._attempt(db, key)["state"]
@@ -214,8 +224,8 @@ class Ledger:
         """Close an attempt when a final statement equals the charges recorded for it.
 
         `totals` maps each funding source to its final amount. `{}` states that
-        nothing was charged. Any difference keeps the full hold, and so does a
-        statement lower than an earlier one until someone calls `review`.
+        nothing was charged. Any difference keeps the full hold. So does a flag,
+        such as for a statement lower than an earlier one, until someone calls `review`.
         """
         with self._transaction() as db:
             now, _ = self._context(db)
@@ -227,15 +237,18 @@ class Ledger:
             if row["state"] in OPEN and not row["finished"]:
                 raise ValueError("cancel or finish this attempt before settling it")
             earlier = db.execute("SELECT funding, statement FROM stated WHERE key = ?", (key,)).fetchall()
+            self._state(db, row, totals, statement=True)
             if any(amount > totals.get(funding, 0) for funding, amount in earlier):
                 self._reopen(db, key, "statement_lowered")
-            elif totals == self._charged(db, key):
-                if row["state"] == "uncertain":
-                    db.execute("UPDATE attempts SET state = 'settled', closed = ? WHERE key = ?", (now, key))
-            else:
+                self._compare(db, row, totals)
+            elif totals != self._charged(db, key):
                 if row["state"] != "uncertain":
                     self._reopen(db, key, "statement_changed")
-                self._state(db, row, totals, statement=True)
+                self._compare(db, row, totals)  # charges were compared when they arrived
+            elif row["state"] == "uncertain" and self._attempt(db, key)["flag"] is None:
+                # It ran until its deadline at the latest, even if the clock lags behind.
+                db.execute("UPDATE attempts SET state = 'settled', closed = max(?, deadline) WHERE key = ?",
+                           (now, key))
             return self._attempt(db, key)["state"]
 
     # Reports
@@ -244,10 +257,8 @@ class Ledger:
         """State, hold and charges of one attempt."""
         with self._transaction() as db:
             row = self._attempt(db, key)
-            committed = self._committed(db, row)
             return {"state": row["state"], "flag": row["flag"], "charged": self._charged(db, key),
-                    "committed": committed,
-                    "paid_cents": sum(amount for name, amount in committed.items() if self._kind(db, name) in PAID)}
+                    "committed": self._committed(db, row)}
 
     def summary(self):
         """What counts against each limit now, holds included."""
@@ -321,6 +332,10 @@ class Ledger:
             if over(grant.amount, funding=wanted.funding):
                 return "grant_exhausted"
         if kind != ALLOWANCE:
+            if wanted.request is not None and wanted.maximum + sum(
+                    self._total(db, skip=wanted.key, kind=paid, request=wanted.request)
+                    for paid in PAID) > wanted.request_cents:
+                return "over_request_limit"
             if over(policy.limits[kind].per_run, kind=kind, run=wanted.run):
                 return "over_run_limit"
             if over(policy.limits[kind].monthly, kind=kind, since=_month_start(now)):
@@ -341,12 +356,12 @@ class Ledger:
                 amounts[funding] = max(amounts.get(funding, 0), amount)
         return amounts
 
-    def _total(self, db, kind=None, funding=None, run=None, since=None, skip=None):
+    def _total(self, db, kind=None, funding=None, run=None, request=None, since=None, skip=None):
         """Committed amounts. With `since`, leave out attempts closed before it."""
         return sum(
             amount
             for row in db.execute("SELECT * FROM attempts").fetchall()
-            if row["key"] != skip and run in (None, row["run"])
+            if row["key"] != skip and run in (None, row["run"]) and request in (None, row["request"])
             and (since is None or row["closed"] is None or row["closed"] >= since)
             for name, amount in self._committed(db, row).items()
             if funding in (None, name) and kind in (None, self._kind(db, name)))
@@ -359,7 +374,6 @@ class Ledger:
             db.execute("UPDATE stated SET amount = max(amount, ?), statement = max(statement, ?) "
                        "WHERE key = ? AND funding = ?",
                        (amount, amount if statement else 0, row["key"], funding))
-        self._compare(db, row, totals)
 
     def _compare(self, db, row, totals):
         """Flag funding or amounts that nobody authorized."""

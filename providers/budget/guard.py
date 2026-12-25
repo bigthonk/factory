@@ -7,8 +7,8 @@ from providers.budget.policy import label
 from providers.contract import Outcome
 
 
-def attempt_key(run, request_id, attempt):
-    """Name one attempt. Request ids may hold any text, so the key is a digest."""
+def attempt_key(run, request_id, attempt=None):
+    """Name a request, or one attempt at it. Request ids may hold any text, so use a digest."""
     return sha256(json.dumps([run, request_id, attempt]).encode()).hexdigest()
 
 
@@ -23,26 +23,24 @@ class BudgetedClient:
     def __init__(self, client, ledger, run, funding=None):
         self.client, self.ledger, self.run, self.funding = client, ledger, run, funding
 
-    def _permission(self, key, route, request, attempt):
+    def _permission(self, key, route, request):
         if not self.funding:
             return Decision(False, "funding_not_chosen")
         name, maximum = self.funding
-        if route.access == "metered_api":
-            # #10 subtracts the cost each client reports. That is not a bill, so
-            # count what earlier attempts of this request still hold instead.
-            held = sum(self.ledger.attempt(attempt_key(self.run, request.id, earlier))["paid_cents"]
-                       for earlier in range(1, attempt))
-            if held + maximum > request.budget.spend_cents:
-                return Decision(False, "over_request_limit")
+        if route.access == "metered_api" and maximum != route.reserve_cents:
+            return Decision(False, "maximum_mismatch")
         # The ledger's clock may not have moved since the request began. All of
         # its attempts end within `total_seconds`, so plan for that long.
+        # #10 subtracts the cost each client reports from `spend_cents`. That is
+        # not a bill, so the ledger counts what earlier attempts still hold.
         decision = self.ledger.reserve(Proposal(
-            key, self.run, route.name, route.access, name, maximum, request.budget.total_seconds))
+            key, self.run, route.name, route.access, name, maximum, request.budget.total_seconds,
+            attempt_key(self.run, request.id), request.budget.spend_cents))
         return self.ledger.start(key) if decision else decision
 
     def invoke(self, route, request, attempt, cancel_after=None):
         key = attempt_key(self.run, request.id, attempt)
-        decision = self._permission(key, route, request, attempt)
+        decision = self._permission(key, route, request)
         if not decision:
             return Outcome(
                 request.id, attempt, route.name, route.provider, route.access, route.model,
