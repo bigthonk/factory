@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "repository": "sample/export",
+    "issue": "B",
+    "run": "run-1",
+    "attempt": "B:2",
+    "revision": "B:r2",
+    "actor": "worker-2",
+    "model": "sample-model"
+  },
+  "result": {
+    "outcome": "succeeded",
+    "basis": "human_decision",
+    "finding": "Export rows as JSON Lines",
+    "rationale": "Each row stays independent, so a reader can resume after a partial file.",
+    "evidence": ["decision:d1", "anchor:src/export.py:31@B:r2", "event:b4", "ci_output:job-1"],
+    "failed": [
+      {
+        "approach": "Open the output file on the first row",
+        "reason": "Empty input produced no file.",
+        "basis": "reported_observation",
+        "scope": {"paths": ["src/export.py"], "condition": "Empty input"},
+        "evidence": ["reproduction:p1", "event:b2"]
+      }
+    ],
+    "rejected": [
+      {
+        "approach": "Export rows as CSV",
+        "reason": "Nested values need a second encoding.",
+        "basis": "human_decision",
+        "scope": {"paths": ["src/export.py"], "condition": "Rows with nested values"},
+        "evidence": ["decision:d1"]
+      }
+    ],
+    "uncertainty": "Row order is still undecided.",
+    "next_action": "Ask the owner to choose input order or sorted keys."
+  }
+}

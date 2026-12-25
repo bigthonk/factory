@@ -1,0 +1,20 @@
+{
+  "decisions": [
+    {
+      "id": "d1",
+      "issue": "B",
+      "revision": "B:r2",
+      "actor": "operator-1",
+      "chosen": "Export rows as JSON Lines",
+      "rejected": ["Export rows as CSV"]
+    }
+  ],
+  "reproductions": [
+    {"id": "p1", "issue": "B", "revision": "B:r1", "runs": 3, "failures": 3},
+    {"id": "p2", "issue": "B", "revision": "B:r1", "runs": 2, "failures": 2}
+  ],
+  "anchors": [
+    {"issue": "B", "revision": "B:r1", "path": "src/export.py", "line": 23},
+    {"issue": "B", "revision": "B:r2", "path": "src/export.py", "line": 31}
+  ]
+}

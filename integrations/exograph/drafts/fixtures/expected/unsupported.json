@@ -1,0 +1,28 @@
+{
+  "status": "unsupported",
+  "reasons": [
+    "excluded:finding.evidence[0]",
+    "unresolved:finding.evidence[1]",
+    "unsupported:finding"
+  ],
+  "sidecar": {
+    "version": 1,
+    "repository": "sample/export",
+    "issue": "B",
+    "run": "run-1",
+    "attempt": "B:2",
+    "revision": "B:r2",
+    "actor": "worker-2",
+    "outcome": "blocked",
+    "basis": "agent_hypothesis",
+    "finding": "Sorting by key doubles the export time",
+    "rationale": "Sorting has to hold all rows in memory.",
+    "evidence": [],
+    "failed": [],
+    "rejected": [],
+    "uncertainty": "No timing was recorded.",
+    "next_action": "Time both orders on the same synthetic input."
+  },
+  "approval": "required",
+  "permissions": []
+}

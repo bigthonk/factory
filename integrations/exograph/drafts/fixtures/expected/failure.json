@@ -1,0 +1,63 @@
+{
+  "status": "candidate",
+  "reasons": [],
+  "sidecar": {
+    "version": 1,
+    "repository": "sample/export",
+    "issue": "B",
+    "run": "run-1",
+    "attempt": "B:1",
+    "revision": "B:r1",
+    "actor": "worker-1",
+    "outcome": "failed",
+    "basis": "reported_observation",
+    "finding": "The streaming writer creates no file for empty input",
+    "rationale": "The writer opens the file only when the first row arrives.",
+    "evidence": [
+      {
+        "locator": "reproduction:p1",
+        "kind": "reproduction",
+        "revision": "B:r1",
+        "runs": 3,
+        "failures": 3
+      },
+      {
+        "locator": "anchor:src/export.py:23@B:r1",
+        "kind": "anchor",
+        "revision": "B:r1"
+      },
+      {
+        "locator": "event:b2",
+        "kind": "review",
+        "revision": "B:r1"
+      }
+    ],
+    "failed": [
+      {
+        "approach": "Buffer every row before writing",
+        "reason": "Large input exceeded the memory budget.",
+        "basis": "reported_observation",
+        "scope": {
+          "paths": [
+            "src/export.py"
+          ],
+          "condition": "Input larger than the memory budget"
+        },
+        "evidence": [
+          {
+            "locator": "reproduction:p2",
+            "kind": "reproduction",
+            "revision": "B:r1",
+            "runs": 2,
+            "failures": 2
+          }
+        ]
+      }
+    ],
+    "rejected": [],
+    "uncertainty": "Only empty input was tried. Input with a single row was not.",
+    "next_action": "Open the file before reading the first row and repeat the empty input check."
+  },
+  "approval": "required",
+  "permissions": []
+}

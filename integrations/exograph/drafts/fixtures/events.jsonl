@@ -1,0 +1,4 @@
+{"version":1,"id":"b1","seq":1,"issue":"B","attempt":"B:1","kind":"started","event_ms":0}
+{"version":1,"id":"b2","seq":2,"issue":"B","attempt":"B:1","kind":"review","revision":"B:r1","event_ms":240000}
+{"version":1,"id":"b3","seq":3,"issue":"B","attempt":"B:2","kind":"started","event_ms":300000}
+{"version":1,"id":"b4","seq":4,"issue":"B","attempt":"B:2","kind":"passed","revision":"B:r2","event_ms":540000}
