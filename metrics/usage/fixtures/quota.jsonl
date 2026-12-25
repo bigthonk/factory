@@ -1,0 +1,5 @@
+{"provider": "gemini", "pool": "gemini-included", "funding": "allowance", "units": "percent", "source": "invented-status-page", "observed_at": "2026-02-03T11:55:00Z", "remaining": "40", "resets_at": "2026-02-03T15:00:00Z"}
+{"provider": "gemini", "pool": "gemini-overage", "funding": "credits", "units": "credits", "source": "invented-status-page", "observed_at": "2026-02-03T11:55:00Z", "remaining": "0", "resets_at": null}
+{"provider": "claude", "pool": "claude-included", "funding": "allowance", "units": "percent", "source": "invented-status-page", "observed_at": "2026-02-03T08:00:00Z", "remaining": "75", "resets_at": "2026-02-03T13:00:00Z"}
+{"provider": "codex", "pool": "codex-included", "funding": "allowance", "units": "percent", "source": "invented-status-page", "observed_at": "2026-02-03T11:58:00Z", "remaining": "0", "resets_at": "2026-02-03T11:59:00Z"}
+{"provider": "grok", "pool": "grok-prepaid", "funding": "api", "units": "USD", "source": "invented-status-page", "observed_at": "2026-02-03T11:59:00Z"}
