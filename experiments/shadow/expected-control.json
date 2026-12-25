@@ -1,0 +1,20 @@
+{
+  "snapshot": "demo-1",
+  "tolerance": 0,
+  "issues": 10,
+  "matching": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J"
+  ],
+  "undecided": [],
+  "differences": [],
+  "flags": []
+}

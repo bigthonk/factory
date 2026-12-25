@@ -1,0 +1,16 @@
+{
+  "id": "demo-1",
+  "minute": 0,
+  "tasks": [
+    {"issue": "A", "blocked_by": [], "claims": [], "evidence": ["ready-A"]},
+    {"issue": "B", "blocked_by": ["A"], "claims": [], "evidence": ["ready-B", "blocker-A"]},
+    {"issue": "C", "blocked_by": [], "claims": ["worker-2"], "evidence": ["ready-C", "claim-C"]},
+    {"issue": "D", "blocked_by": [], "claims": [], "evidence": ["ready-D"]},
+    {"issue": "E", "blocked_by": [], "claims": [], "evidence": ["ready-E"]},
+    {"issue": "F", "blocked_by": [], "claims": [], "evidence": ["ready-F"]},
+    {"issue": "G", "blocked_by": [], "claims": [], "evidence": ["ready-G"]},
+    {"issue": "H", "blocked_by": [], "claims": [], "evidence": ["ready-H"]},
+    {"issue": "I", "blocked_by": [], "claims": [], "evidence": ["ready-I"]},
+    {"issue": "J", "blocked_by": [], "claims": [], "evidence": ["ready-J"]}
+  ]
+}
