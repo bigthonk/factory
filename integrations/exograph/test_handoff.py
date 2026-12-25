@@ -97,6 +97,18 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.replay([json.dumps(stale)] + self.lines[1:]),
                          preview("unavailable"))
 
+        for field in ("author", "value"):
+            for invalid in (None, " ", 42):
+                with self.subTest(field=field, invalid=invalid):
+                    response = json.loads(self.lines[4])
+                    record = response["result"]["structuredContent"]
+                    if invalid is None:
+                        del record[field]
+                    else:
+                        record[field] = invalid
+                    self.assertEqual(self.replay(self.lines[:4] + [json.dumps(response)]),
+                                     preview("unavailable"))
+
     def test_competing_corrections_do_not_pick_a_winner(self):
         other = json.loads(self.lines[1])
         other["id"] = 42

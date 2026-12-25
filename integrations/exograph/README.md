@@ -36,6 +36,8 @@ fixture only. Citations use physical line numbers starting at 1.
 
 Only `visible: true` and `current: true` records for issue B on the three
 listed topics contribute. These flags simulate retrieval scope and freshness.
+Each eligible response must have a unique integer ID and nonblank strings
+for `author` and `value`.
 A correction explicitly names an earlier eligible response on the same
 topic with `replaces`. The preview keeps the superseded source for audit.
 Distinct remaining values stay unresolved even if one appears later.
@@ -43,8 +45,9 @@ One remaining value is a report, with its source and author, and carries
 no permissions.
 
 Disabled mode skips the read. Unavailable mode simulates a failed lookup.
-A file error, invalid JSON, tool error or broken correction also yields
-the unavailable preview. For example, if a visible correction points to
-a stale source, the replay discards partial results for all three topics.
+Read, decoding, tool and validation failures also yield the unavailable
+preview. Examples include duplicate IDs, missing authors and broken
+corrections. If a visible correction points to a stale source, the replay
+discards partial results for all three topics.
 If retrieval omits the correction itself or the visibility or freshness
 filter excludes it, the worker can only report the remaining evidence.
