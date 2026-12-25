@@ -6,7 +6,7 @@ From the repository root, with Python 3.9 or newer, run
 
 ```sh
 python3 -m unittest discover -s examples/replay      # 4 tests, OK
-python3 -m unittest discover -s providers/budget     # 48 tests, OK
+python3 -m unittest discover -s providers/budget     # 53 tests, OK
 python3 -m providers.budget.replay
 ```
 
@@ -69,12 +69,13 @@ Only an allowance can fund a subscription route, so paid overages cannot be conf
 
 | Call | Effect |
 | --- | --- |
-| `reserve(proposal)` | Holds the maximum. The same key again returns the same hold |
+| `reserve(proposal)` | Holds the maximum. The same proposal again returns the same hold |
 | `start(key)` | Checks the current policy again and says yes once. Run the client only after that |
 | `cancel(key)` | Releases a hold that never started |
 | `finish(key, reported_cents)` | Confirms that the client has stopped. The attempt is now `uncertain` |
 | `charge(id, key, funding, amount)` | Records one billed charge. The same id again is ignored |
-| `settle(key, totals)` | Closes a finished attempt if the final totals equal its charges. `{}` means nothing was charged |
+| `settle(key, totals)` | Closes a finished attempt if the final totals equal its charges, and returns `settled`. `{}` means nothing was charged |
+| `review(key, version)` | A person looked at a flagged attempt. `version` comes from `attempt(key)`, and newer evidence voids the review |
 
 `configure`, `advance`, `review`, `charge` and `settle` are for the operator or a trusted billing source, not for agents. The ledger does not authenticate its callers.
 
@@ -82,14 +83,14 @@ Only an allowance can fund a subscription route, so paid overages cannot be conf
 - **Retries.** A retry needs a new key and its own hold. Earlier attempts still count toward the run.
 - **Crashes.** A hold that never started lapses at its deadline. One that did start becomes `uncertain` and keeps its full maximum. The deadline does not stop a process, so someone must check that it is gone and call `finish` before the attempt can settle.
 - **Partial or unknown cost.** The full maximum stays held. A client's own cost report can raise the hold but cannot lower or settle it.
-- **Surprises.** Charges are always recorded, even over a limit. A charge above the maximum, from other funding, after settlement or without a start flags the attempt. So does a client that reports a higher cost after settlement. A statement lower than an earlier one does the same, since it may be an old copy. That blocks its route and all paid work until someone calls `review(key)`. Until then the attempt keeps its hold and cannot settle. Reviewing does not settle it or remove a charge.
+- **Surprises.** A charge for a known attempt is always recorded, even over a limit. If its funding source is unknown, it counts as cash until a policy names that source. A charge above the maximum, from other funding, after settlement or without a start flags the attempt. So does a client that reports a higher cost after settlement, a charge id used for two different charges, or a statement lower than an earlier one, which may be an old copy. A flag blocks its route and all paid work until someone calls `review`. Until then the attempt keeps its hold and cannot settle. Reviewing does not settle it or remove a charge.
 - **Months.** These are UTC calendar months. An attempt counts in full in each month from its reservation until it settles, and at least until its deadline, since any of them could be billed. Move the clock with `advance` before every other call, from one component, because it refuses to go back. Per-run limits do not reset.
 
 ## With provider selection
 
 [guard.py](guard.py) wraps the #10 clients. The caller chooses the funding for each route before the run. When #10 falls back to a metered route with no funding chosen, or the ledger refuses, the client is not called. The wrapper returns `approval_required`, which #10 never treats as a reason to try another route, and puts the reason in `output`. A paused request needs a new request id to run again.
 
-All attempts of one request share its `spend_cents`. #10 subtracts what each client reports, but the wrapper counts everything still held, so an unconfirmed cost of zero frees nothing. A direct caller can set the same limit with `request` and `request_cents` on a proposal. If proposals for one request disagree, the lowest limit counts. The wrapper calls `finish` when the client returns, so a live client must stop its process first, also after a timeout. It does not move the clock during a request. It sets deadlines from the request's `total_seconds`, so a credit must last that long.
+All attempts of one request share its `spend_cents`. #10 subtracts what each client reports, but the wrapper counts everything still held, so an unconfirmed cost of zero frees nothing. A direct caller can set the same limit with `request` and `request_cents` on a proposal. If proposals for one request disagree, the lowest limit counts, even from a refused one. The wrapper calls `finish` when the client returns, so a live client must stop its process first, also after a timeout. It does not move the clock during a request. It sets deadlines from the request's `total_seconds`, so a credit must last that long.
 
 No shared file changes are proposed. A scheduler that uses `eligible_routes` could carry the chosen funding name beside each `metered_api` route, for example `{"route": "claude-api", "funding": "cash", "maximum": 50}`.
 
@@ -97,7 +98,7 @@ No shared file changes are proposed. A scheduler that uses `eligible_routes` cou
 
 - It sees only what passes through it. Lower the amounts in the policy to account for other use of the same credits, plan or account.
 - The caller supplies the run name and the clock. A new run name gets a new per-run limit, so the dispatcher must choose it. The monthly limit still applies.
-- Amounts are whole cents in one currency. Round charges up. Refunds, taxes and invoices that name no attempt are not modeled.
+- Amounts are whole cents in one currency. Round charges up. Refunds and taxes are not modeled. A charge for an unknown attempt raises an error, so take it off the monthly limit by hand.
 - If a client reports a subscription charge without a readable amount, the attempt is flagged but no cash is held for it. Record the charge before calling `review`.
 - Removing the file removes the history. A new file refuses everything until it is configured, and any earlier spending has to be taken off the limits by hand.
 - Totals are recomputed from all attempts on every call, which suits a replay and not a large history.

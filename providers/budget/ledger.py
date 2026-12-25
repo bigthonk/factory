@@ -18,7 +18,8 @@ OPEN = ("reserved", "started", "uncertain")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (one INTEGER PRIMARY KEY CHECK (one = 1), now INTEGER, policy TEXT);
 INSERT OR IGNORE INTO ledger VALUES (1, NULL, NULL);
-CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, kind TEXT NOT NULL, unit TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sources ( -- the unit is null until a policy names the source
+    name TEXT PRIMARY KEY, kind TEXT NOT NULL, unit TEXT);
 INSERT OR IGNORE INTO sources VALUES ('cash', 'cash', 'cents');
 CREATE TABLE IF NOT EXISTS attempts (
     key TEXT PRIMARY KEY, run TEXT NOT NULL, route TEXT NOT NULL, access TEXT NOT NULL,
@@ -26,13 +27,15 @@ CREATE TABLE IF NOT EXISTS attempts (
     request TEXT, request_cents INTEGER,
     state TEXT NOT NULL, deadline INTEGER NOT NULL, closed INTEGER,
     finished INTEGER NOT NULL DEFAULT 0, -- 1 once the client stopped, 2 if it reported unexpected billing
-    flag TEXT);
+    flag TEXT, version INTEGER NOT NULL DEFAULT 0); -- counts evidence, so a review names what it saw
+CREATE TABLE IF NOT EXISTS requests (request TEXT PRIMARY KEY, cents INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS charges (
     id TEXT PRIMARY KEY, key TEXT NOT NULL REFERENCES attempts,
     funding TEXT NOT NULL REFERENCES sources, amount INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS stated (
+CREATE TABLE IF NOT EXISTS stated ( -- the largest claims that are not charges
     key TEXT NOT NULL REFERENCES attempts, funding TEXT NOT NULL REFERENCES sources,
-    amount INTEGER NOT NULL, statement INTEGER NOT NULL, PRIMARY KEY (key, funding));
+    client INTEGER NOT NULL DEFAULT 0, billing INTEGER NOT NULL DEFAULT 0,
+    unreviewed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (key, funding));
 """
 
 
@@ -103,6 +106,8 @@ class Ledger:
         with self._transaction() as db:
             for name, grant in policy.grants.items():
                 db.execute("INSERT OR IGNORE INTO sources VALUES (?, ?, ?)", (name, grant.kind, grant.unit))
+                db.execute("UPDATE sources SET kind = ?, unit = ? WHERE name = ? AND unit IS NULL",
+                           (grant.kind, grant.unit, name))
                 known = db.execute("SELECT kind, unit FROM sources WHERE name = ?", (name,)).fetchone()
                 if tuple(known) != (grant.kind, grant.unit):
                     raise ValueError("grant %s was already used for another kind or unit" % name)
@@ -122,15 +127,20 @@ class Ledger:
             db.execute("UPDATE attempts SET state = 'uncertain' "
                        "WHERE state = 'started' AND deadline <= ?", (now,))
 
-    def review(self, key):
+    def review(self, key, version):
         """Record that a person looked at a flagged attempt, which lifts its block.
 
-        A later statement may then be lower than the ones seen so far.
+        `version` comes from `attempt(key)`. If evidence arrived since then, or
+        there is no flag, this returns False and changes nothing. Afterwards a
+        statement may be lower than the ones already seen.
         """
         with self._transaction() as db:
-            self._attempt(db, key)
-            db.execute("UPDATE stated SET statement = 0 WHERE key = ?", (key,))
+            row = self._attempt(db, key)
+            if row["flag"] is None or row["version"] != version:
+                return False
+            db.execute("UPDATE stated SET unreviewed = 0 WHERE key = ?", (key,))
             db.execute("UPDATE attempts SET flag = NULL WHERE key = ?", (key,))
+            return True
 
     # One attempt
 
@@ -138,17 +148,24 @@ class Ledger:
         """Hold the maximum, or say why not. Asking again never holds twice."""
         with self._transaction() as db:
             now, policy = self._context(db)
+            if proposal.request is not None:
+                # Even a refused proposal can lower the limit of its request. None can raise it.
+                db.execute("INSERT OR IGNORE INTO requests VALUES (?, ?)",
+                           (proposal.request, proposal.request_cents))
+                db.execute("UPDATE requests SET cents = min(cents, ?) WHERE request = ?",
+                           (proposal.request_cents, proposal.request))
             row = db.execute("SELECT * FROM attempts WHERE key = ?", (proposal.key,)).fetchone()
             if row:
                 if self._proposal(row) != proposal:
-                    raise ValueError("this key names a different attempt")
+                    return Decision(False, "key_names_another_attempt")
                 return Decision(row["state"] == "reserved", "already_" + row["state"])
             reason = self._refusal(db, now, policy, proposal)
             if reason:
                 return Decision(False, reason)
             db.execute(
                 "INSERT INTO attempts (key, run, route, access, funding, maximum, lasts, "
-                "request, request_cents, state, deadline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)", astuple(proposal) + (now + proposal.lasts,))
+                "request, request_cents, state, deadline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)",
+                astuple(proposal) + (now + proposal.lasts,))
             return Decision(True, "reserved")
 
     def start(self, key):
@@ -185,79 +202,78 @@ class Ledger:
         """
         if reported_cents is not None and not is_count(reported_cents):
             raise ValueError("a reported cost must be a whole number of cents")
-        with self._transaction() as db:
-            self._context(db)
-            row = self._attempt(db, key)
+        with self._evidence(key) as (db, row):
             if row["state"] not in ("started", "uncertain", "settled"):
-                raise ValueError("this attempt did not start")
-            if row["state"] == "started":
-                self._reopen(db, key)
-            news = False
+                self._dispute(db, row, "ran_without_start")
+            elif row["state"] == "started":
+                db.execute("UPDATE attempts SET state = 'uncertain' WHERE key = ?", (key,))
             if reported_cents is not None:
                 funding = row["funding"] if self._kind(db, row["funding"]) in PAID else CASH
+                known = db.execute("SELECT client FROM stated WHERE key = ? AND funding = ?",
+                                   (key, funding)).fetchone()
                 # An absurd report is capped at what can be stored, not dropped.
                 stored = min(reported_cents, MOST_TOTAL)
-                known = db.execute("SELECT amount FROM stated WHERE key = ? AND funding = ?",
-                                   (key, funding)).fetchone()
-                if stored > (known["amount"] if known else 0):
-                    news = stored > self._charged(db, key).get(funding, 0)
-                    self._state(db, row, {funding: stored})
-                    self._compare(db, row, {funding: reported_cents})
-            if row["state"] == "settled" and news:
-                self._reopen(db, key, "reported_after_settlement")
+                if stored > (known["client"] if known else 0):
+                    self._claim(db, key, funding, client=stored)
+                    if stored > self._charged(db, key).get(funding, 0):  # else the bills already said so
+                        if row["state"] == "settled":
+                            self._dispute(db, row, "reported_after_settlement")
+                        self._compare(db, row, {funding: reported_cents})
             if unexpected_billing and row["finished"] != 2:
-                self._reopen(db, key, "unexpected_billing")
+                self._dispute(db, row, "unexpected_billing")
             db.execute("UPDATE attempts SET finished = max(finished, ?) WHERE key = ?",
                        (2 if unexpected_billing else 1, key))
             return self._attempt(db, key)["state"]
 
-    # Trusted billing evidence
+    # Trusted billing evidence. It is recorded whatever the policy or state says.
 
     def charge(self, charge_id, key, funding, amount):
-        """Record one charge from a billing source, whatever the policy says. Repeats are ignored."""
+        """Record one billed charge. Repeats are ignored."""
         label(charge_id, "charge id")
+        label(funding, "funding")
         count(amount, "charge", 1)
-        with self._transaction() as db:
-            self._context(db)
-            row = self._attempt(db, key)
-            self._kind(db, funding)
+        with self._evidence(key) as (db, row):
             seen = db.execute("SELECT key, funding, amount FROM charges WHERE id = ?", (charge_id,)).fetchone()
-            if seen:
-                if tuple(seen) != (key, funding, amount):
-                    raise ValueError("this charge id names a different charge")
+            if seen and tuple(seen) == (key, funding, amount):
                 return row["state"]
+            if seen:
+                # One of the two is wrong. Hold enough for both.
+                self._claim(db, key, funding, billing=self._charged(db, key).get(funding, 0) + amount)
+                self._dispute(db, row, "charge_id_conflict")
+                return self._attempt(db, key)["state"]
+            self._register(db, funding)
             db.execute("INSERT INTO charges VALUES (?, ?, ?, ?)", (charge_id, key, funding, amount))
             if row["state"] not in ("started", "uncertain"):
-                self._reopen(db, key, "charged_while_" + row["state"])
+                self._dispute(db, row, "charged_while_" + row["state"])
             self._compare(db, row, self._charged(db, key))
             return self._attempt(db, key)["state"]
 
     def settle(self, key, totals: Mapping[str, int]):
-        """Close an attempt when a final statement equals the charges recorded for it.
+        """Close a finished attempt when a final statement equals its recorded charges.
 
         `totals` maps each funding source to its final amount. `{}` states that
-        nothing was charged. Any difference keeps the full hold. So does a flag,
-        such as for a statement lower than an earlier one, until someone calls `review`.
+        nothing was charged. Returns the state, which is `settled` only on
+        success. Otherwise the full hold stays, raised to any higher claim. A
+        flagged attempt cannot settle, and a statement lower than an earlier
+        one adds a flag.
         """
-        with self._transaction() as db:
+        for funding, amount in totals.items():
+            label(funding, "funding")
+            count(amount, "total", most=MOST_TOTAL)
+        totals = {funding: amount for funding, amount in totals.items() if amount}
+        with self._evidence(key) as (db, row):
             now, _ = self._context(db)
-            row = self._attempt(db, key)
+            earlier = db.execute("SELECT funding, unreviewed FROM stated WHERE key = ?", (key,)).fetchall()
             for funding, amount in totals.items():
-                self._kind(db, funding)
-                count(amount, "total", most=MOST_TOTAL)
-            totals = {funding: amount for funding, amount in totals.items() if amount}
-            if row["state"] in OPEN and not row["finished"]:
-                raise ValueError("cancel or finish this attempt before settling it")
-            earlier = db.execute("SELECT funding, statement FROM stated WHERE key = ?", (key,)).fetchall()
-            self._state(db, row, totals, statement=True)
+                self._claim(db, key, funding, billing=amount, unreviewed=amount)
             if any(amount > totals.get(funding, 0) for funding, amount in earlier):
-                self._reopen(db, key, "statement_lowered")
+                self._dispute(db, row, "statement_lowered")
                 self._compare(db, row, totals)
             elif totals != self._charged(db, key):
-                if row["state"] != "uncertain":
-                    self._reopen(db, key, "statement_changed")
+                if row["state"] not in ("started", "uncertain"):
+                    self._dispute(db, row, "statement_changed")
                 self._compare(db, row, totals)  # charges were compared when they arrived
-            elif row["state"] == "uncertain" and self._attempt(db, key)["flag"] is None:
+            elif row["state"] == "uncertain" and row["finished"] and row["flag"] is None:
                 # It ran until its deadline at the latest, even if the clock lags behind.
                 db.execute("UPDATE attempts SET state = 'settled', closed = max(?, deadline) WHERE key = ?",
                            (now, key))
@@ -266,11 +282,11 @@ class Ledger:
     # Reports
 
     def attempt(self, key):
-        """State, hold and charges of one attempt."""
+        """State, hold and charges of one attempt, and the version that `review` asks for."""
         with self._transaction() as db:
             row = self._attempt(db, key)
-            return {"state": row["state"], "flag": row["flag"], "charged": self._charged(db, key),
-                    "committed": self._committed(db, row)}
+            return {"state": row["state"], "flag": row["flag"], "version": row["version"],
+                    "charged": self._charged(db, key), "committed": self._committed(db, row)}
 
     def summary(self):
         """What counts against each limit now, holds included."""
@@ -302,14 +318,23 @@ class Ledger:
             raise ValueError("unknown attempt")
         return row
 
+    @contextmanager
+    def _evidence(self, key):
+        with self._transaction() as db:
+            self._context(db)
+            row = self._attempt(db, key)
+            db.execute("UPDATE attempts SET version = version + 1 WHERE key = ?", (key,))
+            yield db, row
+
+    def _register(self, db, funding):
+        """Count a source that no policy has named as cash until one does."""
+        db.execute("INSERT OR IGNORE INTO sources VALUES (?, ?, NULL)", (funding, CASH))
+
     def _proposal(self, row):
         return Proposal(*(row[name] for name in Proposal.__dataclass_fields__))
 
     def _kind(self, db, funding):
-        row = db.execute("SELECT kind FROM sources WHERE name = ?", (funding,)).fetchone()
-        if row is None:
-            raise ValueError("unknown funding")
-        return row["kind"]
+        return db.execute("SELECT kind FROM sources WHERE name = ?", (funding,)).fetchone()["kind"]
 
     def _refusal(self, db, now, policy, wanted):
         """Why this proposal may not go ahead, or None. Never suggests other funding."""
@@ -345,10 +370,8 @@ class Ledger:
                 return "grant_exhausted"
         if kind != ALLOWANCE:
             if wanted.request is not None:
-                # A later proposal cannot raise the limit that the request began with.
-                lowest = db.execute("SELECT min(request_cents) AS cents FROM attempts WHERE request = ?",
-                                    (wanted.request,)).fetchone()["cents"]
-                limit = wanted.request_cents if lowest is None else min(lowest, wanted.request_cents)
+                limit = db.execute("SELECT cents FROM requests WHERE request = ?",
+                                   (wanted.request,)).fetchone()["cents"]
                 held = sum(self._total(db, skip=wanted.key, kind=paid, request=wanted.request) for paid in PAID)
                 if held + wanted.maximum > limit:
                     return "over_request_limit"
@@ -367,7 +390,7 @@ class Ledger:
         amounts = self._charged(db, row["key"])
         if row["state"] in OPEN:
             claims = [tuple(claim) for claim in db.execute(
-                "SELECT funding, amount FROM stated WHERE key = ?", (row["key"],))]
+                "SELECT funding, max(client, billing) FROM stated WHERE key = ?", (row["key"],))]
             for funding, amount in claims + [(row["funding"], row["maximum"])]:
                 amounts[funding] = max(amounts.get(funding, 0), amount)
         return amounts
@@ -382,13 +405,13 @@ class Ledger:
             for name, amount in self._committed(db, row).items()
             if funding in (None, name) and kind in (None, self._kind(db, name)))
 
-    def _state(self, db, row, totals, statement=False):
-        """Keep the largest unconfirmed claim about an attempt, and the largest statement."""
-        for funding, amount in totals.items():
-            db.execute("INSERT OR IGNORE INTO stated VALUES (?, ?, 0, 0)", (row["key"], funding))
-            db.execute("UPDATE stated SET amount = max(amount, ?), statement = max(statement, ?) "
-                       "WHERE key = ? AND funding = ?",
-                       (amount, amount if statement else 0, row["key"], funding))
+    def _claim(self, db, key, funding, client=0, billing=0, unreviewed=0):
+        """Keep the largest claim of each sort."""
+        self._register(db, funding)
+        db.execute("INSERT OR IGNORE INTO stated (key, funding) VALUES (?, ?)", (key, funding))
+        db.execute("UPDATE stated SET client = max(client, ?), billing = max(billing, ?), "
+                   "unreviewed = max(unreviewed, ?) WHERE key = ? AND funding = ?",
+                   (client, billing, unreviewed, key, funding))
 
     def _compare(self, db, row, totals):
         """Flag funding or amounts that nobody authorized."""
@@ -398,10 +421,11 @@ class Ledger:
             elif amount > row["maximum"]:
                 self._flag(db, row["key"], "over_maximum")
 
-    def _reopen(self, db, key, flag=None):
-        db.execute("UPDATE attempts SET state = 'uncertain', closed = NULL WHERE key = ?", (key,))
-        if flag:
-            self._flag(db, key, flag)
+    def _dispute(self, db, row, reason):
+        """Flag an attempt, and restore its hold if that was released or never used."""
+        self._flag(db, row["key"], reason)
+        db.execute("UPDATE attempts SET state = 'uncertain', closed = NULL "
+                   "WHERE key = ? AND state != 'started'", (row["key"],))
 
     def _flag(self, db, key, reason):
         db.execute("UPDATE attempts SET flag = ? WHERE key = ?", (reason, key))

@@ -47,6 +47,9 @@ class LedgerCase(unittest.TestCase):
         self.assertFalse(decision)
         self.assertEqual(decision.reason, reason)
 
+    def review(self, book, key):
+        self.assertTrue(book.review(key, book.attempt(key)["version"]))
+
     def cash(self, book):
         return book.summary()["cash"]["committed"]
 
@@ -219,7 +222,7 @@ class LimitTests(LedgerCase):
         second = replace(second, maximum=40)
         self.assertTrue(book.reserve(second))
         book.charge("late", "a", "cash", 5)
-        book.review("a")
+        self.review(book, "a")
         self.refused(book.start("b"), "over_request_limit")
         # Credits and cash count together here, and other requests do not.
         self.refused(book.reserve(replace(second, key="c", funding="launch-credit")), "over_request_limit")
@@ -231,8 +234,11 @@ class LimitTests(LedgerCase):
         self.start(book, first)
         self.refused(book.reserve(second), "over_request_limit")
         self.start(book, replace(second, request="r2"))
-        self.refused(book.reserve(replace(second, key="c", request="r2", request_cents=50, maximum=1)),
-                     "over_request_limit")
+        # A refused proposal lowers the limit too, even if its key was taken.
+        self.refused(book.reserve(replace(second, request="r2", request_cents=50)), "key_names_another_attempt")
+        self.refused(book.reserve(replace(second, key="c", request="r2")), "over_request_limit")
+        self.refused(book.reserve(replace(second, key="c", request="r3", request_cents=0)), "over_request_limit")
+        self.refused(book.reserve(replace(second, key="d", request="r3")), "over_request_limit")
 
     def test_clock_cannot_go_back_to_an_earlier_budget(self):
         book = self.book()
@@ -251,8 +257,7 @@ class ReconciliationTests(LedgerCase):
         self.assertTrue(again.start("a"))
         self.refused(book.start("a"), "already_started")
         self.refused(book.reserve(api("a")), "already_started")
-        with self.assertRaises(ValueError):
-            book.reserve(api("a", maximum=10))
+        self.refused(book.reserve(api("a", maximum=10)), "key_names_another_attempt")
 
     def test_a_crash_after_start_keeps_the_hold(self):
         book = self.book()
@@ -272,8 +277,7 @@ class ReconciliationTests(LedgerCase):
         self.refused(book.start("waiting"), "already_expired")
         self.assertEqual(book.attempt("ran")["state"], "uncertain")
         self.assertEqual(self.cash(book), 50)
-        with self.assertRaises(ValueError):
-            book.settle("ran", {})
+        self.assertEqual(book.settle("ran", {}), "uncertain")
         # The operator checks that the process is gone, then a final statement releases the hold.
         self.assertEqual(book.finish("ran"), "uncertain")
         self.assertEqual(book.settle("ran", {}), "settled")
@@ -284,9 +288,11 @@ class ReconciliationTests(LedgerCase):
         self.start(book, api("a"))
         with self.assertRaises(ValueError):
             book.cancel("a")
-        with self.assertRaises(ValueError):
-            book.settle("a", {})
+        self.assertEqual(book.settle("a", {}), "started")
         self.assertEqual(self.cash(book), 50)
+        # An early statement still raises the hold.
+        self.assertEqual(book.settle("a", {"cash": 70}), "started")
+        self.assertEqual((self.cash(book), book.attempt("a")["flag"]), (70, "over_maximum"))
 
     def test_partial_charges_hold_the_maximum_until_the_statement_matches(self):
         book = self.book()
@@ -302,8 +308,6 @@ class ReconciliationTests(LedgerCase):
         self.assertEqual(self.cash(book), 35)
         self.assertEqual(book.settle("a", {"cash": 35}), "settled")
         self.assertEqual(book.summary()["flagged"], [])
-        with self.assertRaises(ValueError):
-            book.charge("bill-1", "a", "cash", 21)
 
     def test_unknown_cost_stays_held(self):
         book = self.book()
@@ -321,13 +325,14 @@ class ReconciliationTests(LedgerCase):
         self.refused(book.reserve(api("b", run="run-2")), "needs_review")
         self.assertEqual(book.settle("a", {"cash": 25}), "uncertain")
         self.refused(book.reserve(api("b", run="run-2")), "needs_review")
-        book.review("a")
+        self.review(book, "a")
         self.assertEqual(book.settle("a", {"cash": 25}), "settled")
         self.assertTrue(book.reserve(api("b", run="run-2")))
 
     def test_evidence_against_a_released_hold_restores_it(self):
         for name, evidence in (("charge", lambda book: book.charge("x", "a", "cash", 5)),
-                               ("statement", lambda book: book.settle("a", {"cash": 5}))):
+                               ("statement", lambda book: book.settle("a", {"cash": 5})),
+                               ("client", lambda book: book.finish("a"))):
             with self.subTest(name), TemporaryDirectory() as root:
                 book = ledger(root)
                 book.reserve(api("a"))
@@ -344,7 +349,7 @@ class ReconciliationTests(LedgerCase):
         self.assertEqual(self.cash(book), 130)
         self.refused(book.reserve(api("b", "launch-credit", run="run-2")), "needs_review")
         self.assertTrue(book.reserve(plan("c")))
-        book.review("a")
+        self.review(book, "a")
         self.refused(book.reserve(api("b", run="run-2")), "over_monthly_limit")
 
     def test_a_larger_claim_raises_the_hold_until_it_settles(self):
@@ -357,7 +362,7 @@ class ReconciliationTests(LedgerCase):
         book.charge("bill", "a", "cash", 60)
         self.assertEqual(book.settle("a", {"cash": 60}), "uncertain")
         self.assertEqual(self.cash(book), 90)
-        book.review("a")
+        self.review(book, "a")
         self.assertEqual(book.settle("a", {"cash": 60}), "settled")
         self.assertEqual(self.cash(book), 60)
 
@@ -370,10 +375,67 @@ class ReconciliationTests(LedgerCase):
                 self.assertEqual(book.finish("a", **report), "uncertain")
                 self.assertEqual(self.cash(book), max(50, report.get("reported_cents", 0)))
                 self.refused(book.reserve(api("b", run="run-2")), "needs_review")
-                book.review("a")
+                self.review(book, "a")
                 self.assertEqual(book.settle("a", {"cash": 20}), "settled")
                 self.assertEqual(book.finish("a", **report), "settled")  # nothing new
                 self.assertIsNone(book.attempt("a")["flag"])
+
+    def test_a_report_that_the_bills_already_cover_is_not_news(self):
+        book = self.book()
+        self.start(book, api("a"))
+        book.charge("bill", "a", "cash", 60)
+        book.finish("a")
+        self.review(book, "a")
+        self.assertEqual(book.settle("a", {"cash": 60}), "settled")
+        self.assertEqual(book.finish("a", 60), "settled")
+        self.assertIsNone(book.attempt("a")["flag"])
+
+    def test_a_client_report_is_not_hidden_by_an_earlier_statement(self):
+        book = self.book()
+        self.start(book, api("a"))
+        book.finish("a")
+        book.settle("a", {"cash": 45})
+        book.charge("bill", "a", "cash", 20)
+        book.settle("a", {"cash": 20})
+        self.review(book, "a")
+        self.assertEqual(book.settle("a", {"cash": 20}), "settled")
+        self.assertEqual(book.finish("a", 35), "uncertain")
+        self.assertEqual(self.cash(book), 50)
+        self.assertEqual(book.attempt("a")["flag"], "reported_after_settlement")
+
+    def test_a_review_covers_only_what_was_seen(self):
+        book = self.book()
+        self.start(book, api("a"))
+        self.assertFalse(book.review("a", book.attempt("a")["version"]))  # nothing to review
+        book.finish("a", unexpected_billing=True)
+        seen = book.attempt("a")["version"]
+        book.settle("a", {"cash": 35})
+        self.assertFalse(book.review("a", seen))
+        self.review(book, "a")
+        book.settle("a", {"cash": 35})
+        # Repeating a review does not clear the statement, so an older one still conflicts.
+        for version in (seen, book.attempt("a")["version"]):
+            self.assertFalse(book.review("a", version))
+        self.assertEqual(book.settle("a", {}), "uncertain")
+        self.assertEqual(book.attempt("a")["flag"], "statement_lowered")
+
+    def test_a_charge_from_an_unknown_source_counts_as_cash_until_named(self):
+        book = self.book()
+        self.start(book, api("a", "launch-credit"))
+        self.assertEqual(book.charge("bill", "a", "other-promotion", 30), "started")
+        self.assertEqual((self.cash(book), book.attempt("a")["flag"]), (30, "unexpected_funding"))
+        self.refused(book.reserve(api("b", run="run-2")), "needs_review")
+        rules = json.loads(policy())
+        rules["grants"]["other-promotion"] = dict(rules["grants"]["launch-credit"], amount=40)
+        book.configure(json.dumps(rules))
+        self.assertEqual((self.cash(book), self.grant(book, "other-promotion")), (0, 30))
+
+    def test_a_reused_charge_id_holds_both_amounts(self):
+        book = self.book()
+        self.start(book, api("a"))
+        book.charge("bill", "a", "cash", 45)
+        book.charge("bill", "a", "cash", 30)
+        self.assertEqual((self.cash(book), book.attempt("a")["flag"]), (75, "charge_id_conflict"))
 
     def test_huge_amounts_are_flagged_and_can_still_settle(self):
         most = 10**12
@@ -387,7 +449,7 @@ class ReconciliationTests(LedgerCase):
         book.finish("a", 10**40)
         book.charge("bill-1", "a", "cash", most)
         book.charge("bill-2", "a", "cash", 1)
-        book.review("a")
+        self.review(book, "a")
         self.assertEqual(book.settle("a", {"cash": most + 1}), "settled")
         self.assertEqual(self.cash(book), most + 1)
 
@@ -406,8 +468,7 @@ class ReconciliationTests(LedgerCase):
         book = self.book(limits={"cash": {"per_run_cents": 50, "monthly_cents": 50}})
         self.start(book, api("a"))
         book.advance("2026-01-31T23:01:00Z")
-        with self.assertRaises(ValueError):  # it may still be running
-            book.settle("a", {})
+        self.assertEqual(book.settle("a", {}), "uncertain")  # it may still be running
         self.refused(book.reserve(api("b", run="run-2")), "over_monthly_limit")
         book.finish("a")
         self.assertEqual(book.settle("a", {}), "settled")
@@ -428,7 +489,7 @@ class ReconciliationTests(LedgerCase):
         book.charge("bill-2", "a", "cash", 15)
         self.assertEqual(book.settle("a", {"cash": 35}), "uncertain")
         self.assertEqual(self.cash(book), 50)
-        book.review("a")
+        self.review(book, "a")
         self.assertEqual(book.settle("a", {"cash": 35}), "settled")
 
     def test_a_disputed_statement_still_adds_its_claims(self):
@@ -437,7 +498,7 @@ class ReconciliationTests(LedgerCase):
         book.finish("a")
         book.settle("a", {"launch-credit": 35})
         self.assertEqual(book.settle("a", {"cash": 90}), "uncertain")
-        book.review("a")
+        self.review(book, "a")
         self.assertEqual((self.grant(book), self.cash(book)), (50, 90))
         self.refused(book.reserve(api("b", run="run-2")), "over_monthly_limit")
 
