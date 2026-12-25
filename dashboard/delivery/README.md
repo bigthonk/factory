@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 31 and 4 tests, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 37 and 4 tests, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -38,9 +38,10 @@ For your own data, pass `--settings` and `--out`. Invalid input exits with statu
 | `prices` | Dated API list prices |
 | `periods` | UTC days from `start` up to but not including `end`, each with its own `ledger`, `usage` and `activity`. Set all three to null if there is no cost statement. |
 
-Three rules join the files. None changes a shared format.
+Four rules join the files. None changes a shared format.
 
 - The event log names an issue `repository#number`, such as `example/api#1`.
+- Every repository in the event log or the acceptance records has GitHub outcomes read by `as_of`. Otherwise the tool stops, because the totals would leave its work out.
 - An event minute is the UTC time since `minute_zero`, rounded down.
 - An attempt has the same name in the event log and the cost files, and no two issues share it.
 
@@ -50,7 +51,7 @@ Three rules join the files. None changes a shared format.
 
 **Observed time.** The oldest GitHub read limits every period, because nothing later is known for all repositories. A period that ends after it is marked partial, and its rate uses only the observed days. An issue accepted later is listed and not counted.
 
-**Billed spend.** Charges in the period from the cost statement, such as the period's share of a subscription, credits used and invoices. It covers all work, including work that was never verified, and it is not the cost of those particular issues. A repository gets the charges divided among its attempts. Charges that cannot be divided, or whose attempt is not in the event log, are shown under "No known repository".
+**Billed spend.** Charges in the period from the cost statement, such as the period's share of a subscription, credits used and invoices. It covers all work, including work that was never verified, and it is not the cost of those particular issues. A repository gets the charges divided among its attempts. Charges that cannot be divided, or whose attempt is not in the event log, are shown under "No known repository". An amount marked "known" has a gap beside it, and the final figure could be higher or lower. If the statement does not cover exactly the observed time, its amounts are left out.
 
 **Verified issues per USD.** Verified issues divided by billed spend. It is unknown, with the reason, when any of these is true.
 
@@ -59,9 +60,9 @@ Three rules join the files. None changes a shared format.
 - Some charges are not in USD, or no USD was charged.
 - For a repository, some charges have no known repository.
 
-**Replacement value.** What the same tokens would cost at API list prices. Nobody paid it. It has its own column, never enters a rate and never fills a gap in billed spend.
+**Replacement value.** What the same tokens would cost at API list prices. Nobody paid it. It has its own column and never fills a gap in billed spend or changes the total. If the ledger divides a bill by `list_value`, list prices do decide how that bill is split between repositories, and so their rates.
 
-**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It says "at least" when some time was not recorded. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
+**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
 
 **Unresolved reviews.** Review requests with no answer in the event log when the period closed, for any issue. A request for a change that was later replaced stays unresolved until the log answers it.
 
@@ -70,7 +71,7 @@ Three rules join the files. None changes a shared format.
 | Figure | Meaning |
 | --- | --- |
 | First check passed | Issues whose first check passed, out of those with a known first check |
-| Regressed in 7 days | Issues reopened, reverted or fixed again within 168 hours, out of complete windows. Pending and unclear windows are printed beside it. |
+| Regressed in 7 days | Issues reopened, reverted or fixed again within 168 hours, out of complete windows. Pending and unclear windows are printed beside it. A window stays pending until someone has watched all of it. |
 | Retried before acceptance | Issues that needed another attempt after an earlier one ended |
 | Reworked after acceptance | Issues with any later reopen, revert or follow-up fix, even after seven days |
 | Human time | Recorded intervention minutes. A record of 0 minutes counts. No record is unknown. |
@@ -87,7 +88,7 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 | `web#1` | Fails its first check, waits for a person and is retried | 3 Feb | 660 min | 30+60+15+360+15 = 480 min |
 | `api#2` | Reopened on 10 Feb and delivered again the same day | 5 Feb | 405 min | 10+240+15 = 265 min |
 | `api#3` | Starts behind a quota limit | 10 Feb | 330 min | 120+5+120+10 = 255 min |
-| `web#2` | Reviewed for a day. CI and merge were not timed. | 13 Feb | 1680 min | at least 1440 min |
+| `web#2` | Reviewed for a day. CI and merge were not timed. | 13 Feb | 1680 min | 1440 min, timed only in part |
 | `web#3` | Review requested on 14 Feb and never answered | - | | |
 | `api#4` | Lands in the partial week | 17 Feb | 155 min | 10+60+10 = 80 min |
 | `web#4` | Lands with no acceptance record | - | | |
@@ -99,7 +100,7 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 | 16 Feb, partial | 1/3 = 0.333 | 90×3/30 + 5 + 2 = 16 | 1/16 = 0.0625 |
 
 - In the first week, waits of 135, 265 and 480 minutes have a median of 265 (4.4 h) and a p90 of 480 (8 h). The reopen of `api#2` falls in its seven-day window, so 1 of 3 regressed. Human time is 0+20+30 = 50 minutes.
-- In the second week, `api#3` is clean and `web#2` is pending until 20 February, so 0 of 1 regressed. One usage report has no list price, so the replacement value is at least 6+8+4.5 = 18.5 USD.
+- In the second week, `api#3` is clean and `web#2` is pending until 20 February, so 0 of 1 regressed. One usage report has no list price, so the known replacement value is 6+8+4.5 = 18.5 USD.
 - In the partial week, a session of `web#3` has no recorded end. Nobody can say who used the machines and CI, so their 7 USD has no known repository. The total still has a rate and the repositories do not.
 - `web#3` had waited 38 hours when the second week closed and 110 hours at the last read.
 
@@ -108,4 +109,4 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 - The page trusts its inputs and adds no evidence. The limits of the three reports apply.
 - Evidence that arrives late changes past periods. Quote the read time with any figure.
 - An issue can be verified in one period and paid for in an earlier one. Compare several periods before drawing a conclusion.
-- Issue names, minutes and attempt names must follow the three rules above. When they do not, the waits or the repository are unknown and the page lists the record.
+- Issue names, minutes and attempt names must follow the rules above. When they do not, the waits or the repository are unknown and the page lists the record.

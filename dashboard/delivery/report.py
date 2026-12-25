@@ -25,6 +25,10 @@ def seconds(start, end):
     return int((last - first).total_seconds())
 
 
+def is_file(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
 def check(config):
     """Check the settings that this page adds. Each upstream tool checks its own files."""
     if not isinstance(config, dict) or set(config) != TOP:
@@ -34,8 +38,8 @@ def check(config):
     for field in ("as_of", "minute_zero", "events_through"):
         if not verified.is_time(config[field]):
             raise ValueError(field + " must be a UTC time such as 2026-01-20T00:00:00Z")
-    if not all(isinstance(config[field], str) for field in FILES):
-        raise ValueError("file names must be strings")
+    if not all(is_file(config[field]) for field in FILES):
+        raise ValueError("outcomes, log, events, spans and prices must be file names")
     periods = config["periods"]
     if not isinstance(periods, list) or not periods:
         raise ValueError("periods must be a list with at least one period")
@@ -50,7 +54,7 @@ def check(config):
         if not last <= start < end:
             raise ValueError(where + "periods must follow minute_zero in order without overlaps")
         names = [period[name] for name in COSTS]
-        if any(names) and not all(isinstance(name, str) for name in names):
+        if names != [None] * len(COSTS) and not all(map(is_file, names)):
             raise ValueError(where + "name all of ledger, usage and activity, or set all to null")
         last = end
 
@@ -89,8 +93,15 @@ def trace(row, events, spans, zero):
         e["issue"] == name or e["kind"] == "landed")]
     if not any(e["issue"] == name for e in known):
         return dict(problem="no events before its acceptance")
-    card = scorecard.build(known, minute)["issues"][name]
-    if card["accepted_minute"] != minute:
+    # A reopen in the same minute, and what this issue did after it, belong to later rework.
+    reopen = next((n for n, e in enumerate(known) if e["issue"] == name
+                   and e["kind"] == "reopened" and e["minute"] == minute), len(known))
+    first = known[:reopen] + [e for e in known[reopen:] if e["issue"] != name]
+    for known in (first, known):
+        card = scorecard.build(known, minute)["issues"].get(name)
+        if card and card["accepted_minute"] == minute:
+            break
+    else:
         return dict(problem="the event log does not accept it at the same minute")
     own = [s for s in spans if s["kind"] == "clock" or s["issue"] == name]
     found = timeline.build(known, own, minute)["issues"][name]
@@ -98,7 +109,7 @@ def trace(row, events, spans, zero):
         return dict(problem="its claim is missing from the event log")
     return dict(
         problem=None, elapsed_ms=found["elapsed_ms"], wait_ms=found["critical_wait_ms"],
-        # Without this, more of the elapsed time could have been spent waiting.
+        # Otherwise a span nobody recorded could move the critical path either way.
         fully_timed=not found["ambiguous_ms"] and not found["unrecorded_ms"],
         stages={stage: {key: found["stages"][stage][key] for key in ("status", "elapsed_ms")}
                 for stage in WAITS},
@@ -132,10 +143,10 @@ def open_reviews(events, close, zero, repositories):
     now = seconds(zero, close)
     past = [e for e in events if e["minute"] * 60 < now]
     issues = scorecard.collect(past)[0]
-    seen = {key[0] for key in map(issue_key, issues) if key}
+    seen = {issue_key(name)[0] for name in issues}
     ages, unmatched = [], 0
     for name, row in issues.items():
-        if issue_key(name) and issue_key(name)[0] in repositories:
+        if issue_key(name)[0] in repositories:
             ages += [now - minute * 60 for minute in row["requests"].values()]
             unmatched += row["unmatched_reviews"]
     return dict(open=len(ages), oldest_ms=max(ages) * 1000 if ages else None,
@@ -144,15 +155,13 @@ def open_reviews(events, close, zero, repositories):
 
 # Cost -----------------------------------------------------------------------------
 
-def owners(events, repositories):
+def owners(events):
     """Map each attempt to its repository, or None if two issues use one name."""
     found = {}
     for event in events:
-        key = issue_key(event["issue"])
         if "attempt" in event:
-            found.setdefault(event["attempt"], set()).add(key or (None, None))
-    return {name: next(iter(keys))[0] if len(keys) == 1 and next(iter(keys))[0] in repositories
-            else None for name, keys in found.items()}
+            found.setdefault(event["attempt"], set()).add(issue_key(event["issue"]))
+    return {name: min(keys)[0] if len(keys) == 1 else None for name, keys in found.items()}
 
 
 def add_up(amounts):
@@ -162,15 +171,16 @@ def add_up(amounts):
 
 def read_costs(period, close, prices, owner):
     """Return what one statement knows about all repositories, and about each."""
+    def nothing(problem):
+        return dict(known=False, problems=[problem], unowned=[])
+
     if period["ledger"] is None:
-        return dict(statement=None, problems=["there is no cost statement"], flags=[],
-                    unowned=[], total=None, repositories={})
+        return nothing("there is no cost statement")
     result = reconcile(period["usage"], period["ledger"], period["activity"], prices)
     span = [result["statement"][key] for key in ("start", "end")]
-    problems = []
     if span != [period["start"], close]:
-        problems.append("the statement covers %s to %s and not the observed time" % tuple(span))
-    problems += [flag.replace("_", " ") for flag in result["total_charged"]["may_be_incomplete"]]
+        # Its amounts belong to other days, so none of them describe this period.
+        return nothing("the statement covers %s to %s and not the observed time" % tuple(span))
 
     def part(attempts, billed=None):
         return dict(
@@ -188,12 +198,13 @@ def read_costs(period, close, prices, owner):
     whole = [{line["currency"]: line["amount"]} for line in result["lines"]
              if line["unallocated"]]
     return dict(
-        statement=span, problems=problems,
+        known=True,
+        problems=[flag.replace("_", " ") for flag in result["total_charged"]["may_be_incomplete"]],
         flags=[" ".join((f["flag"].replace("_", " "), "for", f["kind"], f["label"]))
                for f in result["flags"]],
         bills=sum(c["bills"] for c in result["charges"].values()),
         bills_missing=sum(c["bills_not_received"] for c in result["charges"].values()),
-        unattributed=add_up(whole + [part(unowned)["billed"]]),
+        unattributed=part(unowned, add_up(whole + [part(unowned)["billed"]])),
         unowned=[a["attempt"] for a in unowned],
         total=part(attempts, result["total_charged"]["known"]),
         repositories={name: part(group) for name, group in groups.items()})
@@ -215,14 +226,18 @@ def rate(accepted, billed, problems):
                 problems=[])
 
 
+def has_unattributed(costs):
+    return costs["known"] and any(map(Fraction, costs["unattributed"]["billed"].values()))
+
+
 def segment_cost(costs, repository, accepted):
     if repository is None:
-        part, problems = costs["total"], costs["problems"]
+        part, problems = costs.get("total"), costs["problems"]
     else:
         nothing = dict(billed={}, list_value={}, reports=0, without_list_value=0)
-        part = costs["repositories"].get(repository, nothing) if costs["statement"] else None
+        part = costs["repositories"].get(repository, nothing) if costs["known"] else None
         problems = list(costs["problems"])
-        if costs["statement"] and any(map(Fraction, costs["unattributed"].values())):
+        if has_unattributed(costs):
             problems.append("some charges have no known repository")
     return dict(part or dict(billed=None, list_value=None, reports=None, without_list_value=None),
                 **rate(accepted, part and part["billed"], problems))
@@ -251,12 +266,20 @@ def build(inputs):
     zero, events = inputs["minute_zero"], inputs["events"]
     outcome = verified.build(inputs["outcomes"], inputs["log"], inputs["as_of"])
     repositories = list(outcome["repositories"])
+    # One pass checks both files, including rows that no accepted issue uses.
+    whole = timeline.build(events, inputs["spans"])
+    if not all(issue_key(e["issue"]) for e in events):
+        raise ValueError("the event log must name issues like example/api#1")
+    named = {issue_key(e["issue"])[0] for e in events} | {
+        r["repository"] for r in inputs["log"] if r["recorded_at"] <= outcome["as_of"]}
+    if named - set(repositories):
+        # Its work would be missing from every total, and nothing would show that.
+        raise ValueError("no GitHub outcomes by as_of for " + ", ".join(
+            sorted(named - set(repositories))))
     # Nothing after the oldest GitHub read is known for every repository.
     cut = min(r["read_at"] for r in outcome["repositories"].values())
-    # One full pass checks both files, including rows that no accepted issue uses.
-    whole = timeline.build(events, inputs["spans"])
     issues = [dict(row, period=None, waits=None) for row in outcome["issues"]]
-    owner = owners(events, repositories)
+    owner = owners(events)
     periods, notes = [], []
     for number, given in enumerate(inputs["periods"]):
         start, end = given["start"], given["end"]

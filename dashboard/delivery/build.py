@@ -43,10 +43,8 @@ def none(reason):
     return cell("–", reason)
 
 
-def money(amounts, prefix=""):
-    if not amounts:
-        return "none recorded"
-    return prefix + " + ".join("%s %s" % (value, name) for name, value in amounts.items())
+def money(amounts):
+    return " + ".join("%s %s" % (value, name) for name, value in amounts.items()) or "none recorded"
 
 
 def hours(ms):
@@ -115,35 +113,35 @@ def show_rate(segment):
 def show_billed(segment, costs):
     cost = segment["cost"]
     if cost["billed"] is None:
-        return unknown("no cost statement")
-    # A missing bill or a charge without a repository can only add to this.
-    short = costs["problems"] or segment["repository"] and any(
-        map(Fraction, costs["unattributed"].values()))
-    if not cost["billed"] and short:
-        return unknown("no charge is known")
-    return cell(money(cost["billed"], "at least " if short else ""))
+        return unknown(*costs["problems"])
+    gaps = list(costs["problems"])
+    if segment["repository"] and report.has_unattributed(costs):
+        gaps.append("some charges have no known repository")
+    if not gaps:
+        return cell(money(cost["billed"]))
+    # The rest could change this either way. An invoice can replace the charges it covers.
+    return cell(money(cost["billed"]) + " known", *gaps) if cost["billed"] else unknown(*gaps)
 
 
-def show_list_value(segment):
-    cost = segment["cost"]
+def show_list_value(cost, problems):
     if cost["list_value"] is None:
-        return unknown("no cost statement")
+        return unknown(*problems)
     if not cost["reports"]:
         return none("no usage reports")
     missing = cost["without_list_value"]
     notes = "covers %d of %s" % (cost["reports"] - missing, count(cost["reports"], "usage report"))
     if not cost["list_value"]:
         return unknown(notes)
-    return cell(money(cost["list_value"], "at least " if missing else ""), notes)
+    return cell(money(cost["list_value"]) + (" known" if missing else ""), notes)
 
 
-def show_spread(values, waits, at_least=False):
+def show_spread(values, waits, critical=False):
     """Show a median and p90 with the number of issues behind them."""
     if not values["issues"]:
         return unknown("no usable events") if waits["unknown"] else none("no verified issues")
-    prefix = "at least " if at_least else ""
-    return cell("%s%s / %s" % (prefix, hours(values["median_ms"]), hours(values["p90_ms"])),
-                count(values["issues"], "issue"),
+    partly = values["issues"] - waits["fully_timed"] if critical else 0
+    return cell("%s / %s" % (hours(values["median_ms"]), hours(values["p90_ms"])),
+                count(values["issues"], "issue"), partly and "%d timed only in part" % partly,
                 waits["unknown"] and "%d more unknown" % waits["unknown"])
 
 
@@ -191,7 +189,7 @@ def show_regressed(segment):
              % segment["pending_with_regression"],
              windows["unclear"] and "%d unclear" % windows["unclear"]]
     if not known:
-        return unknown("no window is complete", *notes)
+        return unknown("no window has a known result", *notes)
     return cell("%d of %d" % (windows["regressed"], known), *notes)
 
 
@@ -232,7 +230,7 @@ def cards(view):
             ("Per day", escape(total["per_day"]) if total["per_day"] else none("not observed yet")),
             ("Per USD billed", show_rate(total)),
             ("Waiting, median / p90", show_spread(
-                total["waits"]["wait"], total["waits"], timed_in_part(total))),
+                total["waits"]["wait"], total["waits"], critical=True)),
             ("Regressed in 7 days", show_regressed(total)),
         ]
         parts.append(
@@ -241,11 +239,6 @@ def cards(view):
                 "issue" if total["accepted"] == 1 else "issues",
                 "".join("<dt>%s</dt><dd>%s</dd>" % row for row in rows)))
     return '<ul class="cards">%s</ul>' % "\n".join(parts)
-
-
-def timed_in_part(segment):
-    waits = segment["waits"]
-    return waits["fully_timed"] < waits["wait"]["issues"]
 
 
 def headline(view):
@@ -279,7 +272,7 @@ def waits(view):
         view, "Waits before acceptance, and unresolved reviews",
         ["Claim to acceptance, median / p90", "Waiting, median / p90", "Unresolved reviews at close"],
         lambda period, s: [show_spread(s["waits"]["elapsed"], s["waits"]),
-                           show_spread(s["waits"]["wait"], s["waits"], timed_in_part(s)),
+                           show_spread(s["waits"]["wait"], s["waits"], critical=True),
                            show_reviews(s, view)])
 
 
@@ -304,16 +297,19 @@ def costs(view):
         for segment in period["segments"]:
             gaps = none("listed for all repositories")
             if segment["repository"] is None:
-                if cost["statement"] is None:
-                    gaps = unknown("no cost statement")
+                if not cost["known"]:
+                    gaps = unknown(*cost["problems"])
                 else:
                     gaps = cell("%d of %s received" % (
                         cost["bills"], count(cost["bills"] + cost["bills_missing"], "bill")),
                         *cost["flags"])
             rows.append([escape(segment["repository"] or "All repositories"),
-                         show_billed(segment, cost), show_list_value(segment), gaps])
-        if cost["statement"] and cost["unattributed"]:
-            rows.append(["No known repository", cell(money(cost["unattributed"])), "–", "–"])
+                         show_billed(segment, cost),
+                         show_list_value(segment["cost"], cost["problems"]), gaps])
+        if cost["unowned"] or report.has_unattributed(cost):
+            rows.append(["No known repository", cell(money(cost["unattributed"]["billed"])),
+                         show_list_value(cost["unattributed"], cost["problems"]),
+                         none("listed for all repositories")])
         groups.append((escape(period_name(period)) + partial(period), rows))
     return table("Billed spend and replacement value",
                  ["Repository", "Billed spend", "Replacement value", "Coverage and unknowns"], groups)
@@ -323,29 +319,35 @@ def issue_name(row):
     return escape("%s#%d" % (row["repository"], row["issue"]))
 
 
-def show_issue(row):
+def show_window(window, as_of):
+    if window["status"] != "pending":
+        return window["status"]
+    # The seven days may be over while nobody has looked at all of them.
+    return ("pending until " if window["ends_at"] > as_of else "not watched to ") + day(
+        window["ends_at"])
+
+
+def show_issue(row, as_of):
     found, people = row["waits"], row["interventions"]
     if found["problem"]:
         times = [unknown(found["problem"])] * 2
     else:
         times = [hours(found["elapsed_ms"]),
-                 ("" if found["fully_timed"] else "at least ") + hours(found["wait_ms"])]
+                 cell(hours(found["wait_ms"]), "" if found["fully_timed"] else "timed only in part")]
     after = ", ".join("%s %s%s" % (KINDS[r["kind"]], day(r["at"]), "" if r["in_window"] else
                                    " (after 7 days)") for r in row["regressions"])
-    window = row["window"]
-    status = {"pending": "pending until " + day(window["ends_at"])}.get(
-        window["status"], window["status"])
     person = {"observed": "%d min" % people["minutes"], "missing": None,
               "incomplete": "at least %d min" % people["minutes"] if people["minutes"] else None}[
                   people["status"]]
     return [issue_name(row), clock(row["accepted_at"]), *times,
             unknown() if row["first_check"] == "missing" else row["first_check"],
-            cell(status), escape(after) or "–", unknown() if person is None else person,
+            show_window(row["window"], as_of), escape(after) or "–", unknown() if person is None else person,
             escape(row["github_status"].replace("_", " "))]
 
 
 def issue_tables(view):
-    counted = [(period_name(period), [show_issue(r) for r in view["issues"] if r["period"] == place])
+    counted = [(period_name(period), [
+        show_issue(r, view["as_of"]) for r in view["issues"] if r["period"] == place])
                for place, period in enumerate(view["periods"])]
     others = [[issue_name(r), escape(r["state"].replace("_", " ")), escape(r["reason"] or
                "outside the counted periods"), escape(r["github_status"].replace("_", " "))]

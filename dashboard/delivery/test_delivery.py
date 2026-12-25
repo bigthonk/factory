@@ -162,9 +162,9 @@ class WorkedFixtureTest(unittest.TestCase):
 class CostTest(unittest.TestCase):
     def test_missing_bill_is_unknown_until_it_arrives(self):
         data = inputs()
-        row = find(report.build(data), 1)
-        self.assertEqual(row["cost"]["problems"], ["missing bill"])
-        self.assertIn("at least 33 USD", build.show_billed(row, dict(problems=["missing bill"])))
+        view = report.build(data)
+        self.assertEqual(find(view, 1)["cost"]["problems"], ["missing bill"])
+        self.assertIn("<td>33 USD known<small>missing bill</small></td>", build.render(view))
         bill(data, 1, "ci-2").update(amount="7", source="invented-invoice-9")
         cost = find(report.build(data), 1)["cost"]
         self.assertEqual((cost["billed"], cost["per_usd"], cost["usd_each"]),
@@ -194,6 +194,18 @@ class CostTest(unittest.TestCase):
                 for field in ("billed", "per_usd", "usd_each", "problems"):
                     self.assertEqual(new[field], old[field])
 
+    def test_list_prices_split_a_bill_only_when_the_ledger_says_so(self):
+        data = inputs()
+        bill(data, 0, "machines-1")["denominator"] = "list_value"
+        before = report.build(data)
+        for price in data["prices"]["prices"]:
+            if price["provider"] == "grok":
+                price["per_million"] = dict(uncached_input="30", cached_input="7.5", output="150")
+        after = report.build(data)
+        self.assertEqual(find(before, 0)["cost"]["per_usd"], find(after, 0)["cost"]["per_usd"])
+        self.assertNotEqual(find(before, 0, API)["cost"]["billed"],
+                            find(after, 0, API)["cost"]["billed"])
+
     def test_zero_charge_gives_no_ratio(self):
         data = inputs()
         for item in data["periods"][0]["ledger"]["bills"]:
@@ -222,7 +234,10 @@ class CostTest(unittest.TestCase):
         for repository in (API, WEB):
             self.assertEqual(find(view, 0, repository)["cost"]["problems"],
                              ["some charges have no known repository"])
-        self.assertEqual(view["periods"][0]["costs"]["unattributed"], {"USD": "9"})
+        self.assertEqual(view["periods"][0]["costs"]["unattributed"], dict(
+            billed={"USD": "9"}, list_value={"USD": "7.5"}, reports=1, without_list_value=0))
+        self.assertIn("<td>9 USD</td><td>7.5 USD<small>covers 1 of 1 usage report</small></td>",
+                      build.render(view))
         self.assertTrue(any("Attempt web-1-b" in note for note in view["notes"]))
 
     def test_an_attempt_name_shared_by_two_issues_has_no_repository(self):
@@ -233,7 +248,7 @@ class CostTest(unittest.TestCase):
         for span in data["spans"]:
             if span.get("attempt") in ("api-1-a", "web-1-a"):
                 span["attempt"] = "a"
-        self.assertIsNone(report.owners(data["events"], [API, WEB])["a"])
+        self.assertIsNone(report.owners(data["events"])["a"])
 
     def test_no_verified_issue_gives_no_cost_each(self):
         data = inputs()
@@ -258,7 +273,11 @@ class PeriodTest(unittest.TestCase):
         view = report.build(data)
         self.assertEqual(view["periods"][2]["days"], "2.5")
         self.assertIn("not the observed time", find(view, 2)["cost"]["problems"][0])
-        self.assertIsNone(find(view, 2)["cost"]["per_usd"])
+        for repository in (None, API):
+            cost = find(view, 2, repository)["cost"]
+            # Three days of charges say nothing exact about two and a half.
+            self.assertEqual((cost["billed"], cost["list_value"], cost["per_usd"]), (None,) * 3)
+        self.assertNotIn("16 USD", build.render(view))
 
     def test_oldest_read_limits_every_repository(self):
         data = inputs()
@@ -304,6 +323,20 @@ class ReopenTest(unittest.TestCase):
                           or e["minute"] <= reopen]
         self.assertEqual(issue(report.build(data), API, 2)["waits"], row["waits"])
 
+    def test_reopen_in_the_minute_of_acceptance_keeps_the_first_waits(self):
+        data = inputs()
+        usual = issue(report.build(data), API, 2)["waits"]
+        reopen = next(e for e in data["events"] if e["kind"] == "reopened")
+        data["events"].remove(reopen)
+        place = 1 + next(n for n, e in enumerate(data["events"])
+                         if e["issue"] == "example/api#2" and e["kind"] == "accepted")
+        reopen["minute"] = data["events"][place - 1]["minute"]
+        data["events"].insert(place, reopen)
+        for record in data["log"]:
+            if record["kind"] == "reopened":
+                record["at"] = record["recorded_at"] = "2026-02-05T15:45:30Z"
+        self.assertEqual(issue(report.build(data), API, 2)["waits"], usual)
+
     def test_verified_once_however_often_it_is_accepted(self):
         view = report.build(inputs())
         self.assertEqual(sum(find(view, n, API)["accepted"] for n in range(3)), 4)
@@ -320,6 +353,41 @@ class EvidenceTest(unittest.TestCase):
                          "the event log does not accept it at the same minute")
         self.assertEqual(find(view, 1)["waits"]["unknown"], 1)
         self.assertIn("1 more unknown", build.render(view))
+
+    def test_missing_spans_can_move_critical_waits_either_way(self):
+        data = inputs()
+        view = report.build(data)
+        self.assertEqual(issue(view, WEB, 2)["waits"]["wait_ms"], 24 * HOUR)
+        page = build.render(view)
+        self.assertIn("1 timed only in part", page)
+        self.assertNotIn("at least 24", page)
+        data["spans"].append(dict(id="x1", kind="span", issue="example/web#2", stage="local_build",
+                                  start_ms=909_000_000, end_ms=997_200_000))
+        self.assertEqual(issue(report.build(data), WEB, 2)["waits"]["wait_ms"], 0)
+
+    def test_a_repository_without_outcomes_stops_the_page(self):
+        data = inputs()
+        data["outcomes"][1]["read_at"] = "2026-02-20T00:00:00Z"
+        with self.assertRaisesRegex(ValueError, "no GitHub outcomes by as_of for example/web"):
+            report.build(data)
+        data["events"][0]["issue"] = "A"
+        with self.assertRaisesRegex(ValueError, "must name issues"):
+            report.build(data)
+
+    def test_unclear_window_is_not_called_incomplete(self):
+        data = inputs()
+        data["outcomes"][1]["outcomes"]["issues"]["1"]["reopens"] = 1
+        cell = build.show_regressed(find(report.build(data), 0, WEB))
+        self.assertIn("no window has a known result", cell)
+        self.assertIn("1 unclear", cell)
+
+    def test_unwatched_window_is_not_shown_as_running(self):
+        data = inputs()
+        data["log"] = [r for r in data["log"] if r["kind"] != "watched"]
+        page = build.render(report.build(data))
+        self.assertIn("not watched to 9 Feb", page)
+        self.assertNotIn("pending until 9 Feb", page)
+        self.assertIn("pending until 24 Feb", page)
 
     def test_no_events_means_unknown_waits_and_reviews(self):
         data = inputs()
@@ -375,6 +443,8 @@ class SettingsTest(unittest.TestCase):
             (period(start="2026-02-08T00:00:00Z"), "without overlaps"),
             (period(end="2026-02-16T01:00:00Z"), "midnights"),
             (period(ledger=None), "or set all to null"), (period(more=1), "exactly these fields"),
+            (period(ledger=False, usage=None, activity=None), "or set all to null"),
+            (period(ledger=None, usage="", activity=None), "or set all to null"),
         ]
         for edit, message in cases:
             settings = report.load_json(build.SETTINGS)
