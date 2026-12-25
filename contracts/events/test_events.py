@@ -132,8 +132,12 @@ class MigrationTests(unittest.TestCase):
         restored = [dict(id=r["id"], issue=r["issue"], kind=r["kind"],
                          minute=r["event_ms"] // 60_000) for r in migrated]
         self.assertEqual(restored, original)
-        for limit in (5, 6):
-            self.assertEqual(replay(restored, limit), replay(original, limit))
+        for limit, expected in ((5, "awaiting adjudication"), (6, "in review")):
+            outcomes = replay(restored, limit)
+            self.assertEqual(outcomes["A"]["state"], "landed")
+            self.assertEqual(outcomes["A"]["elapsed"], 6)
+            self.assertEqual(outcomes["B"]["reviews"], 5)
+            self.assertEqual(outcomes["B"]["state"], expected)
 
     def test_starter_ties_duplicates_and_invalid_input(self):
         start = dict(id="a", issue="A", minute=0, kind="started")
