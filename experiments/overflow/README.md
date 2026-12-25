@@ -15,7 +15,7 @@ python3 -m experiments.overflow.replay
 python3 -m experiments.overflow.replay --scenario rollback
 ```
 
-Expect 4 and 39 passing tests. The third command prints [expected.txt](expected.txt). The last one prints every step of one scenario. Add `--json` for the full comparison as data. The replay writes only a temporary ledger file.
+Expect 4 and 42 passing tests. The third command prints [expected.txt](expected.txt). The last one prints every step of one scenario. Add `--json` for the full comparison as data. The replay writes only a temporary ledger file.
 
 ## Results
 
@@ -76,12 +76,14 @@ A rollback removes routes from the ledger's policy, so nothing on them can start
 From the `rollback` scenario:
 
 ```text
-    8  overlap-3: started
     8  acceptance-2: reserved 3 cents for small-example, attempt 1
+    8  overlap-3: started
     9  *: rolled back overlap, acceptance, classify (operator stop)
     9  classify-2: baseline: rolled back, 3 frontier minutes
     9  acceptance-2: baseline: rolled back, 7 frontier minutes
     9  overlap-3: baseline: rolled back, 9 frontier minutes
+    9  overlap-4: baseline: rolled back, 9 frontier minutes
+   10  acceptance-1: route: agreed, 2 frontier minutes
    10  overlap-3: answer discarded
 ```
 
@@ -95,8 +97,8 @@ Nothing reopens a route during a run. A new run applies the budget file again, s
 
 | Verdict | When |
 | --- | --- |
-| `reject` | The route misses a quality threshold, or its accepted results miss one that the baseline meets. Also if they have fewer correct cases, or add a missed blocker, wrong fact planted by adversarial text or missed escalation that the baseline avoids. Also if the route was closed for a missed blocker or repeated failures |
-| `inconclusive` | Otherwise, if there are too few cases or blockers, a bill is missing, or the operator or a billing problem stopped the route |
+| `reject` | The route misses a quality threshold, or its accepted results miss one that the baseline meets. Also if they have fewer correct cases, lose a blocker that the baseline finds, or add a missed blocker, a wrong fact planted by adversarial text or a missed escalation. Also if the route was closed for a missed blocker or repeated failures |
+| `inconclusive` | Otherwise, if there are too few cases or blockers, precision or recall cannot be worked out, a bill is missing, or the operator or a billing problem stopped the route |
 | `reject` | Otherwise, if it saves no frontier time or costs more than 30 cents per hour saved |
 | `continue trial` | None of these |
 

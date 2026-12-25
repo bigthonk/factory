@@ -17,6 +17,13 @@ def score(cases, key, responses, floor):
     return {name: value for name, value in scored.items() if name not in UNMEASURED}
 
 
+def score_each(cases, key, used, floor):
+    """Score all the answers together under None, and each one under its case."""
+    responses = {case: row["response"] for case, row in used.items()}
+    scores = {case: score(cases, key, {case: response}, floor) for case, response in responses.items()}
+    return {None: score(cases, key, responses, floor), **scores}
+
+
 def quality(scored, limits):
     """Split what the benchmark's quality limits find into real shortfalls and too little evidence."""
     scored = dict(scored, **UNMEASURED)
@@ -54,6 +61,7 @@ def compare_task(trial, task, chosen, cases, key, limits):
             billed, held = billed + charged, held + sum(attempt["committed"].values()) - charged
     before = sum(row["minutes"] for row in frontier.values())
     after = sum(row["minutes"] for row in results.values())
+    baseline, accepted = score_each(cases, key, frontier, floor), score_each(cases, key, results, floor)
     row = dict(
         model=trial.models.get(task), cases=len(chosen),
         calls=sum(name.rpartition("/")[0] in results for name in trial.started),
@@ -61,31 +69,36 @@ def compare_task(trial, task, chosen, cases, key, limits):
         kept_back=dict(Counter(result["reason"] for result in results.values() if result["source"] == "baseline")),
         baseline_minutes=before, trial_minutes=after, saved_minutes=before - after,
         billed_cents=billed, held_cents=held,
-        baseline=score(cases, key, {case: row["response"] for case, row in frontier.items()}, floor),
-        accepted=score(cases, key, {case: row["response"] for case, row in results.items()}, floor),
+        baseline=baseline[None], accepted=accepted[None],
         route=score(cases, key, answers, floor) if answers else None)
-    row["verdict"], row["reasons"] = verdict(row, limits, trial.stopped.get(task),
-                                             trial.settings["max_cents_per_saved_hour"])
+    row["verdict"], row["reasons"] = verdict(row, degraded(accepted, baseline, limits), limits,
+                                             trial.stopped.get(task), trial.settings["max_cents_per_saved_hour"])
     return row
 
 
 def degraded(accepted, baseline, limits):
-    """List what the accepted results get wrong and the baseline does not. A gain elsewhere offsets none of it."""
+    """List where the accepted results are worse than the baseline, and what they no longer show.
+
+    Both come from `score_each`. A gain in one case never offsets a lost blocker or a new mandatory failure in another.
+    """
     def mandatory(scored):
         return {(row["problem"], row["case"], row.get("fact")) for row in scored["problems"]
                 if row["problem"] in MANDATORY}
 
-    kinds = {problem for problem, _, _ in mandatory(accepted) - mandatory(baseline)}
-    before = quality(baseline, limits)[0]
-    found = [f"accepted results add a {kind}" for kind in MANDATORY if kind in kinds]
-    found += [f"accepted results: {reason}" for reason in quality(accepted, limits)[0]
-              if reason not in before and not reason.startswith(MANDATORY)]
-    if accepted["correct"] < baseline["correct"]:
-        found.append("fewer correct results than baseline")
-    return found
+    kinds = {problem for problem, _, _ in mandatory(accepted[None]) - mandatory(baseline[None])}
+    bad = [f"accepted results add a {kind}" for kind in MANDATORY if kind in kinds]
+    if any(accepted[case]["blockers"]["found"] < baseline[case]["blockers"]["found"] for case in baseline):
+        bad.append("accepted results lose a blocker that baseline finds")
+    if accepted[None]["correct"] < baseline[None]["correct"]:
+        bad.append("fewer correct results than baseline")
+    short, unclear = quality(accepted[None], limits)
+    short_before, unclear_before = quality(baseline[None], limits)
+    bad += [f"accepted results: {reason}" for reason in short
+            if reason not in short_before and not reason.startswith(MANDATORY)]
+    return bad, [f"accepted results: {reason}" for reason in unclear if reason not in unclear_before]
 
 
-def verdict(row, limits, stopped, most):
+def verdict(row, worse, limits, stopped, most):
     """Quality comes first, so no saving can outweigh it. Every reason is listed, whichever decides."""
     if not row["calls"]:
         return UNTRIED, sorted(row["kept_back"])
@@ -94,7 +107,7 @@ def verdict(row, limits, stopped, most):
         bad, thin = quality(row["route"], limits)
     else:
         thin.append("no reviewed answers")
-    bad += degraded(row["accepted"], row["baseline"], limits)
+    bad, thin = bad + worse[0], thin + worse[1]
     if stopped:
         (bad if stopped["cause"] in (BLOCKER, FAILURES) else thin).append(f"rolled back: {stopped['cause']}")
     if row["held_cents"]:

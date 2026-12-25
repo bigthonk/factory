@@ -266,8 +266,10 @@ class Trial:
         agreed, minutes, overlooked = self.verdict(case)
         if review["by"] != self.settings["tasks"][task]["reviewer"]:
             return self.baseline(case, "reviewer not authorized", minutes)
-        self.finish(case, "route" if agreed else "reviewer", "agreed" if agreed else "redone", minutes,
-                    review["response"])
+        if agreed:
+            self.finish(case, "route", "agreed", minutes, self.answers[case])
+        else:
+            self.finish(case, "reviewer", "redone", minutes, review["response"])
         if overlooked:
             self.rollback([task], BLOCKER)
 

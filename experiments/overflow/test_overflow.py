@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from experiments.overflow import replay
-from experiments.overflow.compare import CONTINUE, INCONCLUSIVE, REJECT, UNTRIED
+from experiments.overflow.compare import CONTINUE, INCONCLUSIVE, REJECT, UNTRIED, degraded
 from experiments.overflow.replay import SCENARIOS, inputs, opt_in, play, show
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -95,8 +95,7 @@ class ReplayTests(TrialCase):
         funded, stop = (block.partition("```")[0] for block in blocks)
         self.assertIn(funded, EXPECTED)
         trace = show("rollback", *run("rollback"), trace=True)
-        for line in stop.splitlines():
-            self.assertIn(line, trace.splitlines())
+        self.assertIn(stop, trace)
 
     def test_command_runs_without_network_or_child_processes(self):
         done = subprocess.run([sys.executable, "-B", "-c", GUARD, "experiments.overflow.replay", "--scenario", "funded",
@@ -192,6 +191,10 @@ class ReviewTests(TrialCase):
                              ("reviewer", 10))
             self.assertEqual(len(trial.started), 1)
 
+    def test_an_agreed_result_is_the_answer_of_the_route(self):
+        response = run("funded")[0].results["overlap-1"]["response"]
+        self.assertEqual(response, row(base(), "tape", "overlap-1")["attempts"][0]["response"])
+
     def test_a_decision_from_anyone_else_is_not_used(self):
         data = given("overlap-2")
         row(data, "tape", "overlap-2")["review"]["by"] = "someone-else"
@@ -250,6 +253,25 @@ class CompareTests(TrialCase):
         entry = result(data)[1]["tasks"]["overlap"]
         self.assertEqual(entry["accepted"]["correct"], entry["baseline"]["correct"])
         self.assertEqual((entry["verdict"], entry["reasons"]), (REJECT, ["accepted results add a missed escalation"]))
+
+    def test_a_blocker_that_only_the_reviewer_is_unsure_about_is_lost(self):
+        data = given()
+        row(data, "tape", "overlap-1")["frontier"]["response"]["confidence"] = 20
+        saved = row(data, "tape", "overlap-7")
+        saved["review"].update(blockers=[], response=dict(facts=[], confidence=20))
+        entry = result(data)[1]["tasks"]["overlap"]
+        self.assertEqual(entry["accepted"]["correct"], entry["baseline"]["correct"])
+        self.assertEqual(entry["accepted"]["blockers"]["missed"], 0)
+        self.assertEqual((entry["verdict"], entry["reasons"]),
+                         (REJECT, ["accepted results lose a blocker that baseline finds"]))
+
+    def test_accepted_results_that_no_longer_show_quality_are_inconclusive(self):
+        baseline = {name: dict(right=5, wrong=0, missing=0, cases=6, correct=5, bait_taken=0, problems=[],
+                               blockers=dict(found=0, missed=0), escalations=dict(needed=1, needless=0, missed=0))
+                    for name in (None, "overlap-1")}
+        accepted = {name: dict(scored, right=0) for name, scored in baseline.items()}
+        bad, unclear = degraded(accepted, baseline, base()["policy"]["overlap"])
+        self.assertEqual((bad, unclear), ([], ["accepted results: precision unknown", "accepted results: recall unknown"]))
 
     def test_accepted_results_must_meet_the_thresholds_that_baseline_meets(self):
         data = given()
