@@ -62,7 +62,7 @@ def read_issues(path):
                 if row["issue"] in issues:
                     raise ValueError("duplicate issue")
                 issues[row["issue"]] = row
-            except ValueError as error:
+            except (ValueError, RecursionError) as error:
                 raise ValueError(f"line {number}: {error}") from error
     if not issues:
         raise ValueError("empty snapshot")

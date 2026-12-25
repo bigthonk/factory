@@ -120,6 +120,7 @@ class InputTests(unittest.TestCase):
             with self.subTest(patch=patch):
                 self.reject(json.dumps({**self.row, **patch}))
         self.reject("")
+        self.reject("[" * 100000)
 
     def test_cli_rejects_bad_line_without_partial_report(self):
         self.path.write_text(json.dumps(self.row) + "\n{}", encoding="utf-8")

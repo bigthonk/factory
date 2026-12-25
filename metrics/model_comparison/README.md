@@ -29,8 +29,8 @@ comparisons reverse within **each** cohort. Seven of Lark's nine issues were
 small, compared with two of Finch's. This is Simpson's paradox.
 
 Finch helped rescue Lark's one verified large fix (`work-8`). That issue
-appears in both roles. The 240 cents cover generation alone. The rescue
-and review rows account for their own costs.
+appears in the generation, review and rescue rows. The 240 cents cover
+generation alone. The rescue and review rows account for their own costs.
 
 The small, low-risk table includes this row.
 
@@ -51,7 +51,8 @@ One object per issue, with a unique `issue` label, preassigned `task_type`,
 This local proposal trusts the supplied outcomes and leaves shared events
 unchanged. All fields are required. Use `null` for unknown measurements and
 outcomes. Labels start with an ASCII letter or digit and may also contain
-`.`, `+`, `#`, `_` and `-`.
+`.`, `+`, `#`, `_` and `-`. If a model version uses other characters, give
+that exact version a unique local label and use it consistently.
 
 - `verified` is true when acceptance criteria were verified on landed work,
   false for a known unsuccessful outcome. The verified rate uses known outcomes.
