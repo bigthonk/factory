@@ -2,6 +2,8 @@
 
 Run from the repository root with Python 3.9+ and the standard library.
 The tests use temporary SQLite files and a synthetic in-memory tool.
+Concurrent threads open separate connections. Exceptions simulate crashes
+before and after append, with normal connection cleanup on unwinding.
 
 ```sh
 python3 -m unittest discover -s integrations/exograph/append
@@ -36,7 +38,9 @@ owner/project slug and a positive issue number determine the note path,
 here `repositories/sample/export/issues/7.jsonl`.
 
 * Allocate one unique attempt ID and evidence ID per handoff. Preserve both
-  across restarts, retries and redeliveries. The lookup must independently
+  across restarts, retries and redeliveries. Both IDs and the author must
+  each match `[A-Za-z0-9._:-]{1,128}` in full, including in every existing
+  record. Content must be nonblank. The lookup must independently
   approve the exact destination, IDs, author and content. It runs again
   before each append. The tool must enforce access and author identity at
   execution time, including on delayed requests.
@@ -55,13 +59,17 @@ here `repositories/sample/export/issues/7.jsonl`.
 Share a durable local journal among all writers. SQLite commits the IDs
 and a digest binding the destination, author and content before tool I/O.
 A second transaction holds the writer lock across delivery, serializing
-even unrelated notes in this small proof. A crash releases the lock. The
+even unrelated notes in this small proof. SQLite's default busy timeout
+is five seconds. Lock contention beyond that can return `review` before
+the first tool call. A crash releases the lock. The
 next delivery reconciles the note against the same IDs. Verified attempts
 get a separate receipt and become read-only on redelivery. No note content,
 tool diagnostics or approval records are journaled.
 
 Each delivery allows four reads and two conditional appends. Adapters must
-bound individual calls. A timeout, connection failure or checksum conflict
+bound individual calls, translate timeouts to the built-in `TimeoutError`
+and signal access denial with `PermissionError`.
+A timeout, connection failure or checksum conflict
 requires another read before retry. After a normal return or an unexpected
 append error, only reads remain for that delivery. `verified` requires one
 exact attributed record on read-back. `denied` signals rejected input,
