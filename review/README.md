@@ -38,14 +38,16 @@ Drop `--brief` for JSON with the evidence behind each line. Pass `--limit 6` to 
 | `operator decision` | Nothing is unresolved, and approval is up to the operator's own policy |
 | `none` | The change has landed; anything unresolved is still listed |
 
+When several apply, the order is landed, a missing decision at the limit, failed checks, a missing review, unresolved findings, then a missing check.
+
 ## Rules
 
-**Findings.** `unresolved` holds open, in-scope blockers and should-fix findings. Nits and out-of-scope suggestions have their own lists and hold nothing up. Each review also sorts its findings into newly reproduced blockers, other new findings, duplicates and out-of-scope suggestions.
+**Findings.** `unresolved` holds open, in-scope blockers and should-fix findings. Nits and out-of-scope suggestions have their own lists and hold nothing up. Each review also sorts its findings into newly reproduced blockers, other new findings, duplicates, repeats of closed findings and new out-of-scope suggestions.
 
-- A blocker counts as reproduced when it comes with a command and the observed result. Without them it stays unresolved but is not listed as reproduced.
+- A blocker counts as reproduced when it comes with a command and the observed result. Without them it stays unresolved but is not listed as reproduced. Evidence given while the finding was less severe or out of scope does not count.
 - A repeat can raise a finding's severity or bring it into scope, never the reverse. A review that omits a finding does not close it.
 - Closing a finding as fixed takes evidence on the current revision from someone who has not authored any revision of the change.
-- A fixed finding reopens if it is reproduced on the revision that fixed it or a later one. A dismissed finding reopens with evidence the adjudicator has not seen. Either also reopens if a repeat raises its severity or brings it into scope.
+- A fixed finding reopens if it is reproduced on the revision that fixed it or a later one. A dismissed finding reopens with evidence the adjudicator has not seen. Either also reopens if a repeat raises its severity or brings it into scope. Other repeats leave it closed and appear under `already_closed`.
 
 **The limit.** Every review counts, including reviews of older revisions, and a new revision or author does not reset the count. At the limit an adjudicator must decide even if only nits remain. After it, new findings are still recorded, but only an adjudicator can close them.
 

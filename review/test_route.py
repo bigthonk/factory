@@ -126,6 +126,31 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(row["reviews"][1]["newly_reproduced_blockers"], ["F"])
         self.assertEqual(row["reviews"][2]["duplicates"], ["F"])
 
+    def test_evidence_for_a_lesser_finding_does_not_hide_a_reproduced_blocker(self):
+        for lesser in (finding(severity="should-fix"), finding(scope="out")):
+            stream = Stream().review(lesser).review(finding(evidence=None))
+            stream.review(finding(evidence=dict(RAN, observed="crash"))).review(finding())
+            reviews = stream.row()["reviews"]
+            self.assertEqual(reviews[1]["other_new"], ["F"])
+            self.assertEqual(reviews[2]["newly_reproduced_blockers"], ["F"])
+            self.assertEqual(reviews[3]["duplicates"], ["F"])
+
+    def test_raising_a_closed_finding_reopens_it(self):
+        for lesser in (finding(severity="nit"), finding(scope="out")):
+            fixed = Stream().review(lesser).review(fixed=["F"]).review(finding(evidence=None)).row()
+            self.assertEqual(ids(fixed["unresolved"]), ["F"])
+            dismissed = Stream().review(lesser).decide(decision("F", "dismiss"))
+            row = dismissed.review(finding(evidence=None)).row(1)
+            self.assertEqual(ids(row["unresolved"]), ["F"])
+            self.assertEqual(row["recommendation"], "adjudicate")
+
+    def test_unproven_repeat_of_a_fixed_blocker_is_listed_separately(self):
+        stream = Stream().review(finding()).revise().review(revision="r2", fixed=["F"]).revise("r3")
+        row = stream.review(finding(evidence=None), revision="r3").row()
+        self.assertEqual(row["reviews"][-1]["already_closed"], ["F"])
+        self.assertEqual(row["reviews"][-1]["duplicates"], [])
+        self.assertEqual(ids(row["closed"]), ["F"])
+
     def test_fix_needs_evidence_on_the_head_from_someone_else(self):
         stream = Stream().review(finding()).revise()
         cleared = stream.review(revision="r2", fixed=["F"]).add("passed", revision="r2").row()
@@ -144,7 +169,7 @@ class FindingTests(unittest.TestCase):
             stream = Stream().review(finding(evidence=None)).revise().review(revision="r2", fixed=["F"])
             return stream.review(finding(), revision=revision).row()
         self.assertEqual(after_fix("r1")["unresolved"], [])
-        self.assertEqual(after_fix("r1")["reviews"][-1]["duplicates"], ["F"])
+        self.assertEqual(after_fix("r1")["reviews"][-1]["already_closed"], ["F"])
         self.assertEqual(ids(after_fix("r2")["unresolved"]), ["F"])
         self.assertEqual(after_fix("r2")["reviews"][-1]["newly_reproduced_blockers"], ["F"])
 
@@ -168,6 +193,11 @@ class AdjudicationTests(unittest.TestCase):
         stream = Stream().review(finding("F"), finding("G")).decide(decision("F"))
         self.assertEqual(stream.row(1)["recommendation"], "adjudicate")
         self.assertEqual(stream.decide(decision("G")).row(1)["recommendation"], "fix")
+
+    def test_raising_an_upheld_finding_needs_another_decision(self):
+        stream = Stream().review(finding(severity="should-fix")).decide(decision())
+        self.assertEqual(stream.row(1)["recommendation"], "fix")
+        self.assertEqual(stream.review(finding()).row(1)["recommendation"], "adjudicate")
 
     def test_new_revision_after_the_limit_returns_to_adjudication(self):
         stream = Stream().review(finding()).decide(decision()).revise()

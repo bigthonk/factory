@@ -113,7 +113,8 @@ class Change:
             raise ValueError("finding is both reported and fixed")
         self.reviewers.add(reviewer)
         summary = {"event": event["id"], "revision": revision, "newly_reproduced_blockers": [],
-                   "other_new": [], "duplicates": [], "out_of_scope": []}
+                   "other_new": [], "duplicates": [], "already_closed": [],
+                   "out_of_scope": []}
         self.reviews.append(summary)
         for item in findings:
             summary[self.report(item, revision)].append(item["id"])
@@ -145,6 +146,10 @@ class Change:
         finding["status"] = status
         finding["closed"] = dict(by=by, revision=self.head, **detail)
 
+    @staticmethod
+    def blocking(finding):
+        return finding["severity"] == "blocker" and finding["scope"] == "in"
+
     def report(self, item, revision):
         """Merge one reported finding and return how it differs from what was known."""
         severity = choice(item, "severity", SEVERITIES)
@@ -158,26 +163,27 @@ class Change:
                 "id": item["id"], "severity": severity, "scope": scope, "status": "open",
                 "claims": [claim], "evidence": [evidence] if evidence else [],
                 "first_seen": revision, "last_seen": revision, "repeats": 0,
-                "upheld": None, "closed": None}
+                "reproduced": False, "upheld": None, "closed": None}
             changed = True
         else:
             # A later report can raise a finding but never lower it.
             raised = (SEVERITIES.index(severity) > SEVERITIES.index(known["severity"])
                       or (known["scope"], scope) == ("out", "in"))
-            reopened = proven = False
             if known["status"] == "open":
-                proven = bool(evidence) and not known["evidence"]
+                reopened = False
             elif known["status"] == "fixed":
                 position = self.revisions.index
                 reopened = bool(evidence) and position(revision) >= position(known["closed"]["revision"])
             else:
                 reopened = bool(evidence) and evidence not in known["evidence"]
-            changed = raised or reopened or proven
             if raised:
                 known["severity"] = max(severity, known["severity"], key=SEVERITIES.index)
                 known["scope"] = "in" if "in" in (scope, known["scope"]) else "out"
             if raised or reopened:
                 known.update(status="open", closed=None, upheld=None)
+            proven = known["status"] == "open" and bool(evidence) and (
+                not known["evidence"] or (self.blocking(known) and not known["reproduced"]))
+            changed = raised or reopened or proven
             if not changed:
                 known["repeats"] += 1
             if claim not in known["claims"]:
@@ -186,10 +192,11 @@ class Change:
                 known["evidence"].append(evidence)
             known["last_seen"] = max(revision, known["last_seen"], key=self.revisions.index)
         if not changed:
-            return "duplicates"
+            return "duplicates" if known["status"] == "open" else "already_closed"
         if known["scope"] == "out":
             return "out_of_scope"
-        if known["severity"] == "blocker" and evidence:
+        if self.blocking(known) and evidence:
+            known["reproduced"] = True  # as a blocker, not as something lesser
             return "newly_reproduced_blockers"
         return "other_new"
 
