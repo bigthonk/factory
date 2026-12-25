@@ -16,7 +16,7 @@ import traceback
 import unittest
 from unittest.mock import Mock, patch
 
-from integrations.exograph.client import model, smoke
+from integrations.exograph.client import model, smoke, wire
 from integrations.exograph.client.fixture_server import VAULT, FixtureServer, failure
 from integrations.exograph.client.hosted import (
     ClientConfig, HostedClient, events, secret_from_env, secret_from_file)
@@ -151,7 +151,8 @@ class OptInTests(Case):
             with patch("socket.socket") as opened, patch("socket.getaddrinfo") as looked_up:
                 for call in (client.open, client.status, lambda: client.search("x"),
                              lambda: client.read(note="a.md"), lambda: client.links(note="a.md"),
-                             lambda: append(client)):
+                             lambda: append(client), lambda: client.search(""), client.read, client.links,
+                             lambda: client.note_append("a.md", vault=VAULT)):
                     self.fails("disabled", call)
                 self.assertFalse(client.close())
             for untouched in (secret, opened, looked_up):
@@ -329,6 +330,7 @@ class ProtocolTests(Case):
         for size in range(1, len(stream) + 1):
             pieces = [stream[start:start + size] for start in range(0, len(stream), size)]
             self.assertEqual(list(events(pieces)), [b'{"a":\n1}', b"two"], size)
+        self.assertEqual(list(events([b"data: 1\r", b"", b"\ndata: 2\n\n"])), [b"1\n2"])
 
     def test_other_messages_on_the_stream_are_passed_over(self):
         def respond(message):
@@ -451,6 +453,7 @@ class OutcomeTests(Case):
         self.assertIsNone(self.fails("busy", client.status).retry_after)
         transport.respond = lambda _: Reply(404)
         self.assertEqual(self.fails("unavailable", client.status).reason, "session_lost")
+        self.assertNotIn(TOKEN, repr(vars(client)))
         self.assertEqual(self.fails("invalid_request", client.status).reason, "not_open")
         self.assertFalse(client.close())
         self.assertNotIn("DELETE", transport.methods())
@@ -486,6 +489,26 @@ class WireTests(Case):
         with patch("socket.getaddrinfo", side_effect=socket.gaierror(CANARY)):
             error = self.fails("unavailable", HostedClient(enabled(), lambda: TOKEN).open)
         self.assertEqual(error.reason, "name_not_resolved")
+
+    def test_the_next_address_is_tried(self):
+        opened, real = [], socket.socket
+
+        def limited(family=-1, *arguments, **options):
+            opened.append(family)
+            if family == socket.AF_INET6:
+                raise OSError(CANARY)
+            return real(family, *arguments, **options)
+        with socket.create_server(("127.0.0.1", 0)) as unused:
+            closed = unused.getsockname()
+        with FixtureServer() as server:
+            found = [(socket.AF_INET6, 1, 6, "", ("::1", 1, 0, 0)), (socket.AF_INET, 1, 6, "", closed),
+                     (socket.AF_INET, 1, 6, "", ("127.0.0.1", server.port))]
+            endpoint = Endpoint("https://memory.example/mcp")
+            with patch("socket.getaddrinfo", return_value=found), patch("socket.socket", limited):
+                reply = wire.Reply(endpoint, None, Request("GET", (), b"", 1024), Deadline(5))
+            self.assertEqual(reply.status, 401)
+            reply.close()
+        self.assertEqual(opened[:3], [socket.AF_INET6, socket.AF_INET, socket.AF_INET])
 
     def test_a_slow_name_lookup_does_not_outlast_the_timeout(self):
         release = threading.Event()

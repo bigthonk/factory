@@ -85,8 +85,7 @@ class HostedClient:
 
     def open(self, cancel=None):
         """Starts the session. `with HostedClient(...) as client:` does this too."""
-        if not self._config.enabled:
-            raise Disabled("disabled", "open", settled=True)
+        self._need_enabled("open")
         check_cancel(cancel, "open")
         with self._turn("open"):
             if self._open:
@@ -122,10 +121,12 @@ class HostedClient:
     # The tools -----------------------------------------------------------------------
 
     def status(self, *, cancel=None):
+        self._need_enabled("status")
         return self._read("status", {}, model.status, cancel)
 
     def search(self, query, *, vaults=None, repos=None, scope=None, path=None, kinds=None,
                mode=None, limit=None, cursor=None, detailed=False, cancel=None):
+        self._need_enabled("search")
         arguments = dict(
             query=text(query, "search"), vault=texts(vaults, "search"), repo=texts(repos, "search"),
             scope=texts(scope, "search"), path=path, kind=texts(kinds, "search"), mode=mode,
@@ -135,6 +136,7 @@ class HostedClient:
     def read(self, *, note=None, vault=None, anchor=None, repo=None, path=None, commit=None,
              symbol=None, ref=None, lines=None, max_lines=None, cancel=None):
         """Reads one note, one file or one commit. `lines` is (first, last)."""
+        self._need_enabled("read")
         arguments = dict(note=note, vault=vault, anchor=anchor, repo=repo, path=path, commit=commit,
                          symbol=symbol, ref=ref, max_lines=max_lines,
                          lines=None if lines is None else sequence(lines, int, "read"))
@@ -145,6 +147,7 @@ class HostedClient:
     def links(self, *, note=None, vault=None, line_id=None, repo=None, path=None, symbol=None,
               direction=None, kinds=None, depth=None, limit=None, cursor=None, cancel=None):
         """Follows the links of one note or one repository."""
+        self._need_enabled("links")
         arguments = dict(note=note, vault=vault, line_id=line_id, repo=repo, path=path, symbol=symbol,
                          direction=direction, kind=texts(kinds, "links"), depth=depth, limit=limit,
                          cursor=cursor)
@@ -160,6 +163,7 @@ class HostedClient:
         answer does not settle whether the lines landed, this raises `UncertainWrite`. The
         client never sends them again.
         """
+        self._need_enabled("note_append")
         lines = (sequence(observations, Observation, "note_append")
                  + sequence(relations, Relation, "note_append"))
         if not lines or (title is None) == (expected_checksum is None):
@@ -201,8 +205,6 @@ class HostedClient:
         return self._tool(name, arguments, parse, self._config.timeout, cancel)
 
     def _tool(self, name, arguments, parse, seconds, cancel):
-        if not self._config.enabled:
-            raise Disabled("disabled", name, settled=True)
         check_cancel(cancel, name)
         arguments = {key: value for key, value in arguments.items() if value is not None}
         with self._turn(name):
@@ -252,9 +254,16 @@ class HostedClient:
                 confirmed = self._send(None, "close", Deadline(self._config.timeout), accepted, "DELETE")
             except ClientError:
                 pass
+        self._forget()
+        return confirmed
+
+    def _need_enabled(self, operation):
+        if not self._config.enabled:
+            raise Disabled("disabled", operation, settled=True)
+
+    def _forget(self):
         self._token = self._session = self._version = None
         self._open = False
-        return confirmed
 
     def _turn(self, operation):
         return Turn(self._busy, operation)
@@ -287,7 +296,7 @@ class HostedClient:
             if answer is not None:
                 answer.close()
         if failure.reason == "session_lost":
-            self._session, self._open = None, False
+            self._forget()
         raise failure
 
     def _headers(self, message):
@@ -449,7 +458,7 @@ def refuse_constant(_):
 def events(chunks):
     """The data of each server-sent event, as soon as the blank line after it is there."""
     parts, data, after_return = [], [], False
-    for chunk in chunks:
+    for chunk in filter(None, chunks):
         if after_return and chunk.startswith(b"\n"):
             chunk = chunk[1:]  # The second half of a line end that two chunks share.
         after_return = chunk.endswith(b"\r")

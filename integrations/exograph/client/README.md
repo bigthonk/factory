@@ -106,7 +106,7 @@ python3 -m unittest discover -s integrations/exograph
 python3 -m unittest discover -s examples/replay
 ```
 
-These run 45, 7 and 4 tests and each prints `OK`. They need no network or account and use fake transports and loopback servers. The two HTTPS tests create a throwaway certificate with `openssl`, and are skipped without it.
+These run 46, 7 and 4 tests and each prints `OK`. They need no network or account and use fake transports and loopback servers. The two HTTPS tests create a throwaway certificate with `openssl`, and are skipped without it.
 
 ## A possible next step
 

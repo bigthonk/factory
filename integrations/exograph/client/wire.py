@@ -188,7 +188,10 @@ class Reply:
         addresses = resolve(endpoint, self._deadline)
         for place, (family, address) in enumerate(addresses):
             self.close()
-            self._sock = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                self._sock = socket.socket(family, socket.SOCK_STREAM)
+            except OSError:
+                continue  # This machine may lack the address family, and have the next one.
             # One silent address must not use up the time of the others.
             if self._reach(address, self._deadline.left() / (len(addresses) - place)):
                 break

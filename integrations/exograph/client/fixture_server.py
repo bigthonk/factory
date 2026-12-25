@@ -173,7 +173,7 @@ class FixtureServer:
         elif self.sessions.get(session) != worker:
             self.reply(handler, 404, b"Not Found: Session not found\n", "text/plain")
         elif handler.command == "DELETE":
-            del self.sessions[session]
+            self.sessions.pop(session, None)
             self.reply(handler, 202)
         elif "id" not in message:
             self.reply(handler, 202)
