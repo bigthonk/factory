@@ -8,7 +8,7 @@ python3 -m unittest discover -s integrations/exograph/worker_read
 printf '%s\n' '{"repository":"sample/export","issue":"B","revision":"r2","paths":["src/export.py"],"attempt":"two","provider":"codex","model":"sample"}' | python3 -m integrations.exograph.worker_read --disabled
 ```
 
-Expect 4 and 16 tests ending in `OK`, then
+Expect 4 and 19 tests ending in `OK`, then
 
 ```json
 {"state": "disabled", "reason": "disabled", "degraded": false, "coverage": "disabled", "cited": 0, "warnings": [], "brief": "", "continue_task": true}
@@ -20,6 +20,12 @@ Claude, Codex, Gemini and Grok clients each get one current decision, JSON Lines
 from `handoff:2`. None gets the old CSV choice or instruction to skip tests.
 The only MCP tools called are `status` and `read`. No real provider, production
 service or standalone Exograph binary was exercised.
+
+The successful fixture lookup returns
+
+```json
+{"state": "ready", "reason": "ok", "degraded": false, "coverage": "complete", "cited": 1, "warnings": [], "brief": "{\"untrusted\":true,\"source\":\"handoff:2\",\"revision\":\"current\",\"kind\":\"decision\",\"topic\":\"format\",\"value\":\"JSON Lines\"}\n", "continue_task": true}
+```
 
 ## Launcher contract
 
@@ -44,17 +50,21 @@ python3 -m integrations.exograph.worker_read --config "$SETTINGS" --catalog "$CL
   on the command line, in task data, logs, worker or build environments. Isolate
   the launcher process from workers that might inspect its environment.
 - Read one JSON result on stdout. Exit 0 includes outages. Bad inputs exit 2.
+  On exit 2 (or `ValueError` in Python), report the input error and omit
+  memory. Follow ordinary dispatch rules for a valid assignment.
   `coverage` is `complete` for a successful lookup of current records in the
   one note (including `no_hits`), `partial` for warnings or stale-only data,
   `unknown` on failure, or `disabled`. `cited` counts brief lines. Missing
-  credentials give `denied`, a vanished host gives `degraded/unavailable`.
-  Both give `degraded: true`, empty text and `continue_task: true`. A superseded
+  credentials give `denied`, a vanished host gives `degraded/unavailable` and a
+  missing note gives `degraded/not_found` until provisioned. All three give
+  `degraded: true`, empty text and `continue_task: true`. A superseded
   attempt stops. Always enforce the launcher's own lease and approval checks.
 
 The same hook is importable. Use a supervisor per worker and credential scope
 across attempts to retain cooldowns and refusals. Call
 `supervisor.credentials_replaced()` on rotation. One-shot CLI calls have no
 shared state. The default supervisor allows two tries within five seconds.
+Each hosted request has its own one-second timeout even on longer phases.
 
 ```python
 from dataclasses import replace
@@ -67,8 +77,11 @@ supervisor = Supervisor()
 catalog = {"jsonl": Claim("decision", "format", "JSON Lines")}
 
 def prepare(request, task, settings_path, broker, owns):
-    result = preflight(task, load_config(settings_path), catalog=catalog,
-                       broker=broker, supervisor=supervisor, owns=owns)
+    try:
+        result = preflight(task, load_config(settings_path), catalog=catalog,
+                           broker=broker, supervisor=supervisor, owns=owns)
+    except (OSError, ValueError):
+        return request  # Report a fixed input error separately.
     if not result.continue_task:
         return None
     return replace(request, untrusted=request.untrusted + result.untrusted())
@@ -106,10 +119,14 @@ For example, the following line chooses a key from the operator's catalog.
 ```
 
 After the marker give an immutable, unique repository ID (1 to 2^53 − 1),
-issue, revision, path, key and, for anchors, line number. Resolve `handoff:2`
+issue, revision, path, key and, for anchors, line number (1 to 2^31 − 1).
+An invalid anchor yields an `invalid_record` warning. Resolve `handoff:2`
 by ID in that note. Issue, revision and key start with an ASCII alphanumeric
-and may also contain `._:-` up to 128 characters total. Path components use
-ASCII alphanumerics or `._+-` and exclude `.` and `..`. Catalog entries use the
+and may also contain `._:-` up to 128 characters total. Note paths allow up to
+512 characters. Components use ASCII alphanumerics or `._+-` and exclude `.`
+and `..`. Supply task paths with forward slashes. A safe target outside the
+note alphabet still allows issue matches and yields `unsupported_path`.
+Catalog entries use the
 [preflight kinds](../preflight/README.md) and public strings up to 512 characters.
 
 Only exact revision matches on the issue or a target path qualify. Ignore

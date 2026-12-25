@@ -9,7 +9,7 @@ from providers.memory.access import ISSUED
 from providers.memory.settings import Attempt, MemoryConfig, Problem, resolve_secret
 from workers.memory import State, Supervisor
 
-from .snapshot import Snapshot, WORD, note_path, valid_path, validate_catalog
+from .snapshot import Snapshot, WORD, note_path, supported_path, validate_catalog
 
 
 @dataclass(frozen=True)
@@ -35,20 +35,22 @@ class Result:
                     warnings=list(self.warnings), brief=self.brief, continue_task=self.continue_task)
 
 
+def _relative(path):
+    return (type(path) is str and "\0" not in path and "\\" not in path
+            and not re.match(r"[a-zA-Z]:", path)
+            and all(part not in ("", ".", "..") for part in path.split("/")))
+
+
 def _task(row):
     if (not isinstance(row, dict) or set(row) != {
             "repository", "issue", "revision", "paths", "attempt", "provider", "model"}
-            or type(row["paths"]) is not list or not all(map(valid_path, row["paths"]))):
+            or type(row["repository"]) is not str or not row["repository"].strip()
+            or type(row["paths"]) is not list or not all(map(_relative, row["paths"]))):
         raise ValueError("invalid task envelope")
-    attempt = Attempt(row["attempt"], row["issue"], row["revision"], row["provider"], row["model"])
-    if not all(re.fullmatch(WORD, v) for v in (attempt.issue, attempt.revision)):
-        raise ValueError("invalid issue or revision")
-    query = Query(row["repository"], attempt.issue, attempt.revision, tuple(row["paths"]))
-    note_path(query.repository)
-    return attempt, query
+    return Attempt(row["attempt"], row["issue"], row["revision"], row["provider"], row["model"])
 
 
-def _read(call, config, broker, query, catalog):
+def _read(call, config, broker, query, catalog, skipped_paths):
     try:
         secret = resolve_secret(config, broker, time.time, ISSUED)
     except Problem:
@@ -73,7 +75,10 @@ def _read(call, config, broker, query, catalog):
     finally:
         secret.clear()
 
-    brief = Snapshot(document, query, config.vault).brief(query, catalog)
+    snapshot = Snapshot(document, query, config.vault, catalog)
+    if skipped_paths:
+        snapshot.warnings.add("unsupported_path")
+    brief = snapshot.brief(query, catalog)
     if ISSUED.found_in(brief.text, *brief.warnings):
         raise PermissionError
     return brief
@@ -86,14 +91,20 @@ def preflight(task, config=MemoryConfig(), *, catalog=None, broker=None, supervi
     Reuse a Supervisor for consecutive attempts under the same credential. A broker
     receives the configured secret_ref and returns a providers.memory.settings.Secret.
     """
-    attempt, query = _task(task)
+    attempt = _task(task)
     if type(config) is not MemoryConfig or config.mode not in ("disabled", "retrieval_only"):
         raise ValueError("expected disabled or retrieval_only provider settings")
     if config.mode == "disabled":
         return Result("disabled", "disabled", "disabled")
+    if not all(re.fullmatch(WORD, v) for v in (attempt.issue, attempt.revision)):
+        raise ValueError("invalid issue or revision")
+    paths = tuple(filter(supported_path, task["paths"]))
+    skipped = len(paths) != len(task["paths"])
+    query = Query(task["repository"], attempt.issue, attempt.revision, paths)
+    note_path(query.repository)
     validate_catalog(catalog)
     session = (supervisor or Supervisor()).session(attempt.id, owns)
-    report = session.preflight(lambda call: _read(call, config, broker, query, catalog))
+    report = session.preflight(lambda call: _read(call, config, broker, query, catalog, skipped))
     coverage = "unknown"
     if report.state == State.READY:
         coverage = "complete"

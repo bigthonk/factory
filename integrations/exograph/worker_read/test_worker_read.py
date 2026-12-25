@@ -255,6 +255,41 @@ class WorkerReadTests(unittest.TestCase):
         result = self.run_hook(catalog={"jsonl": Claim("decision", "format", "界" * 512)})
         self.assertEqual((result.coverage, result.brief, result.warnings), ("partial", "", ("token_limit",)))
 
+    def test_bad_anchors_do_not_poison_the_snapshot_or_start_a_cooldown(self):
+        supervisor = Supervisor()
+        catalog = dict(CATALOG, here=Claim("anchor", "entry", "export function"))
+        self.server.memory.notes[NOTE] = [
+            CURRENT, "- factory-v1 5 B r2 src/export.py here",
+            "- factory-v1 6 B r2 src/export.py here 2147483648",
+            "- factory-v1 7 B r2 src/export.py here 23"]
+        result = self.run_hook(catalog=catalog, supervisor=supervisor)
+        self.assertEqual((result.coverage, result.warnings), ("partial", ("invalid_record",)))
+        decision, anchor = map(json.loads, result.brief.splitlines())
+        self.assertEqual(decision["value"], "JSON Lines")
+        self.assertEqual(anchor["anchor"], "src/export.py:23")
+        self.server.memory.notes[NOTE] = [CURRENT]
+        self.assertEqual(self.run_hook(supervisor=supervisor).reason, "ok")
+        self.assertEqual(tools(self.server), ["status", "read"] * 2)
+
+    def test_paths_outside_the_note_alphabet_do_not_block_the_task(self):
+        task = dict(TASK, paths=["app/[id]/page.tsx", "résumé @ draft"])
+        self.assertEqual(json.loads(cli(task, "--disabled").stdout)["state"], "disabled")
+        self.assertEqual(preflight(task).state, "disabled")
+        result = self.run_hook(task=task)
+        self.assertTrue(result.continue_task)
+        self.assertEqual((result.coverage, result.warnings), ("partial", ("unsupported_path",)))
+        self.assertEqual(json.loads(result.brief)["value"], "JSON Lines")
+        for path in ("/file", "C:/file", "path/../file", "../file"):
+            with self.assertRaises(ValueError):
+                self.run_hook(task=dict(TASK, paths=[path]))
+
+    def test_issue_matches_outrank_earlier_path_only_matches(self):
+        self.server.memory.notes[NOTE] = [
+            f"- factory-v1 {key} A r2 src/export.py csv" for key in range(3, 70)] + [CURRENT]
+        result = self.run_hook()
+        self.assertIn("search_limit", result.warnings)
+        self.assertEqual(json.loads(result.brief.splitlines()[0])["source"], "handoff:2")
+
     def test_duplicate_citations_are_ambiguous(self):
         self.server.memory.notes[NOTE] = [CURRENT, CURRENT]
         self.assertEqual(self.run_hook().reason, "protocol")

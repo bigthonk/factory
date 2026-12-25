@@ -10,7 +10,7 @@ WORD = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
 KINDS = ("decision", "attempt", "rejected", "handoff", "anchor")
 
 
-def valid_path(path):
+def supported_path(path):
     return (type(path) is str and 0 < len(path) <= 512
             and all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._+-]+", part)
                     for part in path.split("/")))
@@ -35,7 +35,7 @@ def note_path(repository):
 class Snapshot:
     """Search and read the same immutable snapshot, never a path chosen by a hit."""
 
-    def __init__(self, document, query, vault):
+    def __init__(self, document, query, vault, catalog):
         where = document.location
         if (where.note != note_path(query.repository) or where.vault != vault
                 or not where.checksum or where.repo is not None
@@ -61,8 +61,7 @@ class Snapshot:
             _, _, key, issue, revision, path, claim, *anchor = parts
             if (not re.fullmatch("[1-9][0-9]{0,15}", key) or int(key) >= 2**53
                     or not all(re.fullmatch(WORD, v) for v in (issue, revision, claim))
-                    or not valid_path(path)
-                    or anchor and not re.fullmatch("[1-9][0-9]{0,9}", anchor[0])):
+                    or not supported_path(path)):
                 self.warnings.add("invalid_record")
                 continue
             record_id = int(key)
@@ -74,6 +73,12 @@ class Snapshot:
             if revision != query.revision:
                 stale = True
                 continue
+            entry = catalog.get(claim)
+            if (anchor and (not re.fullmatch("[1-9][0-9]{0,9}", anchor[0])
+                            or int(anchor[0]) >= 2**31)
+                    or entry and (entry.kind == "anchor") != bool(anchor)):
+                self.warnings.add("invalid_record")
+                continue
             self.records[record_id] = dict(
                 repository=query.repository, issue=issue, revision=revision, path=path,
                 id=record_id, visible=True, claim=claim, line=int(anchor[0]) if anchor else None)
@@ -81,7 +86,11 @@ class Snapshot:
             self.warnings.add("stale")
 
     def search(self, query, *, limit, timeout):
-        return list(self.records.values())[:limit]
+        # Apply preflight's current-revision priority before clipping the window.
+        def priority(record):
+            return (record["issue"] != query.issue, record["path"] not in query.paths, record["id"])
+
+        return sorted(self.records.values(), key=priority)[:limit]
 
     def read(self, repository, record_id, *, timeout):
         return self.records[record_id]
