@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import io
+import itertools
 import json
 import socket
 import subprocess
@@ -12,7 +13,7 @@ from unittest import mock
 import dry_run
 from clients import CLIENTS, FakeAntigravity, fake_clients
 from config import parse_config
-from contract import FINDINGS_SCHEMA, Budget, strict_json
+from contract import FALLBACK_CAUSES, FINDINGS_SCHEMA, Budget, strict_json
 from dry_run import BUDGET, available, blind_review, fixture, implement
 from selection import eligible_routes, run, run_all
 
@@ -196,6 +197,23 @@ class OutcomeTests(unittest.TestCase):
                 response = envelope("claude_done", cost_cents=5, **change)
                 result, _ = play(config, implement(1), {"claude-plan": [response]})
                 self.assertEqual((result.reason, result.outcome.cost_cents), ("unexpected_billing", 5))
+
+    def test_no_defect_turns_a_stop_into_a_switch(self):
+        config = operator(
+            {"primary": "claude-plan", "alternatives": ["codex-plan"], "fallback_on": list(FALLBACK_CAUSES)}
+        )
+        stops = {
+            "approval_required": {"status": "error", "code": "approval_required"},
+            "model_mismatch": {"model": "other-model"},
+            "unexpected_billing": {"cost_cents": 1},
+        }
+        defects = ({}, {"usage": []}, {"extra": 1}, {"status": "fine"}, {"output": ""})
+        for (reason, stop), defect, code in itertools.product(stops.items(), defects, (0, 1)):
+            with self.subTest(reason=reason, defect=defect, exit_code=code):
+                response = dict(envelope("claude_done", **dict(stop, **defect)), exit_code=code)
+                result, clients = play(config, implement(1), {"claude-plan": [response]})
+                self.assertEqual((result.state, result.reason), ("paused", reason))
+                self.assertEqual(clients["codex-plan"].invocations, [])
 
     def test_uninterpretable_charge_stops_for_a_person(self):
         config = operator({"fallback_on": ["malformed"]})
@@ -476,6 +494,32 @@ class AntigravityTests(unittest.TestCase):
                 self.assertEqual((result.reason, result.why), ("approval_required", "needs_operator"))
                 self.assertIsNone(result.outcome.output)
                 self.assertEqual(clients["codex-plan"].invocations, [])
+
+    def test_no_defect_turns_a_terminal_status_into_a_switch(self):
+        config = operator(
+            {"primary": "gemini-plan", "alternatives": ["codex-plan"], "fallback_on": list(FALLBACK_CAUSES)}
+        )
+        request = replace(implement(1), permission="read-only")
+        stops = {"WAITING": "approval_required", "CANCELED": "cancelled", "INTERRUPTED": "cancelled"}
+        for (status, reason), change, code in itertools.product(
+            stops.items(), ({}, {"usage": []}, {"response": ""}, {"error": 3}), (0, 1)
+        ):
+            with self.subTest(status=status, change=change, exit_code=code):
+                response = dict(envelope("gemini_review", status=status, **change), exit_code=code)
+                result, clients = play(config, request, {"gemini-plan": [response]})
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(clients["codex-plan"].invocations, [])
+
+    def test_unrecognized_diagnostics(self):
+        for change in ({}, {"usage": []}, {"structured_output": None}):
+            response = dict(envelope("gemini_review", **change), stderr="something new")
+            self.assertEqual(self.review(response)[0].reason, "approval_required")
+        # On a late run the same text says nothing about approval.
+        late = raw("gemini_review", stderr="something new", seconds=61)
+        self.assertEqual(self.review(late)[0].reason, "timeout")
+        # Progress text before the reason does not hide it.
+        response = raw("gemini_auth_required", stderr="Connecting...\nauthentication required: sign in")
+        self.assertEqual(self.review(response)[0].reason, "auth_required")
 
     def test_client_side_timeout(self):
         result, _ = self.review(envelope("gemini_quota_exhausted", error="timed out after 60s"))

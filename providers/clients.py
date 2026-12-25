@@ -6,6 +6,15 @@ from contract import FALLBACK_CAUSES, FINDINGS_SCHEMA, Outcome, is_count, strict
 USAGE_FIELDS = ("input_tokens", "cached_tokens", "output_tokens", "total_tokens")
 
 
+def _note_usage(result, *args):
+    """Record token counts, or return the defect so the caller can raise it later."""
+    try:
+        result["usage"] = _usage(*args)
+    except ValueError as defect:
+        return defect
+    return None
+
+
 def _usage(row, names=USAGE_FIELDS):
     """Normalize token counts. Absent stays None; a bad value is a ValueError."""
     if row is None:
@@ -45,10 +54,12 @@ class FakeClient:
             raise LookupError("no scripted response left for " + route.name)
         raw = self.responses.pop(0)
         seconds, limit = raw["seconds"], request.budget.attempt_seconds
-        # Whatever arrives after a cancellation or time limit is discarded.
+        # Whatever arrives after a cancellation or time limit is discarded,
+        # including any charge it reports.
+        late = seconds > limit
         if cancel_after is not None and cancel_after < seconds and cancel_after <= limit:
             result, seconds = {"status": "cancelled"}, cancel_after
-        elif seconds > limit:
+        elif late:
             result, seconds = {"status": "timeout"}, limit
         else:
             # `parse` fills in facts as it reads them, so a malformed response
@@ -58,9 +69,9 @@ class FakeClient:
                 result["status"] = self.parse(raw, route, request, result)
             except ValueError:
                 result["status"] = "malformed"
-        # A denied action stops for a person however the run ended, including a
-        # timeout or an unreadable response. Otherwise it could cause a switch.
-        if result["status"] != "cancelled" and self.denied(raw):
+        # Unless the run was cancelled, a denied action stops for a person. A
+        # timeout or unreadable response must not turn it into a switch.
+        if result["status"] != "cancelled" and self.denied(raw, late):
             result["status"] = "approval_required"
             result.pop("output", None)
         return Outcome(
@@ -68,17 +79,22 @@ class FakeClient:
             access=route.access, model=route.model, seconds=seconds, **result
         )
 
-    def denied(self, raw):
-        """True if a diagnostic outside the envelope says an action was denied."""
+    def denied(self, raw, late):
+        """True if diagnostics outside the envelope suggest an action was denied."""
         return False
 
     def parse(self, raw, route, request, result):
-        """Return a status and record what was reported in `result`."""
+        """Return a status and record what was reported in `result`.
+
+        Anything that must stop for a person is checked before anything that
+        makes the response malformed, because operators may allow a switch on
+        malformed responses.
+        """
         row = strict_json(raw["stdout"])
         if not isinstance(row, dict):
             raise ValueError("unexpected envelope")
-        # Read the charge first, so that no other field can hide it. A charge we
-        # cannot interpret, or any charge on a subscription, needs a person.
+        defect = _note_usage(result, row.get("usage"))
+        # A charge we cannot interpret, or any charge on a subscription.
         cost = row.get("cost_cents")
         if cost is not None:
             if not is_count(cost):
@@ -86,20 +102,23 @@ class FakeClient:
             result["cost_cents"] = cost
             if cost and route.access == "subscription":
                 return "unexpected_billing"
-        result["usage"] = _usage(row.get("usage"))
+        code, model = row.get("code"), row.get("model")
+        if code == "approval_required":
+            return code
+        if isinstance(model, str):
+            result["reported_model"] = model
+            if model != route.model:
+                return "model_mismatch"
+        if defect:
+            raise defect
         if not set(row) <= {"status", "code", "model", "output", "usage", "cost_cents"}:
             raise ValueError("unexpected field")
         if row.get("status") == "error" and raw["exit_code"] != 0:
-            code = row.get("code")
-            known = FALLBACK_CAUSES + ("approval_required",)
-            return code if code in known else "failed"
+            return code if code in FALLBACK_CAUSES else "failed"
         if row.get("status") != "ok" or raw["exit_code"] != 0:
             raise ValueError("status and exit code disagree")
-        if not isinstance(row.get("model"), str):
+        if not isinstance(model, str):
             raise ValueError("missing model")
-        result["reported_model"] = row["model"]
-        if row["model"] != route.model:
-            return "model_mismatch"
         if not valid_output(request.output, row.get("output")):
             raise ValueError("output does not match the request")
         result["output"] = row["output"]
@@ -156,9 +175,14 @@ class FakeAntigravity(FakeClient):
             argv += ["--json-schema", json.dumps(FINDINGS_SCHEMA, sort_keys=True)]
         return dict(super().invocation(route, request), client="fake-antigravity", argv=argv)
 
-    def denied(self, raw):
-        lines = raw.get("stderr", "").splitlines()
-        return any(line.strip().lower().startswith(self.NOTICE) for line in lines)
+    def denied(self, raw, late):
+        # A tool that needed approval is denied softly: the run still exits 0
+        # with SUCCESS and only stderr says so. Any diagnostic on a run that
+        # exits 0 therefore counts, whether or not its wording is recognized.
+        stderr = raw.get("stderr", "")
+        if stderr.strip() and raw["exit_code"] == 0 and not late:
+            return True
+        return any(line.strip().lower().startswith(self.NOTICE) for line in stderr.splitlines())
 
     def _error(self, *messages):
         # Match the start of a diagnostic only. Model output is never searched.
@@ -171,33 +195,28 @@ class FakeAntigravity(FakeClient):
     def parse(self, raw, route, request, result):
         stdout, stderr, code = raw["stdout"], raw.get("stderr", ""), raw["exit_code"]
         if not stdout.strip() and code != 0:
-            return self._error(stderr)
+            return self._error(*stderr.splitlines())
         row = strict_json(stdout)
         if not isinstance(row, dict) or not isinstance(row.get("status"), str):
             raise ValueError("unexpected envelope")
-        result["usage"] = _usage(
-            row.get("usage"),
-            ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens"),
-        )
+        names = ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens")
+        defect = _note_usage(result, row.get("usage"), names)
         status = row["status"]
         if status in ("CANCELED", "INTERRUPTED"):
             return "cancelled"
         if status == "WAITING":
             return "approval_required"
+        if defect:
+            raise defect
         if status in ("INVALID", "RUNNING"):
             return "failed"
         if status == "ERROR" and code != 0:
             error = row.get("error", "")
             if not isinstance(error, str):
                 raise ValueError("error must be a string")
-            return self._error(error, stderr)
+            return self._error(error, *stderr.splitlines())
         if status != "SUCCESS" or code != 0:
             raise ValueError("status and exit code disagree")
-        # A tool that needed approval is denied softly: the run still exits 0
-        # with SUCCESS and only stderr says so. Any diagnostic we do not
-        # recognize therefore stops the run instead of counting as success.
-        if stderr.strip():
-            return "approval_required"
         if request.output == "findings":
             if row.get("json_schema", FINDINGS_SCHEMA) != FINDINGS_SCHEMA:
                 raise ValueError("a different schema was enforced")

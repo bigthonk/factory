@@ -36,7 +36,7 @@ The operator file ([sample](fixtures/operator.json)) defines routes and policies
 | `auth_required` | The client is not signed in |
 | `quota_exhausted` | The allowance is known to be used up |
 | `quota_unavailable` | No allowance is offered, or none could be observed |
-| `timeout` | The attempt reached its time limit and any late answer was discarded |
+| `timeout` | The attempt reached its time limit and any late answer was discarded, including a charge it reported |
 | `malformed` | The response did not match the client format or the requested output |
 | `failed` | Any other client error |
 
@@ -60,7 +60,7 @@ Paid overages are not supported, and `allow_paid_overages: true` is an error. A 
 
 The fake Gemini subscription client builds the command and reads the envelope described in the [headless mode guide](https://antigravity.google/docs/cli/headless/). The command is never run. Three details of that guide shape the adapter:
 
-- A tool that needed approval is denied while the run still reports `SUCCESS` and exits 0. Only stderr mentions it, and progress messages go there too. The adapter treats any stderr text on a successful run as `approval_required`. A live adapter will need to recognize harmless progress text, or successful runs that print it will pause too. A recognized denial notice pauses the request however the run ended.
+- A tool that needed approval is denied while the run still reports `SUCCESS` and exits 0. Only stderr mentions it, and progress messages go there too. The adapter treats any stderr text on a run that exits 0 as `approval_required`. A live adapter will need to recognize harmless progress text, or successful runs that print it will pause too. A recognized denial notice pauses the request even if the run failed or timed out, unless it was cancelled.
 - Headless runs use `auto` mode where it is available, which approves workspace edits. The adapter always sets `--mode`, using `plan` for read-only work. It never adds `--dangerously-skip-permissions`.
 - The JSON envelope does not name the model, so `reported_model` stays `null`.
 
