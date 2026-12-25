@@ -30,10 +30,14 @@ def _reason(event):
     return text if usable_text(text) else "recorded, but not readable text"
 
 
+class RepeatedField(ValueError):
+    pass
+
+
 def _unique_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("repeated field")
+        raise RepeatedField
     return fields
 
 
@@ -46,6 +50,8 @@ def _parse(raw):
     try:
         event = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields,
                            parse_constant=_reject_constant)
+    except RepeatedField:
+        return {}, "names the same field twice"
     except (ValueError, RecursionError):
         return {}, "not a complete JSON object"
     if not isinstance(event, dict):

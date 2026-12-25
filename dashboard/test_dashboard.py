@@ -250,6 +250,17 @@ class EvidenceTests(unittest.TestCase):
                 text.encode("utf-8")
                 Page(text)
 
+    def test_a_repeated_field_is_named_as_the_problem(self):
+        view = build_view(b'{"id":"x","id":"y","minute":0,"issue":"A","kind":"started"}')
+        self.assertEqual(view["used"], 0)
+        self.assertEqual(view["set_aside"][0]["reason"], "names the same field twice")
+
+    def test_an_unusable_record_does_not_claim_its_id(self):
+        view = build_view(b'{"id":"x","minute":1,"issue":"A","kind":"paused"}\n'
+                          b'{"id":"x","minute":2,"issue":"B","kind":"started"}')
+        self.assertEqual((names(view, "active"), names(view, "unseen")), (["B"], ["A"]))
+        self.assertEqual([row["line"] for row in view["set_aside"]], [1])
+
     def test_blank_lines_and_windows_line_ends_are_fine(self):
         data = stream((0, "A", "started"), (1, "A", "passed")).replace(b"\n", b"\r\n\r\n")
         view = build_view(data)

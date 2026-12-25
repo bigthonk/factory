@@ -42,7 +42,7 @@ The starter replay stops at an event it cannot place. The dashboard continues an
 | Input | What the dashboard does |
 | --- | --- |
 | The same event again | Counts it once and lists the repeated lines |
-| The same id with different content | Keeps the first in the file, sets the other aside and marks both issues |
+| The same id with different content | Keeps the first usable event, sets the other aside and marks both issues |
 | An event earlier than one above it | Places it by minute and marks it as out of order |
 | An unreadable line, an unknown kind, or an id or issue name with extra spaces | Sets it aside and lists its line number |
 | An event after landing | Shows it but does not reopen the issue |
