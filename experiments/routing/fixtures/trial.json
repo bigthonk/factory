@@ -1,0 +1,42 @@
+{
+  "operator": {
+    "version": 1,
+    "allow_metered_api": false,
+    "allow_paid_overages": false,
+    "routes": {
+      "claude-plan": {"provider": "claude", "model": "claude-example", "access": "subscription", "permission": "workspace-write"},
+      "claude-api": {"provider": "claude", "model": "claude-example", "access": "metered_api", "permission": "workspace-write", "reserve_cents": 50},
+      "codex-plan": {"provider": "codex", "model": "codex-example", "access": "subscription", "permission": "workspace-write"},
+      "gemini-plan": {"provider": "gemini", "model": "gemini-example", "access": "subscription", "permission": "read-only"}
+    },
+    "policies": {
+      "implement": {"primary": "claude-plan", "alternatives": ["claude-api", "codex-plan"], "fallback_on": ["quota_exhausted", "quota_unavailable"]},
+      "implement-codex": {"primary": "codex-plan", "alternatives": ["claude-plan"], "fallback_on": ["quota_exhausted", "quota_unavailable"]},
+      "review": {"primary": "gemini-plan", "alternatives": ["codex-plan", "claude-plan"], "fallback_on": ["quota_exhausted", "quota_unavailable"]},
+      "review-codex": {"primary": "codex-plan", "alternatives": ["gemini-plan", "claude-plan"], "fallback_on": ["quota_exhausted", "quota_unavailable"]},
+      "review-claude": {"primary": "claude-plan", "alternatives": ["gemini-plan", "codex-plan"], "fallback_on": ["quota_exhausted", "quota_unavailable"]}
+    }
+  },
+  "choices": {
+    "build": ["implement", "implement-codex"],
+    "review": ["review", "review-codex", "review-claude"]
+  },
+  "families": {"claude-example": "claude", "codex-example": "codex", "gemini-example": "gemini"},
+  "pools": {
+    "claude": {"provider": "claude", "limits": {"5h": 60, "week": 600}},
+    "codex": {"provider": "codex", "limits": {"5h": 40, "week": 400}},
+    "gemini": {"provider": "gemini", "limits": {"5h": 40, "week": 400}}
+  },
+  "route_pool": {"claude-plan": "claude", "codex-plan": "codex", "gemini-plan": "gemini"},
+  "repos": {"orchard": 3, "grove": 3},
+  "global_cap": 6,
+  "load_percent": {"build": 12, "light": 5, "review": 5, "recovery": 12},
+  "review_turns": 1,
+  "pace_percent": {"claude": 100, "codex": 115, "gemini": 100},
+  "rework_percent": 50,
+  "review_limit": 3,
+  "person_minutes": 45,
+  "starved_minutes": 90,
+  "least_known": 20,
+  "tolerated_minutes": {"longest_wait": 15, "other_wait": 5}
+}
