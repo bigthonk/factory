@@ -104,6 +104,9 @@ def _fold(name, events, limit, as_of, stale_after):
     passes, reviews, notes = [], [], []
     for event in events:
         minute, kind = event["minute"], event["kind"]
+        text = event.get("reason") if usable_text(event.get("reason")) else None
+        if kind == "deferred":
+            event["notes"].append(f"Reason: {text or 'none recorded'}")
         if landed is not None:
             event["notes"].append("Does not change the state: it comes after the issue landed")
             notes.append(f"A {kind} event at minute {minute} comes after landing. "
@@ -121,9 +124,7 @@ def _fold(name, events, limit, as_of, stale_after):
         elif kind == "deferred":
             if deferred_since is None:
                 deferred_since = minute
-            text = event.get("reason")
-            reason = text if usable_text(text) else None
-            event["notes"].append(f"Reason: {reason or 'none recorded'}")
+            reason = text
         else:
             if deferred_since is not None:
                 notes.append(f"A {kind} event at minute {minute} arrived while the issue was "
@@ -179,8 +180,8 @@ def _evidence(lane, start, start_is_first, passes, reviews, landed, at_limit, qu
         rows.append(("Start", "missing", "Later work is recorded but its start is not. "
                                          "Time since start is unknown."))
     elif not start_is_first:
-        rows.append(("Start", "missing", f"The only start is at minute {start}, after other "
-                                         "work. An earlier start may be missing."))
+        rows.append(("Start", "missing", f"The first recorded start is at minute {start}, "
+                                         "after other work. An earlier start may be missing."))
     else:
         rows.append(("Start", "observed", f"Minute {start}."))
 

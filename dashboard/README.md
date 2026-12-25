@@ -31,6 +31,7 @@ python3 dashboard/build.py --events examples/replay/events.jsonl --as-of 20 --ex
 
 Open an issue to see its evidence, with an explanation for anything missing or delayed, and its events in minute order.
 
+- **Each issue is counted once.** A pending adjudication takes precedence over a deferral, which its drill-down still shows.
 - **Data age** is the time from the newest event to the as-of minute. The page never reads the clock. Without an as-of minute, age and delays are unknown.
 - **Coverage** is how many expected issues have at least one usable event. Without a list of expected issues it is unknown.
 - **Missing** evidence should already exist, such as the start of an issue that has landed. **Delayed** evidence is the next step for an active issue that has been quiet for longer than the threshold. Neither proves that a worker failed.

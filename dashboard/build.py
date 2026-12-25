@@ -211,6 +211,12 @@ def render(view, title, about, source, nav=()):
 """
 
 
+def write_page(path, text):
+    """Replace a page. A link is removed first, so its target is never written."""
+    path.unlink(missing_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def build_examples(out):
     """Write one page per bundled scenario and return the paths."""
     scenarios = json.loads((FIXTURES / "scenarios.json").read_text(encoding="utf-8"))
@@ -221,9 +227,8 @@ def build_examples(out):
         view = build_view((FIXTURES / row["events"]).read_bytes(), as_of=row["as_of"],
                           expected=row["expected"])
         paths.append(out / f"{row['page']}.html")
-        paths[-1].write_text(render(view, row["name"], row["about"],
-                                    "Synthetic example. All issues and times are invented.", nav),
-                             encoding="utf-8")
+        write_page(paths[-1], render(view, row["name"], row["about"],
+                                     "Synthetic example. All issues and times are invented.", nav))
     return paths
 
 
@@ -259,9 +264,8 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         parser.error(str(error))
     args.out.mkdir(parents=True, exist_ok=True)
-    page.write_text(render(view, "Local events", "Built from a file you supplied.",
-                           "Static snapshot. It does not update or contact any service."),
-                    encoding="utf-8")
+    write_page(page, render(view, "Local events", "Built from a file you supplied.",
+                            "Static snapshot. It does not update or contact any service."))
     print(f"Open {page}")
     return 0
 

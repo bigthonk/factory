@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -115,6 +116,13 @@ class LaneTests(unittest.TestCase):
         issue = find(build_view(data, limit=1), "A")
         self.assertEqual(issue["lane"], "adjudication")
         self.assertIn("Also deferred", issue["notes"][0])
+
+    def test_a_deferral_after_landing_keeps_its_reason(self):
+        event = dict(id="x", minute=2, issue="A", kind="deferred", reason="Waits for B")
+        data = stream((0, "A", "started"), (1, "A", "landed"))
+        view = build_view(data + b"\n" + json.dumps(event).encode())
+        self.assertEqual(names(view, "completed"), ["A"])
+        self.assertIn("Reason: Waits for B. Does not change the state", page_for(view))
 
     def test_every_deferral_reason_stays_in_the_history(self):
         events = [dict(id="a", minute=0, issue="A", kind="deferred", reason="First wait"),
@@ -324,6 +332,18 @@ class CommandTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.run_main("--events", events, "--out", folder)
                 self.assertEqual(events.read_bytes(), data)
+
+    def test_a_link_at_a_page_is_replaced_not_followed(self):
+        for link in (os.symlink, os.link):
+            with self.subTest(link=link.__name__), tempfile.TemporaryDirectory() as folder:
+                target = Path(folder) / "events.jsonl"
+                target.write_text("keep")
+                out = Path(folder) / "out"
+                out.mkdir()
+                link(target, out / "index.html")
+                build.build_examples(out)
+                self.assertEqual(target.read_text(), "keep")
+                self.assertIn("Mixed work", (out / "index.html").read_text(encoding="utf-8"))
 
     def test_bad_options(self):
         events = REPLAY / "events.jsonl"
