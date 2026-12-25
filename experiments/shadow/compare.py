@@ -150,9 +150,19 @@ def needs_attention(report):
     return bool(report["undecided"] or report["differences"] or report["flags"])
 
 
-def load_lines(path):
-    with open(path, encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream]
+def load(path, lines=False):
+    """Read one JSON document, or one per line, and name the file and line in any error."""
+    place, rows = str(path), []
+    try:
+        with open(path, encoding="utf-8") as stream:
+            if not lines:
+                return json.load(stream)
+            for number, line in enumerate(stream, 1):
+                place = f"{path} line {number}"
+                rows.append(json.loads(line))
+        return rows
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"{place}: {error}") from error
 
 
 def main():
@@ -168,9 +178,8 @@ def main():
     try:
         if Path(args.existing).resolve() == Path(args.proposed).resolve():
             raise ValueError("both streams come from the same file")
-        with open(args.snapshot, encoding="utf-8") as stream:
-            snapshot = json.load(stream)
-        report = compare(snapshot, load_lines(args.existing), load_lines(args.proposed), args.tolerance)
+        streams = load(args.existing, lines=True), load(args.proposed, lines=True)
+        report = compare(load(args.snapshot), *streams, args.tolerance)
     except (OSError, ValueError) as error:
         print(f"cannot compare: {error}", file=sys.stderr)
         return 2

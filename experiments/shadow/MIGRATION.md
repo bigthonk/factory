@@ -47,7 +47,14 @@ A switch is a separate decision by the operator, based on the recorded compariso
 
 ## Rollback
 
-During the comparison, stop the proposed dispatcher and remove its access. The existing one never stopped, so there is nothing to restore.
+During the comparison, the proposed dispatcher should have changed nothing, but check before relying on that:
+
+1. Stop the proposed dispatcher and remove its access.
+2. Look for anything its identity changed, such as claims, workers, comments or merges.
+3. Stop any worker it started, then release that worker's claim. A claim left behind would keep the existing dispatcher from picking up the issue.
+4. Confirm that the existing dispatcher is still making decisions. If it slowed down or failed, restore its saved configuration and check again.
+
+If step 2 finds nothing and the existing dispatcher is healthy, there is nothing to restore.
 
 After a switch:
 
@@ -59,4 +66,4 @@ After a switch:
 6. Take a new snapshot after its first pass. Check that it picked up released issues and left active claims alone.
 7. Keep the snapshots, streams and reports, and write down what triggered the rollback.
 
-Work that already merged is not undone by these steps. Review it separately.
+Neither list undoes work that already merged. Review it separately.

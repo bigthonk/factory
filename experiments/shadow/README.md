@@ -6,13 +6,15 @@ Before a new dispatcher takes over from an existing one, let both decide from th
 
 ## Run it
 
-From the repository root, with Python 3.9 or newer:
+From the repository root:
 
 ```sh
 python3 experiments/shadow/compare.py
 python3 experiments/shadow/compare.py --proposed experiments/shadow/proposed-control.jsonl
 python3 -m unittest discover -s experiments/shadow
 ```
+
+The code is written for Python 3.9 or newer and has been tested on 3.12.
 
 The first command compares streams that differ on purpose and prints [expected-divergent.json](expected-divergent.json). The second is the control: both streams make the same decisions, and it prints [expected-control.json](expected-control.json).
 
@@ -59,7 +61,7 @@ A stream is a JSON Lines file with one decision per line, ordered by minute. Eve
 - `assign` adds `worker`, `policy` and an integer `budget`. Use the same budget unit in both streams.
 - `defer` adds a `reason`. Use the same short words in both streams, because the text is compared exactly.
 
-Take a new snapshot for each dispatcher pass. A repeated line with the same ID and content is ignored. A second assignment of an issue is flagged, and the first is the one compared. Any other second decision on an issue is an error, as are unknown fields, decisions from another snapshot and issues the snapshot does not contain.
+Take a new snapshot for each dispatcher pass. A repeated line with the same ID and content is ignored. A second assignment of an issue is flagged, and the first is the one compared. Any other second decision on an issue is an error, as are blank lines, unknown fields, decisions from another snapshot and issues the snapshot does not contain.
 
 ## Limits
 

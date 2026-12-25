@@ -9,14 +9,16 @@ from pathlib import Path
 from compare import HERE, compare, needs_attention
 
 SOURCE = HERE / "compare.py"
-# Runs the script and stops it at the first write, network connection or child process.
-GUARD = """
-import runpy, sys
+# Runs the script and exits with BLOCKED at the first write, network connection or child process.
+# The code is distinct from the script's own, so a late write cannot pass as an ordinary result.
+BLOCKED = 77
+GUARD = f"""
+import os, runpy, sys
 def guard(event, args):
     writes = event == "open" and (set(str(args[1] or "r")) & set("wax+") or args[2] & 3)
     blocked = ("socket.", "subprocess.", "os.", "shutil.", "ctypes.")
     if writes or (event.startswith(blocked) and event not in ("os.listdir", "os.scandir")):
-        raise SystemExit("blocked " + event)
+        os._exit({BLOCKED})
 script, *rest = sys.argv[1:]
 sys.argv = [script, *rest]
 sys.addaudithook(guard)
@@ -73,6 +75,17 @@ class FixtureTests(unittest.TestCase):
             result = self.run_script(*args)
             self.assertEqual((result.returncode, result.stdout), (2, ""), args)
             self.assertIn("cannot compare", result.stderr)
+
+    def test_parse_errors_name_the_file_and_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stream = Path(folder, "stream.jsonl")
+            first = json.dumps(assign("p"))
+            for name, second in {"blank line": "\n", "deep nesting": "[" * 200000}.items():
+                with self.subTest(name):
+                    stream.write_text(first + "\n" + second, encoding="utf-8")
+                    result = self.run_script("--proposed", stream)
+                    self.assertEqual((result.returncode, result.stdout), (2, ""))
+                    self.assertIn("stream.jsonl line 2", result.stderr)
 
 
 class DifferenceTests(unittest.TestCase):
@@ -192,9 +205,11 @@ class ReadOnlyTests(unittest.TestCase):
         return subprocess.run(command, capture_output=True, text=True)
 
     def test_a_run_writes_nothing_and_contacts_nothing(self):
-        result = self.guarded(SOURCE)
-        self.assertEqual(result.stdout, (HERE / "expected-divergent.json").read_text(encoding="utf-8"))
-        self.assertEqual(result.returncode, 1, result.stderr)
+        for name, code in {"control": 0, "divergent": 1}.items():
+            with self.subTest(name):
+                result = self.guarded(SOURCE, "--proposed", HERE / f"proposed-{name}.jsonl")
+                self.assertEqual(result.stdout, (HERE / f"expected-{name}.json").read_text(encoding="utf-8"))
+                self.assertEqual((result.returncode, result.stderr), (code, ""))
 
     def test_the_guard_works(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -207,7 +222,7 @@ class ReadOnlyTests(unittest.TestCase):
                 with self.subTest(name):
                     script = Path(folder, name + ".py")
                     script.write_text(code, encoding="utf-8")
-                    self.assertIn("blocked", self.guarded(script).stderr)
+                    self.assertEqual(self.guarded(script).returncode, BLOCKED)
             self.assertFalse(target.exists())
 
 
