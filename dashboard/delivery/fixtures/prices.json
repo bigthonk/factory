@@ -1,0 +1,7 @@
+{
+  "note": "Invented prices for invented models. None of these is a real rate.",
+  "prices": [
+    {"provider": "claude", "model": "claude-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-01-25T00:00:00Z", "per_million": {"uncached_input": "1", "cached_input": "0.1", "cache_write": "1.25", "cache_write_1h": "2", "output": "5"}, "context_tiers": []},
+    {"provider": "grok", "model": "grok-example", "source": "invented-list-2026-01", "currency": "USD", "effective_from": "2026-01-01T00:00:00Z", "checked_at": "2026-01-25T00:00:00Z", "per_million": {"uncached_input": "3", "cached_input": "0.75", "output": "15"}, "context_tiers": []}
+  ]
+}

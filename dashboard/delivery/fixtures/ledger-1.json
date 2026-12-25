@@ -1,0 +1,11 @@
+{
+  "note": "Invented bills. None of these is a real charge.",
+  "statement": {"start": "2026-02-02T00:00:00Z", "end": "2026-02-09T00:00:00Z"},
+  "rate_max_age_days": 45,
+  "bills": [
+    {"id": "claude-plan", "category": "subscription", "provider": "claude", "start": "2026-02-02T00:00:00Z", "end": "2026-03-04T00:00:00Z", "amount": "90", "currency": "USD", "source": "invented-invoice-1", "denominator": "attempts"},
+    {"id": "grok-1", "category": "api", "provider": "grok", "start": "2026-02-02T00:00:00Z", "end": "2026-02-09T00:00:00Z", "amount": "6", "currency": "USD", "source": "invented-invoice-2", "denominator": "attempts"},
+    {"id": "machines-1", "category": "compute", "start": "2026-02-02T00:00:00Z", "end": "2026-02-09T00:00:00Z", "amount": "8", "currency": "USD", "source": "invented-invoice-3", "denominator": "attempts"},
+    {"id": "ci-1", "category": "ci", "start": "2026-02-02T00:00:00Z", "end": "2026-02-09T00:00:00Z", "amount": "4", "currency": "USD", "source": "invented-invoice-4", "denominator": "attempts"}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "note": "Synthetic example. Every repository, issue, time and amount is invented.",
+  "as_of": "2026-02-19T00:00:00Z",
+  "minute_zero": "2026-02-02T00:00:00Z",
+  "events_through": "2026-02-19T00:00:00Z",
+  "outcomes": "outcomes.jsonl",
+  "log": "log.jsonl",
+  "events": "events.jsonl",
+  "spans": "spans.jsonl",
+  "prices": "prices.json",
+  "periods": [
+    {"start": "2026-02-02T00:00:00Z", "end": "2026-02-09T00:00:00Z", "ledger": "ledger-1.json", "usage": "usage-1.jsonl", "activity": "activity.json"},
+    {"start": "2026-02-09T00:00:00Z", "end": "2026-02-16T00:00:00Z", "ledger": "ledger-2.json", "usage": "usage-2.jsonl", "activity": "activity.json"},
+    {"start": "2026-02-16T00:00:00Z", "end": "2026-02-23T00:00:00Z", "ledger": "ledger-3.json", "usage": "usage-3.jsonl", "activity": "activity.json"}
+  ]
+}
