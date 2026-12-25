@@ -117,24 +117,29 @@ def job(work):
 def paired(name, higher, runs, base):
     """The mean difference from the baseline on the same variations, and whether it is clear.
 
-    Rare events use an exact sign test on the runs that differ, the others a 95% interval.
+    Rare events use an exact sign test on the runs that differ, the others a 95% interval. The sign
+    test ignores size, so a gain must also show in the mean. The interval is too narrow when few
+    runs differ, so a gain must then pass the sign test too. Neither check withdraws a regression.
     """
     gaps = [run[name] - before[name] for run, before in zip(runs, base)]
     mean = statistics.mean(gaps)
+    up, down = sum(gap > 0 for gap in gaps), sum(gap < 0 for gap in gaps)
+    tail = sum(comb(up + down, n) for n in range(max(up, down), up + down + 1))
+    clear, improves = 2 * tail < 0.05 * 2 ** (up + down), (up > down) == higher
+    gain = mean > 0 if higher else mean < 0
     if name in RARE:
-        up, down = sum(gap > 0 for gap in gaps), sum(gap < 0 for gap in gaps)
-        tail = sum(comb(up + down, n) for n in range(max(up, down), up + down + 1))
-        clear = 2 * tail < 0.05 * 2 ** (up + down)
-        status = ("same" if not up + down else "unclear" if not clear else
-                  "better" if (up > down) == higher else "worse")
+        status = ("same" if not up + down else "unclear" if not clear or improves and not gain else
+                  "better" if improves else "worse")
         return dict(mean=mean, up=up, down=down, status=status)
     margin = Z * statistics.stdev(gaps) / len(gaps) ** 0.5
     if not any(gaps):
         status = "same"
     elif mean - margin <= 0 <= mean + margin:
         status = "unclear"
+    elif gain and 2 * (up + down) < len(gaps) and not (clear and improves):
+        status = "unclear"
     else:
-        status = "better" if (mean > 0) == higher else "worse"
+        status = "better" if gain else "worse"
     return dict(mean=mean, low=mean - margin, high=mean + margin, status=status)
 
 

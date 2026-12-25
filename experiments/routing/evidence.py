@@ -87,14 +87,19 @@ class Sample:
         for arm in reviews["arms"].values():
             if not isinstance(arm, dict) or set(arm) != {"provider", "model"}:
                 raise ValueError("each review arm needs a provider and a model")
+        unlisted = set()  # Cases in which any reviewer found a real defect that the key lacks.
+        for row in reviews["trials"]:
+            case, defects = row["case"], (row["in_play"], row["caught"])
+            numbers = row["false_positives"], row["rounds"], row.get("extra", 0)
+            if (type(row["scored"]) is not bool
+                    or not all(type(number) is int and number >= 0 for number in numbers)
+                    or not all(type(ids) is list for ids in defects)
+                    or not all(type(name) is str for name in (case, *defects[0], *defects[1]))):
+                raise ValueError(f"unusable review trial for case {case}")
+            if row.get("extra", 0):
+                unlisted.add(case)
         for row in reviews["trials"]:
             case, risk = row["case"], row["risk"]
-            defects = row["in_play"], row["caught"]
-            if (type(row["scored"]) is not bool or type(row["false_positives"]) is not int
-                    or type(row["rounds"]) is not int or row["rounds"] < 0
-                    or row["false_positives"] < 0
-                    or not all(type(ids) is list for ids in defects)):
-                raise ValueError(f"unusable review trial for case {case}")
             who = tuple(reviews["arms"][row["arm"]][field] for field in ("provider", "model"))
             self.names.add(("change", case))
             if row["scored"] is not True:
@@ -102,6 +107,9 @@ class Sample:
                 continue
             if row["rounds"] != 1:  # It may have caught in a later round what it first missed.
                 self.skipped["several review rounds"] += 1
+                continue
+            if case in unlisted:  # It was neither clean nor defective only as planted.
+                self.skipped["defect outside the key"] += 1
                 continue
             if who in self.trials[risk][case]:
                 raise ValueError(f"case {case} has two trials by one reviewer")

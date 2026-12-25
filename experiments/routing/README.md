@@ -22,7 +22,7 @@ python3 -m experiments.routing.compare
 python3 -m experiments.routing.compare --scenario drift --json
 ```
 
-Expect 4 and 70 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on 16 cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
+Expect 4 and 74 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on 16 cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
 
 ## Results
 
@@ -79,7 +79,7 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 | Longest wait, starved tasks | Time from when a task could first start until it does. 90 minutes or more is starved. |
 | Mean wait, other repository | The same wait in the repository without the milestone |
 
-**Clear or unclear.** A difference is clear if its 95% interval excludes zero. Releases, handovers and starved tasks are rare in a single run, so they use an exact sign test instead, and the report shows in how many runs they went up or down.
+**Clear or unclear.** A difference is clear if its 95% interval excludes zero. Releases, handovers and starved tasks are rare in a single run, so they use an exact sign test instead, and the report shows in how many runs they went up or down. That test ignores size, so an improvement must also show in the average. The interval is too narrow when few runs differ, so if fewer than half do, an improvement must pass the sign test too. Neither rule excuses a change for the worse.
 
 **Flags.** A `regression` is a measure that got clearly worse, or a learned choice that is clearly worse on held-out records. `low confidence` marks a goal with no clear change, a learned choice that the held-out records do not confirm, or too few records. `(blocks)` means that the policy cannot be recommended. Only the two waits may get worse. They block a policy if their 95% interval reaches beyond 15 and 5 minutes, even when the change is unclear. Other unclear changes for the worse are listed but do not block.
 
@@ -97,7 +97,7 @@ python3 -m experiments.routing.compare --scenario release --records ../routing-r
 `calibration` and `holdout` each hold two files:
 
 - `issues.jsonl` is a [model comparison](../../metrics/model_comparison/README.md) snapshot. A first revision counts as clean if its check passed and it was verified without another generation attempt. Issues with several authors, a rescue or an unknown outcome are left out and counted.
-- `reviews.json` has the `trials` from the JSON report of [review quality](../review_quality/README.md), and `arms`, which gives the provider and model of each arm, such as `{"gemini": {"provider": "gemini", "model": "gemini-example"}}`. Add `rounds` to each trial, the number of reviews that arm gave the case. That report does not have it, but its `log.jsonl` shows it. Trials with several rounds are left out, because they may have caught later what they first missed. So are trials that report did not score.
+- `reviews.json` has the `trials` from the JSON report of [review quality](../review_quality/README.md), and `arms`, which gives the provider and model of each arm, such as `{"gemini": {"provider": "gemini", "model": "gemini-example"}}`. Add `rounds` to each trial, the number of reviews that arm gave the case. That report does not have it, but its `log.jsonl` shows it. Trials with several rounds are left out, because they may have caught later what they first missed. So are trials that report did not score. If `extra` is above zero in any trial of a case, a reviewer found a real defect outside the answer key, and the case is left out for every reviewer. Case and defect IDs must be text.
 
 Use the model names in `trial.json`, and split by time so that the held-out records are newer. The report then calls them `imported` and gives their number. It still says `simulated`, because the runs are.
 

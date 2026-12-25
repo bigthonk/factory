@@ -202,6 +202,47 @@ class JudgementTests(unittest.TestCase):
         self.assertEqual([status(0, 0), status(7, 1), status(5, 0)], ["same", "unclear", "unclear"])
         self.assertEqual([status(6, 0), status(0, 6), status(8, 1)], ["better", "worse", "better"])
 
+    def changed(self, arm, name, base, gaps):
+        """A report in which one policy differs from the baseline in one measure, by these gaps."""
+        runs = [dict(run, combined=run["baseline"]) for run in self.runs({}, {}, count=len(gaps))]
+        runs = [{a: dict(row, **{name: base + (gap if a == arm else 0)}) for a, row in run.items()}
+                for run, gap in zip(runs, gaps)]
+        report = routing.summarize(self.chosen, runs)
+        found = report["results"][arm]
+        return (found["effects"][name]["status"], [flag["text"] for flag in found["flags"]
+                                                   if flag["kind"] == "low confidence"], report)
+
+    def test_a_count_that_falls_often_but_rises_in_total_is_flagged(self):
+        for name, title in (("starved", "starved tasks"), ("interventions", "handed to a person")):
+            with self.subTest(name):
+                status, flags, _ = self.changed("critical-path", name, 1, [-1] * 8 + [9] + [0] * 31)
+                self.assertEqual(status, "unclear")
+                self.assertIn(f"Worse on average, but not clearly: {title}", flags)
+                # An equal total is no gain either. A smaller total in most runs still is.
+                self.assertEqual(self.changed("critical-path", name, 1, [-1] * 8 + [8] + [0] * 31)[0],
+                                 "unclear")
+                self.assertEqual(self.changed("critical-path", name, 1, [-1] * 8 + [7] + [0] * 31)[0],
+                                 "better")
+                # Rising in most runs stays a regression, whatever the total.
+                self.assertEqual(self.changed("critical-path", name, 9, [1] * 8 + [-9] + [0] * 31)[0],
+                                 "worse")
+
+    def test_a_gain_in_few_runs_is_not_clear(self):
+        def release(*gaps):
+            status, flags, report = self.changed("critical-path", "release", 200,
+                                                 [*gaps] + [0] * (40 - len(gaps)))
+            return (status, "Minutes to release: no clear change" in flags,
+                    report["recommendation"]["policy"])
+        unclear, better = ("unclear", True, "baseline"), ("better", False, "critical-path")
+        self.assertEqual(release(*[-10] * 4), unclear)  # Exact p = 0.125.
+        self.assertEqual(release(*[-10] * 5), unclear)
+        self.assertEqual(release(*[-10] * 6), better)  # Exact p = 0.031.
+        self.assertEqual(release(*[-10] * 7, 10), unclear)  # Exact p = 0.070.
+        self.assertEqual(release(*[-100] * 4, *[1] * 15), unclear)  # Later in most runs that differ.
+        self.assertEqual(self.changed("critical-path", "verified", 5, [1] * 4 + [0] * 36)[0], "unclear")
+        # A loss in few runs is still a regression.
+        self.assertEqual(release(*[10] * 4), ("worse", False, "baseline"))
+
     def test_policies_with_the_same_settings_share_their_violations(self):
         runs = [dict.fromkeys(routing.ARMS, dict(self.runs({}, {})[0]["baseline"], problems=["one"]))] * 2
         self.assertEqual(routing.summarize(self.chosen, runs)["violations"], ["one"])
@@ -336,6 +377,32 @@ class EvidenceTests(unittest.TestCase):
             world = run(tape, classes, sample, {"review high": policy}, rules=rules)
             self.assertEqual(measure(world)["rework"], rework)
 
+    def test_a_case_with_a_defect_outside_the_key_counts_for_no_reviewer(self):
+        arms = {who[0]: dict(provider=who[0], model=who[1]) for who in (CODEX, GEMINI)}
+
+        def check(arm=None, **changes):
+            """20 defective cases that only Codex holds, and 20 controls that both pass."""
+            trials = [dict(case=f"c{n}", arm=one, risk="high", scored=True, in_play=["d"][:n % 2],
+                           caught=["d"] if n % 2 and one == "codex" else [], false_positives=0,
+                           extra=0, rounds=1) for n in range(40) for one in arms]
+            for row in trials:
+                if (row["case"], row["arm"]) == ("c0", arm):
+                    row.update(changes)
+            sample, both = Sample({}, dict(arms=arms, trials=trials)), (CODEX, GEMINI)
+            return ([sample.reviewed("high", who, both)[1] for who in both],
+                    compare(sample, "review", "high", CODEX, GEMINI, 20, both)[0],
+                    sample.skipped["defect outside the key"])
+        self.assertEqual(check(), ([Tally(20, 20)] * 2, "better", 0))
+        for arm in arms:
+            self.assertEqual(check(arm, extra=1), ([Tally(19, 19)] * 2, "thin", 2))
+            # A review that does not count itself can still show that the change was not clean.
+            self.assertEqual(check(arm, extra=1, scored=False)[1:], ("thin", 1))
+        # The other reviewer's record is left out too, not just paired with nothing.
+        rows = [dict(case="c", arm=arm, risk="high", scored=arm == "codex", in_play=[], caught=[],
+                     false_positives=0, extra=int(arm == "gemini"), rounds=1) for arm in arms]
+        self.assertEqual(Sample({}, dict(arms=arms, trials=rows)).reviewed("high", CODEX, [CODEX]),
+                         (Tally(), Tally()))
+
     def test_one_caught_defect_of_two_holds_the_change(self):
         arms = {"one": dict(zip(("provider", "model"), CODEX))}
         for caught, held in (([], 0), (["d1"], 1), (["d1", "d2"], 1), (["elsewhere"], 0)):
@@ -429,6 +496,7 @@ class EvidenceTests(unittest.TestCase):
         good = reviews["trials"][0]
         for bad in (dict(good, caught="planted"), dict(good, scored="yes"),
                     dict(good, false_positives=None), dict(good, false_positives=-1),
+                    dict(good, extra=None), dict(good, extra=-1),
                     {k: v for k, v in good.items() if k != "risk"},
                     dict(good, arm="nobody")):
             with tempfile.TemporaryDirectory() as folder, self.subTest(bad):
@@ -857,6 +925,28 @@ class CommandTests(unittest.TestCase):
                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
                 routing.main(arguments)
             self.assertEqual((stopped.exception.code, out.getvalue()), (2, ""))
+
+    def test_an_import_whose_ids_are_not_text_exits_2_without_a_report(self):
+        row = dict(arm="codex", risk="high", scored=True, rounds=1, in_play=[], caught=[],
+                   false_positives=0)
+        for label, bad in (("holdout", dict(row, case=123)),  # The other sample has "123".
+                           ("calibration", dict(row, case=None)),
+                           ("holdout", dict(row, case="new", in_play=[True], caught=[1])),
+                           ("holdout", dict(row, case="new", in_play=["1"], caught=[1])),
+                           ("calibration", dict(row, case="new", in_play=[1], caught=["1"]))):
+            with self.subTest(bad), tempfile.TemporaryDirectory() as folder:
+                records = Path(folder) / "records"
+                routing.main(["--scenario", "release", "--export", str(records)])
+                for sample, added in (("calibration", dict(row, case="123")), (label, bad)):
+                    path = records / sample / "reviews.json"
+                    reviews = json.loads(path.read_text(encoding="utf-8"))
+                    reviews["trials"].append(added)
+                    path.write_text(json.dumps(reviews), encoding="utf-8")
+                with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err, \
+                        self.assertRaises(SystemExit) as stopped:
+                    routing.main(["--scenario", "release", "--records", str(records)])
+                self.assertEqual((stopped.exception.code, out.getvalue()), (2, ""))
+                self.assertIn("unusable review trial", err.getvalue())
 
 
 if __name__ == "__main__":
