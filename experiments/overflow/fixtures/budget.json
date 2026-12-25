@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "allow_paid_routes": false,
+  "limits": {
+    "credit": {
+      "per_run_cents": 60,
+      "monthly_cents": 60
+    },
+    "cash": {
+      "per_run_cents": 60,
+      "monthly_cents": 60
+    }
+  },
+  "grants": {
+    "trial-credit": {
+      "kind": "credit",
+      "amount": 60,
+      "expires": "2026-03-31T00:00:00Z",
+      "routes": [
+        "small-example/overlap",
+        "small-example/acceptance",
+        "medium-example/classify"
+      ]
+    }
+  },
+  "routes": {
+    "small-example/overlap": {
+      "access": "metered_api",
+      "funding": {
+        "trial-credit": 3,
+        "cash": 3
+      }
+    },
+    "small-example/acceptance": {
+      "access": "metered_api",
+      "funding": {
+        "trial-credit": 3,
+        "cash": 3
+      }
+    },
+    "medium-example/classify": {
+      "access": "metered_api",
+      "funding": {
+        "trial-credit": 3,
+        "cash": 3
+      }
+    }
+  }
+}

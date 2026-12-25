@@ -1,0 +1,92 @@
+== off (simulated): The committed settings. Paid overflow is off, so every case stays with the frontier model.
+  frontier minutes: 159 baseline, 159 trial, 0 saved
+  calls 0, billed 0 cents, still held 0, cash 0
+  kept on the frontier model: not opted in 25
+== funded (simulated): The operator opts in, with 60 cents of promotional credit.
+  frontier minutes: 159 baseline, 104 trial, 55 saved
+  calls 19, billed 26 cents, still held 0, cash 0
+  minute 30: rolled back acceptance (missed blocker)
+  kept on the frontier model: elevated risk 1, no model qualifies 1, rolled back 2, rules suffice 1, task not in the trial 1
+  overlap on small-example: calls 8, frontier minutes saved 40, cents 8
+    correct: baseline 9/9, accepted 9/9, route alone 7/8
+    missed blockers: baseline 0, accepted 0, route alone 0
+    continue trial
+  classify on medium-example: calls 7, frontier minutes saved 1, cents 14
+    correct: baseline 7/7, accepted 7/7, route alone 6/7
+    missed blockers: baseline 0, accepted 0, route alone 0
+    reject: above 30 cents per saved hour
+  acceptance on small-example: calls 4, frontier minutes saved 14, cents 4
+    correct: baseline 6/6, accepted 6/6, route alone 3/4
+    missed blockers: baseline 0, accepted 0, route alone 1
+    reject: missed blocker: 1, recall below 95%, rolled back: missed blocker, too few cases, too few blockers found
+== expiry (simulated): The credit expires 25 minutes into the run.
+  frontier minutes: 159 baseline, 131 trial, 28 saved
+  calls 6, billed 8 cents, still held 0, cash 0
+  kept on the frontier model: elevated risk 1, grant_expired 4, grant_expires_too_soon 11, no model qualifies 1, rules suffice 1, task not in the trial 1
+  overlap on small-example: calls 3, frontier minutes saved 21, cents 3
+    correct: baseline 9/9, accepted 9/9, route alone 3/3
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found
+  classify on medium-example: calls 2, frontier minutes saved 2, cents 4
+    correct: baseline 7/7, accepted 7/7, route alone 2/2
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found, above 30 cents per saved hour
+  acceptance on small-example: calls 1, frontier minutes saved 5, cents 1
+    correct: baseline 6/6, accepted 6/6, route alone 1/1
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found
+== no_funds (simulated): The credit is already used up. Cash is authorized in the budget, but nobody chose it.
+  frontier minutes: 159 baseline, 159 trial, 0 saved
+  calls 0, billed 0 cents, still held 0, cash 0
+  kept on the frontier model: elevated risk 1, grant_exhausted 21, no model qualifies 1, rules suffice 1, task not in the trial 1
+== runs_out (simulated): Only 8 cents of credit are left, so it runs out partway.
+  frontier minutes: 159 baseline, 145 trial, 14 saved
+  calls 4, billed 6 cents, still held 0, cash 0
+  kept on the frontier model: elevated risk 1, grant_exhausted 17, no model qualifies 1, rules suffice 1, task not in the trial 1
+  overlap on small-example: calls 1, frontier minutes saved 7, cents 1
+    correct: baseline 9/9, accepted 9/9, route alone 1/1
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found, precision unknown, recall unknown
+  classify on medium-example: calls 2, frontier minutes saved 2, cents 4
+    correct: baseline 7/7, accepted 7/7, route alone 2/2
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found, above 30 cents per saved hour
+  acceptance on small-example: calls 1, frontier minutes saved 5, cents 1
+    correct: baseline 6/6, accepted 6/6, route alone 1/1
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found
+== retries (simulated): Some attempts fail. A case gets one retry with its own hold, and three failures in a row close a route.
+  frontier minutes: 159 baseline, 131 trial, 28 saved
+  calls 21, billed 28 cents, still held 0, cash 0
+  minute 34: rolled back acceptance (missed blocker)
+  minute 38: rolled back overlap (repeated failures)
+  kept on the frontier model: elevated risk 1, no model qualifies 1, rolled back 5, rules suffice 1, task not in the trial 1
+  overlap on small-example: calls 9, frontier minutes saved 19, cents 9
+    correct: baseline 9/9, accepted 9/9, route alone 4/8
+    missed blockers: baseline 0, accepted 0, route alone 0
+    reject: precision below 80%, needless escalations above 20%, rolled back: repeated failures, too few blockers found
+  classify on medium-example: calls 7, frontier minutes saved 1, cents 14
+    correct: baseline 7/7, accepted 7/7, route alone 6/7
+    missed blockers: baseline 0, accepted 0, route alone 0
+    reject: above 30 cents per saved hour
+  acceptance on small-example: calls 5, frontier minutes saved 8, cents 5
+    correct: baseline 6/6, accepted 6/6, route alone 2/4
+    missed blockers: baseline 0, accepted 0, route alone 1
+    reject: missed blocker: 1, recall below 95%, needless escalations above 20%, rolled back: missed blocker, too few cases, too few blockers found, above 30 cents per saved hour
+== rollback (simulated): The operator stops the trial at minute 9, with one call running and others waiting.
+  frontier minutes: 159 baseline, 139 trial, 20 saved
+  calls 5, billed 6 cents, still held 0, cash 0
+  minute 9: rolled back overlap, acceptance, classify (operator stop)
+  kept on the frontier model: elevated risk 1, no model qualifies 1, rolled back 17, rules suffice 1, task not in the trial 1
+  overlap on small-example: calls 3, frontier minutes saved 14, cents 3
+    correct: baseline 9/9, accepted 9/9, route alone 3/3
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found, rolled back: operator stop
+  classify on medium-example: calls 1, frontier minutes saved 1, cents 2
+    correct: baseline 7/7, accepted 7/7, route alone 1/1
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found, rolled back: operator stop, above 30 cents per saved hour
+  acceptance on small-example: calls 1, frontier minutes saved 5, cents 1
+    correct: baseline 6/6, accepted 6/6, route alone 1/1
+    missed blockers: baseline 0, accepted 0, route alone 0
+    inconclusive: too few cases, too few blockers found, rolled back: operator stop
