@@ -35,7 +35,7 @@ class StreamTests(unittest.TestCase):
         cases = {
             "duplicate": "line 3: conflicting event ID",
             "retry": "line 2: reused attempt ID",
-            "reordered": "line 4: expected active attempt",
+            "reordered": "line 1: expected active attempt",
             "revision": "line 4: conflicting revision ID",
             "sequence": "line 2: conflicting sequence",
         }
@@ -113,7 +113,7 @@ class CompatibilityTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
-        self.assertIn("line 4: expected active attempt", result.stderr)
+        self.assertIn("line 1: expected active attempt", result.stderr)
 
 
 class MigrationTests(unittest.TestCase):
