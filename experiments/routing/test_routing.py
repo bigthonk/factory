@@ -178,6 +178,34 @@ class JudgementTests(unittest.TestCase):
         with patch.object(self.chosen, "thin", ["a class rests on 3 held-out records"]):
             self.assertEqual(self.judged(release=("better", 0))[0]["policy"], "baseline")
 
+    def test_a_wait_that_may_exceed_the_tolerance_blocks_even_if_unclear(self):
+        runs = self.runs(dict(release=100), dict(release=100))
+        self.assertEqual(routing.summarize(self.chosen, runs)["recommendation"]["policy"], "combined")
+        for n in (0, 1):
+            runs[n] = dict(runs[n], combined=dict(runs[n]["combined"], other_wait=160))
+        report = routing.summarize(self.chosen, runs)
+        self.assertEqual(report["results"]["combined"]["effects"]["other_wait"]["status"], "unclear")
+        self.assertEqual(report["recommendation"]["policy"], "baseline")
+
+    def test_only_measures_that_are_worse_on_average_are_listed_as_doubtful(self):
+        report = routing.summarize(self.chosen, self.runs(
+            dict(escaped=1, rework=-1, clean_release=1),
+            dict(escaped=-0.9, rework=0.9, clean_release=-1)))
+        self.assertIn("Worse on average, but not clearly: defects landed",
+                      [flag["text"] for flag in report["results"]["combined"]["flags"]])
+
+    def test_rare_events_use_an_exact_test(self):
+        def status(up, down):
+            gaps = [1] * up + [-1] * down + [0] * (40 - up - down)
+            return routing.paired("clean_release", True, [dict(clean_release=n) for n in gaps],
+                                  [dict(clean_release=0)] * 40)["status"]
+        self.assertEqual([status(0, 0), status(7, 1), status(5, 0)], ["same", "unclear", "unclear"])
+        self.assertEqual([status(6, 0), status(0, 6), status(8, 1)], ["better", "worse", "better"])
+
+    def test_policies_with_the_same_settings_share_their_violations(self):
+        runs = [dict.fromkeys(routing.ARMS, dict(self.runs({}, {})[0]["baseline"], problems=["one"]))] * 2
+        self.assertEqual(routing.summarize(self.chosen, runs)["violations"], ["one"])
+
     def test_paired_differences(self):
         def paired(mine, base, higher=False):
             return routing.paired("x", higher, [dict(x=n) for n in mine], [dict(x=n) for n in base])
@@ -331,7 +359,7 @@ class EvidenceTests(unittest.TestCase):
             dict(reviews["trials"][0], scored=False), dict(reviews["trials"][1], rounds=2),
             reviews["trials"][2]]))
         self.assertEqual(sum(t.known for t in sample.first.values()), 1)
-        self.assertEqual(list(sample.rework.values()), [Tally(1, 2)])
+        self.assertEqual(list(sample.rework.values()), [Tally(0, 1)])  # It took two reworks.
         self.assertEqual(dict(sample.skipped),
                          {"no single author": 2, "unknown outcome": 1, "review not scored": 1,
                           "several review rounds": 1})
@@ -344,6 +372,14 @@ class EvidenceTests(unittest.TestCase):
             issue = dict(row, first_check_passed=passed, verified=verified, attempts=built[:attempts])
             sample = Sample({"one": issue}, dict(arms={}, trials=[]))
             self.assertEqual(list(sample.first.values()), [Tally(clean, 1)])
+
+    def test_many_retries_of_one_issue_are_one_observation(self):
+        row = next(iter(self.chosen.recorded["calibration"][0].values()))
+        for retries, fixed in ((1, 1), (21, 0)):
+            built = [dict(row["attempts"][0], attempt=f"n{n}") for n in range(retries + 1)]
+            issue = dict(row, first_check_passed=False, verified=True, attempts=built)
+            sample = Sample({"one": issue}, dict(arms={}, trials=[]))
+            self.assertEqual(list(sample.rework.values()), [Tally(fixed, 1)])
 
     def test_another_model_version_is_not_evidence(self):
         issues, reviews = copy.deepcopy(self.chosen.recorded["calibration"])
@@ -630,13 +666,13 @@ class AuditTests(unittest.TestCase):
         world.log = [e for e in world.log if e["event"] != "accepted"]
         self.assertIn("over the repository's slots", self.found(world))
 
-    def play(self, world_type, policy_type, rules, tape=(), **changes):
+    def play(self, world_type, policy_type, rules, tape=(), rates=(), **changes):
         """One task under these classes, with the settings the audit should hold it to."""
         tape, classes = small("a", **dict(tape))
         varied = vary(tape, classes, "orchard/a", 1)
         settings = rules.defaults([("build", FEATURE), ("review", "high")])
         world = world_type(rules, varied, policy_type(rules, settings, varied.planned),
-                           outcomes(), 1).run()
+                           outcomes(**dict(rates)), 1).run()
         world.settings = dict(settings, **changes)
         return world
 
@@ -724,6 +760,40 @@ class AuditTests(unittest.TestCase):
             log = [*world.log[:position], early, *world.log[position:]]
             with patch.object(world, "log", log):
                 self.assertIn("accepted does not follow from its reviews", self.found(world))
+
+    def test_a_report_without_one_window_is_found(self):
+        class Partial(Factory):
+            def observe(self):
+                super().observe()
+                del self.reports["claude"]["windows"]["5h"]
+        self.assertIn("does not match the pools", self.found(self.play(Partial, Policy, trial())))
+
+    def test_every_offer_needs_one_decision(self):
+        world = self.world()
+        decided = world.ticks[0]["actual"][1]
+        waiting = next(d for d in decided if d.route is None)
+        started = next(d for d in decided if d.route)
+        decided.append(started)
+        self.assertIn(f"{started.key}: offered 1, decided 2", self.found(world))
+        decided[:] = [d for d in decided[:-1] if d is not waiting]
+        self.assertIn(f"{waiting.key}: offered 1, decided 0", self.found(world))
+
+    def test_events_outside_the_tape_or_a_skipped_rework_are_found(self):
+        text = "a second run from the same inputs gives another log"
+        world = self.play(Factory, Policy, trial(), tape=dict(end=5))
+        self.assertEqual(audit(world, world.settings), [])
+        world.log.append(dict(minute=6, event="accepted", key=world.varied.milestone, clean=True,
+                              person=False))
+        self.assertEqual(self.found(world), text)
+
+        class Forgetful(Factory):
+            def reviewed(self, item, who):
+                super().reviewed(item, who)
+                self.followups = [self.work(item, "review") if w["kind"] == "recovery" else w
+                                  for w in self.followups]
+        world = self.play(Forgetful, Policy, trial(), rates=dict(first=(0, 1)))
+        self.assertEqual(len(events(world, "handed_over")), 1)
+        self.assertIn(text, self.found(world))
 
     def test_an_undercharged_or_missing_start_is_found(self):
         for turns in (1, 0, -2):

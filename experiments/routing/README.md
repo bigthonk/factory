@@ -22,7 +22,7 @@ python3 -m experiments.routing.compare
 python3 -m experiments.routing.compare --scenario drift --json
 ```
 
-Expect 4 and 62 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
+Expect 4 and 70 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on 16 cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
 
 ## Results
 
@@ -30,18 +30,18 @@ Each scenario plays 40 variations. Every policy gets the same 40, so each is com
 
 | Scenario | Policy | Minutes to release | Verified per hour | Defects landed | Longest wait | Recommended |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `release`: one model is better at one class | critical-path | **-6.33** | -0.01 | +0.07 | **+5.85** | |
-| | model | -2.80 | **+0.54** | **-2.12** | +0.85 | |
-| | combined | **-9.57** | **+0.55** | **-2.12** | **+5.15** | yes |
-| `drift`: that model has got worse since | critical-path | **-6.33** | 0.00 | +0.05 | **+5.85** | yes |
-| | model | **+11.10** | **-0.11** | **+0.40** | **+4.88** | |
-| | combined | +4.65 | **-0.10** | **+0.40** | **+11.03** | |
-| `scarce`: that model has 30% of its allowance | critical-path | **-5.42** | -0.01 | +0.07 | **+5.85** | |
-| | model | -1.23 | **+0.15** | **-0.75** | +2.10 | |
-| | combined | **-13.20** | **+0.19** | **-0.68** | +4.72 | yes |
-| `thin`: 8 calibration records per model and class | critical-path | **-6.33** | -0.01 | +0.07 | **+5.85** | yes |
+| `release`: one model is better at one class | critical-path | **-6.45** | -0.01 | +0.07 | **+5.85** | |
+| | model | -2.62 | **+0.53** | **-2.08** | +0.65 | |
+| | combined | **-9.20** | **+0.54** | **-2.08** | **+4.95** | yes |
+| `drift`: that model has got worse since | critical-path | **-6.45** | +0.01 | +0.05 | **+5.85** | yes |
+| | model | **+10.78** | **-0.11** | **+0.45** | **+4.47** | |
+| | combined | +4.40 | **-0.10** | **+0.45** | **+10.55** | |
+| `scarce`: that model has 30% of its allowance | critical-path | **-5.88** | -0.01 | +0.07 | **+5.85** | |
+| | model | -3.00 | **+0.16** | **-0.75** | +1.80 | |
+| | combined | **-14.75** | **+0.20** | **-0.68** | +4.42 | yes |
+| `thin`: 8 calibration records per model and class | critical-path | **-6.45** | -0.01 | +0.07 | **+5.85** | yes |
 | | model | 0 | 0 | 0 | 0 | |
-| | combined | **-6.33** | -0.01 | +0.07 | **+5.85** | |
+| | combined | **-6.45** | -0.01 | +0.07 | **+5.85** | |
 | `control`: no prerequisites, equal models | all | 0 | 0 | 0 | 0 | |
 
 The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`. It verifies 5.5 to 6.2 changes an hour.
@@ -57,9 +57,9 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 
 **Choosing a model.** A choice moves away from the operator's default only if both have at least 20 calibration records in that class and their 95% intervals do not overlap. For reviewers it compares the share of defective changes they held up, and catching any defect holds a change. Only cases that every reviewer saw with the same defects count, both here and in the runs. A reviewer who also stops clearly more clean changes is not chosen. Records of another model version do not count.
 
-**Same work and quota.** Every policy gets the same tasks, durations, outside use, allowances and luck. A variation changes durations by up to 20% and shuffles issue names, because names decide ties in the dispatcher.
+**Same work and quota.** Every policy gets the same tasks, durations, outside use, allowances and luck. A variation scales durations by 80% to 120%, rounded down to whole minutes, and shuffles issue names, because names decide ties in the dispatcher.
 
-**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It also checks each start, charge, refusal, quota report and review result against the log and the tape. It does not check how long each job took. It found no violation in the 640 runs. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
+**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It also checks each start, charge, refusal, quota report and review result against the log and the tape. Last, it repeats the run and compares the whole log. It found no violation in the 640 runs. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
 
 - **Provider authorization.** `choices` in [trial.json](fixtures/trial.json) lists the policies that the operator lets the experiment pick from. Each is an ordinary [provider policy](../../providers/README.md), with its own fallbacks and causes. Metered routes and paid overages stay off.
 - **Reviewer independence.** No provider or model family that wrote any revision of a change may review it. If the chosen reviewer is an author, the default reviewer takes over.
@@ -79,7 +79,9 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 | Longest wait, starved tasks | Time from when a task could first start until it does. 90 minutes or more is starved. |
 | Mean wait, other repository | The same wait in the repository without the milestone |
 
-**Flags.** A `regression` is a measure that got clearly worse, or a learned choice that is clearly worse on held-out records. `low confidence` marks a goal with no clear change, a learned choice that the held-out records do not confirm, or too few records. `(blocks)` means that the policy cannot be recommended. Only the two waits may get worse, by up to 15 and 5 minutes.
+**Clear or unclear.** A difference is clear if its 95% interval excludes zero. Releases, handovers and starved tasks are rare in a single run, so they use an exact sign test instead, and the report shows in how many runs they went up or down.
+
+**Flags.** A `regression` is a measure that got clearly worse, or a learned choice that is clearly worse on held-out records. `low confidence` marks a goal with no clear change, a learned choice that the held-out records do not confirm, or too few records. `(blocks)` means that the policy cannot be recommended. Only the two waits may get worse. They block a policy if their 95% interval reaches beyond 15 and 5 minutes, even when the change is unclear. Other unclear changes for the worse are listed but do not block.
 
 **Recommendation.** At most one policy is proposed, for an operator to approve. It must clearly improve release time or verified changes, and no flag may block it. The one that improves both wins, then the one that changes fewer settings. The output lists each setting with its old and new value, and the changes that undo it. It names no issue or worker, and nothing reads it. `apply()` in [compare.py](compare.py) shows the check a consumer would need: it refuses if a setting no longer has the expected old value.
 
@@ -104,7 +106,7 @@ Use the model names in `trial.json`, and split by time so that the held-out reco
 - More variations do not add evidence about models. That comes only from the held-out records, and the intervals in the tables leave out the uncertainty in those rates. The held-out result of each learned choice shows it.
 - Many measures are compared at 95% without correction, so an occasional false flag is expected. The policy is also picked on the same runs that are reported. Confirm it on a fresh sample before relying on the size of a gain.
 - Recorded outcomes show how models did on the work they were given. Within a class, one may have had easier tasks.
-- A rework succeeds at one rate per model across all classes, because reworks are few. A false alarm leaves a clean change clean. Reviewers miss defects independently in each round.
+- A rework succeeds at one rate per model across all classes, because reworks are few. The rate is the share of rejected first revisions that one rework fixed. A false alarm leaves a clean change clean. Reviewers miss defects independently in each round.
 - Codex is assumed to take 15% longer than the others, and rework to take half the time and turns. These and the other numbers in `trial.json` are guesses. The tolerated waits were set after a first look at these results.
 - The scenarios were written to show each kind of outcome. Unlock scores work within one repository, because the capacity replay has no prerequisites across repositories.
 - The fairness rule was checked on tapes without path conflicts. With them, picking another task can change how many tasks fit beside it.

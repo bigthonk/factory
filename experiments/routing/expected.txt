@@ -13,24 +13,26 @@ holdout: 480 invented issues and 720 review trials
 
 | Mean of 40 variations | baseline | critical-path | model | combined |
 | --- | ---: | ---: | ---: | ---: |
-| Minutes to release | 181.88 | 175.55 (-6.33 [-9.09, -3.56] better) | 179.07 (-2.80 [-8.48, +2.88] unclear) | 172.30 (-9.57 [-15.48, -3.67] better) |
-| Released before the tape ended | 0.95 | 1.00 (+0.05 [-0.02, +0.12] unclear) | 0.95 (+0.00 [-0.07, +0.07] unclear) | 1.00 (+0.05 [-0.02, +0.12] unclear) |
-| Releases with no defect landed | 0.33 | 0.33 (+0.00 [-0.07, +0.07] unclear) | 0.78 (+0.45 [+0.28, +0.62] better) | 0.80 (+0.47 [+0.30, +0.65] better) |
-| Verified changes per hour | 5.62 | 5.61 (-0.01 [-0.03, +0.02] unclear) | 6.16 (+0.54 [+0.43, +0.65] better) | 6.17 (+0.55 [+0.44, +0.66] better) |
-| Defects landed | 3.42 | 3.50 (+0.07 [-0.03, +0.18] unclear) | 1.30 (-2.12 [-2.53, -1.72] better) | 1.30 (-2.12 [-2.53, -1.72] better) |
-| Rework rounds | 6.45 | 6.42 (-0.03 [-0.17, +0.12] unclear) | 5.15 (-1.30 [-1.84, -0.76] better) | 5.15 (-1.30 [-1.84, -0.76] better) |
-| Handed to a person | 0.30 | 0.30 | 0.20 (-0.10 [-0.24, +0.04] unclear) | 0.20 (-0.10 [-0.24, +0.04] unclear) |
-| Longest wait | 54.55 | 60.40 (+5.85 [+3.52, +8.18] worse) | 55.40 (+0.85 [-2.28, +3.98] unclear) | 59.70 (+5.15 [+1.43, +8.87] worse) |
+| Minutes to release | 181.50 | 175.05 (-6.45 [-9.21, -3.69] better) | 178.88 (-2.62 [-8.34, +3.09] unclear) | 172.30 (-9.20 [-15.15, -3.25] better) |
+| Released before the tape ended | 0.95 | 1.00 (+0.05, 2 up 0 down, unclear) | 0.95 (+0.00, 1 up 1 down, unclear) | 1.00 (+0.05, 2 up 0 down, unclear) |
+| Releases with no defect landed | 0.33 | 0.33 (+0.00, 1 up 1 down, unclear) | 0.75 (+0.42, 18 up 1 down, better) | 0.78 (+0.45, 19 up 1 down, better) |
+| Verified changes per hour | 5.62 | 5.62 (-0.01 [-0.03, +0.02] unclear) | 6.15 (+0.53 [+0.41, +0.64] better) | 6.16 (+0.54 [+0.43, +0.64] better) |
+| Defects landed | 3.40 | 3.48 (+0.07 [-0.03, +0.18] unclear) | 1.32 (-2.08 [-2.48, -1.67] better) | 1.32 (-2.08 [-2.48, -1.67] better) |
+| Rework rounds | 6.38 | 6.35 (-0.03 [-0.17, +0.12] unclear) | 5.05 (-1.32 [-1.86, -0.79] better) | 5.05 (-1.32 [-1.86, -0.79] better) |
+| Handed to a person | 0.30 | 0.30 | 0.20 (-0.10, 1 up 4 down, unclear) | 0.20 (-0.10, 1 up 4 down, unclear) |
+| Longest wait | 54.75 | 60.60 (+5.85 [+3.52, +8.18] worse) | 55.40 (+0.65 [-2.59, +3.89] unclear) | 59.70 (+4.95 [+1.11, +8.79] worse) |
 | Starved tasks | 0.00 | 0.00 | 0.00 | 0.00 |
-| Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 8.50 (+0.86 [+0.20, +1.52] worse) | 8.50 (+0.86 [+0.20, +1.52] worse) |
-| Turns used | 102.33 | 102.33 | 98.67 | 98.72 |
+| Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 8.42 (+0.78 [+0.10, +1.46] worse) | 8.42 (+0.78 [+0.10, +1.46] worse) |
+| Turns used | 102.17 | 102.17 | 98.42 | 98.47 |
 
 critical-path: low confidence. Verified changes per hour: no clear change
 critical-path: regression. Longest wait: worse by 3.52 to 8.18
+critical-path: low confidence. Worse on average, but not clearly: defects landed, mean wait, other repository
 model: low confidence. Minutes to release: no clear change
-model: regression. Mean wait, other repository: worse by 0.20 to 1.52
-combined: regression. Longest wait: worse by 1.43 to 8.87
-combined: regression. Mean wait, other repository: worse by 0.20 to 1.52
+model: regression. Mean wait, other repository: worse by 0.10 to 1.46
+model: low confidence. Worse on average, but not clearly: longest wait
+combined: regression. Longest wait: worse by 1.11 to 8.79
+combined: regression. Mean wait, other repository: worse by 0.10 to 1.46
 Rule violations in 160 runs of 4 different policies: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of combined
   change: order from dispatcher to unlock; build feature/Python/large/high from implement to implement-codex; review high from review to review-codex
@@ -50,34 +52,34 @@ holdout: 480 invented issues and 720 review trials
 
 | Mean of 40 variations | baseline | critical-path | model | combined |
 | --- | ---: | ---: | ---: | ---: |
-| Minutes to release | 181.88 | 175.55 (-6.33 [-9.09, -3.56] better) | 192.97 (+11.10 [+6.60, +15.60] worse) | 186.53 (+4.65 [-0.23, +9.53] unclear) |
-| Released before the tape ended | 0.95 | 1.00 (+0.05 [-0.02, +0.12] unclear) | 0.93 (-0.03 [-0.11, +0.06] unclear) | 0.95 (+0.00 [-0.07, +0.07] unclear) |
-| Releases with no defect landed | 0.30 | 0.33 (+0.03 [-0.02, +0.07] unclear) | 0.33 (+0.03 [-0.06, +0.11] unclear) | 0.33 (+0.03 [-0.06, +0.11] unclear) |
-| Verified changes per hour | 5.59 | 5.59 (+0.00 [-0.02, +0.02] unclear) | 5.48 (-0.11 [-0.20, -0.01] worse) | 5.49 (-0.10 [-0.19, -0.01] worse) |
-| Defects landed | 3.55 | 3.60 (+0.05 [-0.07, +0.17] unclear) | 3.95 (+0.40 [+0.05, +0.75] worse) | 3.95 (+0.40 [+0.05, +0.75] worse) |
-| Rework rounds | 6.45 | 6.42 (-0.03 [-0.17, +0.12] unclear) | 7.25 (+0.80 [+0.34, +1.26] worse) | 7.25 (+0.80 [+0.34, +1.26] worse) |
-| Handed to a person | 0.30 | 0.30 | 0.25 (-0.05 [-0.15, +0.05] unclear) | 0.25 (-0.05 [-0.15, +0.05] unclear) |
-| Longest wait | 54.55 | 60.40 (+5.85 [+3.52, +8.18] worse) | 59.42 (+4.88 [+2.44, +7.31] worse) | 65.58 (+11.03 [+7.64, +14.41] worse) |
+| Minutes to release | 181.50 | 175.05 (-6.45 [-9.21, -3.69] better) | 192.28 (+10.78 [+6.43, +15.12] worse) | 185.90 (+4.40 [-0.26, +9.06] unclear) |
+| Released before the tape ended | 0.95 | 1.00 (+0.05, 2 up 0 down, unclear) | 0.95 (+0.00, 1 up 1 down, unclear) | 0.97 (+0.03, 1 up 0 down, unclear) |
+| Releases with no defect landed | 0.30 | 0.33 (+0.03, 1 up 0 down, unclear) | 0.33 (+0.03, 2 up 1 down, unclear) | 0.33 (+0.03, 2 up 1 down, unclear) |
+| Verified changes per hour | 5.59 | 5.59 (+0.01 [-0.02, +0.03] unclear) | 5.48 (-0.11 [-0.20, -0.01] worse) | 5.49 (-0.10 [-0.19, -0.01] worse) |
+| Defects landed | 3.52 | 3.58 (+0.05 [-0.07, +0.17] unclear) | 3.98 (+0.45 [+0.11, +0.79] worse) | 3.98 (+0.45 [+0.11, +0.79] worse) |
+| Rework rounds | 6.38 | 6.35 (-0.03 [-0.17, +0.12] unclear) | 7.15 (+0.78 [+0.32, +1.23] worse) | 7.15 (+0.78 [+0.32, +1.23] worse) |
+| Handed to a person | 0.33 | 0.30 (-0.03, 0 up 1 down, unclear) | 0.25 (-0.07, 1 up 4 down, unclear) | 0.25 (-0.07, 1 up 4 down, unclear) |
+| Longest wait | 54.75 | 60.60 (+5.85 [+3.52, +8.18] worse) | 59.23 (+4.47 [+2.12, +6.83] worse) | 65.30 (+10.55 [+7.15, +13.95] worse) |
 | Starved tasks | 0.00 | 0.00 | 0.00 | 0.00 |
-| Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 10.05 (+2.41 [+1.48, +3.34] worse) | 10.05 (+2.41 [+1.48, +3.34] worse) |
-| Turns used | 102.33 | 102.33 | 104.95 | 104.95 |
+| Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 9.91 (+2.27 [+1.47, +3.06] worse) | 9.91 (+2.27 [+1.47, +3.06] worse) |
+| Turns used | 102.17 | 102.17 | 104.72 | 104.72 |
 
 critical-path: low confidence. Verified changes per hour: no clear change
 critical-path: regression. Longest wait: worse by 3.52 to 8.18
+critical-path: low confidence. Worse on average, but not clearly: defects landed, mean wait, other repository
 model: regression (blocks). Minutes to release: worse
-model: low confidence (blocks). Released before the tape ended: fewer than the baseline, though not clearly
 model: regression (blocks). Verified changes per hour: worse
 model: regression (blocks). Defects landed: worse
 model: regression (blocks). Rework rounds: worse
-model: regression. Longest wait: worse by 2.44 to 7.31
-model: regression. Mean wait, other repository: worse by 1.48 to 3.34
+model: regression. Longest wait: worse by 2.12 to 6.83
+model: regression. Mean wait, other repository: worse by 1.47 to 3.06
 model: regression (blocks). build feature/Python/large/high on implement-codex: held-out records are worse than for implement
 combined: low confidence. Minutes to release: no clear change
 combined: regression (blocks). Verified changes per hour: worse
 combined: regression (blocks). Defects landed: worse
 combined: regression (blocks). Rework rounds: worse
-combined: regression. Longest wait: worse by 7.64 to 14.41
-combined: regression. Mean wait, other repository: worse by 1.48 to 3.34
+combined: regression. Longest wait: worse by 7.15 to 13.95
+combined: regression. Mean wait, other repository: worse by 1.47 to 3.06
 combined: regression (blocks). build feature/Python/large/high on implement-codex: held-out records are worse than for implement
 Rule violations in 160 runs of 4 different policies: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of critical-path
@@ -98,24 +100,27 @@ holdout: 480 invented issues and 720 review trials
 
 | Mean of 40 variations | baseline | critical-path | model | combined |
 | --- | ---: | ---: | ---: | ---: |
-| Minutes to release | 188.80 | 183.38 (-5.42 [-8.20, -2.65] better) | 187.57 (-1.23 [-12.72, +10.27] unclear) | 175.60 (-13.20 [-23.14, -3.26] better) |
-| Released before the tape ended | 0.75 | 0.78 (+0.03 [-0.02, +0.07] unclear) | 0.68 (-0.07 [-0.24, +0.09] unclear) | 0.82 (+0.07 [-0.07, +0.22] unclear) |
-| Releases with no defect landed | 0.20 | 0.20 | 0.23 (+0.03 [-0.12, +0.17] unclear) | 0.35 (+0.15 [+0.02, +0.28] better) |
-| Verified changes per hour | 5.52 | 5.51 (-0.01 [-0.03, +0.00] unclear) | 5.67 (+0.15 [+0.05, +0.25] better) | 5.71 (+0.19 [+0.09, +0.28] better) |
-| Defects landed | 3.42 | 3.50 (+0.07 [-0.03, +0.18] unclear) | 2.67 (-0.75 [-1.06, -0.44] better) | 2.75 (-0.68 [-0.98, -0.37] better) |
-| Rework rounds | 6.42 | 6.40 (-0.03 [-0.17, +0.12] unclear) | 5.30 (-1.12 [-1.60, -0.65] better) | 5.22 (-1.20 [-1.64, -0.76] better) |
-| Handed to a person | 0.28 | 0.28 | 0.20 (-0.07 [-0.16, +0.01] unclear) | 0.20 (-0.07 [-0.16, +0.01] unclear) |
-| Longest wait | 57.95 | 63.80 (+5.85 [+3.52, +8.18] worse) | 60.05 (+2.10 [-3.40, +7.60] unclear) | 62.67 (+4.72 [-0.83, +10.28] unclear) |
-| Starved tasks | 0.07 | 0.07 | 0.12 (+0.05 [-0.05, +0.15] unclear) | 0.12 (+0.05 [-0.05, +0.15] unclear) |
-| Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 8.84 (+1.20 [+0.18, +2.22] worse) | 8.60 (+0.96 [+0.13, +1.79] worse) |
-| Turns used | 101.25 | 101.22 | 97.88 | 98.08 |
+| Minutes to release | 189.00 | 183.12 (-5.88 [-8.66, -3.09] better) | 186.00 (-3.00 [-14.35, +8.35] unclear) | 174.25 (-14.75 [-24.28, -5.22] better) |
+| Released before the tape ended | 0.72 | 0.78 (+0.05, 2 up 0 down, unclear) | 0.70 (-0.03, 5 up 6 down, unclear) | 0.85 (+0.12, 7 up 2 down, unclear) |
+| Releases with no defect landed | 0.20 | 0.23 (+0.03, 1 up 0 down, unclear) | 0.23 (+0.03, 5 up 4 down, unclear) | 0.35 (+0.15, 7 up 1 down, unclear) |
+| Verified changes per hour | 5.52 | 5.51 (-0.01 [-0.03, +0.02] unclear) | 5.68 (+0.16 [+0.07, +0.25] better) | 5.72 (+0.20 [+0.11, +0.29] better) |
+| Defects landed | 3.40 | 3.48 (+0.07 [-0.03, +0.18] unclear) | 2.65 (-0.75 [-1.05, -0.45] better) | 2.73 (-0.68 [-0.97, -0.38] better) |
+| Rework rounds | 6.35 | 6.33 (-0.03 [-0.17, +0.12] unclear) | 5.25 (-1.10 [-1.57, -0.63] better) | 5.17 (-1.18 [-1.62, -0.73] better) |
+| Handed to a person | 0.28 | 0.28 | 0.20 (-0.07, 0 up 3 down, unclear) | 0.20 (-0.07, 0 up 3 down, unclear) |
+| Longest wait | 58.15 | 64.00 (+5.85 [+3.52, +8.18] worse) | 59.95 (+1.80 [-3.75, +7.35] unclear) | 62.58 (+4.42 [-1.19, +10.04] unclear) |
+| Starved tasks | 0.07 | 0.07 | 0.12 (+0.05, 3 up 1 down, unclear) | 0.12 (+0.05, 3 up 1 down, unclear) |
+| Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 8.76 (+1.12 [+0.09, +2.16] worse) | 8.54 (+0.90 [+0.05, +1.74] worse) |
+| Turns used | 101.08 | 101.08 | 97.83 | 98.03 |
 
 critical-path: low confidence. Verified changes per hour: no clear change
 critical-path: regression. Longest wait: worse by 3.52 to 8.18
+critical-path: low confidence. Worse on average, but not clearly: defects landed, mean wait, other repository
 model: low confidence. Minutes to release: no clear change
 model: low confidence (blocks). Released before the tape ended: fewer than the baseline, though not clearly
-model: regression. Mean wait, other repository: worse by 0.18 to 2.22
-combined: regression. Mean wait, other repository: worse by 0.13 to 1.79
+model: regression. Mean wait, other repository: worse by 0.09 to 2.16
+model: low confidence. Worse on average, but not clearly: longest wait, starved tasks
+combined: regression. Mean wait, other repository: worse by 0.05 to 1.74
+combined: low confidence. Worse on average, but not clearly: longest wait, starved tasks
 Rule violations in 160 runs of 4 different policies: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of combined
   change: order from dispatcher to unlock; build feature/Python/large/high from implement to implement-codex; review high from review to review-codex
@@ -131,23 +136,25 @@ holdout: 480 invented issues and 720 review trials
 
 | Mean of 40 variations | baseline | critical-path | model | combined |
 | --- | ---: | ---: | ---: | ---: |
-| Minutes to release | 181.88 | 175.55 (-6.33 [-9.09, -3.56] better) | 181.88 | 175.55 (-6.33 [-9.09, -3.56] better) |
-| Released before the tape ended | 0.95 | 1.00 (+0.05 [-0.02, +0.12] unclear) | 0.95 | 1.00 (+0.05 [-0.02, +0.12] unclear) |
-| Releases with no defect landed | 0.33 | 0.33 (+0.00 [-0.07, +0.07] unclear) | 0.33 | 0.33 (+0.00 [-0.07, +0.07] unclear) |
-| Verified changes per hour | 5.62 | 5.61 (-0.01 [-0.03, +0.02] unclear) | 5.62 | 5.61 (-0.01 [-0.03, +0.02] unclear) |
-| Defects landed | 3.42 | 3.50 (+0.07 [-0.03, +0.18] unclear) | 3.42 | 3.50 (+0.07 [-0.03, +0.18] unclear) |
-| Rework rounds | 6.45 | 6.42 (-0.03 [-0.17, +0.12] unclear) | 6.45 | 6.42 (-0.03 [-0.17, +0.12] unclear) |
+| Minutes to release | 181.50 | 175.05 (-6.45 [-9.21, -3.69] better) | 181.50 | 175.05 (-6.45 [-9.21, -3.69] better) |
+| Released before the tape ended | 0.95 | 1.00 (+0.05, 2 up 0 down, unclear) | 0.95 | 1.00 (+0.05, 2 up 0 down, unclear) |
+| Releases with no defect landed | 0.33 | 0.33 (+0.00, 1 up 1 down, unclear) | 0.33 | 0.33 (+0.00, 1 up 1 down, unclear) |
+| Verified changes per hour | 5.62 | 5.62 (-0.01 [-0.03, +0.02] unclear) | 5.62 | 5.62 (-0.01 [-0.03, +0.02] unclear) |
+| Defects landed | 3.40 | 3.48 (+0.07 [-0.03, +0.18] unclear) | 3.40 | 3.48 (+0.07 [-0.03, +0.18] unclear) |
+| Rework rounds | 6.38 | 6.35 (-0.03 [-0.17, +0.12] unclear) | 6.38 | 6.35 (-0.03 [-0.17, +0.12] unclear) |
 | Handed to a person | 0.30 | 0.30 | 0.30 | 0.30 |
-| Longest wait | 54.55 | 60.40 (+5.85 [+3.52, +8.18] worse) | 54.55 | 60.40 (+5.85 [+3.52, +8.18] worse) |
+| Longest wait | 54.75 | 60.60 (+5.85 [+3.52, +8.18] worse) | 54.75 | 60.60 (+5.85 [+3.52, +8.18] worse) |
 | Starved tasks | 0.00 | 0.00 | 0.00 | 0.00 |
 | Mean wait, other repository | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) | 7.64 | 7.65 (+0.01 [-0.02, +0.04] unclear) |
-| Turns used | 102.33 | 102.33 | 102.33 | 102.33 |
+| Turns used | 102.17 | 102.17 | 102.17 | 102.17 |
 
 critical-path: low confidence. Verified changes per hour: no clear change
 critical-path: regression. Longest wait: worse by 3.52 to 8.18
+critical-path: low confidence. Worse on average, but not clearly: defects landed, mean wait, other repository
 model: low confidence. 8 comparisons had too few calibration records and kept the default
 combined: low confidence. Verified changes per hour: no clear change
 combined: regression. Longest wait: worse by 3.52 to 8.18
+combined: low confidence. Worse on average, but not clearly: defects landed, mean wait, other repository
 combined: low confidence. 8 comparisons had too few calibration records and kept the default
 Rule violations in 80 runs of 2 different policies: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of critical-path

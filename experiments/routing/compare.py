@@ -5,6 +5,7 @@ import os
 import statistics
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
+from math import comb
 from pathlib import Path
 
 from experiments.routing.evidence import (
@@ -30,6 +31,8 @@ MEASURES = (
     ("other_wait", "Mean wait, other repository", False),
 )
 GOALS = ("release", "verified")
+# Mostly 0 or 1 in a run, so an average with a normal interval would claim too much.
+RARE = ("released", "clean_release", "interventions", "starved")
 NOT_CHOSEN = {"better": "better, but not the best", "unclear": "unclear", "worse": "worse",
               "thin": "with too few records"}
 
@@ -112,9 +115,19 @@ def job(work):
 
 
 def paired(name, higher, runs, base):
-    """The mean difference from the baseline on the same variations, with a 95% interval."""
+    """The mean difference from the baseline on the same variations, and whether it is clear.
+
+    Rare events use an exact sign test on the runs that differ, the others a 95% interval.
+    """
     gaps = [run[name] - before[name] for run, before in zip(runs, base)]
     mean = statistics.mean(gaps)
+    if name in RARE:
+        up, down = sum(gap > 0 for gap in gaps), sum(gap < 0 for gap in gaps)
+        tail = sum(comb(up + down, n) for n in range(max(up, down), up + down + 1))
+        clear = 2 * tail < 0.05 * 2 ** (up + down)
+        status = ("same" if not up + down else "unclear" if not clear else
+                  "better" if (up > down) == higher else "worse")
+        return dict(mean=mean, up=up, down=down, status=status)
     margin = Z * statistics.stdev(gaps) / len(gaps) ** 0.5
     if not any(gaps):
         status = "same"
@@ -148,18 +161,23 @@ def judge(chosen, arm, effects, violations=0):
         flags.append(dict(kind=kind, text=text, blocks=blocks))
     if violations:
         flag("rule violation", f"{violations} found by the audit")
-    for name, title, _ in MEASURES:
-        effect = effects[name]
+    doubtful = []
+    for name, title, higher in MEASURES:
+        effect, limit = effects[name], chosen.trial.tolerated.get(name)
         if effect["status"] == "worse":
-            limit = chosen.trial.tolerated.get(name)
-            within = limit is not None and effect["high"] <= limit
             flag("regression", f"{title}: worse by {effect['low']:.2f} to {effect['high']:.2f}"
-                 if limit else f"{title}: worse", not within)
+                 if limit else f"{title}: worse", not limit or effect["high"] > limit)
+        elif effect["status"] == "unclear" and limit and effect["high"] > limit:
+            flag("low confidence", f"{title}: may be worse by up to {effect['high']:.2f}")
         elif name == "released" and effect["mean"] < 0:
             # An unreleased run counts at the end of the tape, which flatters a policy with more.
             flag("low confidence", f"{title}: fewer than the baseline, though not clearly")
         elif effect["status"] == "unclear" and name in GOALS:
             flag("low confidence", f"{title}: no clear change", False)
+        elif effect["status"] == "unclear" and (-effect["mean"] if higher else effect["mean"]) > 0:
+            doubtful.append(title.lower())
+    if doubtful:
+        flag("low confidence", f"Worse on average, but not clearly: {', '.join(doubtful)}", False)
     for text in chosen.thin if arm != "baseline" else ():
         flag("low confidence", text)
     for row in chosen.comparisons if arm in ("model", "combined") else ():
@@ -209,7 +227,7 @@ def evaluate(names, records=None, seeds=SEEDS):
     chosen = {name: Scenario(name, records) for name in names}  # Refuse bad input before any run.
     work = [(name, records, seed, tuple(chosen[name].evidence.items()))
             for name in names for seed in range(1, seeds + 1)]
-    with ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    with ProcessPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
         done = list(pool.map(job, work, chunksize=5))
     return [summarize(chosen[name], done[n * seeds:(n + 1) * seeds]) for n, name in enumerate(names)]
 
@@ -229,7 +247,9 @@ def summarize(chosen, runs):
         samples={label: dict(chosen.samples[label].size, left_out=dict(chosen.samples[label].skipped))
                  for label in SAMPLES},
         comparisons=chosen.comparisons, settings=chosen.settings, results=results,
-        violations=[text for run in runs for arm in ARMS for text in run[arm]["problems"]],
+        # Policies with the same settings share a run, so its problems count once.
+        violations=list(dict.fromkeys(
+            text for run in runs for arm in ARMS for text in run[arm]["problems"])),
         recommendation=recommend(chosen, results))
 
 
@@ -237,6 +257,9 @@ def cell(result, name):
     effect, mean = result["effects"][name], f"{result['means'][name]:.2f}"
     if effect["status"] == "same":
         return mean
+    if "up" in effect:
+        return (f"{mean} ({effect['mean']:+.2f}, {effect['up']} up {effect['down']} down, "
+                f"{effect['status']})")
     # Adding 0.0 turns -0.0 into 0.0.
     change, low, high = (f"{round(effect[part], 2) + 0.0:+.2f}" for part in ("mean", "low", "high"))
     return f"{mean} ({change} [{low}, {high}] {effect['status']})"

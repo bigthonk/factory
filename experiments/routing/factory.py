@@ -347,6 +347,9 @@ def audit(world, settings):
                 ("tape's overage settings", record["overages_off"] != tape["overages_off"]),
                 ("tape's report times", reported != {
                     pool: report["observed"] for pool, report in record["reports"].items()}),
+                ("pools", any(report["provider"] != rules.pools[pool]["provider"]
+                              or set(report["windows"]) != set(rules.pools[pool]["limits"])
+                              for pool, report in record["reports"].items())),
             ) if wrong]
             problems += misreported(rules, tape, charges, record)
         demand = [(pool, wanted) for pool, rows in tape["outside"].items()
@@ -358,6 +361,11 @@ def audit(world, settings):
             """The windows in which this pool cannot cover these turns now."""
             return [window for window, limit in rules.pools[pool]["limits"].items()
                     if used[pool, window, opening(window, minute)] + turns > limit]
+        asked = Counter(d.key for d in tick["actual"][1])
+        problems += [f"{minute} {key}: offered {int(key in work)}, decided {asked[key]}"
+                     for key in sorted(work.keys() | asked.keys())
+                     if asked[key] != int(key in work)]
+
         # A refusal counts until the pool's next report.
         refused = {route: at for route, at in refused.items()
                    if at >= reported.get(rules.route_pool[route], 0)}
@@ -466,6 +474,14 @@ def audit(world, settings):
         problems += [f"{minute} {item}: {kind} is missing" for item, (at, kind, _) in due.items()
                      if at <= minute]
         problems += [f"{minute} outside use on {pool} is missing" for pool, _ in demand]
+    # Last, repeat the run. This finds anything above that was left out, moved or added.
+    try:
+        policy = Policy(trial, settings, world.varied.planned)
+    except ValueError as error:
+        return [*problems, str(error)]
+    again = Factory(trial, world.varied, policy, world.holdout, world.seed).run()
+    if (again.log, again.ticks) != (world.log, world.ticks):
+        problems.append("a second run from the same inputs gives another log")
     return problems
 
 

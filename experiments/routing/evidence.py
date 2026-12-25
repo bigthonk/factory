@@ -52,7 +52,7 @@ class Sample:
     """One recorded sample, as issue outcomes (#49) and review trials (#47).
 
     first[class, (provider, model)]   was the first revision accepted as it was?
-    rework[(provider, model)]         was each later revision accepted, over all classes?
+    rework[(provider, model)]         did one rework fix a rejected first revision, in any class?
     trials[risk][case][(provider, model)]   what an independent, scored review did
     """
 
@@ -79,8 +79,8 @@ class Sample:
             # A passing check is not enough. The first revision must also have been the last.
             first["/".join(row[field] for field in COHORT), maker].append(
                 row["first_check_passed"] and row["verified"] and len(built) == 1)
-            # Later ones were turned down until the last, which counts only if it was verified.
-            rework[maker] += [False] * (len(built) - 2) + [row["verified"]] * (len(built) > 1)
+            if len(built) > 1:  # Further retries say no more about how often one rework is enough.
+                rework[maker].append(row["verified"] and len(built) == 2)
         self.first = {key: tally(values) for key, values in first.items()}
         self.rework = {key: tally(values) for key, values in rework.items()}
         self.trials = defaultdict(lambda: defaultdict(dict))
