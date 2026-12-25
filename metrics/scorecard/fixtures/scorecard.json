@@ -1,0 +1,373 @@
+{
+  "as_of_minute": 40,
+  "events": 67,
+  "issues": {
+    "A": {
+      "accepted_minute": 14,
+      "active_time": {
+        "minutes": 10,
+        "status": "observed",
+        "worker_minutes": 10
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 1,
+          "usd": "0.380000"
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 1,
+          "usd": "0.400000"
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 13,
+      "queue_time": {
+        "minutes": 2,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 3,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "B": {
+      "accepted_minute": 35,
+      "active_time": {
+        "minutes": 18,
+        "status": "observed",
+        "worker_minutes": 23
+      },
+      "cost": {
+        "actual": {
+          "attempts": 3,
+          "attempts_covered": 2,
+          "usd": "0.800000"
+        },
+        "estimated": {
+          "attempts": 3,
+          "attempts_covered": 3,
+          "usd": "1.500000"
+        }
+      },
+      "first_check": {
+        "result": "failed",
+        "status": "observed"
+      },
+      "interventions": 1,
+      "landed_minute": 34,
+      "queue_time": {
+        "minutes": 3,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 1,
+        "parallel": 1,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 11,
+        "reviews": 2,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "C": {
+      "accepted_minute": 34,
+      "active_time": {
+        "minutes": 8,
+        "status": "observed",
+        "worker_minutes": 8
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 1,
+          "usd": "0.200000"
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 34,
+      "queue_time": {
+        "minutes": 12,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 2,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "D": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 30,
+        "status": "open",
+        "worker_minutes": 30
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "failed",
+        "status": "observed"
+      },
+      "interventions": 1,
+      "landed_minute": 24,
+      "queue_time": {
+        "minutes": null,
+        "status": "missing"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 1,
+        "status": "missing"
+      },
+      "verified_off_default": false
+    },
+    "E": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": null,
+        "status": "not_applicable",
+        "worker_minutes": null
+      },
+      "cost": {
+        "actual": {
+          "attempts": 0,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 0,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": null,
+        "status": "not_applicable"
+      },
+      "interventions": 0,
+      "landed_minute": null,
+      "queue_time": {
+        "minutes": 10,
+        "status": "open"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": null,
+        "parallel": null,
+        "status": "not_applicable"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 0,
+        "status": "not_applicable"
+      },
+      "verified_off_default": false
+    },
+    "F": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 10,
+        "status": "open",
+        "worker_minutes": 10
+      },
+      "cost": {
+        "actual": {
+          "attempts": 2,
+          "attempts_covered": 1,
+          "usd": "0.100000"
+        },
+        "estimated": {
+          "attempts": 2,
+          "attempts_covered": 1,
+          "usd": "0.100000"
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 17,
+      "queue_time": {
+        "minutes": 5,
+        "status": "observed"
+      },
+      "reopened": 1,
+      "retries": {
+        "count": 1,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 0,
+        "status": "not_applicable"
+      },
+      "verified_off_default": false
+    },
+    "G": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 8,
+        "status": "observed",
+        "worker_minutes": 8
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 1,
+          "usd": "0.150000"
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 1,
+          "usd": "0.150000"
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": null,
+      "queue_time": {
+        "minutes": 20,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 7,
+        "reviews": 0,
+        "status": "open"
+      },
+      "verified_off_default": true
+    }
+  },
+  "summary": {
+    "active_time": {
+      "applicable": 6,
+      "median_minutes": 9,
+      "missing": 0,
+      "observed": 4,
+      "open": 2,
+      "total_minutes": 44,
+      "worker_minutes": 49
+    },
+    "changes": {
+      "landed_elsewhere": 1,
+      "not_landed": 1,
+      "on_default": 5,
+      "total": 7
+    },
+    "cost": {
+      "actual": {
+        "attempts": 9,
+        "attempts_covered": 5,
+        "usd": "1.430000"
+      },
+      "estimated": {
+        "attempts": 9,
+        "attempts_covered": 7,
+        "usd": "2.350000"
+      }
+    },
+    "first_check": {
+      "applicable": 6,
+      "missing": 0,
+      "observed": 6,
+      "open": 0,
+      "passed": 4
+    },
+    "interventions": {
+      "count": 2,
+      "issues": 2
+    },
+    "issues": 7,
+    "outcomes": {
+      "accepted": 3,
+      "landed": 5,
+      "landed_not_accepted": 2,
+      "reopened": 1,
+      "verified_off_default": 1
+    },
+    "queue_time": {
+      "applicable": 7,
+      "median_minutes": 5,
+      "missing": 1,
+      "observed": 5,
+      "open": 1,
+      "total_minutes": 42
+    },
+    "retries": {
+      "applicable": 6,
+      "count": 2,
+      "missing": 0,
+      "observed": 6,
+      "open": 0,
+      "parallel": 1
+    },
+    "review_delay": {
+      "applicable": 5,
+      "median_minutes": 3,
+      "missing": 1,
+      "observed": 3,
+      "open": 1,
+      "reviews": 5,
+      "total_minutes": 16
+    }
+  }
+}
