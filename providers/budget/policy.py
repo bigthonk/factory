@@ -10,8 +10,8 @@ from providers.contract import ACCESS, is_count, strict_json
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 CASH, CREDIT, ALLOWANCE = "cash", "credit", "allowance"
 PAID = (CASH, CREDIT)
-MOST = 10**12  # the largest single amount
-MOST_TOTAL = MOST * 10**6  # the largest sum, still inside a database integer
+MOST = 10**12  # the largest amount in a policy or proposal
+MOST_TOTAL = MOST * 10**6  # the largest statement or stored report, still inside a database integer
 
 
 def label(value, where):

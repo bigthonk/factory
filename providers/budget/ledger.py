@@ -8,7 +8,7 @@ from dataclasses import astuple, dataclass
 from time import gmtime, strftime
 from typing import Mapping, Optional
 
-from providers.budget.policy import ALLOWANCE, CASH, MOST, MOST_TOTAL, PAID, count, label, parse_policy, seconds
+from providers.budget.policy import ALLOWANCE, CASH, MOST_TOTAL, PAID, count, label, parse_policy, seconds
 from providers.contract import ACCESS, is_count
 
 # Reserved, started and uncertain attempts hold their full maximum.
@@ -29,9 +29,12 @@ CREATE TABLE IF NOT EXISTS attempts (
     finished INTEGER NOT NULL DEFAULT 0, -- 1 once the client stopped, 2 if it reported unexpected billing
     flag TEXT, version INTEGER NOT NULL DEFAULT 0); -- counts evidence, so a review names what it saw
 CREATE TABLE IF NOT EXISTS requests (request TEXT PRIMARY KEY, cents INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS charges (
-    id TEXT PRIMARY KEY, key TEXT NOT NULL REFERENCES attempts,
-    funding TEXT NOT NULL REFERENCES sources, amount INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS charges ( -- every different bill, also when they reuse an id
+    id TEXT NOT NULL, key TEXT NOT NULL REFERENCES attempts,
+    funding TEXT NOT NULL REFERENCES sources,
+    amount TEXT NOT NULL, -- hexadecimal, because a bill may not fit a database integer
+    disputed INTEGER NOT NULL, -- 1 if the id was already used for another bill
+    PRIMARY KEY (id, key, funding, amount));
 CREATE TABLE IF NOT EXISTS stated ( -- the largest claims that are not charges
     key TEXT NOT NULL REFERENCES attempts, funding TEXT NOT NULL REFERENCES sources,
     client INTEGER NOT NULL DEFAULT 0, billing INTEGER NOT NULL DEFAULT 0,
@@ -198,7 +201,8 @@ class Ledger:
 
         After a crash, call it once the process is known to be gone. A cost the
         client reports can raise the hold but never lower it. News of a higher
-        cost reopens a settled attempt. A repeated report changes nothing.
+        cost reopens a settled attempt. A repeated report changes nothing,
+        unless it is too large to store and so to recognize.
         """
         if reported_cents is not None and not is_count(reported_cents):
             raise ValueError("a reported cost must be a whole number of cents")
@@ -211,11 +215,11 @@ class Ledger:
                 funding = row["funding"] if self._kind(db, row["funding"]) in PAID else CASH
                 known = db.execute("SELECT client FROM stated WHERE key = ? AND funding = ?",
                                    (key, funding)).fetchone()
-                # An absurd report is capped at what can be stored, not dropped.
-                stored = min(reported_cents, MOST_TOTAL)
-                if stored > (known["client"] if known else 0):
-                    self._claim(db, key, funding, client=stored)
-                    if stored > self._charged(db, key).get(funding, 0):  # else the bills already said so
+                # An absurd report is capped at what can be stored, not dropped. Compare it
+                # before that. Above the cap even a repeat is news, as it may be higher.
+                if reported_cents > (known["client"] if known else 0):
+                    self._claim(db, key, funding, client=min(reported_cents, MOST_TOTAL))
+                    if reported_cents > self._charged(db, key).get(funding, 0):  # else the bills already said so
                         if row["state"] == "settled":
                             self._dispute(db, row, "reported_after_settlement")
                         self._compare(db, row, {funding: reported_cents})
@@ -228,21 +232,24 @@ class Ledger:
     # Trusted billing evidence. It is recorded whatever the policy or state says.
 
     def charge(self, charge_id, key, funding, amount):
-        """Record one billed charge. Repeats are ignored."""
+        """Record one billed charge of any size. Repeats are ignored."""
         label(charge_id, "charge id")
         label(funding, "funding")
-        count(amount, "charge", 1)
+        if not is_count(amount, 1):
+            raise ValueError("a charge must be a whole number of at least 1")
+        bill = (key, funding, format(amount, "x"))
         with self._evidence(key) as (db, row):
-            seen = db.execute("SELECT key, funding, amount FROM charges WHERE id = ?", (charge_id,)).fetchone()
-            if seen and tuple(seen) == (key, funding, amount):
+            seen = {tuple(other)[:3]: other["disputed"] for other in db.execute(
+                "SELECT key, funding, amount, disputed FROM charges WHERE id = ?", (charge_id,))}
+            if seen.get(bill) == 0:
                 return row["state"]
+            self._register(db, funding)
+            db.execute("INSERT OR IGNORE INTO charges VALUES (?, ?, ?, ?, ?)",
+                       (charge_id,) + bill + (1 if seen else 0,))
             if seen:
-                # One of the two is wrong. Hold enough for both.
-                self._claim(db, key, funding, billing=self._charged(db, key).get(funding, 0) + amount)
+                # Only one of them can be right. Hold enough for all.
                 self._dispute(db, row, "charge_id_conflict")
                 return self._attempt(db, key)["state"]
-            self._register(db, funding)
-            db.execute("INSERT INTO charges VALUES (?, ?, ?, ?)", (charge_id, key, funding, amount))
             if row["state"] not in ("started", "uncertain"):
                 self._dispute(db, row, "charged_while_" + row["state"])
             self._compare(db, row, self._charged(db, key))
@@ -381,14 +388,19 @@ class Ledger:
                 return "over_monthly_limit"
         return None
 
-    def _charged(self, db, key):
-        return dict(tuple(row) for row in db.execute(
-            "SELECT funding, sum(amount) FROM charges WHERE key = ? GROUP BY funding", (key,)))
+    def _charged(self, db, key, disputed=False):
+        """Recorded charges, with or without those that reuse an id."""
+        amounts = {}
+        for funding, amount in db.execute("SELECT funding, amount FROM charges WHERE key = ? AND disputed <= ? "
+                                          "ORDER BY funding", (key, disputed)):
+            amounts[funding] = amounts.get(funding, 0) + int(amount, 16)
+        return amounts
 
     def _committed(self, db, row):
-        """Charges once closed. Until then, at least the maximum and any larger claim."""
-        amounts = self._charged(db, row["key"])
-        if row["state"] in OPEN:
+        """Charges once closed. Until then also disputed ones, and at least the maximum and any larger claim."""
+        is_open = row["state"] in OPEN
+        amounts = self._charged(db, row["key"], disputed=is_open)
+        if is_open:
             claims = [tuple(claim) for claim in db.execute(
                 "SELECT funding, max(client, billing) FROM stated WHERE key = ?", (row["key"],))]
             for funding, amount in claims + [(row["funding"], row["maximum"])]:

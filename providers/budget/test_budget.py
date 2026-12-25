@@ -7,6 +7,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -436,6 +437,122 @@ class ReconciliationTests(LedgerCase):
         book.charge("bill", "a", "cash", 45)
         book.charge("bill", "a", "cash", 30)
         self.assertEqual((self.cash(book), book.attempt("a")["flag"]), (75, "charge_id_conflict"))
+
+    def test_disputed_charges_add_up_in_every_order(self):
+        def play(order):
+            """Everything a person or another run would see, for one order of delivery."""
+            with TemporaryDirectory() as root:
+                book, seen = ledger(root), []
+
+                def look():
+                    seen.append((self.cash(book), book.reserve(api("b", run="run-2")).reason))
+
+                self.start(book, api("a"))
+                for charge_id, amount in order:
+                    book.charge(charge_id, "a", "cash", amount)
+                    if book.attempt("a")["flag"]:
+                        self.review(book, "a")  # a review between bills frees nothing either
+                look()
+                for charge_id, amount in order:  # a repeated delivery counts once
+                    book.charge(charge_id, "a", "cash", amount)
+                look()
+                self.review(book, "a")
+                look()
+                return seen
+
+        cases = [(order, held)
+                 for bills, held in (((("x", 25), ("x", 35), ("y", 20)), 80),
+                                     ((("x", 25), ("x", 35), ("x", 10), ("y", 20)), 90),
+                                     ((("x", 25), ("x", 35), ("y", 5), ("y", 15)), 80))
+                 for order in permutations(bills)]
+        with ThreadPoolExecutor(8) as pool:  # they mostly wait for the disk
+            results = list(pool.map(play, [order for order, _ in cases]))
+        for (order, held), seen in zip(cases, results):
+            with self.subTest(order=order):
+                self.assertEqual(seen, [(held, "over_monthly_limit"), (held, "needs_review"),
+                                        (held, "over_monthly_limit")])
+
+    def test_a_charge_id_reused_elsewhere_adds_up_on_both_sides(self):
+        book = self.book()
+        self.start(book, api("a"))
+        self.start(book, api("b", "launch-credit"))
+        book.charge("x", "a", "cash", 45)
+        for _ in range(2):
+            book.charge("x", "b", "launch-credit", 45)
+            book.charge("x", "b", "other-promotion", 45)
+        book.charge("y", "b", "launch-credit", 20)
+        self.review(book, "b")
+        self.assertEqual(book.attempt("b")["committed"], {"launch-credit": 65, "other-promotion": 45})
+        self.assertEqual((self.grant(book), self.cash(book)), (65, 95))
+
+    def test_a_report_too_large_to_store_reopens_a_settled_attempt(self):
+        most = 10**18
+        for first, later in ((most, most + 1), (most + 1, most + 2), (10**30, 10**40)):
+            with self.subTest(first=first), TemporaryDirectory() as root:
+                book = ledger(root)
+                self.start(book, api("a"))
+                book.finish("a", first)
+                self.review(book, "a")
+                self.assertEqual(book.settle("a", {}), "settled")
+                self.assertTrue(book.reserve(api("b", run="run-2")))
+                self.assertEqual(book.finish("a", later), "uncertain")
+                self.assertIsNotNone(book.attempt("a")["flag"])
+                self.refused(book.start("b"), "needs_review")
+                self.review(book, "a")
+                self.refused(book.start("b"), "over_monthly_limit")
+
+    def test_a_report_just_above_the_largest_settled_bills_reopens_them(self):
+        most = 10**18
+        book = self.book()
+        self.start(book, api("a"))
+        book.finish("a")
+        book.charge("bill", "a", "cash", most)
+        self.review(book, "a")
+        self.assertEqual(book.settle("a", {"cash": most}), "settled")
+        self.assertEqual(book.finish("a", most), "settled")
+        self.assertEqual(book.finish("a", most + 1), "uncertain")
+        self.assertIsNotNone(book.attempt("a")["flag"])
+
+    def test_a_bill_of_any_size_is_held_in_full(self):
+        # The last ones do not fit a database integer, or Python's limit for printing one.
+        for amount in (10**12 + 1, 10**18 + 1, 2**63, 10**40, 16**5000):
+            with self.subTest(bits=amount.bit_length()), TemporaryDirectory() as root:
+                book = ledger(root)
+                self.start(book, api("a"))
+                self.assertTrue(book.reserve(api("b", run="run-2")))
+                for _ in range(2):  # a repeated delivery counts once
+                    self.assertEqual(book.charge("bill", "a", "cash", amount), "started")
+                self.assertEqual(book.attempt("a")["flag"], "over_maximum")
+                self.assertTrue(book.attempt("a")["committed"] == {"cash": amount})
+                self.refused(book.start("b"), "needs_review")
+                self.review(book, "a")
+                book.finish("a")
+                self.assertEqual(book.settle("a", {}), "uncertain")
+                self.assertTrue(book.attempt("a")["committed"] == {"cash": amount})
+                self.refused(book.start("b"), "over_monthly_limit")
+                # More bills add up, also one that reuses the id.
+                book.charge("bill-2", "a", "cash", amount)
+                book.charge("bill", "a", "cash", amount + 1)
+                self.review(book, "a")
+                self.assertTrue(book.attempt("a")["committed"] == {"cash": 3 * amount + 1})
+                self.refused(book.start("b"), "over_monthly_limit")
+
+    def test_a_large_bill_reopens_and_can_settle(self):
+        amount = 10**12 + 1
+        book = self.book()
+        spend(book, api("a"), 20)
+        self.assertEqual(book.charge("late", "a", "cash", amount), "uncertain")
+        self.refused(book.reserve(api("b", run="run-2")), "needs_review")
+        self.review(book, "a")
+        self.assertEqual(book.settle("a", {"cash": amount + 20}), "settled")
+        self.assertEqual(self.cash(book), amount + 20)
+
+    def test_a_charge_must_be_a_whole_positive_amount(self):
+        book = self.book()
+        self.start(book, api("a"))
+        for amount in (None, 0, -1, 1.5, True, "50"):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                book.charge("bill", "a", "cash", amount)
 
     def test_huge_amounts_are_flagged_and_can_still_settle(self):
         most = 10**12
