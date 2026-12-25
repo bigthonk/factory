@@ -145,7 +145,7 @@ class JudgementTests(unittest.TestCase):
     def judged(self, **statuses):
         """Results in which only the combined policy has effects, with these statuses."""
         def effects(given):
-            return {name: dict(status=given.get(name, ("same", 0))[0], low=0,
+            return {name: dict(status=given.get(name, ("same", 0))[0], low=0, mean=0,
                                high=given.get(name, ("same", 0))[1]) for name, *_ in routing.MEASURES}
         results = {}
         for arm in routing.ARMS:
@@ -213,6 +213,23 @@ class JudgementTests(unittest.TestCase):
         self.assertEqual(report["results"]["combined"]["effects"]["release"]["status"], "better")
         self.assertEqual(report["results"]["combined"]["effects"]["released"]["status"], "worse")
         self.assertEqual(report["recommendation"]["policy"], "baseline")
+
+    def test_even_one_release_fewer_blocks_a_policy(self):
+        runs = self.runs(dict(release=100), dict(release=100))
+        self.assertEqual(routing.summarize(self.chosen, runs)["recommendation"]["policy"], "combined")
+        runs[0] = dict(runs[0], combined=dict(runs[0]["combined"], release=240, released=0))
+        report = routing.summarize(self.chosen, runs)
+        self.assertEqual(report["results"]["combined"]["effects"]["released"]["status"], "unclear")
+        self.assertEqual(report["recommendation"]["policy"], "baseline")
+
+    def test_the_evidence_names_the_quota_and_the_records(self):
+        scarce = routing.Scenario("scarce")
+        differ = {name for name in scarce.evidence
+                  if scarce.evidence[name] != self.chosen.evidence[name]}
+        self.assertEqual(differ, {"trial"})
+        stale = dict(self.chosen.evidence, holdout="another file")
+        with self.assertRaisesRegex(ValueError, "changed during the run"):
+            routing.job(("release", None, 1, tuple(stale.items())))
 
 
 class EvidenceTests(unittest.TestCase):
@@ -365,7 +382,8 @@ class EvidenceTests(unittest.TestCase):
         issues, reviews = self.chosen.recorded["holdout"]
         good = reviews["trials"][0]
         for bad in (dict(good, caught="planted"), dict(good, scored="yes"),
-                    dict(good, false_positives=None), {k: v for k, v in good.items() if k != "risk"},
+                    dict(good, false_positives=None), dict(good, false_positives=-1),
+                    {k: v for k, v in good.items() if k != "risk"},
                     dict(good, arm="nobody")):
             with tempfile.TemporaryDirectory() as folder, self.subTest(bad):
                 save(f"{folder}/holdout", issues, dict(reviews, trials=[bad]))
@@ -632,6 +650,48 @@ class AuditTests(unittest.TestCase):
         self.assertRegex(self.found(self.play(Unwilling, Policy, trial())),
                          "refusal without a shortage.*unauthorized route codex-plan")
 
+    def test_a_relabeled_build_does_not_hide_its_author(self):
+        world = run(*small("a"), outcomes(), {
+            f"build {FEATURE}": "implement-codex", "review high": "review-codex"})
+        self.assertEqual(audit(world, world.settings), [])
+        build, review = events(world, "start")
+        build["stage"], review["route"] = "review", "codex-plan"
+        found = self.found(world)
+        for text in ("recorded as the wrong stage", "review by an author's model family",
+                     "not started as decided"):
+            self.assertIn(text, found)
+
+    def test_an_invented_quota_report_is_found(self):
+        class Misread(Factory):
+            def observe(self):
+                super().observe()
+                for window in self.reports["claude"]["windows"].values():
+                    window["remaining"] = 0
+        world = self.play(Misread, Policy, trial())
+        self.assertEqual(events(world, "start")[0]["route"], "codex-plan")
+        self.assertIn("the 5h report does not match the log", self.found(world))
+
+    def test_an_undercharged_or_missing_start_is_found(self):
+        for turns in (1, 0, -2):
+            class Cheap(Policy):
+                def _place(self, work, record, start):
+                    return super()._place(dict(work, turns=turns), record, start)
+            self.assertIn("charged the wrong number of turns",
+                          self.found(self.play(Factory, Cheap, trial())))
+        world = self.world()
+        world.log.remove(self.starts(world, "build")[0])
+        self.assertIn("decided but not started once", self.found(world))
+        world = self.world()
+        world.ticks[0]["actual"][1].clear()
+        self.assertIn("not started as decided", self.found(world))
+
+    def test_a_change_accepted_without_a_review_is_found(self):
+        world = self.world()
+        done = events(world, "accepted")[0]["key"]
+        world.log = [e for e in world.log if not (
+            e["event"] == "finish" and e["stage"] == "review" and item_of(e["key"]) == done)]
+        self.assertIn(f"{done}: accepted without a review", self.found(world))
+
     def test_a_route_changed_in_the_log_is_found(self):
         world = self.world()
         start = self.starts(world, "build")[0]
@@ -646,7 +706,8 @@ class CommandTests(unittest.TestCase):
                 patch("subprocess.Popen", side_effect=blocked), \
                 patch("os.system", side_effect=blocked), patch.dict("os.environ", clear=True):
             routing.scenario.cache_clear()
-            runs = routing.job(("release", None, 1))
+            evidence = tuple(routing.scenario("release").evidence.items())
+            runs = routing.job(("release", None, 1, evidence))
         self.assertEqual({arm: run["problems"] for arm, run in runs.items()},
                          {arm: [] for arm in routing.ARMS})
 

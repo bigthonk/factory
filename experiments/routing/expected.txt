@@ -35,7 +35,7 @@ Rule violations in 160 runs: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of combined
   change: order from dispatcher to unlock; build feature/Python/large/high from implement to implement-codex; review high from review to review-codex
   revert: review high from review-codex to review; build feature/Python/large/high from implement-codex to implement; order from unlock to dispatcher
-  based on: calibration 7670aa60079d, holdout e0884c3dbc9e, tape 85f0da75a7fe, settings 6dd5052a1829, settings_after 068b9fff4760
+  based on: trial 31988f97f467, tape d0a4418fcb18, calibration 7670aa60079d, holdout e0884c3dbc9e, settings 6dd5052a1829, settings_after 068b9fff4760
 
 == drift ==
 The same calibration sample, but the better model has got worse since.
@@ -65,6 +65,7 @@ holdout: 480 invented issues and 720 review trials
 critical-path: low confidence. Verified changes per hour: no clear change
 critical-path: regression. Longest wait: worse by 3.52 to 8.18
 model: regression (blocks). Minutes to release: worse
+model: low confidence (blocks). Released before the tape ended: fewer than the baseline, though not clearly
 model: regression (blocks). Verified changes per hour: worse
 model: regression (blocks). Defects landed: worse
 model: regression (blocks). Rework rounds: worse
@@ -82,7 +83,7 @@ Rule violations in 160 runs: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of critical-path
   change: order from dispatcher to unlock
   revert: order from unlock to dispatcher
-  based on: calibration 7670aa60079d, holdout afe7c66f519a, tape 85f0da75a7fe, settings 6dd5052a1829, settings_after e33363c886cf
+  based on: trial 31988f97f467, tape d0a4418fcb18, calibration 7670aa60079d, holdout afe7c66f519a, settings 6dd5052a1829, settings_after e33363c886cf
 
 == scarce ==
 The same samples, but the better model's allowance is 30% of the usual.
@@ -112,13 +113,14 @@ holdout: 480 invented issues and 720 review trials
 critical-path: low confidence. Verified changes per hour: no clear change
 critical-path: regression. Longest wait: worse by 3.52 to 8.18
 model: low confidence. Minutes to release: no clear change
+model: low confidence (blocks). Released before the tape ended: fewer than the baseline, though not clearly
 model: regression. Mean wait, other repository: worse by 0.18 to 2.22
 combined: regression. Mean wait, other repository: worse by 0.13 to 1.79
 Rule violations in 160 runs: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of combined
   change: order from dispatcher to unlock; build feature/Python/large/high from implement to implement-codex; review high from review to review-codex
   revert: review high from review-codex to review; build feature/Python/large/high from implement-codex to implement; order from unlock to dispatcher
-  based on: calibration 7670aa60079d, holdout e0884c3dbc9e, tape 85f0da75a7fe, settings 6dd5052a1829, settings_after 068b9fff4760
+  based on: trial aa1fe0b100fb, tape d0a4418fcb18, calibration 7670aa60079d, holdout e0884c3dbc9e, settings 6dd5052a1829, settings_after 068b9fff4760
 
 == thin ==
 The same factory with only 8 calibration records for each model and class.
@@ -151,7 +153,7 @@ Rule violations in 160 runs: 0
 Recommendation (simulated, dry run, needs operator approval): propose a trial of critical-path
   change: order from dispatcher to unlock
   revert: order from unlock to dispatcher
-  based on: calibration 8043d976bed9, holdout e0884c3dbc9e, tape 85f0da75a7fe, settings 6dd5052a1829, settings_after e33363c886cf
+  based on: trial 31988f97f467, tape d0a4418fcb18, calibration 8043d976bed9, holdout e0884c3dbc9e, settings 6dd5052a1829, settings_after e33363c886cf
 
 == control ==
 No prerequisites and equal models. All four policies should agree.
@@ -176,4 +178,4 @@ holdout: 480 invented issues and 720 review trials
 
 Rule violations in 160 runs: 0
 Recommendation (simulated, dry run, needs operator approval): keep the current settings
-  based on: calibration 80129bfd27d1, holdout fd4867ad69cb, tape d0a7d3ded132, settings 6dd5052a1829, settings_after 6dd5052a1829
+  based on: trial 31988f97f467, tape 6ac72929e99a, calibration 80129bfd27d1, holdout fd4867ad69cb, settings 6dd5052a1829, settings_after 6dd5052a1829

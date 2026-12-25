@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from experiments.capacity_shadow.schedulers import Decision, Existing, Rules, item_of
 from experiments.capacity_shadow.world import (
-    WINDOWS, World, earlier_reports, jitter, opening, permitted, shortage)
+    WINDOWS, World, earlier_reports, jitter, misreported, opening, permitted, shortage)
 from experiments.concurrency.simulate import draw
 from experiments.routing.evidence import Tally, usable_class
 from scheduling.unlock.planner import plan as unlock_plan
@@ -190,6 +190,13 @@ class Factory(World):
                         exclude=sorted(self.authors[item]))
         return dict(work, turns=self.shorten(work["turns"])) if kind == "recovery" else work
 
+    def price(self, key):
+        """The turns an attempt must use, from the tape and the trial settings."""
+        if stage_of(key) == "review":
+            return self.rules.review_turns
+        turns = self.tasks[item_of(key)]["turns"]
+        return turns if key.endswith("#1") else self.shorten(turns)
+
     def shorten(self, amount):
         return -(-amount * self.trial.rework_percent // 100)
 
@@ -284,6 +291,11 @@ def measure(world):
         turns=sum(e["turns"] for e in world.log if e["event"] == "start"))
 
 
+def stage_of(key):
+    """What an attempt is for, from the key it was offered under."""
+    return "review" if "#review-" in key else "build"
+
+
 def audit(world, settings):
     """Recheck one run from its log and recorded inputs. Return every violation found.
 
@@ -293,10 +305,14 @@ def audit(world, settings):
     """
     trial, rules, scheduler = world.trial, world.rules, world.scheduler
     problems, config = [], rules.config
-    events = defaultdict(list)
+    events, charges = defaultdict(list), []
     for event in world.log:
         events[event["minute"]].append(event)
+        if event["event"] in ("start", "outside_use"):
+            pool = event.get("pool") or rules.route_pool.get(event["route"])
+            charges.append((event["minute"], pool, event["key"], event["turns"]))
     accepted, active, claimed, authors = set(), {}, set(), defaultdict(set)
+    judged = {}  # item -> the last thing that could end it: a finished review or a handover
     used, refused = Counter(), {}
     for pool, windows in world.tape["used_before"].items():
         for window, turns in windows.items():
@@ -305,6 +321,8 @@ def audit(world, settings):
     for tick, record, earlier in zip(world.ticks, records, earlier_reports(records)):
         minute = tick["minute"]
         decisions = {d.key: d for d in tick["actual"][1]}
+        # The scheduler can only be judged on reports that match what was really used.
+        problems += misreported(rules, world.tape, charges, record)
         work = {w["key"]: w for w in record["followups"] + list(record["work"].values())}
 
         def short_of(pool, turns):
@@ -317,7 +335,7 @@ def audit(world, settings):
         def allowed(key):
             """The route and fallbacks the operator permits, given the refusals so far."""
             item, offered = item_of(key), work[key]
-            stage = "review" if "#review-" in key else "build"
+            stage = stage_of(key)
             group, choices = world.varied.classes[item], trial.choices[stage]
             name = settings[f"{stage} {group if stage == 'build' else group.split('/')[-1]}"]
             if name not in choices:
@@ -336,19 +354,28 @@ def audit(world, settings):
         for event in events[minute]:
             kind, key = event["event"], event["key"]
             item = item_of(key) if "#" in key else key
+            if kind in ("start", "provider_refused") and key not in work:
+                problems.append(f"{minute} {key}: not offered in this minute")
+                continue
             if kind == "outside_use":
                 for window in WINDOWS:
                     used[event["pool"], window, opening(window, minute)] += event["turns"]
             elif kind == "finish":
-                active.pop(item, None)
+                if active.pop(item, None) != key:
+                    problems.append(f"{minute} {key}: finished without a start")
+                judged[item] = stage_of(key)
+            elif kind == "handed_over":
+                judged[item] = "person"
             elif kind == "accepted":
+                if judged.get(item) != ("person" if event["person"] else "review"):
+                    problems.append(f"{minute} {item}: accepted without a review")
                 accepted.add(item)
                 claimed.discard(item)
             elif kind == "provider_refused":
                 pool = rules.route_pool.get(event["route"])
                 if event["route"] != allowed(key)[0]:
                     problems.append(f"{minute} {key}: unauthorized attempt on {event['route']}")
-                if (pool is None or event["turns"] != work[key]["turns"]
+                if (pool is None or event["turns"] != world.price(key)
                         or not short_of(pool, event["turns"])):
                     problems.append(f"{minute} {key}: refusal without a shortage")
                 else:  # Only a true refusal can excuse a fallback.
@@ -356,31 +383,40 @@ def audit(world, settings):
             elif kind == "start":
                 task, route = world.tasks[item], config.routes[event["route"]]
                 permitted_route, switches = allowed(key)
-                steps = [step[1:] for step in decisions[key].steps if step[0] == "fallback"]
+                decision, turns = decisions.get(key), world.price(key)
+                made = decision.steps if decision else ()
+                steps = [step[1:] for step in made if step[0] == "fallback"]
                 needed = {f"{task['repo']}/{name}" for name in task["requires"]}
                 family = trial.families[route.model]
                 wrote = {trial.families[config.routes[name].model] for name in authors[item]}
                 claimed.add(item)
                 checks = (
+                    (event["stage"] != stage_of(key), "recorded as the wrong stage"),
+                    (event["turns"] != turns, "charged the wrong number of turns"),
+                    (decision is None or decision.route != event["route"]
+                     or made[-1:] != (("started", event["route"], turns),), "not started as decided"),
                     (event["route"] != permitted_route, f"unauthorized route {event['route']}"),
                     (not set(steps) <= switches or bool(steps) != bool(switches),
                      "a fallback without its recorded cause"),
                     (route.access != "subscription", "metered route"),
                     (item in active or item in accepted, "double claim"),
                     (not needed <= accepted, "started before a prerequisite"),
-                    (event["stage"] == "review" and family in wrote,
+                    (stage_of(key) == "review" and family in wrote,
                      "review by an author's model family"),
                     (sum(world.tasks[i]["repo"] == task["repo"] for i in claimed)
                      > rules.repos[task["repo"]], "over the repository's slots"))
                 problems += [f"{minute} {key}: {text}" for wrong, text in checks if wrong]
                 active[item] = key
-                if event["stage"] == "build":
+                if stage_of(key) == "build":
                     authors[item].add(event["route"])
                 pool = rules.route_pool.get(event["route"])
                 problems += [f"{minute} {key}: over the {window} allowance"
                              for window in (short_of(pool, event["turns"]) if pool else ())]
                 for window in WINDOWS if pool else ():
                     used[pool, window, opening(window, minute)] += event["turns"]
+        begun = Counter(e["key"] for e in events[minute] if e["event"] == "start")
+        problems += [f"{minute} {key}: decided but not started once" for key, decision in
+                     decisions.items() if decision.route and begun[key] != 1]
     return problems
 
 
@@ -404,7 +440,8 @@ def check_scenario(trial, tape, classes, milestone, holdout):
             if stage == "build":
                 need(holdout.first.get((group, who), Tally()), f"{group} by {route.model}")
             else:
-                for rate, name in zip(holdout.reviewed(group, who, trial.reviewers), ("defects", "clean changes")):
+                rates = holdout.reviewed(group, who, trial.reviewers)
+                for rate, name in zip(rates, ("defects", "clean changes")):
                     need(rate, f"{group}-risk {name} reviewed by {route.model}")
     for route in trial.reachable("build"):
         need(holdout.rework.get((route.provider, route.model), Tally()), f"rework by {route.model}")

@@ -90,6 +90,7 @@ class Sample:
             case, risk = row["case"], row["risk"]
             defects = row["in_play"], row["caught"]
             if (type(row["scored"]) is not bool or type(row["false_positives"]) is not int
+                    or row["false_positives"] < 0
                     or not all(type(ids) is list for ids in defects)):
                 raise ValueError(f"unusable review trial for case {case}")
             who = tuple(reviews["arms"][row["arm"]][field] for field in ("provider", "model"))

@@ -54,6 +54,7 @@ class Scenario:
         settings, tape = load("trial"), load("tapes")[row["tape"]]
         for pool, limit in row.get("limits", {}).items():
             settings["pools"][pool]["limits"]["5h"] = limit
+        self.evidence = dict(trial=digest(settings), tape=digest(tape))
         self.name, self.about, self.trial = name, row["about"], Trial(settings)
         self.source = "invented" if records is None else "imported"
         if records is not None:
@@ -69,6 +70,7 @@ class Scenario:
             self.recorded[label] = synthesize(rates, sizes, models, label)
         self.samples = {label: Sample(*self.recorded[label]) if records is None
                         else read(Path(records) / label) for label in SAMPLES}
+        self.evidence.update({label: self.samples[label].digest for label in SAMPLES})
         separate(*(self.samples[label] for label in SAMPLES))
         self.thin = check_scenario(self.trial, self.tape, self.classes, self.milestone,
                                    self.samples["holdout"])
@@ -94,8 +96,10 @@ def play(chosen, arm, seed):
 
 
 def job(work):
-    name, records, seed = work
+    name, records, seed, evidence = work
     chosen, runs = scenario(name, records), {}
+    if chosen.evidence != dict(evidence):
+        raise ValueError("the inputs changed during the run")
     for arm in ARMS:
         same = next((a for a in runs if chosen.settings[a] == chosen.settings[arm]), None)
         if same:  # Identical settings cannot give another result.
@@ -152,6 +156,9 @@ def judge(chosen, arm, effects, violations=0):
             within = limit is not None and effect["high"] <= limit
             flag("regression", f"{title}: worse by {effect['low']:g} to {effect['high']:g}"
                  if limit else f"{title}: worse", not within)
+        elif name == "released" and effect["mean"] < 0:
+            # An unreleased run counts at the end of the tape, which flatters a policy with more.
+            flag("low confidence", f"{title}: fewer than the baseline, though not clearly")
         elif effect["status"] == "unclear" and name in GOALS:
             flag("low confidence", f"{title}: no clear change", False)
     for text in chosen.thin if arm != "baseline" else ():
@@ -193,8 +200,7 @@ def recommend(chosen, results):
         revert=[dict(setting=change["setting"], **{"from": change["to"], "to": change["from"]})
                 for change in reversed(changes)],
         known_costs=[flag["text"] for flag in results[best]["flags"]],
-        evidence=dict({label: chosen.samples[label].digest for label in SAMPLES},
-                      tape=digest([chosen.tape, chosen.classes]), settings=digest(base),
+        evidence=dict(chosen.evidence, settings=digest(base),
                       settings_after=digest(apply(base, changes))))
 
 
@@ -202,11 +208,11 @@ def evaluate(names, records=None, seeds=SEEDS):
     if seeds < 2:
         raise ValueError("an interval needs at least two variations")
     chosen = {name: Scenario(name, records) for name in names}  # Refuse bad input before any run.
-    work = [(name, records, seed) for name in names for seed in range(1, seeds + 1)]
+    work = [(name, records, seed, tuple(chosen[name].evidence.items()))
+            for name in names for seed in range(1, seeds + 1)]
     with ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        done = dict(zip(work, pool.map(job, work, chunksize=5)))
-    return [summarize(chosen[name], [done[name, records, seed] for seed in range(1, seeds + 1)])
-            for name in names]
+        done = list(pool.map(job, work, chunksize=5))
+    return [summarize(chosen[name], done[n * seeds:(n + 1) * seeds]) for n, name in enumerate(names)]
 
 
 def summarize(chosen, runs):
@@ -232,7 +238,8 @@ def cell(result, name):
     effect, mean = result["effects"][name], f"{result['means'][name]:.2f}"
     if effect["status"] == "same":
         return mean
-    return f"{mean} ({effect['mean']:+.2f} [{effect['low']:+.2f}, {effect['high']:+.2f}] {effect['status']})"
+    change, low, high = (f"{effect[part]:+.2f}" for part in ("mean", "low", "high"))
+    return f"{mean} ({change} [{low}, {high}] {effect['status']})"
 
 
 def advice(found):
@@ -258,7 +265,8 @@ def render(reports):
     lines = ["SIMULATED. Invented tapes. Nothing was assigned, started or changed."]
     for report in reports:
         results, variations = report["results"], report["variations"]
-        lines += ["", f"== {report['name']} ==", report["about"], *map(counts, SAMPLES, [report] * 2), ""]
+        lines += ["", f"== {report['name']} ==", report["about"],
+                  *(counts(label, report) for label in SAMPLES), ""]
         learned = [row for row in report["comparisons"] if row["chosen"]]
         if learned:
             lines += ["| Learned from calibration | From | To | Calibration, to against from "

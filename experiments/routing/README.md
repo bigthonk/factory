@@ -22,7 +22,7 @@ python3 -m experiments.routing.compare
 python3 -m experiments.routing.compare --scenario drift --json
 ```
 
-Expect 4 and 51 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
+Expect 4 and 57 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
 
 ## Results
 
@@ -59,7 +59,7 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 
 **Same work and quota.** Every policy gets the same tasks, durations, outside use, allowances and luck. A variation changes durations by up to 20% and shuffles issue names, because names decide ties in the dispatcher.
 
-**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It found no violation in 800 results. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
+**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It also checks each start, charge, refusal, quota report and acceptance against the log. It found no violation in 800 results. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
 
 - **Provider authorization.** `choices` in [trial.json](fixtures/trial.json) lists the policies that the operator lets the experiment pick from. Each is an ordinary [provider policy](../../providers/README.md), with its own fallbacks and causes. Metered routes and paid overages stay off.
 - **Reviewer independence.** No provider or model family that wrote any revision of a change may review it. If the chosen reviewer is an author, the default reviewer takes over.
@@ -70,7 +70,7 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 | Measure | Meaning |
 | --- | --- |
 | Minutes to release | From the start until the milestone is accepted. An unreleased one counts at the end of the tape. |
-| Released before the tape ended | Share of runs. Releasing less often is a regression, even if the average release is earlier. |
+| Released before the tape ended | Share of runs. A policy that releases fewer runs than the baseline cannot be recommended, even if its average is earlier. |
 | Releases with no defect landed | Share of runs where the milestone and everything it requires were accepted without a defect |
 | Verified changes per hour | Accepted changes without a defect |
 | Defects landed | Accepted changes with a defect that the reviewer missed |
@@ -85,11 +85,11 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 
 ## Use your own records
 
-Keep real records out of this repository. Write the invented ones first to see the layout, then replace them:
+Keep real records out of this checkout. Write the invented ones to a folder beside it to see the layout, then replace them:
 
 ```sh
-python3 -m experiments.routing.compare --scenario release --export records
-python3 -m experiments.routing.compare --scenario release --records records
+python3 -m experiments.routing.compare --scenario release --export ../routing-records
+python3 -m experiments.routing.compare --scenario release --records ../routing-records
 ```
 
 `calibration` and `holdout` each hold two files:
