@@ -76,7 +76,11 @@ def place(span, offsets, window, still_open, stopped):
     start, end = (span[key] - offset if key in span else None for key in ("start_ms", "end_ms"))
     if start is not None and end is not None and end < start:
         return "reversed"
-    if (end is not None and end < claim) or (start is not None and start > close):
+    # Touching the edge from outside is still outside. An instant on the edge is inside.
+    before = end is not None and (end < claim or (end == claim and start != claim))
+    after = start is not None and (
+        start > close or (start == close and end != close and not still_open))
+    if before or after:
         return "outside"
     if start is None:
         return "missing_start"
@@ -98,7 +102,8 @@ def critical_path(spans, window, tolerance):
         ended = [s for s in spans if s["start"] < now and s["end"] <= now + tolerance]
         if not ended:
             return steps[::-1]
-        span = min(ended, key=lambda s: (abs(s["end"] - now), s["start"], s["id"], s["stage"]))
+        span = min(ended, key=lambda s: (
+            abs(s["end"] - now), s["start"], s["id"] == FROM_EVENTS, s["id"], s["stage"]))
         steps.append(dict(id=span["id"], stage=span["stage"], start_ms=span["start"],
                           end_ms=min(span["end"], now)))
         now = span["start"]
@@ -351,14 +356,14 @@ def to_markdown(result):
         ["Issue"] + [heading(s) for s in STAGES],
         [["`%s`" % name] + [show_stage(i["stages"][s]) for s in STAGES] for name, i in traced.items()],
     )
-    waits = [(s["start_ms"] - s["end_ms"], name, s["start_ms"], s) for name, i in traced.items()
+    waits = [(s["start_ms"] - s["end_ms"], name, s["start_ms"], s, i) for name, i in traced.items()
              for s in i["critical_path"] if STAGES[s["stage"]] == "wait" and s["end_ms"] > s["start_ms"]]
     waits.sort(key=lambda w: w[:3])
-    lines += ["## Waits that delayed delivery", "", "Longest first.", ""]
+    lines += ["## Waits that delayed delivery", "", "Longest first. An open issue is still being delayed.", ""]
     lines += table_or_none(
-        ["Issue", "Wait", "Minutes", "From", "To", "Span"],
-        [["`%s`" % name, label(s["stage"]), minutes(-size), minutes(s["start_ms"]), minutes(s["end_ms"]),
-          "`%s`" % s["id"]] for size, name, _, s in waits],
+        ["Issue", "State", "Wait", "Minutes", "From", "To", "Span"],
+        [["`%s`" % name, label(i["state"]), label(s["stage"]), minutes(-size), minutes(s["start_ms"]),
+          minutes(s["end_ms"]), "`%s`" % s["id"]] for size, name, _, s, i in waits],
     )
     lines += ["## Spans left out", ""]
     lines += table_or_none(

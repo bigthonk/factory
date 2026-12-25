@@ -174,6 +174,29 @@ class TimelineTest(unittest.TestCase):
         issue, _ = trace(events, [span("quota", "quota_wait", 5, 23)])
         self.assertEqual((issue["elapsed_ms"], issue["critical_wait_ms"]), (10 * M, 3 * M))
 
+    def test_spans_that_only_touch_the_window_are_outside(self):
+        events = [dict(e, minute=e["minute"] + 20) for e in delivered(10)]
+        spans = [span("before", "quota_wait", 5, 20), span("after", "merge", 30, 35),
+                 span("before-lost", "ci_queue", None, 20), span("after-lost", "ci_queue", 30)]
+        issue, excluded = trace(events, spans)
+        self.assertEqual(excluded, dict.fromkeys(("before", "after", "before-lost", "after-lost"), "outside"))
+        self.assertEqual([issue["stages"][s]["status"] for s in ("quota_wait", "ci_queue", "merge")],
+                         ["not_recorded", "not_recorded", "missing"])
+        # A recorded zero on either edge is an observation.
+        issue, excluded = trace(events, [span("a", "ci_queue", 20, 20), span("b", "merge", 30, 30)])
+        self.assertEqual(excluded, {})
+        for stage in ("ci_queue", "merge"):
+            self.assertEqual(issue["stages"][stage], dict(status="observed", elapsed_ms=0, critical_ms=0))
+        # A wait that begins at the as-of minute of an open issue is running.
+        issue, _ = trace(log((0, "started")), [span("q", "quota_wait", 10)], as_of=10)
+        self.assertEqual(issue["stages"]["quota_wait"]["status"], "open")
+
+    def test_recorded_review_wins_a_tie_with_events(self):
+        events = delivered(9, (2, "review_requested", {"change": "c"}), (9, "review", {"change": "c"}))
+        issue, _ = trace(events, [span("seen", "review", 2, 9)])
+        self.assertEqual(steps(issue), ["seen"])
+        self.assertEqual(issue["stages"]["review"]["elapsed_ms"], 7 * M)
+
     def test_issues_without_a_known_claim_are_counted_but_not_timed(self):
         result = timeline.build(log((3, "stopped", {"attempt": "a1"})), [span("x", "inference", 0, 3)])
         self.assertEqual(result["issues"]["A"], dict(state="claim_missing"))

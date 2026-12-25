@@ -48,25 +48,25 @@ Each cell is elapsed / on the critical path.
 
 ## Waits that delayed delivery
 
-Longest first.
+Longest first. An open issue is still being delayed.
 
-| Issue | Wait | Minutes | From | To | Span |
-| --- | --- | --- | --- | --- | --- |
-| `fast` | review | 55 | 37 | 92 | `(events)` |
-| `slow` | review | 49 | 31 | 80 | `(events)` |
-| `waiting` | review | 27 | 68 | 95 | `(events)` |
-| `restart` | quota wait | 25 | 15 | 40 | `r-quota` |
-| `unclear` | review | 13 | 62 | 75 | `(events)` |
-| `restart` | human intervention | 8 | 52 | 60 | `r-human` |
-| `restart` | review | 6 | 64 | 70 | `(events)` |
-| `parallel` | CI queue | 4 | 22 | 26 | `p-e2e-queue` |
-| `slow` | merge | 4 | 80 | 84 | `s-merge` |
-| `fast` | merge | 2 | 92 | 94 | `f-merge` |
-| `parallel` | merge | 2 | 44 | 46 | `p-merge` |
-| `fast` | CI queue | 1 | 34 | 35 | `f-queue` |
-| `restart` | CI queue | 1 | 60 | 61 | `r-queue` |
-| `restart` | merge | 1 | 70 | 71 | `r-merge` |
-| `slow` | CI queue | 1 | 24 | 25 | `s-queue` |
+| Issue | State | Wait | Minutes | From | To | Span |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fast` | accepted | review | 55 | 37 | 92 | `(events)` |
+| `slow` | accepted | review | 49 | 31 | 80 | `(events)` |
+| `waiting` | open | review | 27 | 68 | 95 | `(events)` |
+| `restart` | accepted | quota wait | 25 | 15 | 40 | `r-quota` |
+| `unclear` | accepted | review | 13 | 62 | 75 | `(events)` |
+| `restart` | accepted | human intervention | 8 | 52 | 60 | `r-human` |
+| `restart` | accepted | review | 6 | 64 | 70 | `(events)` |
+| `parallel` | accepted | CI queue | 4 | 22 | 26 | `p-e2e-queue` |
+| `slow` | accepted | merge | 4 | 80 | 84 | `s-merge` |
+| `fast` | accepted | merge | 2 | 92 | 94 | `f-merge` |
+| `parallel` | accepted | merge | 2 | 44 | 46 | `p-merge` |
+| `fast` | accepted | CI queue | 1 | 34 | 35 | `f-queue` |
+| `restart` | accepted | CI queue | 1 | 60 | 61 | `r-queue` |
+| `restart` | accepted | merge | 1 | 70 | 71 | `r-merge` |
+| `slow` | accepted | CI queue | 1 | 24 | 25 | `s-queue` |
 
 ## Spans left out
 

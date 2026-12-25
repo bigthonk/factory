@@ -12,7 +12,7 @@ python3 -m metrics.timeline.timeline --format json
 python3 -m metrics.timeline.timeline metrics/scorecard/fixtures/events.jsonl
 ```
 
-Expect 4 and 21 tests, both `OK`. The third command prints the published [report](fixtures/timeline.md) for the fixture [events](fixtures/events.jsonl) and [spans](fixtures/spans.jsonl). The last one has no spans, so it can time only reviews and shows how much is unknown. For your own data, pass an event file and `--spans`.
+Expect 4 and 23 tests, both `OK`. The third command prints the published [report](fixtures/timeline.md) for the fixture [events](fixtures/events.jsonl) and [spans](fixtures/spans.jsonl). The last one has no spans, so it can time only reviews and shows how much is unknown. For your own data, pass an event file and `--spans`.
 
 ## Inputs
 
@@ -77,7 +77,7 @@ Events imply `inference` once an attempt starts, both CI stages after a check, `
 | missing start, missing end | The time is absent. In an open issue, a span with no end is still running unless it names an attempt that has stopped |
 | unaligned | Its clock has no `clock` line, so its position is unknown |
 | reversed | It ends before it starts |
-| outside | It lies wholly before the claim or after the close |
+| outside | It lies wholly before the claim or after the close, even if it touches that moment |
 | claim missing, not claimed, no events | The issue has no known start, or does not appear in the log |
 
 On the path, a span may end up to one minute after the next step began, which allows for small clock errors and events rounded to minutes. Change this with `--tolerance-ms`. A larger skew that nobody measured is caught only if it makes a span reversed or outside.
