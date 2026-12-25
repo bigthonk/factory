@@ -51,6 +51,20 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(row["approved_reviews_lost_to_conflicts"], 1)
         self.assertEqual((row["accepted_issues"], row["rebase_minutes"]), (2, 10))
 
+    def test_revision_of_a_stale_change_pays_for_its_rebase(self):
+        # Both are reviewed at once. Task 0 lands, and task 1 is stale and needs changes.
+        def fixed(seed, task, purpose, occurrence, size):
+            return 0 if (task, purpose, occurrence) == (1, "changes", 0) else size - 1
+
+        assumptions = small(conflict_prone_percent=100, areas=1, tasks=2, reviewers=2,
+                            changes_requested_percent=50)
+        with mock.patch.object(sim, "draw", fixed):
+            row = sim.simulate(2, 1, assumptions)
+            clipped = sim.simulate(2, 1, dict(assumptions, horizon_minutes=25))
+        self.assertEqual((row["accepted_issues"], row["revision_minutes"], row["rebase_minutes"]), (2, 10, 10))
+        self.assertEqual(row["cost_units"], 40 * 1 + 30 * 3)
+        self.assertEqual((clipped["revision_minutes"], clipped["rebase_minutes"]), (0, 5))
+
     def test_review_limit_requests_adjudication(self):
         row = sim.simulate(1, 1, small(tasks=1, changes_requested_percent=100, horizon_minutes=500))
         self.assertEqual((row["awaiting_adjudication"], row["accepted_issues"]), (1, 0))
@@ -130,6 +144,15 @@ class ResultTests(unittest.TestCase):
             with mock.patch.object(sim, "SAMPLE", altered):
                 self.assertEqual(len(sim.check(self.result)), 2)
 
+    def test_check_cannot_overwrite_the_sample(self):
+        with tempfile.TemporaryDirectory() as folder:
+            altered = Path(folder, sim.SAMPLE.name)
+            altered.write_bytes(b"altered")
+            with mock.patch.object(sim, "SAMPLE", altered), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    sim.main(["--check", "--output", str(altered)])
+            self.assertEqual(altered.read_bytes(), b"altered")
+
     def test_result_is_labelled_as_a_prediction(self):
         self.assertEqual(self.result["result_type"], "simulated prediction")
         self.assertIsNone(self.result["observed_performance"])
@@ -157,12 +180,12 @@ class ResultTests(unittest.TestCase):
         # README claims about finer steps and other pool sizes.
         steps = sim.experiment([4, 5, 6, 7, 8])["steps"]
         self.assertEqual([step["seeds_improved"] for step in steps[:2]], [20, 20])
-        self.assertTrue(all(abs(step["mean_gain_per_added_worker"]) < 2 for step in steps[2:]))
+        self.assertEqual([round(step["accepted_issue_gain"]["mean"], 1) for step in steps[2:]], [2.2, 0.2])
         gains = [
             sim.experiment(assumptions=dict(sim.ASSUMPTIONS, reviewers=count))["steps"][1]
             ["accepted_issue_gain"]["mean"] for count in (1, 2, 3, 4)
         ]
-        self.assertEqual([round(gain, 1) for gain in gains], [-0.3, 2.5, 20.4, 86.5])
+        self.assertEqual([round(gain, 1) for gain in gains], [-0.2, 1.9, 21.6, 88.3])
 
 
 if __name__ == "__main__":

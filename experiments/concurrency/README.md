@@ -24,33 +24,33 @@ Each cell is the mean ± sample standard deviation across 20 seeds. The result f
 
 | Simulated metric | 4 workers | 8 workers | 16 workers |
 | --- | ---: | ---: | ---: |
-| Accepted issues | 104.0 ± 5.3 | 148.4 ± 8.5 | 150.9 ± 8.6 |
+| Accepted issues | 103.9 ± 5.2 | 149.1 ± 8.3 | 150.9 ± 8.9 |
 | Awaiting adjudication | 0.5 ± 0.6 | 0.1 ± 0.4 | 0.0 ± 0.0 |
-| Abandoned | 1.2 ± 1.5 | 2.9 ± 1.6 | 5.2 ± 2.1 |
-| Unfinished | 6.2 ± 1.2 | 72.6 ± 9.9 | 344.9 ± 12.8 |
-| Not started | 488.1 ± 5.1 | 376.0 ± 8.1 | 98.9 ± 11.6 |
-| Queue wait p50 minutes | 0.0 ± 0.0 | 223.7 ± 35.8 | 610.8 ± 33.9 |
-| Queue wait p90 minutes | 13.2 ± 1.7 | 359.1 ± 52.8 | 1029.0 ± 39.0 |
-| Queue wait p95 minutes | 17.0 ± 2.5 | 373.9 ± 53.9 | 1082.2 ± 37.7 |
-| Review backlog mean | 0.2 ± 0.1 | 32.9 ± 4.5 | 165.2 ± 6.8 |
-| Review backlog peak | 3.0 ± 0.4 | 64.5 ± 9.4 | 327.6 ± 12.8 |
-| Review backlog end | 0.6 ± 0.7 | 61.6 ± 10.2 | 326.4 ± 12.7 |
+| Abandoned | 1.2 ± 1.5 | 2.8 ± 1.6 | 5.2 ± 2.2 |
+| Unfinished | 6.2 ± 1.1 | 71.4 ± 9.7 | 344.3 ± 13.0 |
+| Not started | 488.2 ± 5.1 | 376.6 ± 8.2 | 99.5 ± 11.5 |
+| Queue wait p50 minutes | 0.1 ± 0.2 | 221.0 ± 35.6 | 609.8 ± 33.4 |
+| Queue wait p90 minutes | 12.8 ± 1.8 | 353.9 ± 48.3 | 1028.2 ± 39.2 |
+| Queue wait p95 minutes | 16.9 ± 2.6 | 369.6 ± 49.7 | 1080.0 ± 40.2 |
+| Review backlog mean | 0.2 ± 0.1 | 32.5 ± 4.4 | 164.8 ± 6.9 |
+| Review backlog peak | 2.8 ± 0.4 | 63.4 ± 8.9 | 327.2 ± 12.8 |
+| Review backlog end | 0.3 ± 0.6 | 61.0 ± 9.6 | 325.7 ± 12.9 |
 | Worker utilization percent | 100.0 ± 0.0 | 100.0 ± 0.0 | 100.0 ± 0.0 |
-| Reviewer utilization percent | 68.2 ± 2.7 | 98.1 ± 0.5 | 98.5 ± 0.1 |
-| Rework percent of worker minutes | 30.2 ± 2.4 | 30.8 ± 1.6 | 22.5 ± 1.2 |
-| Retry minutes | 1147.8 ± 133.7 | 2500.6 ± 232.9 | 4697.0 ± 359.2 |
-| Revision minutes | 1670.5 ± 216.8 | 2441.8 ± 261.2 | 2416.7 ± 276.1 |
-| Rebase minutes | 79.9 ± 30.2 | 978.4 ± 211.9 | 1524.2 ± 212.2 |
-| Approved reviews lost to conflicts | 0.8 ± 0.7 | 2.1 ± 1.1 | 0.8 ± 1.1 |
-| Cost units | 19424.7 ± 390.7 | 33324.6 ± 65.7 | 52580.6 ± 21.0 |
-| Cost units per accepted issue | 187.1 ± 9.6 | 225.3 ± 12.9 | 349.5 ± 22.0 |
+| Reviewer utilization percent | 68.1 ± 2.8 | 98.1 ± 0.5 | 98.5 ± 0.1 |
+| Rework percent of worker minutes | 30.4 ± 2.4 | 31.1 ± 1.7 | 22.6 ± 1.2 |
+| Retry minutes | 1147.2 ± 138.6 | 2485.9 ± 231.7 | 4685.1 ± 361.1 |
+| Revision minutes | 1669.3 ± 223.7 | 2445.0 ± 239.4 | 2421.1 ± 268.7 |
+| Rebase minutes | 101.3 ± 43.0 | 1036.3 ± 199.3 | 1579.7 ± 224.3 |
+| Approved reviews lost to conflicts | 0.8 ± 0.8 | 1.8 ± 1.1 | 0.6 ± 1.0 |
+| Cost units | 19405.2 ± 399.4 | 33324.6 ± 65.7 | 52580.6 ± 21.0 |
+| Cost units per accepted issue | 187.2 ± 9.8 | 224.2 ± 12.4 | 349.6 ± 22.9 |
 
 | Step | Paired gain in accepted issues | Gain per added worker | Seeds better / worse |
 | --- | ---: | ---: | ---: |
-| 4 to 8 workers | 44.4 ± 7.5 | 11.09 | 20 / 0 |
-| 8 to 16 workers | 2.5 ± 5.8 | 0.32 | 14 / 5 |
+| 4 to 8 workers | 45.2 ± 7.6 | 11.30 | 20 / 0 |
+| 8 to 16 workers | 1.9 ± 6.1 | 0.23 | 11 / 7 |
 
-In this model, delivery stops improving at about six workers. Going from 4 to 8 workers helped in every seed. Going from 8 to 16 added 2.5 issues on average, with some seeds worse, while the final review backlog grew from about 62 to 326 changes and cost per accepted issue rose by about 55%. Workers stay fully busy throughout, so worker utilization alone would hide the problem.
+In this model, delivery stops improving at about six workers. Going from 4 to 8 workers helped in every seed. Going from 8 to 16 added 1.9 issues on average and made 7 of 20 seeds worse, while the final review backlog grew from about 61 to 326 changes and cost per accepted issue rose by about 56%. Workers stay fully busy throughout, so worker utilization alone would hide the problem.
 
 To see the smaller steps, run
 
@@ -58,9 +58,9 @@ To see the smaller steps, run
 python3 experiments/concurrency/simulate.py --workers 4 5 6 7 8
 ```
 
-The steps to 5 and 6 workers helped in all 20 seeds. The steps to 7 and 8 changed the mean by less than two issues each.
+The steps to 5 and 6 workers helped in all 20 seeds. The steps to 7 and 8 added 2.2 and 0.2 issues on average.
 
-The plateau follows the review pool. Change it with `--reviewers`. The mean gain from 8 to 16 workers is -0.3 issues with one reviewer, 2.5 with two, 20.4 with three and 86.5 with four.
+The plateau follows the review pool. Change it with `--reviewers`. The mean gain from 8 to 16 workers is -0.2 issues with one reviewer, 1.9 with two, 21.6 with three and 88.3 with four.
 
 ## Assumptions
 
@@ -69,7 +69,7 @@ All values are in `ASSUMPTIONS` in [simulate.py](simulate.py) and are copied int
 - **Time.** One continuous window of 2,400 minutes. Two reviewers give a fixed budget of 4,800 review minutes.
 - **Work.** 600 tasks are ready at minute zero, more than 16 workers can start. If you raise `--workers` until "Not started" reaches zero, a plateau may mean too little work.
 - **Matched inputs.** Each random value is a hash of the seed, task, purpose and occurrence. A task's third review has the same length and verdict at every worker count. Differences between worker counts are paired by seed.
-- **Conflicts.** Each task has a 40% chance of touching one of 12 shared areas. The rest are independent. When a change lands, any other attempt already begun in that area is stale and needs a rebase and another review. The model finds this when a reviewer picks the change up or tries to land it. Overlaps here are ones a dispatcher failed to predict.
+- **Conflicts.** Each task has a 40% chance of touching one of 12 shared areas. The rest are independent. When a change lands, any other attempt already begun in that area is stale. The model finds this when a reviewer picks the change up or tries to land it, and sends it back for a rebase and another review. If a stale change is already due for a retry or revision, the worker rebases it first and that time is counted as rebase work. Overlaps here are ones a dispatcher failed to predict.
 - **Retries.** Each attempt has a 20% chance of failing its checks. Three failures in a row abandon the task.
 - **Review.** The queue is first in, first out. Each review has a 35% chance of requesting changes. As in the starter replay, a task that has not landed after five reviews awaits adjudication.
 - **Workers.** A worker submits a change and takes the next job without waiting for review. Rework goes before new tasks.

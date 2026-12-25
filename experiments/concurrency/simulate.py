@@ -68,7 +68,7 @@ def simulate(workers, seed, assumptions=ASSUMPTIONS):
     areas = make_workload(seed, assumptions)
     landings = Counter()  # area -> changes landed there
     base = {}  # task -> landings its current attempt was built on
-    counts = Counter()  # (task, kind) -> occurrences so far
+    counts = Counter()  # (task, kind) -> occurrences started
     failures = Counter()  # task -> consecutive failed checks
     busy = Counter()  # kind -> minutes spent before the horizon
     outcomes = Counter()
@@ -77,11 +77,15 @@ def simulate(workers, seed, assumptions=ASSUMPTIONS):
     free_workers, free_reviewers = workers, reviewers
     minute = peak = next_task = wasted_reviews = 0
 
-    def start(task, kind):
-        low, high = assumptions["minutes"][kind]
-        end = minute + low + draw(seed, task, kind, counts[task, kind], high - low + 1)
-        busy[kind] += min(end, horizon) - minute
-        heapq.heappush(running, (end, task, kind))
+    def start(task, *kinds):
+        """Run the kinds back to back. The last one decides what happens at the end."""
+        end = minute
+        for kind in kinds:
+            begin, (low, high) = end, assumptions["minutes"][kind]
+            end += low + draw(seed, task, kind, counts[task, kind], high - low + 1)
+            busy[kind] += min(end, horizon) - min(begin, horizon)
+            counts[task, kind] += 1
+        heapq.heappush(running, (end, task, kinds[-1]))
 
     def stale(task):
         return areas[task] is not None and landings[areas[task]] != base[task]
@@ -104,17 +108,18 @@ def simulate(workers, seed, assumptions=ASSUMPTIONS):
             else:
                 task, kind = next_task, "first"
                 next_task += 1
+            # A retry or revision of a stale change pays for its rebase first.
+            rebase_first = kind in ("retry", "revision") and stale(task)
             base[task] = landings[areas[task]]
             free_workers -= 1
-            start(task, kind)
+            start(task, *(["rebase"] if rebase_first else []), kind)
         peak = max(peak, len(review_queue))
         if not running or running[0][0] > horizon:
             break
         minute = running[0][0]
         while running and running[0][0] == minute:
             _, task, kind = heapq.heappop(running)
-            occurrence = counts[task, kind]
-            counts[task, kind] += 1
+            occurrence = counts[task, kind] - 1
             if kind == "review":
                 free_reviewers += 1
                 rejected = chance(task, "changes", occurrence, assumptions["changes_requested_percent"])
@@ -155,7 +160,7 @@ def simulate(workers, seed, assumptions=ASSUMPTIONS):
         "accepted_issues": accepted,
         "awaiting_adjudication": outcomes["awaiting_adjudication"],
         "abandoned": outcomes["abandoned"],
-        "unfinished": next_task - sum(outcomes.values()),
+        "unfinished": len(running) + len(review_queue) + len(rework_queue),
         "not_started": len(areas) - next_task,
         "queue_wait_p50_minutes": percentile(waits, 50),
         "queue_wait_p90_minutes": percentile(waits, 90),
@@ -268,8 +273,10 @@ def main(argv=None):
     parser.add_argument("--workers", type=int, nargs="+", default=[4, 8, 16])
     parser.add_argument("--reviewers", type=int, default=ASSUMPTIONS["reviewers"])
     parser.add_argument("--seeds", type=int, default=20, help="number of seeds, counted from 1")
-    parser.add_argument("--output", type=Path, help="write the full JSON result here")
-    parser.add_argument("--check", action="store_true", help="compare with the checksummed sample")
+    # Exclusive, so a check can never overwrite the files it is checking.
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--output", type=Path, help="write the full JSON result here")
+    action.add_argument("--check", action="store_true", help="compare with the checksummed sample")
     args = parser.parse_args(argv)
     if min(args.workers + [args.reviewers, args.seeds]) < 1:
         parser.error("workers, reviewers and seeds must be positive")
