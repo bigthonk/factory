@@ -152,6 +152,33 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(started(4), [10])
         self.assertEqual(started(1000), [])
 
+    def test_fairness_needs_fixed_scopes(self):
+        # The paired example in the README. Returns the starting passes and B's reasons per pass.
+        def run(moving):
+            queue = {"A": task("A", 0, writes=["shared", "x"], waited=5),
+                     "B": task("B", 0, writes=["shared"], waited=4)}
+            claims, started, reasons = [claim("old", writes=["x"])], {}, []
+            for number in range(1, 101):
+                claimed, free = ("x", "y") if number % 2 else ("y", "x")
+                if moving:
+                    self.assertEqual([c["writes"] for c in claims], [[claimed]])
+                    queue["A"]["writes"] = ["shared", claimed]
+                job = f"job-{number:03}"
+                queue[job] = task(job, 0, writes=[free])
+                result = plan(snapshot(*queue.values(), capacity=3, claims=claims))
+                for row in result["deferred"]:
+                    queue[row["issue"]]["waited"] = row["next_waited"]
+                reasons.append(codes(result).get("B"))
+                claims = [claim(i, writes=queue.pop(i)["writes"]) for i in assigned(result)]
+                started.update((c["issue"], number) for c in claims)
+            return started, reasons
+
+        started, reasons = run(moving=True)
+        self.assertFalse({"A", "B"} & set(started))
+        self.assertEqual(reasons, [["held_for_waiting_task"]] * 100)
+        started, _ = run(moving=False)
+        self.assertEqual((started["A"], started["B"]), (2, 4))
+
     def test_random_plans(self):
         rng = random.Random(3)
         paths = [".", "a", "a/b", "a/bc", "b", "b/c/d", "c", "d", "e/f", "e/g"]

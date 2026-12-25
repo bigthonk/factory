@@ -75,10 +75,17 @@ The planner keeps no state. After each real scheduling pass, copy `next_waited` 
 
 These rules prevent starvation only in a steady setting. A task that stays ready eventually starts when
 
-- `patience` stays fixed, and the task changes only through its saved `waited` count
+- `patience` stays fixed, and every queued task keeps its declared fields, except for the saved `waited` count
 - new and requeued tasks enter with `waited` at 0, and new claims come only from the plan
-- every claim ends, and slots keep opening
+- every claim ends and keeps its planned scopes until then, and slots keep opening
 - each pass has enough budget for this task and those ranked ahead of it
+
+The fields of other tasks matter because a task that keeps moving can hold paths forever without starting. Take three slots, no budget limit and the default patience. P0 tasks A and B have waited 5 and 4 passes, and both write `shared`. A claim on `x` is active. New P0 jobs arrive one per pass, writing `y`, then `x`, then `y` and so on, and every assignment is claimed for the next pass only.
+
+| A writes | Result |
+| --- | --- |
+| `shared` and the path claimed at that moment, so `x`, `y`, `x` and so on | A never starts, and B gets `held_for_waiting_task` on every pass |
+| `shared` and `x` throughout | A starts on pass 2 and B on pass 4 |
 
 The planner cannot fix an abandoned claim or an estimate that never fits. A high `next_waited` makes those cases visible.
 
