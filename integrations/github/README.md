@@ -31,7 +31,7 @@ The first command exits with status 75 and prints no outcomes, because the read 
 | --- | --- |
 | `landed` | A `confirmed` or `stated` pull request reached the default branch, after the last reopen if there was one |
 | `reopened` | It landed, was reopened, and nothing has landed since, even if a new pull request is open |
-| `merged_elsewhere` | Merged, but the merge commit was not found on the default branch |
+| `merged_elsewhere` | Merged, but the merge commit was not found on the default branch, and nothing suggests the work arrived another way |
 | `in_progress` | The issue and a `confirmed` or `stated` pull request are open |
 | `open` | No `confirmed` or `stated` pull request is open or merged |
 | `closed_without_landing` | Closed with no sign of a landing |
@@ -41,13 +41,13 @@ Each issue is counted once, however many pull requests it took. `landed` does no
 
 **Stacked merges.** A pull request merged into another branch lands when a pull request that contains its merge commit lands. `landing.via` names that pull request. One merged into a branch that had already landed stays `not_on_default`.
 
-**Associations.** `confirmed` means GitHub closed the issue with a commit of that pull request. `stated` means its description has a closing keyword. `uncertain` means a plain mention, or a closing commit shared by several pull requests. An uncertain association never makes an issue `landed`. `unidentified_links` counts links made by hand, because GitHub's issue events do not name the other side.
+**Associations.** `confirmed` means GitHub closed the issue with a commit of that pull request. `stated` means its description has a closing keyword. `uncertain` means a plain mention, or a closing commit that several pull requests hold or might hold. An uncertain association never makes an issue `landed`. `unidentified_links` counts links made by hand, because GitHub's issue events do not name the other side. `unidentified_commits` lists closing commits that belong to no known pull request.
 
 A `stated` association also counts for a pull request into another branch. GitHub ignores the keyword there, so the issue can be `landed` while `github_state` is still `open`.
 
 **Replaced pull requests.** `replaced_by` is `stated` when the newer description says "Replaces #N" or "Supersedes #N". It is `uncertain` when a later pull request only closes the same issue.
 
-**Checks.** The verdict covers the head revision only. Green results for other commits appear in `older_green_revisions` and do not count. Any conclusion other than success, neutral or skipped is a failure.
+**Checks.** The verdict covers the head revision only. Green results for its other commits appear in `other_green_revisions` and do not count. Any conclusion other than success, neutral or skipped is a failure.
 
 ## How reading works
 
@@ -55,7 +55,7 @@ A `stated` association also counts for a pull request into another branch. GitHu
 
 - Each page is saved in one file replacement together with the position after it. Items are keyed by their GitHub ID, so a repeated page changes nothing.
 - On a rate limit it saves the time to resume and returns. Called earlier than that, it makes no request.
-- The previous snapshot stays in place until a new read is whole.
+- The previous snapshot stays in place until a new read is whole. If pages contradict each other or have an unexpected shape, the read stops with an error, and the next one starts from the first page.
 - If checks, commit lists or branch history are refused, the read continues and the affected outcomes become `unknown`. A refused issue or pull request list stops it with an error.
 - Only the fields used here are saved. People, titles and descriptions are not.
 

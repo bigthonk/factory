@@ -166,6 +166,8 @@ class PageTests(ReaderCase):
         rows.append(dict(rows[0], created_at="2026-02-01T00:00:00Z"))
         with self.assertRaises(Unreadable):
             self.sync(FixtureTransport(self.data))
+        rows.pop()
+        self.assertEqual(self.sync(FixtureTransport(self.data)).status, "complete")
 
     def test_looping_pages_are_refused(self):
         class Loop(FixtureTransport):
@@ -231,6 +233,7 @@ class ReferenceTests(unittest.TestCase):
         self.check("<!-- Closes #1")
         self.check("```\r\nCloses #3\r\n```\r\nCloses #4", closes=[4])
         self.check("Closes `the bug` #5", mentions=[5])
+        self.check("```x``` is fixed.\nCloses #1", closes=[1])
 
 
 class OfflineTests(ReaderCase):

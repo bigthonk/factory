@@ -121,6 +121,20 @@ class StackTests(Case):
         landing = s.outcome()["pulls"][102]["landing"]
         self.assertEqual((landing["state"], landing["at"]), ("landed", None))
 
+    def test_unread_commit_list_could_hide_an_earlier_landing(self):
+        s = self.s
+        s.pull(101, base="a", merged=3)
+        s.pull(100, merged=5, commits=["merge-101"])
+        s.pull(102, merged=7, commits=["merge-101"])
+        snapshot = s.snapshot()
+        self.assertEqual(reconstruct(snapshot)["pulls"][101]["landing"]["at"], at(5))
+        snapshot["pulls/102/commits"] = {"items": {}, "complete": False}
+        self.assertEqual(reconstruct(snapshot)["pulls"][101]["landing"]["at"], at(5))
+        snapshot = s.snapshot()
+        snapshot["pulls/100/commits"] = {"items": {}, "complete": False}
+        landing = reconstruct(snapshot)["pulls"][101]["landing"]
+        self.assertEqual((landing["state"], landing["at"]), ("landed", None))
+
     def test_merge_missing_from_history_is_not_called_landed(self):
         self.s.issue(1)
         self.s.pull(100, "Closes #1", merged=3, on_main=False)
@@ -242,6 +256,29 @@ class IssueTests(Case):
         self.assertEqual([tie["strength"] for tie in row["associations"]], ["uncertain", "uncertain"])
         self.assertEqual(row["status"], "unknown")
 
+    def test_unread_commit_list_cannot_confirm_a_shared_commit(self):
+        s = self.s
+        s.issue(1, "closed", "completed")
+        s.pull(100, merged=3, commits=["shared", "own"])
+        s.pull(101, merged=4, commits=["shared"])
+        s.event("closed", 1, 3, "shared")
+        snapshot = s.snapshot()
+        snapshot["pulls/101/commits"] = {"items": {}, "complete": False}
+        row = reconstruct(snapshot)["issues"][1]
+        self.assertEqual((row["status"], row["associations"][0]["strength"]), ("unknown", "uncertain"))
+
+    def test_other_signs_of_delivery_outrank_a_stranded_merge(self):
+        s = self.s
+        s.issue(1, "closed", "completed")
+        s.pull(101, "Closes #1", base="a", merged=3)
+        self.assertEqual(s.outcome()["issues"][1]["status"], "merged_elsewhere")
+        s.event("closed", 1, 4, "direct")
+        row = s.outcome()["issues"][1]
+        self.assertEqual((row["status"], row["unidentified_commits"]), ("unknown", ["direct"]))
+        s.events.clear()
+        s.pull(102, "Refs #1", merged=4)
+        self.assertEqual(s.outcome()["issues"][1]["status"], "unknown")
+
     def test_close_without_a_known_pull_request(self):
         s = self.s
         s.issue(1, "closed", "completed")
@@ -263,7 +300,7 @@ class CheckTests(Case):
         self.s.pull(100, commits=["old", "new"])
         self.s.check("old", "success")
         row = self.verdict()
-        self.assertEqual((row["verdict"], row["revision"], row["older_green_revisions"]), ("missing", "new", ["old"]))
+        self.assertEqual((row["verdict"], row["revision"], row["other_green_revisions"]), ("missing", "new", ["old"]))
         self.s.check("new", "failure")
         self.assertEqual(self.verdict()["verdict"], "failed")
         self.s.check("new", "success")

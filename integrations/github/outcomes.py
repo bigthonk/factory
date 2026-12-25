@@ -31,14 +31,14 @@ def _verdict(entry, sha):
 
 
 def _checks(pull, snapshot):
-    """Judge the head revision. A green result for another revision never counts."""
+    """Judge the recorded head. A green result for another revision never counts."""
     def verdict(sha):
         return _verdict(snapshot.get("commits/%s/check-runs" % quote(sha, safe="")), sha)
 
     state, failing = verdict(pull["head"])
-    older = [sha for sha in snapshot["pulls/%d/commits" % pull["number"]]["items"]
-             if sha != pull["head"] and verdict(sha)[0] == "passed"]
-    return {"verdict": state, "revision": pull["head"], "failing": failing, "older_green_revisions": older}
+    others = [sha for sha in snapshot["pulls/%d/commits" % pull["number"]]["items"]
+              if sha != pull["head"] and verdict(sha)[0] == "passed"]
+    return {"verdict": state, "revision": pull["head"], "failing": failing, "other_green_revisions": others}
 
 
 def _landings(pulls, snapshot):
@@ -106,6 +106,22 @@ def _landings(pulls, snapshot):
                 found[pull["number"]] = dict(state="unknown", at=None, via=None,
                                              evidence="branch history or a possible carrier is incomplete")
                 changed = True
+
+    # A date holds only if nothing unread, undated or unclear could have carried the merge earlier.
+    undated = []
+    for pull in merged:
+        row = found.get(pull["number"])
+        if not row or not row["at"] or pull["base"] == default:
+            continue
+        for other in later(pull):
+            rival = found.get(other["number"], {})
+            if (rival.get("state") in ("landed", "unknown")
+                    and (not commits[other["number"]]["complete"] or other["number"] in carriers(pull))
+                    and (rival["at"] or other["merged_at"]) < row["at"]):
+                undated.append(row)
+                break
+    for row in undated:
+        row.update(at=None, via=None, evidence="contained in a pull request that landed; landing time unknown")
     for pull in pulls.values():
         found.setdefault(pull["number"], dict(
             state="not_on_default" if pull["state"] == "merged" else "not_merged", at=None, via=None,
@@ -122,14 +138,16 @@ def _associations(number, pulls, events, snapshot):
         elif number in pull["mentions"] + pull["replaces"]:
             ties[pull["number"]] = ("uncertain", "mentioned without a closing keyword")
     orphans = []
+    merged = [pull for pull in pulls.values() if pull["state"] == "merged"]
+    whole = all(snapshot["pulls/%d/commits" % pull["number"]]["complete"] for pull in merged)
     for commit in [event["commit"] for event in events if event["event"] == "closed" and event["commit"]]:
         exact = [pull["number"] for pull in pulls.values() if pull["merge_commit"] == commit]
-        holders = exact or [pull["number"] for pull in pulls.values() if pull["state"] == "merged"
-                            and commit in snapshot["pulls/%d/commits" % pull["number"]]["items"]]
-        if len(holders) == 1:
+        holders = exact or [pull["number"] for pull in merged
+                            if commit in snapshot["pulls/%d/commits" % pull["number"]]["items"]]
+        if len(holders) == 1 and (exact or whole):
             ties[holders[0]] = ("confirmed", "GitHub closed the issue with a commit of this pull request")
         for holder in holders:
-            ties.setdefault(holder, ("uncertain", "one of several pull requests holding the closing commit"))
+            ties.setdefault(holder, ("uncertain", "holds the closing commit, but others do or might too"))
         if not holders:
             orphans.append(commit)
     return [dict(pull=pull, strength=ties[pull][0], basis=ties[pull][1]) for pull in sorted(ties)], orphans
@@ -145,6 +163,15 @@ def _issue(issue, ties, orphans, events, pulls, landings):
     is_open = issue["state"] == "open"
     unclear = any(landings[pull]["state"] == "unknown" for pull in firm)
     status, reason, landed_at = None, None, None
+
+    # Signs that a closed issue may have been delivered by something other than a firm association.
+    hint = None
+    if orphans:
+        hint = "closed by a commit that belongs to no known pull request"
+    elif any(landings[pull]["state"] in ("landed", "unknown") for pull in loose):
+        hint = "only an uncertain association may have landed"
+    elif unidentified:
+        hint = "linked by hand to a pull request that the events do not name"
 
     if landed:
         times = [landings[pull]["at"] for pull in landed]
@@ -165,24 +192,18 @@ def _issue(issue, ties, orphans, events, pulls, landings):
         status, reason = "unknown", "cannot tell whether a merged pull request reached the default branch"
     elif is_open and any(pulls[pull]["state"] == "open" for pull in firm):
         status = "in_progress"
+    elif hint and not is_open and issue["state_reason"] not in ("not_planned", "duplicate"):
+        status, reason = "unknown", hint
     elif any(landings[pull]["state"] == "not_on_default" for pull in firm):
         status = "merged_elsewhere"
     elif is_open:
         status = "open"
-    elif issue["state_reason"] in ("not_planned", "duplicate"):
-        status = "closed_without_landing"
-    elif orphans:
-        status, reason = "unknown", "closed by a commit that belongs to no known pull request"
-    elif any(landings[pull]["state"] in ("landed", "unknown") for pull in loose):
-        status, reason = "unknown", "only an uncertain association may have landed"
-    elif unidentified:
-        status, reason = "unknown", "linked by hand to a pull request that the events do not name"
     else:
         status = "closed_without_landing"
     return {
         "status": status, "reason": reason, "landed_at": landed_at,
         "github_state": issue["state"], "reopens": len(reopened), "attempts": len(firm),
-        "associations": ties, "unidentified_links": unidentified,
+        "associations": ties, "unidentified_links": unidentified, "unidentified_commits": orphans,
     }
 
 

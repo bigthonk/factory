@@ -29,7 +29,7 @@ class Unreadable(Exception):
 
 _NOT_PROSE = re.compile(
     r"<!--.*?(?:-->|\Z)"
-    r"|^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)"
+    r"|^ {0,3}(`{3,}(?=[^`\n]*\n)|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)"
     r"|(?<!`)(`+)(?!`)[^\n]+?(?<!`)\2(?!`)",
     re.S | re.M,
 )
@@ -279,7 +279,12 @@ def sync(transport, checkpoint, clock):
             if response.status == 200:
                 try:
                     _store_page(name, entry, response, project, checkpoint.repository)
-                except (KeyError, TypeError, AttributeError) as error:
+                except (KeyError, TypeError, AttributeError, Unreadable) as error:
+                    # Pages that disagree cannot be continued. Drop them and keep the snapshot.
+                    state["reading"] = {}
+                    checkpoint.save(state)
+                    if isinstance(error, Unreadable):
+                        raise
                     raise Unreadable("unexpected response shape for %r" % name) from error
             elif response.status == 401 or name in REQUIRED:
                 raise Unreadable("status %d for %r" % (response.status, name))
