@@ -20,7 +20,8 @@ CONTEXT = Context(
 
 
 def cite(source):
-    return {"source": source, "digest": CONTEXT.sources[source].digest}
+    found = CONTEXT.sources[source]
+    return {"source": source, "origin": found.origin, "digest": found.digest}
 
 
 def candidate(**changes):
@@ -39,7 +40,7 @@ def candidate(**changes):
 def record(number, proposal, approval="approval-0"):
     """Build the history entry a writer keeps after persisting a proposal."""
     entry = {name: proposal[name] for name in ("vault", "repository", "topic", "kind", "finding")}
-    origins = [CONTEXT.sources[c["source"]].origin for c in proposal["citations"]]
+    origins = [citation["origin"] for citation in proposal["citations"]]
     return dict(entry, id=number, origins=origins, approval=approval)
 
 

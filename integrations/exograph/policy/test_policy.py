@@ -75,11 +75,16 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(move):
                 self.check(REVIEW, ["approval_mismatch"], candidate(**move),
                            approval=approval, context=replace(CONTEXT, **move))
-        rerun = Source("check-10", "ci-1", "sample/export", "d" * 64, True, revision="r2")
-        context = replace(CONTEXT, sources={"event:checks-r2": rerun})
-        self.check(REJECT, ["evidence_changed"], candidate(), approval=approval, context=context)
-        retry = candidate(citations=[{"source": "event:checks-r2", "digest": "d" * 64}])
-        self.check(REVIEW, ["approval_mismatch"], retry, approval=approval, context=context)
+        # A rerun can print identical output, so the origin is bound as well.
+        for change in (dict(digest="d" * 64), dict(origin="check-10")):
+            with self.subTest(change):
+                rerun = replace(CONTEXT.sources["event:checks-r2"], **change)
+                context = replace(CONTEXT, sources={"event:checks-r2": rerun})
+                self.check(REJECT, ["evidence_changed"], candidate(), approval=approval,
+                           context=context)
+                retry = candidate(citations=[dict(cite("event:checks-r2"), **change)])
+                self.check(REVIEW, ["approval_mismatch"], retry, approval=approval,
+                           context=context)
 
     def test_replayed_unauthorized_and_malformed_approvals(self):
         proposal = candidate()
@@ -135,7 +140,7 @@ class PolicyTests(unittest.TestCase):
         self.rejects("missing_citation", ruling(citations=[]))
         self.rejects("missing_uncertainty", candidate(kind="hypothesis", citations=[]))
         self.rejects("unverified_citation",
-                     candidate(citations=[{"source": "event:invented", "digest": LOG}]))
+                     candidate(citations=[dict(cite("event:checks-r2"), source="event:invented")]))
         base = CONTEXT.sources["event:checks-r2"]
         for reason, change in (("private_source", dict(shared=False)),
                                ("unrelated_source", dict(repository="sample/other")),
@@ -152,7 +157,7 @@ class PolicyTests(unittest.TestCase):
     def test_secrets_and_private_data_are_rejected_without_echo(self):
         # Assemble fakes at run time so no file contains a credential-shaped string.
         secrets = ("AK" + "IA" + "X" * 16, "gh" + "p_" + "x" * 24, "pass" + "word = canary",
-                   "The api key is canary7", "-----BEGIN" + " PRIVATE KEY", "aB3" * 12,
+                   "The api key is canary7", "The password is canary.", "The token was canary", "-----BEGIN" + " PRIVATE KEY", "aB3" * 12,
                    "0f" * 20, "Bea" + "rer " + "canary" * 3, "ｐass\u0301word: canary")
         private = ("See https:" + "//canary.example/a", "Ask canary" + "@example.test",
                    "Host 192.0" + ".2.1 failed", "Read /ho" + "me/canary/log",
@@ -167,8 +172,16 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("canary", repr(result))
         self.rejects("secret", candidate(model="sk" + "-" + "x" * 20))
 
+    def test_ordinary_findings_pass_screening(self):
+        for text in ("The token is missing.", "The password is not logged.",
+                     "The writer can write rows.", "Workers may not save records.",
+                     "The user: field is blank.", "The owner field is blank."):
+            with self.subTest(text):
+                self.check(REVIEW, ["approval_required"], candidate(finding=text))
+
     def test_conversations_and_unsafe_text(self):
-        for text in ("User: why? Assistant: memory.", "Human: stop", '{"role": "user"}'):
+        for text in ("User: why? Assistant: memory.", "Human: stop",
+                     "**User:** Hello **Assistant:** Hi.", "> **User**: Hello", '{"role": "user"}'):
             self.rejects("raw_conversation", candidate(rationale=text))
         for text in ("", " ", "two\nlines", "zero\u200bwidth", "\ud800", "x" * 1001, 7, None):
             self.rejects("invalid_field:finding", candidate(finding=text))
@@ -188,7 +201,8 @@ class PolicyTests(unittest.TestCase):
     def test_inferred_permission(self):
         for text in ("Tests pass so this can be merged.", "Workers may now deploy.",
                      "No further approval is required.", "Approval was granted.",
-                     "The change is pre-approved.", "It is safe to merge."):
+                     "Tests passed, so we may save this record without approval.",
+                     "Workers are allowed to persist notes.", "The change is pre-approved.", "It is safe to merge."):
             with self.subTest(text):
                 self.rejects("inferred_permission", candidate(rationale=text))
         self.rejects("unknown_field", candidate(permissions=["merge"]))
@@ -239,6 +253,14 @@ class PolicyTests(unittest.TestCase):
             self.check(APPROVE, kept, linked, order, approve(linked, order))
         self.assertEqual(history, before)
         self.check(REJECT, ["invalid_disagreement"], linked, (one,), approve(linked))
+        quoted = [candidate(finding=f"The separator is '{gap}'.", disagrees_with=links)
+                  for gap, links in ((" ", []), ("  ", []), ("  ", [7]))]
+        saved = (record(7, quoted[0]),)
+        self.check(REVIEW, hidden[:1], quoted[1], saved, approve(quoted[1]))
+        self.check(APPROVE, kept[:2], quoted[2], saved, approve(quoted[2], saved))
+        many = [record(i, candidate(finding=f"Alternative {i}.")) for i in range(1, 101)]
+        every = candidate(disagrees_with=list(range(1, 101)))
+        self.assertEqual(evaluate(every, CONTEXT, many, approve(every, many)).disposition, APPROVE)
         # A disagreement that appears after approval reopens the review.
         self.check(REVIEW, hidden[:1], candidate(), (one,), approve(candidate()))
 
@@ -264,6 +286,8 @@ class PolicyTests(unittest.TestCase):
             wrong = candidate(**{name: {"nested": float("nan")}})
             self.check(REJECT, [f"invalid_field:{name}"], wrong)
         self.rejects("invalid_field:version", candidate(version=True))
+        for topic in ("memory-", "memory--use", "Memory", "a" * 65):
+            self.rejects("invalid_field:topic", candidate(topic=topic))
         self.rejects("invalid_field:disagrees_with", candidate(disagrees_with=[1, 1]))
 
     def test_context_requires_separate_roles(self):

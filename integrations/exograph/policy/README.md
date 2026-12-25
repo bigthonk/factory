@@ -90,10 +90,10 @@ before persisting anything new. Dropping a field would hide it from the operator
 | `author` | Who made the `finding`. An owner for `decision`, otherwise the worker. |
 | `model` | Model ID or `None` |
 | `kind` | `decision`, `observation` or `hypothesis` |
-| `topic` | Lowercase words joined by hyphens. Use one topic per question. |
+| `topic` | Up to 64 characters. Lowercase words joined by single hyphens. Use one topic per question. |
 | `finding`, `rationale` | One line, up to 1000 characters |
 | `uncertainty`, `next_action` | Same, or `None`. A hypothesis must state its uncertainty. |
-| `citations` | Up to 16 `{"source": ..., "digest": ...}` entries that match resolved sources |
+| `citations` | Up to 16 `{"source": ..., "origin": ..., "digest": ...}` entries that match resolved sources |
 | `disagrees_with` | Integer IDs of saved records with a different finding on this topic |
 
 A decision must repeat the exact text of a source whose author is that owner.
@@ -107,6 +107,7 @@ should save the origins with each record, as `record` in
 
 ## Duplicates and disagreement
 
+Findings are compared exactly, including case and spaces.
 The same kind, topic and finding with no new origin is a duplicate. A new origin
 is corroboration and still needs approval. A different finding on the same
 topic is a disagreement. The candidate must list every such record in

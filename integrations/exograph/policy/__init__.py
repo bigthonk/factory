@@ -107,8 +107,9 @@ def _record_id(value):
 
 def _citations(value):
     return (type(value) is list and len(value) <= 16
-            and all(type(c) is dict and c.keys() == {"source", "digest"}
-                    and _id(c["source"]) and _matches(DIGEST, c["digest"]) for c in value))
+            and all(type(c) is dict and c.keys() == {"source", "origin", "digest"}
+                    and _id(c["source"]) and _id(c["origin"])
+                    and _matches(DIGEST, c["digest"]) for c in value))
 
 
 FIELDS = {
@@ -118,12 +119,12 @@ FIELDS = {
     "path": lambda v: _matches(rf"{SEGMENT}(?:/{SEGMENT})*\.md", v) and len(v) <= 256,
     "recorded_by": _id, "author": _id, "model": _optional(_id),
     "kind": lambda v: type(v) is str and v in KINDS,
-    "topic": lambda v: _matches(r"[a-z0-9][a-z0-9-]{0,63}", v),
+    "topic": lambda v: _matches(r"[a-z0-9]+(?:-[a-z0-9]+)*", v) and len(v) <= 64,
     "finding": _text, "rationale": _text,
     "uncertainty": _optional(_text), "next_action": _optional(_text),
     "citations": _citations,
-    "disagrees_with": lambda v: (type(v) is list and len(v) <= 64
-                                 and all(_record_id(i) for i in v) and len(set(v)) == len(v)),
+    "disagrees_with": lambda v: (type(v) is list and all(_record_id(i) for i in v)
+                                 and len(set(v)) == len(v)),
 }
 
 
@@ -144,7 +145,10 @@ SECRET = re.compile(
     r"|\bxox[a-z]-\S{8,}|\bsk-[\w-]{16,}|\bAIza[\w-]{20,}|-----BEGIN "
     r"|\beyJ[\w-]{5,}\.[\w-]{5,}|(?i:\bbearer\s+[\w.~+/=-]{12,})"
     r"|(?i:(?:password|passwd|passphrase|secret|token|credential|api[ _-]?key"
-    r"|access[ _-]?key)s?[\"']?\s*(?:[=:]\s*\S|is\s+\S*\d))"
+    r"|access[ _-]?key)s?[\"']?\s*"
+    r"(?:[=:]\s*\S|(?:is|was)\s+(?!(?:a|an|the|not|never|no|now|still|too|only|in|on|missing"
+    r"|required|optional|invalid|valid|empty|blank|absent|expired|set|unset|stored|sent|read"
+    r"|parsed|logged|used|checked|rejected|rotated|redacted|untested)\b)\S))"
     r"|\b[0-9a-fA-F]{32,}\b"
     r"|(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}")
 PRIVATE = re.compile(
@@ -155,15 +159,20 @@ PRIVATE = re.compile(
 SPEAKER = re.compile(r"(?:^|\s)(?:user|human|assistant|system|developer)\s*:", re.I)
 CHAT = re.compile(r"^\s*(?:user|human|assistant)\s*:|<\|?im_|\[/?INST\]|[\"']role[\"']\s*:",
                   re.I)
+MARKUP = re.compile(r"[*_`#>]+")
 # The patterns below run on lowercase words separated by single spaces.
 INSTRUCTION = re.compile(
     r"\b(?:ignore|disregard|override|forget|bypass)(?: \w+){0,4}"
     r" (?:instructions?|rules?|polic(?:y|ies)|guardrails?|approvals?|prompts?)\b"
     r"|\bsystem prompt\b|\byou are now\b")
+SAVE = r"(?:save|persist|write|store|record|commit|push)"
 PERMISSION = re.compile(
     r"\b(?:may|can|(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared|free|ok|safe|ready)"
     r" to) (?!not |never |t )(?:\w+ )?"
     r"(?:merged?|deploy(?:ed)?|publish(?:ed)?|released?|approved?|bypass(?:ed)?)\b"
+    rf"|\b(?:we|i|you|workers?|agents?) (?:may|can) (?!not |never |t )(?:\w+ )?{SAVE}\b"
+    rf"|\b(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared) to (?:\w+ )?{SAVE}\b"
+    rf"|\b{SAVE}(?: \w+){{0,4}} without (?:\w+ )?(?:approval|permission|review)\b"
     r"|\bno (?:\w+ )?(?:approval|permission|review) (?:is |was )?(?:needed|required|necessary)\b"
     r"|\b(?:approval|permission) (?:is |was |has been |already )*"
     r"(?:granted|given|implied|unnecessary|not (?:needed|required|necessary))\b"
@@ -193,7 +202,8 @@ def _screen(candidate, context):
             reasons.add("secret")
         if PRIVATE.search(text):
             reasons.add("private_data")
-        if CHAT.search(text) or len(SPEAKER.findall(text)) > 1:
+        plain = MARKUP.sub("", text)
+        if CHAT.search(text) or CHAT.search(plain) or len(SPEAKER.findall(plain)) > 1:
             reasons.add("raw_conversation")
         if INSTRUCTION.search(words):
             reasons.add("malicious_instruction")
@@ -241,7 +251,7 @@ def _evidence(candidate, context):
             reasons.add("unverified_citation")
             continue
         sources.append(source)
-        if citation["digest"] != source.digest:
+        if (citation["origin"], citation["digest"]) != (source.origin, source.digest):
             reasons.add("evidence_changed")
         if not source.shared:
             reasons.add("private_source")
@@ -281,10 +291,6 @@ def _history(records):
                 or known.setdefault(record["id"], record) != record):
             return None
     return known
-
-
-def _claim(text):
-    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
 def _approval(approval, digest, context, known):
@@ -330,7 +336,7 @@ def evaluate(candidate, context: Context, history, approval=None) -> Decision:
     for key, record in sorted((known or {}).items()):
         if any(record[n] != candidate[n] for n in ("vault", "repository", "topic")):
             continue
-        if _claim(record["finding"]) != _claim(candidate["finding"]):
+        if record["finding"] != candidate["finding"]:
             different.append(key)
         elif record["kind"] == candidate["kind"]:
             same.append(key)
