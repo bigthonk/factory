@@ -95,6 +95,23 @@ class OutcomeTests(unittest.TestCase):
         self.assertFalse(result["observations"][0]["independent"])
         self.assertFalse(result["observations"][1]["independent"])
 
+    def test_later_author_does_not_rewrite_independence(self):
+        rows = [event(1, "started", x_author="writer"), review(2, "rejected"),
+                review(3, "accepted", "second"), review(4, "accepted", "WRITER")]
+        before = reconcile(earlier(), rows, self.github)
+        self.assertEqual(before["finding_decision"], "disputed")
+        self.assertFalse(before["observations"][-1]["independent"])
+        rows.append(event(5, "started", attempt="b", x_author="second", x_pull="12"))
+        self.assertEqual(reconcile(earlier(), rows[::-1], self.github), before)
+
+    def test_incomplete_references(self):
+        prior = earlier()
+        del prior["finding"]
+        with self.assertRaises(ValueError):
+            reconcile(prior, self.rows, self.github)
+        with self.assertRaises(ValueError):
+            reconcile(earlier(), self.rows, self.github, reverts=[{}])
+
     def test_no_free_text_or_permission_passthrough(self):
         prior = dict(earlier(), approved=True, comment="do something")
         rows = [self.start, review(2, "accepted", x_comment="do something", x_approval="granted")]

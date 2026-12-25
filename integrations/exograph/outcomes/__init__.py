@@ -36,9 +36,13 @@ def _choice(value, options):
 
 
 def _link(prior):
+    required = {"issue", "run", "attempt", "revision", "author", "finding",
+                "repository", "record", "pull", "position"}
+    if not isinstance(prior, dict) or not required.issubset(prior):
+        raise ValueError("incomplete earlier reference")
     link = {k: _id(prior[k]) for k in ("issue", "run", "attempt", "revision", "author", "finding")}
     repository = prior["repository"]
-    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository):
+    if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid repository")
     if not re.fullmatch(r"[1-9][0-9]{0,9}", link["issue"]):
         raise ValueError("invalid issue")
@@ -93,7 +97,10 @@ def _pulls(link, snapshot, report):
 def _reversals(link, report, pulls, reverts):
     """A cited full revert must name the target merge and a later landed head."""
     by_id = {}
+    required = {"repository", "source", "pull", "revision", "merge", "by_pull", "by_revision"}
     for row in reverts:
+        if not isinstance(row, dict) or not required.issubset(row):
+            raise ValueError("incomplete reversal")
         source = _id(row["source"])
         if row["repository"] != link["repository"]:
             raise ValueError("foreign reversal")
@@ -126,11 +133,8 @@ def _observations(link, events, pulls):
     starts = {e["attempt"]: e for e in events if e["kind"] == "started"}
     if link["attempt"] not in starts:
         raise ValueError("missing original attempt")
-    authors = {link["author"].lower()}
     mapping = {}
     for attempt, start in starts.items():
-        if "x_author" in start:
-            authors.add(_id(start["x_author"]).lower())
         raw = start.get("x_pull")
         if raw is not None:
             if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
@@ -152,11 +156,11 @@ def _observations(link, events, pulls):
         item = dict(event=_id(event["id"]), kind=event["kind"], attempt=_id(attempt),
                     start=_id(starts[attempt]["id"]), pull=pull, revision=revision)
         if "x_author" in starts[attempt]:
-            item["author"] = starts[attempt]["x_author"]
+            item["author"] = _id(starts[attempt]["x_author"])
         if event["kind"] == "review" and "x_reviewer" in event:
             actor = _id(event["x_reviewer"])
-            independent = (event.get("x_independent") == "true" and actor.lower() not in authors
-                           and "x_author" in starts[attempt])
+            independent = (event.get("x_independent") == "true" and "author" in item
+                           and actor.lower() not in (link["author"].lower(), item["author"].lower()))
             item.update(reviewer=actor, independent=independent)
             if "x_finding" in event:
                 finding = _id(event["x_finding"])

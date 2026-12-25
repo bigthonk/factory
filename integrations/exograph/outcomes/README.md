@@ -7,7 +7,7 @@ python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s integrations/exograph/outcomes
 ```
 
-Expect 4 and 11 tests respectively, both ending in `OK`. The second suite runs
+Expect 4 and 13 tests respectively, both ending in `OK`. The second suite runs
 the existing [GitHub replay](../../github/README.md) in a temporary directory.
 All data are synthetic. To inspect a rejected finding on a landed revision, run
 
@@ -47,16 +47,20 @@ prior = dict(repository="example/widgets", issue="1", run="trial", attempt="a",
   The adapter cannot authenticate identifiers. Use a separate event per
   review round. This local projection supports one finding per round.
 * Only attributed independent decisions for that exact attempt, revision
-  and finding count. Known authors (case-insensitive) cannot self-review.
-  Missing evidence leaves the decision `unresolved`. Opposed independent
-  decisions yield `disputed`. The original position remains under `linked`
+  and finding count. The linked author and the reviewed attempt's author
+  cannot self-review (case-insensitive). Missing evidence leaves the decision
+  `unresolved`. Opposed independent decisions yield `disputed`, even across
+  rounds by one reviewer, since v1 has no explicit withdrawal.
+  The original position remains under `linked`
   and each observation cites the start and event IDs. Comments and unknown
   extensions are never copied.
 * Pass `GitHub(repository, source, snapshot)` with an immutable source ID
   and the reader's projected snapshot from a completed sync. On interruption
   or downtime pass `None` and retry later. This yields `unknown` with
   `unavailable` GitHub status and retains the original event evidence.
-  A v1 landing remains an observation even when GitHub disagrees.
+  A v1 landing remains an observation even when GitHub disagrees. During
+  downtime the adapter skips reversal input entirely. Resubmit attestations
+  with the next complete snapshot.
 * `outcome` describes the linked revision. Only a firm issue association
   and reconstructed default-branch landing of that head can yield `landed`.
   A different head yields `superseded`. Follow a stated replacement with a
