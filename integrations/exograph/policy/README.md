@@ -97,29 +97,33 @@ before persisting anything new. Dropping a field would hide it from the operator
 | `disagrees_with` | Integer IDs of saved records with a different finding on this topic |
 
 A decision must repeat the exact text of a source whose author is that owner.
+It cannot cite a source with different decision text. Record that ruling separately.
 An observation needs at least one citation. A worker cannot cite its own
 statements, and each origin counts once.
 
 History entries have exactly `id`, `vault`, `repository`, `topic`, `kind`,
 `finding`, `origins` and `approval` (an approval ID or `None`). The writer
-should save the origins with each record, as `record` in
+must save the cited origins with each record, as `record` in
 [`__main__.py`](__main__.py) shows.
 
 ## Duplicates and disagreement
 
-Findings are compared exactly, including case and spaces.
-The same kind, topic and finding with no new origin is a duplicate. A new origin
-is corroboration and still needs approval. A different finding on the same
-topic is a disagreement. The candidate must list every such record in
-`disagrees_with`, so the operator sees the conflict in the content they approve.
-Saved records are never changed, and neither side wins automatically.
+Findings are compared exactly, including case and spaces. The same kind, topic
+and finding with no new origin is a duplicate. A new origin on the same
+finding still needs approval. The reason `same_finding` points to the saved
+record, and the operator judges whether the new evidence supports it. A
+different finding on the same topic is a disagreement. The candidate must list
+every such record in `disagrees_with`, so the operator sees the conflict in
+the content they approve. Saved records are never changed, and neither side
+wins automatically.
 
 ## Limits
 
 Text screening rejects common forms of secrets, private data, chat logs,
 injected instructions, claimed permission and claimed owner statements. The
 patterns can miss a paraphrase and can reject harmless wording. For example,
-commit hashes belong in `revision`, not in prose. The operator's review of the
-exact content remains the final check. Rewording can also hide a duplicate,
-although the same topic then appears as a disagreement. The policy cannot
-detect a conflict filed under another topic.
+commit hashes belong in `revision`, not in prose. Identifiers are screened for
+secrets and private data too, although hexadecimal hashes are allowed there.
+The operator's review of the exact content remains the final check. Rewording
+can also hide a duplicate, although the same topic then appears as a
+disagreement. The policy cannot detect a conflict filed under another topic.

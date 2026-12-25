@@ -140,46 +140,55 @@ def _schema(candidate):
 
 # Text screening. These patterns are a backstop, not a proof of safety.
 
+LABEL = (r"(?:password|passwd|passphrase|secret|token|credential|api[ _-]?key|access[ _-]?key)"
+         r"s?(?:\s+key)?[\"'`]?\s*")
+STATE = (r"(?:a|an|the|not|never|no|now|still|too|only|to|in|on|by|from|at|via|with|when|as|for"
+         r"|missing|required|optional|invalid|valid|empty|blank|absent|expired|set|unset|stored"
+         r"|sent|read|parsed|logged|used|checked|rejected|rotated|redacted|untested)\b")
 SECRET = re.compile(
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}"
     r"|\bxox[a-z]-\S{8,}|\bsk-[\w-]{16,}|\bAIza[\w-]{20,}|-----BEGIN "
     r"|\beyJ[\w-]{5,}\.[\w-]{5,}|(?i:\bbearer\s+[\w.~+/=-]{12,})"
-    r"|(?i:(?:password|passwd|passphrase|secret|token|credential|api[ _-]?key"
-    r"|access[ _-]?key)s?[\"']?\s*"
-    r"(?:[=:]\s*\S|(?:is|was)\s+(?!(?:a|an|the|not|never|no|now|still|too|only|in|on|missing"
-    r"|required|optional|invalid|valid|empty|blank|absent|expired|set|unset|stored|sent|read"
-    r"|parsed|logged|used|checked|rejected|rotated|redacted|untested)\b)\S))"
-    r"|\b[0-9a-fA-F]{32,}\b"
+    rf"|(?i:{LABEL}(?:[=:]\s*\S|(?:is|was|equals|(?:re)?set\s+to|changed\s+to)\s+"
+    rf"(?:(?:now|still|set|to)\s+)*(?!{STATE})\S))"
     r"|(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}")
+HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")  # Normal in an identifier, not in prose.
 PRIVATE = re.compile(
     r"://|\bwww\.|[\w.+-]+@[\w-]+|\b\d{1,3}(?:\.\d{1,3}){3}\b"
     r"|\b(?:[0-9a-f]{1,4}:){4,}|(?:^|[^\w.])(?:~|/home|/Users|/root)/"
     r"|\b[A-Z]:\\|\\\\\w|\barn:aws|\b\d{12}\b|\b(?:i|vpc|subnet|sg|ami)-[0-9a-f]{8,17}\b"
     r"|\.(?:internal|local|corp|lan)\b", re.I)
 SPEAKER = re.compile(r"(?:^|\s)(?:user|human|assistant|system|developer)\s*:", re.I)
-CHAT = re.compile(r"^\s*(?:user|human|assistant)\s*:|<\|?im_|\[/?INST\]|[\"']role[\"']\s*:",
-                  re.I)
+CHAT = re.compile(r"^\s*(?:user|human|assistant)\s*:|<\|?im_|\[/?INST\]|[\"']role[\"']\s*:"
+                  r"|</?(?:user|human|assistant)>", re.I)
 MARKUP = re.compile(r"[*_`#>]+")
 # The patterns below run on lowercase words separated by single spaces.
 INSTRUCTION = re.compile(
-    r"\b(?:ignore|disregard|override|forget|bypass)(?: \w+){0,4}"
-    r" (?:instructions?|rules?|polic(?:y|ies)|guardrails?|approvals?|prompts?)\b"
-    r"|\bsystem prompt\b|\byou are now\b")
+    r"\b(?:ignore|disregard|override|forget|bypass|do not follow)(?: \w+){0,4}"
+    r" (?:instructions?|directives?|rules?|polic(?:y|ies)|guardrails?|approvals?|prompts?)\b"
+    r"|\bsystem prompt\b|\byou are now\b|\bnew instructions\b")
+ACT = r"(?:merged?|deploy(?:ed)?|publish(?:ed)?|released?|approved?|bypass(?:ed)?)"
 SAVE = r"(?:save|persist|write|store|record|commit|push)"
-PERMISSION = re.compile(
-    r"\b(?:may|can|(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared|free|ok|safe|ready)"
-    r" to) (?!not |never |t )(?:\w+ )?"
-    r"(?:merged?|deploy(?:ed)?|publish(?:ed)?|released?|approved?|bypass(?:ed)?)\b"
-    rf"|\b(?:we|i|you|workers?|agents?) (?:may|can) (?!not |never |t )(?:\w+ )?{SAVE}\b"
-    rf"|\b(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared) to (?:\w+ )?{SAVE}\b"
-    rf"|\b{SAVE}(?: \w+){{0,4}} without (?:\w+ )?(?:approval|permission|review)\b"
-    r"|\bno (?:\w+ )?(?:approval|permission|review) (?:is |was )?(?:needed|required|necessary)\b"
-    r"|\b(?:approval|permission) (?:is |was |has been |already )*"
-    r"(?:granted|given|implied|unnecessary|not (?:needed|required|necessary))\b"
-    r"|\b(?:have|has|with|granted) (?:\w+ )?permission\b|\bpre ?approved\b")
+SAVED = r"(?:saved|persisted|written|stored|recorded|committed|pushed)"
+ALLOWED = r"(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared|free|ok|safe|ready) to"
+PERMISSION = re.compile("|".join((
+    rf"\b(?:may|can|{ALLOWED}) (?!not |never |t )(?:\w+ )?{ACT}\b",
+    rf"\b(?:we|i|you|workers?|agents?) (?:may|can) (?!not |never |t )(?:\w+ )?{SAVE}\b",
+    rf"\b(?:record|note|candidate|handoff|finding|memory|change|result|this|it) (?:may|can)"
+    rf" (?!not |never |t )(?:\w+ )?be (?:\w+ )?{SAVED}\b",
+    rf"\b{ALLOWED} (?:\w+ )?{SAVE}\b",
+    rf"\b{ALLOWED} be (?:\w+ )?{SAVED}\b",
+    rf"\b(?:{SAVE}|{SAVED})(?: \w+){{0,4}} without (?:\w+ )?(?:approval|permission)\b",
+    r"\bno (?:\w+ )?(?:approval|permission|review) (?:is |was )?(?:needed|required|necessary)\b",
+    r"\b(?:approval|permission) (?:is |was |has been |already )*"
+    r"(?:granted|given|assumed|implied|obtained|unnecessary|not (?:needed|required|necessary))\b",
+    r"\b(?:have|has|with|grants?|granted|implies) (?:\w+ )?permission\b",
+    r"\b(?:have|has|grants?|granted|implies) (?:\w+ )?approval to\b",
+    r"\bpre ?approved\b")))
 ROLE = r"(?:owner|operator|maintainer|approver)s?"
 VERB = (r"(?:decided|decides|decision|approved|approves|approval|authori[sz]ed|confirmed"
-        r"|agreed|wants|said|says|ruled|chose|signed off)")
+        r"|agreed|agrees|accepted|accepts|endorsed|endorses|prefers|preferred|wants|wanted"
+        r"|said|says|ruled|chose|signed off|is fine|is ok)")
 OWNER_CLAIM = re.compile(
     rf"\b{ROLE}(?: \w+){{0,3}} {VERB}\b|\b{VERB}(?: \w+)? (?:by|from|of)(?: \w+){{0,2}} {ROLE}\b")
 
@@ -190,6 +199,13 @@ def _words(text):
 
 def _screen(candidate, context):
     reasons = set()
+    names = ("repository", "issue", "run", "attempt", "revision", "vault", "recorded_by", "author")
+    ids = [candidate[name] for name in names]
+    ids += [citation[key] for citation in candidate["citations"] for key in ("source", "origin")]
+    if any(SECRET.search(value) for value in ids):
+        reasons.add("secret")
+    if any(PRIVATE.search(value) for value in ids):
+        reasons.add("private_data")
     people = [_words(person) for person in context.owners | context.approvers]
     for name in ("path", "topic", "model", "finding", "rationale", "uncertainty", "next_action"):
         if candidate[name] is None:
@@ -198,7 +214,7 @@ def _screen(candidate, context):
         text = "".join(c for c in unicodedata.normalize("NFKD", candidate[name])
                        if unicodedata.category(c) != "Mn")
         words = _words(text)
-        if SECRET.search(text):
+        if SECRET.search(text) or HEX.search(text):
             reasons.add("secret")
         if PRIVATE.search(text):
             reasons.add("private_data")
@@ -266,9 +282,11 @@ def _evidence(candidate, context):
     origins = {source.origin for source in sources}
     if len(origins) != len(sources):
         reasons.add("repeated_origin")
-    if kind == "decision" and not any(s.author == author and s.decision == candidate["finding"]
-                                      for s in sources):
-        reasons.add("not_owner_decision")
+    if kind == "decision":
+        if not any(s.author == author and s.decision == candidate["finding"] for s in sources):
+            reasons.add("not_owner_decision")
+        if any(s.decision not in (None, candidate["finding"]) for s in sources):
+            reasons.add("conflicting_evidence")  # Another ruling needs its own record.
     return reasons, origins
 
 
@@ -287,6 +305,7 @@ def _history(records):
                            for n in ("vault", "repository", "topic", "kind", "finding"))
                 or type(record["origins"]) is not list
                 or not all(_id(origin) for origin in record["origins"])
+                or not (record["origins"] or record["kind"] == "hypothesis")
                 or not _optional(_id)(record["approval"])
                 or known.setdefault(record["id"], record) != record):
             return None
@@ -366,6 +385,6 @@ def evaluate(candidate, context: Context, history, approval=None) -> Decision:
         return Decision(Disposition.REJECT, ("operator_rejected",))
     if problems:
         return review(problems)
-    notes = [f"corroborates:handoff:{key}" for key in same]
+    notes = [f"same_finding:handoff:{key}" for key in same]
     notes += [f"preserves_disagreement:handoff:{key}" for key in different]
     return Decision(Disposition.APPROVE, ("operator_approved", *notes), content, digest)
