@@ -202,6 +202,9 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(
             choose_path("claude", replace(HOST, child_hides_secret="yes"))[1], ("child_isolation_unobserved",)
         )
+        self.assertEqual(
+            choose_path("claude", replace(HOST, sibling_hides_secret=None))[1], ("sibling_isolation_unobserved",)
+        )
         self.assertEqual(choose_path("claude", Host())[0], "handoff")
 
     def test_direct_arguments_exist_only_where_the_matrix_allows_them(self):
@@ -549,6 +552,52 @@ class CredentialTests(Case):
         result = second.commit(second.propose("a.md", ["see " + memory.secrets[0][1]]))
         self.assertEqual((result.status, result.reason), ("not_written", "credential_in_payload"))
 
+    def test_a_credential_issued_later_is_kept_out_of_every_output(self):
+        # The synthetic broker numbers its credentials, so later ones are known here.
+        memory = SyntheticMemory()
+        adapter = self.adapter(memory, retrieve=lambda *_: "see synthetic-credential-0002")
+        first = self.open(adapter, "codex", 1)
+        self.assertEqual(first.state, "ready")
+        self.open(adapter, "claude", 2)
+        self.assertEqual((first.untrusted(), first.brief), ((), None))
+        self.assertEqual((first.state, first.reason, first.path), ("degraded", "credential_in_brief", "none"))
+
+        # The credential issued while opening is already in the attempt or the settings.
+        for changes in ({"model": "synthetic-credential-0001"}, {"id": "synthetic-credential-0001"}):
+            memory = SyntheticMemory()
+            access = self.adapter(memory).open(
+                replace(attempt("claude"), **changes), self.checkout, self.home, HOST)
+            self.assertEqual((access.state, access.reason), ("degraded", "credential_in_metadata"))
+            self.assertEqual(memory.opened, [])
+            self.assertNotIn("synthetic-credential", json.dumps(access.record()))
+        for changes in ({"endpoint": "https://memory.example.org/synthetic-credential-0001/mcp"},
+                        {"identity": "agent:synthetic-credential-0001"}, {"vault": "synthetic-credential-0001"}):
+            memory = SyntheticMemory()
+            adapter = self.adapter(memory)
+            adapter.config = replace(adapter.config, **changes)
+            access = self.open(adapter, "claude")
+            self.assertEqual(access.reason, "credential_in_metadata")
+            self.assertNotIn("synthetic-credential", json.dumps([access.arguments, access.record()]))
+
+        # And one issued to somebody else after a direct client was prepared.
+        memory = SyntheticMemory()
+        adapter = self.adapter(memory)
+        adapter.config = replace(adapter.config, endpoint="https://memory.example.org/synthetic-credential-0002")
+        direct = self.open(adapter, "claude", 1)
+        self.assertEqual(direct.path, "direct")
+        self.assertEqual(self.open(adapter, "codex", 2).reason, "credential_in_metadata")
+        with self.assertRaises(ValueError):
+            direct.arguments
+
+    def test_a_broker_may_reuse_one_object(self):
+        shared = Secret("synthetic-credential", NOW + 600)
+        adapter = self.adapter(SyntheticMemory(), broker=lambda _: shared)
+        first, second = self.open(adapter, "claude", 1), self.open(adapter, "claude", 2)
+        first.close()
+        self.assertEqual(second.environment(AMBIENT)[TOKEN], "synthetic-credential")
+        shared.clear()
+        self.assertEqual(self.open(adapter, "claude", 3).reason, "credential_invalid")
+
     def test_client_output_is_redacted(self):
         memory = SyntheticMemory()
         access = self.open(self.adapter(memory), "claude")
@@ -564,7 +613,7 @@ class CredentialTests(Case):
     def test_redaction_covers_overlapping_credentials(self):
         issued = Fingerprints()
         for value in ("synthetic-credential-long", "synthetic-credential"):
-            issued.add(Secret(value, NOW))
+            issued.add(value)
         self.assertEqual(issued.redact("<synthetic-credential-long> \u00e9"), "<[redacted]> \u00e9")
 
     def test_a_refused_credential_is_still_recognized(self):
@@ -584,7 +633,7 @@ class CredentialTests(Case):
         self.assertEqual(adapter.build_environment(dict(AMBIENT, CI="1"), ["CI"])["CI"], "1")
         value = memory.secrets[0][1]
         for ambient, names in ((environment, [TOKEN]), (dict(AMBIENT, CI=value), ["CI"]),
-                               (dict(AMBIENT, PATH="/bin:" + value), ())):
+                               (dict(AMBIENT, PATH="/bin:" + value), ()), ({value: "x"}, [value])):
             with self.assertRaises(ValueError) as caught:
                 adapter.build_environment(ambient, names)
             self.assertNotIn(value, str(caught.exception))
@@ -631,15 +680,48 @@ print("read" if name in os.environ or name + "=" in parent else "hidden")
             )
             return done.stdout.strip()
 
+        build = """
+import sys
+try:
+    with open("/proc/%s/environ" % sys.argv[1], "rb") as file:
+        print("read" if sys.argv[2] + "=" in file.read().decode() else "hidden")
+except PermissionError:
+    print("hidden")
+"""
+        waiting = """
+import ctypes, sys
+if sys.argv[1] == "hides":
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+print("ready", flush=True)
+sys.stdin.read()
+"""
+
+        def beside(kind, environment, adapter):
+            """A build that Factory starts while the client is still running."""
+            client = subprocess.Popen(
+                [sys.executable, "-c", waiting, kind], env=environment,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True,
+            )
+            with client:
+                self.assertEqual(client.stdout.readline().strip(), "ready")
+                return subprocess.run(
+                    [sys.executable, "-c", build, str(client.pid), TOKEN], check=True,
+                    env=adapter.build_environment(AMBIENT), stdout=subprocess.PIPE, universal_newlines=True,
+                ).stdout.strip()
+
         cases = (("shares", "read", "handoff"), ("filters", "read", "handoff"), ("hides", "hidden", "direct"))
         for kind, seen, path in cases:
             with self.subTest(kind=kind):
                 canary = dict(launch.base_environment(AMBIENT), **{TOKEN: "made-up-credential"})
+                adapter = self.adapter(SyntheticMemory())
                 self.assertEqual(observe(kind, canary), seen)
-                host = replace(HOST, child_hides_secret=seen == "hidden")
-                access = self.open(self.adapter(SyntheticMemory()), "claude", host=host)
-                self.assertEqual(access.path, path)
+                self.assertEqual(beside(kind, canary, adapter), seen)
+                for changes in ({"child_hides_secret": seen == "hidden"}, {"sibling_hides_secret": seen == "hidden"}):
+                    with self.open(adapter, "claude", host=replace(HOST, **changes)) as access:
+                        self.assertEqual(access.path, path)
                 if path == "direct":
+                    access = self.open(adapter, "claude")
+                    self.assertEqual(beside(kind, access.environment(AMBIENT), adapter), "hidden")
                     self.assertEqual(observe(kind, access.environment(AMBIENT)), "hidden")
 
     def test_a_credential_that_expires_before_launch_is_not_issued(self):
@@ -771,6 +853,36 @@ class LifecycleTests(Case):
                     with self.assertRaises(RuntimeError):
                         access.environment(AMBIENT)
 
+    def test_cancelling_clears_the_credential_a_callback_still_holds(self):
+        for provider in PROVIDERS:
+            for step in ("connect", "info"):
+                memory, held = SyntheticMemory(), []
+                entered, release = threading.Event(), threading.Event()
+
+                def wait():
+                    entered.set()
+                    release.wait(10)
+
+                def connect(endpoint, secret):
+                    held.append(secret)
+                    session = memory.connect(endpoint, secret)
+                    if step == "connect":
+                        wait()
+                    else:
+                        session.info = lambda: (wait(), memory.info)[1]
+                    return session
+
+                adapter = self.adapter(memory, connect=connect)
+                thread = threading.Thread(target=self.open, args=(adapter, provider))
+                thread.start()
+                self.assertTrue(entered.wait(10))
+                self.assertTrue(held[0].reveal())
+                adapter.cancel("run-1")
+                with self.assertRaises(RuntimeError):  # before the callback returns
+                    held[0].reveal()
+                release.set()
+                thread.join(10)
+
     def test_an_interrupt_while_opening_still_tears_down(self):
         def interrupted(*_):
             raise KeyboardInterrupt
@@ -869,9 +981,10 @@ class WriteTests(Case):
         changed = [
             replace(proposal, lines=("other",)), replace(proposal, note="other.md"),
             replace(proposal, vault="org"), replace(proposal, identity="agent:other"),
+            replace(proposal, endpoint="https://other.example.org/mcp"),
             replace(proposal, attempt=replace(proposal.attempt, revision="1" * 40)),
         ]
-        self.assertEqual(len({proposal.digest} | {other.digest for other in changed}), 6)
+        self.assertEqual(len({proposal.digest} | {other.digest for other in changed}), 7)
         for other in changed[2:]:
             with self.assertRaises(ValueError):
                 access.commit(other)
@@ -881,6 +994,16 @@ class WriteTests(Case):
         for other in (forged, subclass(**dict(vars(proposal), lines=("other",)))):
             with self.assertRaises(TypeError):
                 access.commit(other)
+
+    def test_an_approval_does_not_carry_over_to_another_server(self):
+        access, _ = self.writer(self.yes)
+        approval = self.yes(access.propose(self.NOTE, self.LINES))
+        memory = SyntheticMemory(write_vaults=("team/example",))
+        adapter = self.adapter(memory, "approved_write", lambda _: approval)
+        adapter.config = replace(adapter.config, endpoint="https://other.example.org/mcp")
+        other = self.open(adapter)
+        self.assertEqual(other.commit(other.propose(self.NOTE, self.LINES)).reason, "approval_invalid")
+        self.assertEqual(self.appends(memory), [])
 
     def test_an_unclear_write_is_not_repeated(self):
         for error in (TimeoutError("synthetic"), Problem("timeout"), Problem("denied"), Problem("auth_failed")):

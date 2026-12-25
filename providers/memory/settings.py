@@ -24,6 +24,7 @@ REASONS = (
     "cancelled",
     "credential_expired",
     "credential_in_brief",
+    "credential_in_metadata",
     "credential_in_payload",
     "credential_invalid",
     "credential_missing",
@@ -214,8 +215,7 @@ class Fingerprints:
     def __init__(self):
         self._digests, self._lengths, self._lock = set(), set(), threading.Lock()
 
-    def add(self, secret):
-        value = secret.reveal()
+    def add(self, value):
         with self._lock:
             self._digests.add(self._digest(value))
             self._lengths.add(len(value))
@@ -243,7 +243,7 @@ class Fingerprints:
 
     @staticmethod
     def _digest(text):
-        return hashlib.sha256(text.encode("ascii")).digest()
+        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
 
 
 def resolve_secret(config, broker, clock, issued):
@@ -256,9 +256,16 @@ def resolve_secret(config, broker, clock, issued):
     # Raised here rather than in the handler, so the broker's error is not chained.
     if problem is None and not isinstance(secret, Secret):
         problem = "credential_missing" if secret is None else "credential_invalid"
+        if isinstance(secret, str) and len(secret) >= 16:
+            issued.add(secret)  # not usable, but still worth recognizing
+    if problem is None:
+        try:
+            secret = secret.copy()  # a broker may hand the same object to several attempts
+        except RuntimeError:
+            problem = "credential_invalid"
     if problem:
         raise Problem(problem)
-    issued.add(secret)  # even if refused below, because a server may still accept it
+    issued.add(secret.reveal())  # even if refused below, because a server may still accept it
     try:
         check_lifetime(secret, clock())  # after the broker, which may have been slow
     except Problem:

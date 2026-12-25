@@ -46,15 +46,18 @@ class Runner:
 class Host:
     """What the launcher observed. The defaults mean unknown, which is never enough.
 
-    Set `child_hides_secret` only after running this client, at this version and
-    on this machine, with a made-up credential and seeing that a command it
-    started could read it neither from its own environment nor from the client's
-    process. Documentation, or a check that could not finish, is not enough.
+    Set the last two only after running this client, at this version and on this
+    machine, with a made-up credential. `child_hides_secret`: a command it started
+    could read the credential neither from its own environment nor from the
+    client's process. `sibling_hides_secret`: a build that Factory started while
+    the client ran could not read it either, which usually takes a separate user.
+    Documentation, or a check that could not finish, is not enough.
     """
 
     system: str = "unknown"
     client_version: Optional[str] = None
     child_hides_secret: Optional[bool] = None
+    sibling_hides_secret: Optional[bool] = None
 
 
 RUNNERS = {
@@ -150,6 +153,8 @@ def choose_path(provider, host):
             reasons.append("system_unsupported")
         if host.child_hides_secret is not True:
             reasons.append("child_isolation_unobserved")
+        if host.sibling_hides_secret is not True:
+            reasons.append("sibling_isolation_unobserved")
     return ("handoff", tuple(reasons)) if reasons else ("direct", ())
 
 

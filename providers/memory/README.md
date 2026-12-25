@@ -12,7 +12,7 @@ python3 -m providers.memory.demo
 python3 -m providers.memory.matrix
 ```
 
-Expect 4, 53 and 64 passing tests respectively. The demo prints
+Expect 4, 53 and 68 passing tests respectively. One memory test needs Linux and a user other than root, and is skipped elsewhere. The demo prints
 
 ```text
 worker                   state     path     why
@@ -46,7 +46,7 @@ The last command prints the matrix below.
 
 Operator settings ([sample](fixtures/operator.json)) name an `endpoint`, a `vault`, an `identity` and a `secret_ref`. All four are required unless memory is disabled. There are no default values and no second server to try. The endpoint has to be `https` and not loopback. A disposable local fixture needs `allow_loopback_fixture: true`. Load the file from a place that issue authors and agents cannot change, as with the [provider settings](../README.md).
 
-`secret_ref` is a name for the operator's broker to look up. A credential has to have between one minute and one hour left, both when it arrives and when a direct client gets it. Never put a token in this file. Errors name the field and do not repeat its value.
+`secret_ref` is a name for the operator's broker to look up. A credential has to have between one minute and one hour left, both when it arrives and when a direct client gets it. A direct client loses memory when the credential expires, and is not given another. Never put a token in this file. Errors name the field and do not repeat its value.
 
 ## Which path each client gets
 
@@ -68,6 +68,7 @@ Claude Code gets a direct connection only if all of these also hold. Otherwise i
 
 - The launcher observed version 2.1.251 or newer on Linux. An unknown value counts as no.
 - The launcher ran that client on that machine with a made-up credential, had it start a command, and saw that the command could read the credential neither from its own environment nor from the client's process. This is `Host.child_hides_secret`. The documentation is not enough.
+- In the same way, a build that Factory started while the client was running could not read it from the client's process. This is `Host.sibling_hides_secret`. On Linux, processes of one user can usually read each other's environment, so expect to need a separate user.
 - The mode is `retrieval_only`.
 - The server says the credential reaches the configured vault, no other vault, and cannot write.
 
@@ -95,7 +96,7 @@ with adapter.open(attempt, checkout, home, host) as access:
 | `refused` | The client could load a server Factory did not name. Do not start it |
 | `cancelled` | The attempt was cancelled |
 
-`broker`, `connect`, `retrieve` and `approve` belong to the operator. The [adapter](access.py) documents their shapes and [synthetic.py](synthetic.py) implements them. They should set their own time limits. Cancelling closes an open session and discards whatever arrives later, but it cannot interrupt a callback that ignores the close. `append` should raise `Rejected` only if the server refused before changing anything. Nothing is retried.
+`broker`, `connect`, `retrieve` and `approve` belong to the operator. The [adapter](access.py) documents their shapes and [synthetic.py](synthetic.py) implements them. They should set their own time limits. Cancelling closes an open session, clears the credential and discards whatever arrives later, but it cannot interrupt a callback that ignores the close. `append` should raise `Rejected` only if the server refused before changing anything. Nothing is retried.
 
 Each attempt gets its own credential request, session and state. Moving to another provider is a new attempt, chosen by the [provider policy](../selection.py). It keeps the same endpoint, vault and identity, and its path is worked out again.
 
@@ -105,7 +106,7 @@ Factory compares the identity the server reports with the configured one before 
 
 ### Writes
 
-`access.propose(note, lines)` describes a write and sends nothing. `access.commit(proposal)` asks `approve` for an approval of that exact proposal, including its attempt and revision. Only a `person:` name can approve. One adapter sends a proposal at most once, even if the attempt is closed and opened again. That memory ends with the process, so a launcher that restarts has to keep its own record. If the outcome is unclear the result is `uncertain`, and someone has to check the vault before trying again.
+`access.propose(note, lines)` describes a write and sends nothing. `access.commit(proposal)` asks `approve` for an approval of that exact proposal, including its server, attempt and revision. Only a `person:` name can approve. One adapter sends a proposal at most once, even if the attempt is closed and opened again. That memory ends with the process, so a launcher that restarts has to keep its own record. If the outcome is unclear the result is `uncertain`, and someone has to check the vault before trying again.
 
 ## Where the credential goes
 
@@ -114,7 +115,7 @@ Factory compares the identity the server reports with the configured one before 
 | Prompts, arguments, files and records | No | No, arguments name a variable |
 | Client process | No | One environment variable, until `close()` |
 | Commands the client starts | No | No, if the launcher's observation holds |
-| Builds and tests Factory starts with `adapter.build_environment` | No | No |
+| Builds and tests Factory starts with `adapter.build_environment` | No | No, if the launcher's observation holds |
 
 Workers get a short list of ordinary variables, with `HOME` set to the directory that was checked. Anything else has to be named in `pass_names`, and that is the launcher's responsibility. The adapter keeps a hash of each credential it received. It refuses a brief, a write, an attempt or a variable that contains one, even from another attempt. Pass client output through `access.redact(text)` before storing it. Both find exact copies only. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
 

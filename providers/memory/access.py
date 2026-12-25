@@ -51,6 +51,7 @@ class SessionInfo:
 class Proposal:
     """A write that an operator can approve. The attempt is a claim beside the identity."""
 
+    endpoint: str
     identity: str
     vault: str
     attempt: Attempt
@@ -68,8 +69,9 @@ class Proposal:
 
     @property
     def texts(self):
-        """Everything a server would store, for the credential check."""
-        return (self.note,) + self.lines + tuple(asdict(self.attempt).values())
+        """Everything an approver or server would see, for the credential check."""
+        target = (self.endpoint, self.identity, self.vault, self.note)
+        return target + self.lines + tuple(asdict(self.attempt).values())
 
     @property
     def digest(self):
@@ -160,7 +162,7 @@ class MemoryAdapter:
         return self._without_credentials(launch.base_environment(ambient, pass_names))
 
     def _without_credentials(self, environment):
-        if self._issued.found_in(*environment.values()):
+        if self._issued.found_in(*environment, *environment.values()):
             raise ValueError("a variable already holds a memory credential")
         return environment
 
@@ -185,10 +187,10 @@ class Access:
         self.state, self.reason = "opening", None
         self.path, self.path_reasons = "none", ()
         self.verified = False  # the server confirmed the configured identity
-        self.brief = None  # untrusted data, on the handoff path
         self.found = ()  # files behind `personal_server_configured`
-        self.arguments, self._settings = (), {}
-        self._secret = self._session = None
+        self._arguments, self._settings, self._brief = (), {}, None
+        self._secret = None  # for a direct client, until this closes
+        self._lent = self._session = None  # only while Factory itself is connected
         self._closed, self._home = False, None
         self._lock = threading.Lock()  # guards the fields above, never held during a call
         self._turn = threading.Lock()  # one session at a time
@@ -209,11 +211,12 @@ class Access:
                 return False
             self._closed = True
             if state:
-                self.state, self.reason, self.brief = state, state, None
-            secret, self._secret = self._secret, None
+                self.state, self.reason, self._brief = state, state, None
+            secrets, self._secret, self._lent = (self._secret, self._lent), None, None
             session, self._session = self._session, None
-        if secret:
-            secret.clear()
+        for secret in secrets:
+            if secret:
+                secret.clear()  # also useless to a callback that is still running
         _close_quietly(session)
         self._adapter._forget(self)
         return True
@@ -225,7 +228,7 @@ class Access:
 
     def _start(self, checkout, home, host):
         config, provider = self._adapter.config, self.attempt.provider
-        self.arguments, self._settings = launch.isolation(provider)
+        self._arguments, self._settings = launch.isolation(provider)
         # Absolute, because a relative path would mean another place to the worker.
         checkout, home = Path(checkout).resolve(), Path(home).resolve()
         self._home = str(home)
@@ -254,7 +257,10 @@ class Access:
                     if self._adapter._issued.found_in(brief):
                         raise Problem("credential_in_brief")
                 else:
-                    secret = live.copy()
+                    with self._lock:
+                        if self._closed:
+                            raise Problem("cancelled")
+                        secret = live.copy()
         except Problem as problem:
             return self._settle("degraded", problem.reason)
         with self._lock:
@@ -263,8 +269,8 @@ class Access:
                     secret.clear()
                 return
             if path == "direct":
-                self.arguments, self._settings = launch.direct(provider, config.endpoint)
-            self._secret, self.brief, self.path_reasons = secret, brief, reasons
+                self._arguments, self._settings = launch.direct(provider, config.endpoint)
+            self._secret, self._brief, self.path_reasons = secret, brief, reasons
             self.state, self.path = "ready", path
 
     def _call(self, function, *args, otherwise="memory_unavailable"):
@@ -292,6 +298,14 @@ class Access:
             secret = resolve_secret(config, adapter.broker, adapter.clock, adapter._issued)
             session, shared = None, False
             try:
+                with self._lock:
+                    if self._closed:
+                        raise Problem("cancelled")
+                    self._lent = secret  # a cancellation can clear it
+                # The attempt and settings were written before this credential existed.
+                if adapter._issued.found_in(config.endpoint, config.vault, config.identity,
+                                            *asdict(self.attempt).values()):
+                    raise Problem("credential_in_metadata")
                 session = self._connect(secret)
                 with self._lock:
                     if self._closed:
@@ -307,8 +321,9 @@ class Access:
                 self.verified = True
                 yield session, info, secret
             finally:
-                if shared:
-                    with self._lock:  # None if a cancellation already took it
+                with self._lock:
+                    self._lent = None
+                    if shared:  # None if a cancellation already took it
                         session, self._session = self._session, None
                 _close_quietly(session)
                 secret.clear()
@@ -326,6 +341,22 @@ class Access:
         if problem or session is None:
             raise Problem(problem or "memory_unavailable")
         return session
+
+    @property
+    def arguments(self):
+        """Client arguments. An error if they hold a credential issued by now."""
+        if self._adapter._issued.found_in(*self._arguments):
+            raise ValueError("the client arguments hold a memory credential")
+        return self._arguments
+
+    @property
+    def brief(self):
+        """Untrusted data on the handoff path, dropped if it holds a credential issued by now."""
+        with self._lock:
+            if self._brief and self._adapter._issued.found_in(self._brief):
+                self._brief = None
+                self.state, self.reason, self.path = "degraded", "credential_in_brief", "none"
+            return self._brief
 
     def environment(self, ambient, pass_names=()):
         """The worker's environment. Only a direct connection adds a credential.
@@ -358,19 +389,24 @@ class Access:
 
     def untrusted(self):
         """The brief as an entry for `providers.contract.Request.untrusted`."""
-        return (("memory_brief", self.brief),) if self.brief else ()
+        brief = self.brief
+        return (("memory_brief", brief),) if brief else ()
 
     def record(self):
         """What a log may hold. No endpoint, credential reference or brief."""
         config = self._adapter.config
+
+        def clean(row):
+            return {name: self.redact(text) for name, text in row.items()}
+
         return {
             "mode": config.mode,
             "state": self.state,
             "reason": self.reason,
             "path": self.path,
             "path_reasons": list(self.path_reasons),
-            "authenticated": {"identity": config.identity, "vault": config.vault} if self.verified else None,
-            "attempt": asdict(self.attempt),
+            "authenticated": clean({"identity": config.identity, "vault": config.vault}) if self.verified else None,
+            "attempt": clean(asdict(self.attempt)),
         }
 
     def propose(self, note, lines):
@@ -380,7 +416,7 @@ class Access:
             raise PermissionError("this memory mode does not write")
         if isinstance(lines, list):
             lines = tuple(lines)
-        return Proposal(config.identity, config.vault, self.attempt, note, lines)
+        return Proposal(config.endpoint, config.identity, config.vault, self.attempt, note, lines)
 
     def commit(self, proposal):
         """Send an approved proposal at most once. An unclear result is never repeated."""
@@ -389,8 +425,9 @@ class Access:
             raise PermissionError("this memory mode does not write")
         if type(proposal) is not Proposal:
             raise TypeError("commit takes a Proposal")
-        if (proposal.identity, proposal.vault, proposal.attempt) != (config.identity, config.vault, self.attempt):
-            raise ValueError("the proposal belongs to another attempt")
+        expected = (config.endpoint, config.identity, config.vault, self.attempt)
+        if (proposal.endpoint, proposal.identity, proposal.vault, proposal.attempt) != expected:
+            raise ValueError("the proposal belongs to another attempt or server")
         digest = proposal.digest
         with self._lock:
             if self._closed or self.state == "refused":
