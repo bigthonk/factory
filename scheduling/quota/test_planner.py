@@ -130,6 +130,35 @@ class SchedulingTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_unusable_observation_cannot_establish_a_reset(self):
+        for observed, reset in [(1, 3), (2, 6), (1, 9)]:
+            with self.subTest(observed=observed, reset=reset):
+                p = planner()
+                p.poll(0, [BUILD], [replace(SIGNAL, reset=None)])
+                p.settle("build")
+                p.poll(7, [], [replace(SIGNAL, observed=observed, reset=reset)])
+                self.assertIsNone(p.unused()["joint"])
+                fresh = replace(SIGNAL, observed=7, reset=10)
+                self.assertIn("protected reserve", p.poll(7, [EXTRA], [fresh])[0].reason)
+                self.assertEqual(p.unused()["joint"], 3)
+
+    def test_bad_timestamp_cannot_hide_a_dispute(self):
+        for bad in (None, 1):
+            with self.subTest(bad=bad):
+                p = planner()
+                p.poll(0, [], [SIGNAL, replace(SIGNAL, remaining=0),
+                               replace(SIGNAL, observed=bad)])
+                self.assertIsNone(p.poll(0, [EXTRA], [SIGNAL])[0].proposal)
+                fresh = replace(SIGNAL, observed=1)
+                self.assertTrue(p.poll(1, [EXTRA], [fresh])[0].proposal)
+
+    def test_agreeing_reports_use_latest_observation(self):
+        latest = replace(SIGNAL, observed=1)
+        for signals in ([latest, SIGNAL], [SIGNAL, latest]):
+            p = planner()
+            self.assertTrue(p.poll(1, [BUILD], signals)[0].proposal)
+            self.assertIn("out of order", p.poll(1, [REVIEW], [SIGNAL])[0].reason)
+
     def test_missing_stale_future_invalid_and_conflicting_are_unknown(self):
         for now, signals in [
             (0, []), (0, [replace(SIGNAL, remaining=None)]),
