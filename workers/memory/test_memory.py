@@ -139,6 +139,8 @@ class PreflightTests(Case):
         report = self.before(lambda call: self.release.wait())
         self.assertLess(time.monotonic() - started, 2)
         self.check(report, "degraded", "timeout", 1)
+        # A client that was given the cancellation ends its request as well.
+        self.assertTrue(self.supervisor._before.call.cancellation.cancelled)
 
     def test_retries_do_not_pile_up_behind_a_request_that_ignores_its_timeout(self):
         def leaves_a_thread(call):
@@ -404,6 +406,26 @@ class PostflightTests(Case):
         self.drained(self.supervisor._after)
         approved.assert_not_called()
 
+    def test_a_slow_ownership_check_is_not_an_outage(self):
+        # The check ends after the deadline but before the waiting worker notices.
+        self.supervisor = self.build(preflight_seconds=0.05, postflight_seconds=0.05)
+        callback, approved = Mock(), Mock(return_value=True)
+        changed = self.supervisor._changed
+        wait_for = changed.wait_for
+
+        def slow(_):
+            time.sleep(0.06)
+            return True
+
+        for phase, run in ((self.supervisor._before, lambda: self.before(callback, slow)),
+                           (self.supervisor._after, lambda: self.after(callback, approved, slow))):
+            with patch.object(changed, "wait_for",
+                              lambda *_: wait_for(lambda: phase.call._done, 5)):
+                self.check(run(), "degraded", "timeout", 0)
+            self.assertEqual(phase.failures, 0)
+        callback.assert_not_called()
+        approved.assert_not_called()
+
     def test_a_late_handoff_does_not_renew_the_lease(self):
         self.supervisor = self.build(postflight_seconds=0.1)
         owns = Mock(return_value=True)
@@ -452,6 +474,40 @@ class AttemptTests(Case):
             self.drained(self.supervisor._after if write else self.supervisor._before)
             self.release.clear()
             self.check(self.before(lambda call: GOOD), "ready", "ok", 1)
+
+    def test_nothing_starts_once_cancel_has_returned(self):
+        # Even if the waiting worker is slow to notice.
+        wait_for = self.supervisor._changed.wait_for
+        with patch.object(self.supervisor._changed, "wait_for",
+                          lambda _, seconds: wait_for(lambda: self.supervisor._after.call._done, seconds)):
+            session, handoff = self.session(), Mock()
+            report = session.postflight(handoff, lambda _: session.cancel() or True)
+            self.check(report, "cancelled", "cancelled", 0)
+            handoff.assert_not_called()
+
+            session, requests, stopped = self.session(), [], []
+
+            def cancelled_midway(call):
+                session.cancel()
+                stopped.append(call.cancellation.cancelled)
+                with call.io():
+                    requests.append("late")
+
+            owns = Mock(return_value=True)
+            session._owns = owns
+            report = session.postflight(cancelled_midway, current)
+            self.check(report, "cancelled", "cancelled", 1, None)
+            self.assertEqual((requests, stopped, owns.call_count), ([], [True], 1))
+
+    def test_an_adapter_that_obeys_a_cancellation_causes_no_cooldown(self):
+        session = self.session()
+
+        def obeys(call):
+            session.cancel()
+            raise UncertainWrite("cancelled", "note_append")
+
+        self.check(session.postflight(obeys, current), "cancelled", "cancelled", 1, None)
+        self.check(self.after(lambda call: "verified"), "ready", "verified", 1, True)
 
     def test_cancellation_ends_a_wait_between_tries(self):
         self.supervisor = self.build(preflight_seconds=60)

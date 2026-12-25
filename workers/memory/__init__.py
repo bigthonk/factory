@@ -137,7 +137,7 @@ class Call:
         self._thread = None    # Runs the callback. It clears `_running` when it is through.
         self._running = True
         self._transfers = 0    # Open `io` blocks, in any thread.
-        self._over = False     # Nobody waits any more. Nothing new may start.
+        self._over = False     # Nobody waits any more.
         self._done = False
         self._outcome = None
         self._heard = None     # How the last request in `io` failed, if it did.
@@ -148,12 +148,18 @@ class Call:
         """Seconds left in the whole phase."""
         return max(0.0, self._end - time.monotonic())
 
+    @property
+    def _ended(self):
+        """Nothing new may start, even if the waiting worker has not noticed yet."""
+        return self._over or self._session._cancelled or not self.remaining
+
     @contextmanager
     def io(self):
         """Put this around each request to memory. It raises `TimeoutError` instead of starting
-        one after the phase has ended, remembers a failure that other layers would hide, and counts the request until it really ends."""
+        one after the phase has ended, remembers a failure that other layers would hide, and
+        counts the request until it really ends."""
         with self._changed:
-            if self._over or not self.remaining:
+            if self._ended:
                 raise TimeoutError("the memory phase is over")
             self._transfers += 1
         try:
@@ -174,11 +180,15 @@ class Call:
 
     def _start(self):
         with self._changed:
-            if self._over or not self.remaining:
+            if self._ended:
                 return False
             self.calls += 1
             self._heard = None
             return True
+
+    def _seen(self):
+        with self._changed:
+            return self._heard, self._unconfirmed
 
     def _keep(self, outcome):
         """Save the result so far. It counts if the phase ends before the thread does."""
@@ -286,14 +296,15 @@ class Supervisor:
                                "timeout" if late else "interrupted",
                                outage=True if late and call.calls else None,
                                written=None if in_doubt else False)
+        if session._cancelled:  # Whatever this caused is no fault of the service.
+            outcome = replace(outcome, state=State.CANCELLED, reason="cancelled",
+                              outage=None, brief=None)
         if outcome.outage:
             phase.failures += 1
             wait = self.limits.cooldown_seconds * 2 ** min(phase.failures - 1, 20)
             phase.until = self._clock() + min(wait, self.limits.max_cooldown_seconds)
         elif outcome.outage is False:
             phase.failures = 0
-        if session._cancelled:
-            outcome = replace(outcome, state=State.CANCELLED, reason="cancelled", brief=None)
         report = _report(phase, outcome, call.calls)
         if writing and report.written is not False:
             session._handoff = report
@@ -326,15 +337,15 @@ class Supervisor:
             with self._changed:
                 if delay >= call.remaining:
                     break
-                self._changed.wait_for(lambda: call._over, delay)
+                self._changed.wait_for(lambda: call._ended, delay)
                 # Do not pile a new request on one that ignored its timeout.
-                if call._over or call._transfers:
+                if call._ended or call._transfers:
                     break
         return outcome
 
     def _read(self, call, retrieve):
         if not call._start():
-            return _TIMEOUT
+            return replace(_TIMEOUT, outage=True if call.calls else None)
         error, outcome = None, _FAILED
         try:
             brief = retrieve(call)
@@ -344,8 +355,9 @@ class Supervisor:
                     return replace(outcome, brief=brief)
         except BaseException as caught:  # Contained, because its text may be private.
             error, outcome = caught, _explain(caught)
-        if not isinstance(error, ClientError) and call._heard is not None:
-            error = call._heard
+        heard, _ = call._seen()
+        if not isinstance(error, ClientError) and heard is not None:
+            error = heard
             outcome = _explain(error)
         return replace(outcome, pause=self._learn(call, error))
 
@@ -353,7 +365,7 @@ class Supervisor:
         stop = _ownership(session, call)
         if stop:
             return stop
-        if call._over:  # The check took too long, so ask nobody for an approval.
+        if call._ended:  # The check took too long, so ask nobody for an approval.
             return replace(_TIMEOUT, outage=None)
         try:
             granted = approved(session.attempt_id) is True
@@ -379,7 +391,8 @@ class Supervisor:
             error = caught
         if type(answer) is str and answer == "verified":
             return _Outcome(State.READY, "verified", outage=False, written=True)
-        cause = error if isinstance(error, ClientError) else call._heard or error
+        heard, unconfirmed = call._seen()
+        cause = error if isinstance(error, ClientError) else heard or error
         self._learn(call, cause)
         if type(answer) is str and answer == "denied":
             revoked = isinstance(cause, ClientError) and cause.kind == "authentication"
@@ -389,7 +402,7 @@ class Supervisor:
         else:
             outcome = _Outcome(State.DEGRADED, "review" if type(answer) is str
                                and answer == "review" else "bad_answer")
-        if not call._unconfirmed and _nothing_written(error):
+        if not unconfirmed and _nothing_written(error):
             return outcome
         state = State.UNCERTAIN if outcome.state is State.DEGRADED else outcome.state
         return replace(outcome, state=state, written=None)
@@ -422,10 +435,15 @@ class Session:
                           lambda call: owner._deliver(self, call, handoff, approved))
 
     def cancel(self):
-        """End a running phase now and refuse later ones. Safe from any thread."""
-        with self._supervisor._changed:
+        """End a running phase now and refuse later ones. Safe from any thread. Once this
+        returns, no new callback or request starts."""
+        owner = self._supervisor
+        with owner._changed:
             self._cancelled = True
-            self._supervisor._changed.notify_all()
+            for phase in (owner._before, owner._after):
+                if phase.call is not None and phase.call._session is self:
+                    phase.call.cancellation.cancel()
+            owner._changed.notify_all()
 
 
 def _report(phase, outcome, calls):
@@ -435,7 +453,7 @@ def _report(phase, outcome, calls):
 def _ownership(session, call):
     """None while the attempt is current. Anything unclear stops the memory phase. An ended
     phase asks nothing, because `owns` may renew a lease."""
-    if call._over:
+    if call._ended:
         return _Outcome(State.DEGRADED, "timeout")
     try:
         current = session._owns(session.attempt_id)

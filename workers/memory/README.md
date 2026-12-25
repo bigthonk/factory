@@ -17,7 +17,7 @@ python3 -m unittest discover -s workers
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 46, 53 and 4 tests and each prints `OK`. The first command runs
+The suites run 49, 56 and 4 tests and each prints `OK`. The first command runs
 fictional tasks and prints exactly this.
 
 ```text
@@ -86,7 +86,7 @@ Callbacks may raise the built-in `TimeoutError`, `ConnectionError` and
 - `call.cancellation` ends a hosted client's request. Pass it as `cancel`.
 - `with call.io():` goes around every request to memory, as in
   [the demonstration](__main__.py). It refuses to start a request after the
-  phase has ended, so a late thread cannot write. It also keeps the cause that
+  phase has ended or was cancelled, so a late thread cannot write. It also keeps the cause that
   `retrieve` and `Coordinator` reduce to `unavailable` or `review`. Without it a
   revoked credential behind them looks like an outage.
 
