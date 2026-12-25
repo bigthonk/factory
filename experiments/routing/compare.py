@@ -122,8 +122,7 @@ def paired(name, higher, runs, base):
         status = "unclear"
     else:
         status = "better" if (mean > 0) == higher else "worse"
-    low, mean, high = (round(value, 2) + 0.0 for value in (mean - margin, mean, mean + margin))
-    return dict(mean=mean, low=low, high=high, status=status)  # Adding 0.0 turns -0.0 into 0.0.
+    return dict(mean=mean, low=mean - margin, high=mean + margin, status=status)
 
 
 def switches(before, after):
@@ -154,7 +153,7 @@ def judge(chosen, arm, effects, violations=0):
         if effect["status"] == "worse":
             limit = chosen.trial.tolerated.get(name)
             within = limit is not None and effect["high"] <= limit
-            flag("regression", f"{title}: worse by {effect['low']:g} to {effect['high']:g}"
+            flag("regression", f"{title}: worse by {effect['low']:.2f} to {effect['high']:.2f}"
                  if limit else f"{title}: worse", not within)
         elif name == "released" and effect["mean"] < 0:
             # An unreleased run counts at the end of the tape, which flatters a policy with more.
@@ -222,7 +221,7 @@ def summarize(chosen, runs):
         mine, base = [run[arm] for run in runs], [run["baseline"] for run in runs]
         effects = {name: paired(name, higher, mine, base) for name, _, higher in MEASURES}
         results[arm] = dict(
-            means={name: round(statistics.mean(run[name] for run in mine), 2)
+            means={name: statistics.mean(run[name] for run in mine)
                    for name in [name for name, *_ in MEASURES] + ["needless", "turns"]},
             effects=effects, flags=judge(chosen, arm, effects, sum(len(r["problems"]) for r in mine)))
     return dict(
@@ -238,7 +237,8 @@ def cell(result, name):
     effect, mean = result["effects"][name], f"{result['means'][name]:.2f}"
     if effect["status"] == "same":
         return mean
-    change, low, high = (f"{effect[part]:+.2f}" for part in ("mean", "low", "high"))
+    # Adding 0.0 turns -0.0 into 0.0.
+    change, low, high = (f"{round(effect[part], 2) + 0.0:+.2f}" for part in ("mean", "low", "high"))
     return f"{mean} ({change} [{low}, {high}] {effect['status']})"
 
 
@@ -286,7 +286,9 @@ def render(reports):
             f"{results[arm]['means']['turns']:.2f}" for arm in ARMS) + " |", ""]
         lines += [f"{arm}: {flag['kind']}{' (blocks)' if flag['blocks'] else ''}. {flag['text']}"
                   for arm in ARMS for flag in results[arm]["flags"]]
-        lines += [f"Rule violations in {variations * len(ARMS)} runs: {len(report['violations'])}",
+        distinct = len({digest(settings) for settings in report["settings"].values()})
+        lines += [f"Rule violations in {variations * distinct} runs of {distinct} different policies: "
+                  f"{len(report['violations'])}",
                   *(f"! {text}" for text in report["violations"]), *advice(report["recommendation"])]
     return "\n".join(lines)
 

@@ -185,15 +185,18 @@ class JudgementTests(unittest.TestCase):
         self.assertEqual(paired([1, 9, 2], [2, 1, 9])["status"], "unclear")
         self.assertEqual(paired([1, 2, 3], [11, 12, 14])["status"], "better")
         self.assertEqual(paired([1, 2, 3], [11, 12, 14], higher=True)["status"], "worse")
-        self.assertEqual(paired([3, 5], [1, 1]), dict(mean=3, low=1.04, high=4.96, status="worse"))
+        found = paired([3, 5], [1, 1])
+        self.assertEqual((found["mean"], found["status"]), (3, "worse"))
+        self.assertAlmostEqual(found["low"], 1.04)
+        self.assertAlmostEqual(found["high"], 4.96)
 
 
-    def runs(self, *combined):
-        """Forty runs that release at minute 230. The combined policy alternates between these."""
+    def runs(self, *combined, count=40):
+        """Runs that release at minute 230. The combined policy alternates between these."""
         base = dict({name: 0 for name, *_ in routing.MEASURES}, needless=0, turns=0, problems=[],
                     release=230, released=1)
         return [dict(dict.fromkeys(routing.ARMS, base), combined=dict(base, **combined[n % 2]))
-                for n in range(40)]
+                for n in range(count)]
 
     def test_any_rule_violation_rules_a_policy_out(self):
         runs = self.runs(dict(release=150), dict(release=160))
@@ -215,7 +218,7 @@ class JudgementTests(unittest.TestCase):
         self.assertEqual(report["recommendation"]["policy"], "baseline")
 
     def test_even_one_release_fewer_blocks_a_policy(self):
-        runs = self.runs(dict(release=100), dict(release=100))
+        runs = self.runs(dict(release=100), dict(release=100), count=500)  # A gap of 0.002.
         self.assertEqual(routing.summarize(self.chosen, runs)["recommendation"]["policy"], "combined")
         runs[0] = dict(runs[0], combined=dict(runs[0]["combined"], release=240, released=0))
         report = routing.summarize(self.chosen, runs)
@@ -246,7 +249,9 @@ class EvidenceTests(unittest.TestCase):
         first, *_ = issues.values()
         none = dict(reviews, trials=[])
         renamed = {"other": dict(first, issue="other")}  # Its attempts still have the old names.
+        case = dict(reviews["trials"][0], case=first["issue"])  # The same change, now as a review.
         for shared in (Sample({first["issue"]: first}, none), Sample(renamed, none),
+                       Sample({}, dict(reviews, trials=[case])),
                        Sample({}, dict(reviews, trials=reviews["trials"][:1]))):
             with self.assertRaisesRegex(ValueError, "in both samples"):
                 separate(self.chosen.samples["calibration"], shared)
@@ -276,7 +281,7 @@ class EvidenceTests(unittest.TestCase):
                     "old": dict(zip(("provider", "model"), GEMINI))}
             trials = [dict(case=f"c{n}", arm=arm, risk="high", scored=True,
                            in_play=["d"] if n < 30 else [],
-                           caught=["d"] if n < 30 and arm == "new" else [],
+                           caught=["d"] if n < 30 and arm == "new" else [], rounds=1,
                            false_positives=int(n >= 30 and arm == "new" and alarms))
                       for n in range(60) for arm in arms]
             return Sample({}, dict(arms=arms, trials=trials))
@@ -288,10 +293,11 @@ class EvidenceTests(unittest.TestCase):
         """Each reviewer's own extra cases would turn the comparison around."""
         arms = {who[0]: dict(provider=who[0], model=who[1]) for who in (CLAUDE, CODEX, GEMINI)}
         trials = [dict(case=f"both{n}", arm=arm, risk="high", scored=True, in_play=["d"][:n % 2],
-                       caught=["d"] if n % 2 and arm != "gemini" else [], false_positives=0)
+                       caught=["d"] if n % 2 and arm != "gemini" else [], false_positives=0,
+                       rounds=1)
                   for n in range(40) for arm in arms]
         trials += [dict(case=f"{arm}{n}", arm=arm, risk="high", scored=True, in_play=["d"],
-                        caught=["d"] if arm == "gemini" else [], false_positives=0)
+                        caught=["d"] if arm == "gemini" else [], false_positives=0, rounds=1)
                    for n in range(180) for arm in ("codex", "gemini")]
         sample, rules = Sample({}, dict(arms=arms, trials=trials)), trial()
         found = compare(sample, "review", "high", CODEX, GEMINI, 20, rules.reviewers)
@@ -306,7 +312,7 @@ class EvidenceTests(unittest.TestCase):
         arms = {"one": dict(zip(("provider", "model"), CODEX))}
         for caught, held in (([], 0), (["d1"], 1), (["d1", "d2"], 1), (["elsewhere"], 0)):
             row = dict(case="c", arm="one", risk="high", scored=True, in_play=["d1", "d2"],
-                       caught=caught, false_positives=0)
+                       caught=caught, false_positives=0, rounds=1)
             sample = Sample({}, dict(arms=arms, trials=[row]))
             self.assertEqual(sample.reviewed("high", CODEX, [CODEX])[0], Tally(held, 1))
 
@@ -322,11 +328,13 @@ class EvidenceTests(unittest.TestCase):
                 dict(attempt, attempt=f"k{n}") for n in range(3)]),
         }
         sample = Sample(rows, dict(reviews, trials=[
-            dict(reviews["trials"][0], scored=False), reviews["trials"][1]]))
+            dict(reviews["trials"][0], scored=False), dict(reviews["trials"][1], rounds=2),
+            reviews["trials"][2]]))
         self.assertEqual(sum(t.known for t in sample.first.values()), 1)
         self.assertEqual(list(sample.rework.values()), [Tally(1, 2)])
         self.assertEqual(dict(sample.skipped),
-                         {"no single author": 2, "unknown outcome": 1, "review not scored": 1})
+                         {"no single author": 2, "unknown outcome": 1, "review not scored": 1,
+                          "several review rounds": 1})
 
     def test_a_passing_check_alone_does_not_make_a_first_revision_clean(self):
         row = next(iter(self.chosen.recorded["calibration"][0].values()))
@@ -352,9 +360,11 @@ class EvidenceTests(unittest.TestCase):
         report = review_quality.evaluate(study, log)
         arms = {arm: {name: study.people[who][name] for name in ("provider", "model")}
                 for arm, who in report["arms"].items()}
-        sample = Sample(read_issues(ISSUES), dict(arms=arms, trials=report["trials"]))
+        reviews = Counter((e["issue"], e["arm"]) for e in log if e["kind"] == "review")
+        trials = [dict(row, rounds=reviews[row["case"], row["arm"]]) for row in report["trials"]]
+        sample = Sample(read_issues(ISSUES), dict(arms=arms, trials=trials))
         both = (CODEX, GEMINI)
-        self.assertEqual(sample.reviewed("high", CODEX, both), (Tally(3, 3), Tally()))
+        self.assertEqual(sample.reviewed("high", CODEX, both), (Tally(2, 2), Tally()))
         self.assertEqual(sample.reviewed("low", GEMINI, both), (Tally(0, 1), Tally(0, 1)))
         self.assertEqual(sample.skipped["review not scored"], 4)
         settings, _ = learn(self.chosen.trial, self.chosen.groups, sample)
@@ -620,9 +630,9 @@ class AuditTests(unittest.TestCase):
         world.log = [e for e in world.log if e["event"] != "accepted"]
         self.assertIn("over the repository's slots", self.found(world))
 
-    def play(self, world_type, policy_type, rules, **changes):
+    def play(self, world_type, policy_type, rules, tape=(), **changes):
         """One task under these classes, with the settings the audit should hold it to."""
-        tape, classes = small("a")
+        tape, classes = small("a", **dict(tape))
         varied = vary(tape, classes, "orchard/a", 1)
         settings = rules.defaults([("build", FEATURE), ("review", "high")])
         world = world_type(rules, varied, policy_type(rules, settings, varied.planned),
@@ -657,7 +667,7 @@ class AuditTests(unittest.TestCase):
         build, review = events(world, "start")
         build["stage"], review["route"] = "review", "codex-plan"
         found = self.found(world)
-        for text in ("recorded as the wrong stage", "review by an author's model family",
+        for text in ("recorded as the wrong stage or repository", "review by an author's model family",
                      "not started as decided"):
             self.assertIn(text, found)
 
@@ -670,6 +680,50 @@ class AuditTests(unittest.TestCase):
         world = self.play(Misread, Policy, trial())
         self.assertEqual(events(world, "start")[0]["route"], "codex-plan")
         self.assertIn("the 5h report does not match the log", self.found(world))
+
+    def test_a_missing_report_or_altered_overage_setting_is_found(self):
+        class Lost(Factory):
+            def observe(self):
+                super().observe()
+                del self.reports["claude"]
+
+        class Hopeful(Factory):
+            def record(self):
+                return super().record().replace('"claude-plan": false', '"claude-plan": true')
+        world = self.play(Lost, Policy, trial())
+        self.assertEqual(events(world, "start")[0]["route"], "codex-plan")
+        self.assertIn("does not match the tape's report times", self.found(world))
+        off = dict(routing.load("tapes")["flat"]["tape"]["overages_off"], **{"claude-plan": False})
+        world = self.play(Hopeful, Policy, trial(), tape=dict(overages_off=off))
+        self.assertEqual(events(world, "start")[0]["route"], "claude-plan")
+        self.assertIn("does not match the tape's overage settings", self.found(world))
+
+    def test_outside_use_must_follow_the_tape(self):
+        demand = dict(outside={"claude": [[3, 4], [5, 100]]})
+        world = self.play(Factory, Policy, trial(), tape=demand)
+        self.assertEqual([e["turns"] for e in events(world, "outside_use")], [4, 54])
+        self.assertEqual(audit(world, world.settings), [])
+        events(world, "outside_use")[0]["turns"] = 9
+        self.assertIn("outside use does not match the tape", self.found(world))
+        world.log = [e for e in world.log if e["event"] != "outside_use"]
+        self.assertIn("outside use on claude is missing", self.found(world))
+
+    def test_the_last_minute_is_audited_too(self):
+        world = self.play(Factory, Policy, trial(), tape=dict(end=14))
+        self.assertEqual(events(world, "accepted")[0]["minute"], 14)
+        self.assertEqual(audit(world, world.settings), [])
+        world.log.remove(events(world, "finish")[-1])
+        self.assertIn("accepted does not follow from its reviews", self.found(world))
+
+    def test_a_rejected_review_cannot_support_a_later_acceptance(self):
+        world = run(*small("a", end=16), outcomes(first=(0, 1)))
+        self.assertEqual(audit(world, world.settings), [])
+        rework = events(world, "rework")[0]
+        early = dict(rework, event="accepted", clean=True, person=False)
+        for position in (world.log.index(rework) + 1, len(world.log)):
+            log = [*world.log[:position], early, *world.log[position:]]
+            with patch.object(world, "log", log):
+                self.assertIn("accepted does not follow from its reviews", self.found(world))
 
     def test_an_undercharged_or_missing_start_is_found(self):
         for turns in (1, 0, -2):
@@ -690,7 +744,23 @@ class AuditTests(unittest.TestCase):
         done = events(world, "accepted")[0]["key"]
         world.log = [e for e in world.log if not (
             e["event"] == "finish" and e["stage"] == "review" and item_of(e["key"]) == done)]
-        self.assertIn(f"{done}: accepted without a review", self.found(world))
+        self.assertIn(f"{done}: accepted does not follow from its reviews", self.found(world))
+
+    def test_an_altered_outcome_is_found(self):
+        """Every event that the measures count must follow from the reviews before it."""
+        for kind in ("accepted", "rework", "handed_over"):
+            world = next(world for world in (run(*small("a", "b"), outcomes(
+                first=(1, 2), held=(1, 2), passed=(1, 2)), seed=seed) for seed in range(1, 99))
+                if events(world, kind))
+            self.assertEqual(audit(world, world.settings), [])
+            event = events(world, kind)[0]
+            place = world.log.index(event)
+            changed = [[*world.log[:place], *new, *world.log[place + 1:]] for new in (
+                [], [event, event], *([dict(event, **{name: not event[name]})]
+                                      for name in ("clean", "person", "needless") if name in event))]
+            for number, log in enumerate(changed):
+                with self.subTest(kind=kind, number=number), patch.object(world, "log", log):
+                    self.assertRegex(self.found(world), f"{kind} (is missing|does not follow)")
 
     def test_a_route_changed_in_the_log_is_found(self):
         world = self.world()

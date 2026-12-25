@@ -61,7 +61,8 @@ class Sample:
             raise ValueError("reviews need exactly the fields arms and trials")
         self.digest = digest([issues, reviews])
         self.size = dict(issues=len(issues), review_trials=len(reviews["trials"]))
-        self.names = {("issue", name) for name in issues} | {
+        # A review case names the change it covers, so issues and cases share their names.
+        self.names = {("change", name) for name in issues} | {
             ("attempt", a["attempt"]) for row in issues.values() for a in row["attempts"]}
         self.skipped = Counter()
         first, rework = defaultdict(list), defaultdict(list)
@@ -90,13 +91,17 @@ class Sample:
             case, risk = row["case"], row["risk"]
             defects = row["in_play"], row["caught"]
             if (type(row["scored"]) is not bool or type(row["false_positives"]) is not int
+                    or type(row["rounds"]) is not int or row["rounds"] < 0
                     or row["false_positives"] < 0
                     or not all(type(ids) is list for ids in defects)):
                 raise ValueError(f"unusable review trial for case {case}")
             who = tuple(reviews["arms"][row["arm"]][field] for field in ("provider", "model"))
-            self.names.add(("case", case))
+            self.names.add(("change", case))
             if row["scored"] is not True:
                 self.skipped["review not scored"] += 1
+                continue
+            if row["rounds"] != 1:  # It may have caught in a later round what it first missed.
+                self.skipped["several review rounds"] += 1
                 continue
             if who in self.trials[risk][case]:
                 raise ValueError(f"case {case} has two trials by one reviewer")
@@ -217,7 +222,7 @@ def synthesize(rates, sizes, models, label):
             for provider, (held, passed) in providers.items():
                 good = lucky(held if planted else passed, risk, provider, n)
                 trials.append(dict(
-                    case=f"{label}-{risk}-{n + 1}", arm=provider, risk=risk, scored=True,
+                    case=f"{label}-{risk}-{n + 1}", arm=provider, risk=risk, scored=True, rounds=1,
                     in_play=planted, caught=planted if good else [],
                     false_positives=int(not planted and not good)))
     arms = {provider: dict(provider=provider, model=model) for provider, model in models.items()}

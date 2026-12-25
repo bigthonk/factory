@@ -22,7 +22,7 @@ python3 -m experiments.routing.compare
 python3 -m experiments.routing.compare --scenario drift --json
 ```
 
-Expect 4 and 57 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
+Expect 4 and 62 passing tests. The third command prints [expected.txt](expected.txt) exactly, in about 10 seconds on eight cores. The last one prints one scenario with every comparison and setting as data. Bad input exits with status 2 and prints no report.
 
 ## Results
 
@@ -53,13 +53,13 @@ The baseline releases after 182 minutes, or 189 in `scarce` and 67 in `control`.
 
 ## How it stays fair
 
-**Two samples.** The policy for each task class and review risk is learned from the `calibration` sample. The runs draw their outcomes only from the `holdout` sample. A record found in both, by issue, attempt or review case, stops the comparison. The tapes hold task classes and no outcomes.
+**Two samples.** The policy for each task class and review risk is learned from the `calibration` sample. The runs draw their outcomes only from the `holdout` sample. A change found in both, as an issue or as a review case, stops the comparison. So does a shared attempt. The tapes hold task classes and no outcomes.
 
 **Choosing a model.** A choice moves away from the operator's default only if both have at least 20 calibration records in that class and their 95% intervals do not overlap. For reviewers it compares the share of defective changes they held up, and catching any defect holds a change. Only cases that every reviewer saw with the same defects count, both here and in the runs. A reviewer who also stops clearly more clean changes is not chosen. Records of another model version do not count.
 
 **Same work and quota.** Every policy gets the same tasks, durations, outside use, allowances and luck. A variation changes durations by up to 20% and shuffles issue names, because names decide ties in the dispatcher.
 
-**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It also checks each start, charge, refusal, quota report and acceptance against the log. It found no violation in 800 results. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
+**Rules that hold for every policy.** An audit rebuilds each run from its log. It works out the permitted policy from the settings and the authors in the log, and the permitted route from the [capacity replay](../capacity_shadow/README.md)'s own restatement of the provider rules. Neither uses the code that made the choice. It also checks each start, charge, refusal, quota report and review result against the log and the tape. It does not check how long each job took. It found no violation in the 640 runs. A policy with a violation cannot be recommended, and a violation in the baseline rules out every policy.
 
 - **Provider authorization.** `choices` in [trial.json](fixtures/trial.json) lists the policies that the operator lets the experiment pick from. Each is an ordinary [provider policy](../../providers/README.md), with its own fallbacks and causes. Metered routes and paid overages stay off.
 - **Reviewer independence.** No provider or model family that wrote any revision of a change may review it. If the chosen reviewer is an author, the default reviewer takes over.
@@ -95,7 +95,7 @@ python3 -m experiments.routing.compare --scenario release --records ../routing-r
 `calibration` and `holdout` each hold two files:
 
 - `issues.jsonl` is a [model comparison](../../metrics/model_comparison/README.md) snapshot. A first revision counts as clean if its check passed and it was verified without another generation attempt. Issues with several authors, a rescue or an unknown outcome are left out and counted.
-- `reviews.json` has the `trials` from the JSON report of [review quality](../review_quality/README.md), and `arms`, which gives the provider and model of each arm, such as `{"gemini": {"provider": "gemini", "model": "gemini-example"}}`. Trials that report did not score are left out.
+- `reviews.json` has the `trials` from the JSON report of [review quality](../review_quality/README.md), and `arms`, which gives the provider and model of each arm, such as `{"gemini": {"provider": "gemini", "model": "gemini-example"}}`. Add `rounds` to each trial, the number of reviews that arm gave the case. That report does not have it, but its `log.jsonl` shows it. Trials with several rounds are left out, because they may have caught later what they first missed. So are trials that report did not score.
 
 Use the model names in `trial.json`, and split by time so that the held-out records are newer. The report then calls them `imported` and gives their number. It still says `simulated`, because the runs are.
 
@@ -111,4 +111,4 @@ Use the model names in `trial.json`, and split by time so that the held-out reco
 
 ## Proposed interface extension
 
-No shared file changes. A dispatcher that wanted to use a learned choice would need a task class on each queued issue, for example `"class": "fix/Python/small/low"`, set before the work is assigned. A consumer should treat a missing class as the operator's default policy.
+No shared file changes. The [review quality](../review_quality/README.md) report could add the `rounds` field above to each trial. A dispatcher that wanted to use a learned choice would need a task class on each queued issue, for example `"class": "fix/Python/small/low"`, set before the work is assigned. A consumer should treat a missing class as the operator's default policy.
