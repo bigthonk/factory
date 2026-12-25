@@ -23,13 +23,13 @@ def segments(snapshots):
 
 def read_reports(rows, rates, activity, max_age):
     """Return one record per usage report, with its times, list value and flags."""
-    histories, charged = {}, set()
+    histories, charged = {}, {}
     for number, row in enumerate(rows, 1):
         try:
             parsed = parse(row)
             key = parsed["provider"], parsed["report"]
             if parsed["kind"] == "charge":
-                charged.add(key)
+                charged[key] = "credits" if parsed["unit"] == "credits" else "api"
             elif histories.setdefault(key, {}).setdefault(
                     parsed["sequence"], (parsed, number))[0] != parsed:
                 raise ValueError("conflicting usage for a report and sequence")
@@ -54,13 +54,20 @@ def read_reports(rows, rates, activity, max_age):
             stretch = ordered[done:done + len(part)]
             normalize([rows[number - 1] for _, number in stretch])
             done += len(part)
-        last = rows[ordered[-1][1] - 1]
+        # Funding that changed anywhere in the report is unknown for all of it.
+        funding = {parsed["funding"] for parsed, _ in ordered} - {None}
+        if key in charged and funding and charged[key] not in funding:
+            raise ValueError(f"usage report {position}: charge does not match its funding")
+        settled = funding.pop() if len(funding) == 1 else None
+        last = dict(rows[ordered[-1][1] - 1], funding=settled)
         dropped = {parsed["sequence"] for parsed, _ in ordered[:done]}
         for index, row in enumerate(rows):
-            if row["kind"] == "usage" and row.get("sequence") in dropped:
+            if row["kind"] == "usage":
                 parsed = parse(row)
                 if (parsed["provider"], parsed["report"]) == key:
-                    rows[index] = last  # a repeat, so later row numbers stay right
+                    # An earlier row becomes a repeat, so that row numbers stay right.
+                    rows[index] = last if parsed["sequence"] in dropped else dict(
+                        row, funding=settled)
     reports = []
     for record in normalize(rows):
         key = record["provider"], record["report"]
@@ -68,6 +75,10 @@ def read_reports(rows, rates, activity, max_age):
                       funding=record["funding"], first=times[key][0], last=times[key][-1],
                       times=times[key], value=None, currency=None, stale=False, flags=set(),
                       billed=record["billed"], credits=record["credits"])
+        rate = rate_at(rates, record, report["last"])
+        if rate and report["last"] - rate["checked"] > max_age:
+            report["stale"] = True
+            report["flags"].add("stale_rate")
         if key in resets:
             report["flags"].add("counter_reset")
             if key not in charged:
@@ -75,29 +86,35 @@ def read_reports(rows, rates, activity, max_age):
         elif record["state"] == "partial":
             report["flags"].add("partial")
         else:
-            report.update(price(record, report, rates, key in activity["single"], max_age))
+            first = rate_at(rates, record, report["first"])
+            flag, cost = price(record, rate, first, key in activity["single"])
+            if flag:
+                report["flags"].add(flag)
+            else:
+                report.update(value=Fraction(cost), currency=rate["price"]["currency"])
         reports.append(report)
     return reports
 
 
-def price(record, report, rates, single, max_age):
-    """Value one complete report, or flag what stops that."""
-    tokens, prices = record["tokens"], [rate["price"] for rate in rates]
-    found, first = (find_price(prices, record["provider"], record["model"], when)
-                    for when in (report["last"], report["first"]))
-    if not found:
-        return dict(flags={"no_rate"})
-    if found is not first:
-        return dict(flags={"rate_change"})
-    rate = next(rate for rate in rates if rate["price"] is found)
-    chosen = found["rates"]
+def rate_at(rates, record, when):
+    found = find_price([rate["price"] for rate in rates], record["provider"], record["model"], when)
+    return next((rate for rate in rates if rate["price"] is found), None)
+
+
+def price(record, rate, first, single):
+    """Return a flag that stops pricing, or None and the cost of one complete report."""
+    if not rate:
+        return "no_rate", None
+    if rate is not first:
+        return "rate_change", None
+    tokens, chosen = record["tokens"], rate["price"]["rates"]
     if rate["tiers"]:
         if tokens["input"] is None:
-            return dict(flags={"unknown_split"})
+            return "unknown_split", None
         if tokens["input"] > rate["tiers"][0][0]:
             # A counter over many requests does not show how large each one was.
             if not single:
-                return dict(flags={"unknown_tier"})
+                return "unknown_tier", None
             chosen = [level for above, level in rate["tiers"] if tokens["input"] > above][-1]
     absent = set(TOKENS) - set(CLIENTS[record["client"]]["tokens"])
     cost = estimate(tokens, chosen, absent)
@@ -105,7 +122,5 @@ def price(record, report, rates, single, max_age):
         # Fill in absent rates. If the counts still do not settle, the split is unknown.
         filled = {name: Decimal(0) for name in RATES if name in chosen or name not in absent}
         unsettled = estimate(tokens, filled, absent) is None
-        return dict(flags={"unknown_split" if unsettled else "no_rate"})
-    stale = report["last"] - rate["checked"] > max_age
-    return dict(value=Fraction(cost), currency=found["currency"], stale=stale,
-                flags={"stale_rate"} if stale else set())
+        return "unknown_split" if unsettled else "no_rate", None
+    return None, cost

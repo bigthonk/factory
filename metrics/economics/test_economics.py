@@ -117,7 +117,7 @@ class FixtureTests(unittest.TestCase):
         }.items():
             self.assertEqual(line(self.result, name)["shares"], shares)
         self.assertEqual(line(self.result, "machines")["denominator"],
-                         dict(unit="attempt_minutes", total="540", estimated="30"))
+                         dict(unit="attempt_minutes", total="540", seconds="32400", estimated="30"))
         api = line(self.result, "grok-api")
         self.assertEqual((api["report_charges"], api["difference"]), ("12", "0.5"))
 
@@ -214,6 +214,39 @@ class ChargeTests(unittest.TestCase):
                                                            may_be_incomplete=["ambiguous_bill"]))
             self.assertEqual({row["unallocated"] for row in result["lines"] if row["bill"] in
                               ("early", "late", "one", "two")}, {"unclear_usage"})
+
+    def test_a_bill_starts_at_its_first_instant_and_ends_before_its_last(self):
+        halves = [bill("early", "api", "4", end=day(10)), bill("late", "api", "5", start=day(10))]
+        result = run([report(funding="api", when=day(10)), charge("5")], halves)
+        self.assertEqual(flags(result), {("no_usage", "early")})
+        self.assertEqual((line(result, "early")["shares"], line(result, "late")["shares"]),
+                         ({}, {"A-1": "5"}))
+
+    def test_a_bill_that_has_not_arrived_can_still_be_the_one_that_pays(self):
+        def two(category, **changes):
+            return [bill("known", category, "10", **changes),
+                    bill("pending", category, None, source=None, **changes)]
+        rows = [report(funding="credits"), charge("50", unit="credits")]
+        result = run(rows, two("credits", credits="100"))
+        self.assertEqual(result["total_charged"]["known"], {"USD": "0"})
+        self.assertIn(("ambiguous_bill", "codex r1"), flags(result))
+        result = run([report(funding="api"), charge("5")], two("api"))
+        self.assertEqual(result["total_charged"]["known"], {"USD": "10"})
+        self.assertEqual(line(result, "known")["unallocated"], "unclear_usage")
+        pending = [dict(row, amount=None, source=None) for row in two("api")]
+        result = run([report(funding="api"), charge("5")], pending)
+        self.assertEqual(result["total_charged"], dict(
+            known={"USD": "5"}, may_be_incomplete=["ambiguous_bill", "missing_bill"]))
+
+    def test_a_metered_bill_without_usage_has_no_ratio(self):
+        rows = [report(funding="api", when=day(20)), charge("4")]
+        result = run(rows, [bill("early", "api", "6", end=day(10))])
+        self.assertIn(("no_usage", "early"), flags(result))
+        row = comparison(result, "api")
+        self.assertEqual((row["charged"], row["list_value_per_unit_charged"],
+                          row["not_comparable"]), ({"USD": "10"}, None, ["no_usage"]))
+        zero = run(rows, [bill("early", "api", "0", end=day(10))])
+        self.assertEqual(comparison(zero, "api")["list_value_per_unit_charged"], "0.4")
 
     def test_missing_bills(self):
         cases = [
@@ -324,6 +357,35 @@ class AllocationTests(unittest.TestCase):
         for changes in (dict(usage={}), dict(when=day(30), model="unpriced")):
             result = run([*self.rows, report("r3", **changes)], by_value)
             self.assertEqual(line(result, "plan")["unallocated"], "unknown_denominator")
+
+        stale = run(self.rows, by_value, prices=[price(checked_at="2026-01-01T00:00:00Z")])
+        self.assertEqual(line(stale, "plan")["unallocated"], "unknown_denominator")
+        crossing = [report(state="partial", when=day(9)), report(sequence=1, when=day(11))]
+        halves = [bill("early", "compute", "4", end=day(10), denominator="list_value"),
+                  bill("late", "compute", "4", start=day(10), denominator="list_value")]
+        result = run(crossing, halves)
+        self.assertEqual({line(result, name)["unallocated"] for name in ("early", "late")},
+                         {"unknown_denominator"})
+
+    def test_every_known_provider_must_be_measured_for_a_shared_value(self):
+        machines = [bill("machines", "compute", "10", denominator="list_value"),
+                    bill("plan", "subscription", "1", provider="claude")]
+        for extra in ([], [dict(feed="claude", start=day(1), end=day(2))]):
+            measured = [dict(DAYS, feed="codex"), dict(DAYS, feed="sessions"), *extra]
+            result = run(self.rows, machines, measured=measured)
+            self.assertEqual(line(result, "machines")["unallocated"], "unmeasured_time")
+
+    def test_an_unknown_session_is_not_proof_of_activity(self):
+        late = [bill("machines", "compute", "10", start=day(21)),
+                bill("before", "compute", "0", end=day(21))]
+        sessions = [session("A-1", day(2), None), session("B-1", day(25), day(26))]
+        result = run(sessions=sessions, bills=late)
+        self.assertEqual(line(result, "machines")["unallocated"], "unknown_denominator")
+        # Usage inside the bill does prove it, wherever its session ended.
+        sessions.append(session("A-1", day(24), None))
+        sessions = [*sessions[1:], session("C-1", day(22), day(23))]
+        result = run([report(when=day(23))], late, sessions)
+        self.assertEqual(line(result, "machines")["unallocated"], None)
 
     def test_shared_machines_count_attempts_without_usage(self):
         machines = bill("machines", "compute", "9", denominator="attempt_minutes")
@@ -454,6 +516,13 @@ class ValueTests(unittest.TestCase):
         stale = comparison(run([report()], self.plan, **checked("2026-01-03")))
         self.assertEqual((stale["list_value"], stale["list_value_at_stale_rates"]),
                          ({}, {"USD": "1.6"}))
+        for row, changes, flag in (
+                (report(usage=dict(CODEX, cached_input_tokens=None)), {}, "unknown_split"),
+                (report(), dict(context_tiers=[self.tier]), "unknown_tier"),
+                (report(state="partial"), {}, "partial"),
+                (report(), dict(per_million=dict(output="5")), "no_rate")):
+            old = [price(checked_at="2026-01-01T00:00:00Z", **changes)]
+            self.assertEqual(self.value(row, prices=old), (None, {flag, "stale_rate"}))
         self.assertEqual(self.value(report(), prices=[]), (None, {"no_rate"}))
         self.assertEqual(self.value(report(), prices=[price(per_million=dict(output="5"))]),
                          (None, {"no_rate"}))
@@ -474,6 +543,20 @@ class ValueTests(unittest.TestCase):
             run([rows[0], dict(rows[1], attempt="B-1")])
         with self.assertRaisesRegex(ValueError, "contradict"):
             run([report(usage=dict(CODEX, cached_input_tokens=9000000)), rows[1]])
+
+    def test_funding_from_before_a_reset_still_counts(self):
+        low = dict(CODEX, input_tokens=1500000)
+        rows = [report(funding="api"), report(funding="allowance", sequence=1, usage=low)]
+        result = run(rows + rows, self.plan)
+        self.assertEqual(flags(result), {("counter_reset", "codex r1"),
+                                         ("unknown_funding", "codex r1")})
+        self.assertEqual(result["total_charged"]["may_be_incomplete"], ["unknown_funding"])
+        self.assertEqual(run([*rows, charge("3")])["total_charged"]["known"], {"USD": "3"})
+        with self.assertRaisesRegex(ValueError, "does not match its funding"):
+            run([*rows, charge("3", unit="credits")])
+        lower = dict(low, input_tokens=1400000)
+        silent = [rows[1], dict(rows[1], sequence=2, funding=None, usage=lower)]
+        self.assertEqual(comparison(run(silent, self.plan))["reports"], 1)
 
     def test_a_restarted_cost_counter_is_not_a_bill(self):
         def grok(sequence, ticks):
@@ -526,6 +609,28 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual([case["list_value"][0]["amount"] for case in (same, double)],
                          [{"USD": "4.8"}, {"USD": "9.6"}])
 
+    def test_credits_are_known_only_for_measured_days(self):
+        rows = [report(funding="credits"), charge("40", unit="credits")]
+        measured = [dict(DAYS, feed="codex", end=day(11)), dict(DAYS, feed="sessions")]
+        result = run(rows, [bill("pack", "credits", "10", credits="400")], measured=measured,
+                     scenario=self.plan)
+        self.assertEqual(result["charges"]["credits"]["known"], {"USD": "1"})
+        self.assertEqual(result["scenario"]["cases"][0]["charged"]["credits"], {"USD": "3"})
+
+    def test_published_assumptions_reproduce_the_estimate(self):
+        rows = [report(funding="api", when=day(5)), charge("100")]
+        measured = [dict(DAYS, feed="sessions"), dict(feed="codex", start=day(5),
+                                                      end=day(5, "00:01"))]
+        result = run(rows, measured=measured,
+                     scenario=dict(self.plan, volume=dict(tiny="0.004")))
+        plan, text = result["scenario"], markdown(result)
+        case, rate = plan["cases"][0], next(row for row in plan["assumptions"]["charge_rates"]
+                                            if row["category"] == "api")
+        self.assertEqual((case["volume"], rate["seconds"]), ("0.004", "60"))
+        self.assertEqual(Fraction(case["charged"]["api"]["USD"]), Fraction(rate["amount"])
+                         * 30 * 86400 / int(rate["seconds"]) * Fraction(case["volume"]))
+        self.assertIn("100 USD per 60 seconds", text)
+
     def test_no_usage_and_no_bills(self):
         result = run(scenario=self.plan)
         self.assertEqual(result["scenario"]["cases"][0]["total_charged"], {"USD": "20"})
@@ -567,7 +672,7 @@ class InputTests(unittest.TestCase):
             dict(prices=[price(context_tiers=[ValueTests.tier] * 2)]),
             dict(prices=[price(context_tiers=[dict(ValueTests.tier,
                                                    per_million=dict(output="1"))])]),
-            dict(rows=[report(when="2026-04-02T00:00:00Z")]),
+            dict(rows=[report(when=DAYS["end"])]),
             dict(rows=[report()], measured=[dict(DAYS, feed="codex", end=day(3))]),
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
@@ -581,6 +686,8 @@ class InputTests(unittest.TestCase):
                 path.write_text(content, encoding="utf-8")
                 for name in (*NAMES, "usage"):
                     self.check_failure([*command, f"--{name}", str(path)])
+            path.write_text('{"days": 30, "volume": {"CANARY": 1}}', encoding="utf-8")
+            self.check_failure([*command, "--scenario", str(path)])
             self.check_failure([*command, "--usage", str(Path(folder, "CANARY-absent"))])
         self.check_failure([*command, "--CANARY"])
 

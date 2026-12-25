@@ -1,7 +1,8 @@
 """Repeat measured daily rates over a stated number of days. This is an estimate only."""
 from fractions import Fraction
 
-from metrics.economics.inputs import CATEGORIES, DAY, length, money, number, rounded
+from metrics.economics.inputs import (CATEGORIES, DAY, length, money, number, plain,
+                                      rounded)
 
 NOTICE = ("This multiplies past usage by stated assumptions. It does not show that any plan will "
           "allow that much usage. It is not a quota forecast or guarantee.")
@@ -20,7 +21,7 @@ def charge_rates(lines, feeds):
         seconds = length(spans + feeds.get(provider, []))
         for currency in sorted({line["currency"] for line in group}) if seconds else ():
             rates.append(dict(
-                category=category, provider=provider, currency=currency, days=seconds / DAY,
+                category=category, provider=provider, currency=currency, seconds=seconds,
                 amount=sum((line["amount"] for line in group if line["currency"] == currency),
                            Fraction(0))))
     return rates
@@ -34,7 +35,7 @@ def value_rates(reports, feeds):
             key = report["provider"], report["funding"], report["currency"]
             sums[key] = sums.get(key, Fraction(0)) + report["value"]
     return [dict(provider=provider, funding=funding, currency=currency, amount=amount,
-                 days=length(feeds[provider]) / DAY)
+                 seconds=length(feeds[provider]))
             for (provider, funding, currency), amount in sorted(
                 sums.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2]))]
 
@@ -45,14 +46,14 @@ def project(plan, lines, reports, feeds, gaps):
         rate["scales_with_volume"] = rate["category"] in plan["scales"]
 
     def over(rate, volume):
-        return rounded(rate["amount"] * plan["days"] / rate["days"] * volume, 2)
+        return rounded(rate["amount"] * plan["days"] * DAY / rate["seconds"] * volume, 2)
     cases = []
     for name, volume in plan["volume"].items():
         rows = [("subscription", fee["currency"], fee["amount"]) for fee in plan["subscriptions"]]
         rows += [(rate["category"], rate["currency"],
                   over(rate, volume if rate["scales_with_volume"] else 1)) for rate in charges]
         cases.append(dict(
-            case=name, volume=number(volume),
+            case=name, volume=plain(volume),
             charged={category: money((currency, amount) for kind, currency, amount in rows
                                      if kind == category) for category in CATEGORIES},
             total_charged=money((currency, amount) for _, currency, amount in rows),
@@ -62,7 +63,7 @@ def project(plan, lines, reports, feeds, gaps):
 
     def shown(rate):
         return dict(rate, amount=money([(rate["currency"], rate["amount"])])[rate["currency"]],
-                    days=number(rate["days"]))
+                    days=number(rate["seconds"] / DAY), seconds=plain(rate["seconds"]))
     reports_left_out = sum(report["value"] is None or report["stale"] for report in reports)
     return dict(
         basis="estimate", days=plan["days"], notice=NOTICE,

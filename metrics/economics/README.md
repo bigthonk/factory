@@ -7,7 +7,7 @@ From the repository root, with Python 3.9 or newer and no other packages, run
 ```sh
 python3 metrics/economics/reconcile.py                  # prints fixtures/statement.md
 python3 metrics/economics/reconcile.py --format json    # prints fixtures/statement.json
-python3 -m unittest discover -s metrics/economics       # 42 tests, OK
+python3 -m unittest discover -s metrics/economics       # 50 tests, OK
 python3 -m unittest discover -s examples/replay         # 4 tests, OK
 ```
 
@@ -37,13 +37,13 @@ Each bill is divided among attempts once, by the `denominator` written in the le
 | `attempt_minutes` | Its session time. Attempts running side by side each count their own time. |
 | `list_value` | The list value of its usage |
 
-A provider's bill goes to attempts whose usage it paid for. Compute and CI go to every attempt that was active. Credits always follow the credits used. Shares add up to the amount exactly. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill, or a denominator is unknown.
+A provider's bill goes to attempts whose usage it paid for. Compute and CI go to every attempt that was active. Credits always follow the credits used. Shares add up to the amount exactly. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes, days and ratios are shown to two places, and the JSON has exact seconds beside each denominator and scenario rate.
 
 ## List value
 
 Rates come from a dated price that covers every snapshot of a report. Ordinary input, cache reads, cache writes, one-hour cache writes and output are priced separately. When a request's input, cached tokens included, is above a context tier, all of its tokens use that tier's rates. A counter that covers many requests does not show their sizes. Above the first tier it has no list value unless `single_requests` says it was one request.
 
-The ratio is list value divided by charge. It appears only when nothing below weakens it. It describes past usage. It is not a saving, because nobody showed that the same work would have been bought at list price.
+The ratio is list value divided by charge. It appears only when nothing below weakens it. A plan's idle time is part of its cost, but an API or overage bill with no usage removes the ratio. It describes past usage. It is not a saving, because nobody showed that the same work would have been bought at list price.
 
 | Flag | Meaning |
 | --- | --- |
@@ -56,7 +56,8 @@ The ratio is list value divided by charge. It appears only when nothing below we
 | `missing_bill` | A bill has not arrived, or no bill or charge covers some usage or days |
 | `ambiguous_bill` | Usage could belong to more than one bill |
 | `bill_difference` | An invoice and the charges in its reports disagree |
-| `unknown_funding` | The report does not say what paid for it |
+| `no_usage` | An API or overage bill has an amount but no usage report belongs to it |
+| `unknown_funding` | The report does not say what paid for it, or that changed during the report |
 | `unmeasured_time` | Usage or sessions were not recorded for the whole statement |
 | `estimated_session`, `unknown_session` | A session's end was not recorded |
 

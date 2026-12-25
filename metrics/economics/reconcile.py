@@ -120,18 +120,20 @@ def match(reports, bills, flags):
             flags.add(name, "report", " ".join(report["key"]), provider, funding)
         for name in report["flags"]:
             flag(name)
-        near = [bill for bill in bills if bill["amount"] is not None
-                and bill["provider"] == provider and touches(bill["span"], *seen(report))
+        # A bill that has not arrived could still be the one that pays.
+        near = [bill for bill in bills if bill["provider"] == provider
+                and touches(bill["span"], *seen(report))
                 and funding in (None, PAYS_FOR[bill["category"]])]
         held = [bill for bill in near if contains([bill["span"]], *seen(report))]
+        arrived = [bill for bill in near if bill["amount"] is not None]
         if funding == "allowance":
             # Several plans can run at once, and each is a fixed cost of the same usage.
             for bill in near:
                 bill["reports"].append(report)
                 bill["unclear"] |= bill not in held
-            if not contains([bill["span"] for bill in near], *seen(report)):
+            if not contains([bill["span"] for bill in arrived], *seen(report)):
                 flag("missing_bill")
-        elif funding is not None and len(near) == len(held) == 1:
+        elif funding is not None and len(near) == len(held) == len(arrived) == 1:
             bill = near[0]
             bill["reports"].append(report)
             if bill["category"] == "credits" and not report["credits"]:
@@ -142,12 +144,12 @@ def match(reports, bills, flags):
                 bill["unclear"] = True
             if funding is None:
                 flag("unknown_funding", None)
-            elif near:
+            elif arrived or len(near) > 1:
                 flag("ambiguous_bill")
             elif not report["billed"]:
                 flag("missing_bill")
             # An invoice may already include this charge, so add it only when none is near.
-            if report["billed"] and not any(bill["category"] == "api" for bill in near):
+            if report["billed"] and not any(bill["category"] == "api" for bill in arrived):
                 direct.append(report)
     return direct
 
@@ -176,6 +178,8 @@ def charge_line(bill, statement, flags):
             raise ValueError("reports use more credits than their purchase holds")
         line.update(amount=rounded(bill["amount"] * used / bill["size"], 6),
                     basis=f"{plain(used)} of {plain(bill['size'])} credits")
+    if bill["category"] in ("overage", "api") and bill["amount"] and not bill["reports"]:
+        flags.add("no_usage", "bill", bill["id"], bill["provider"], PAYS_FOR[bill["category"]])
     if bill["category"] == "api":
         charges = [report["billed"] for report in bill["reports"]]
         if charges and not bill["unclear"] and all(
@@ -187,7 +191,7 @@ def charge_line(bill, statement, flags):
     return line
 
 
-def allocate(line, bill, reports, sessions, feeds):
+def allocate(line, bill, reports, sessions, feeds, providers):
     """Divide one bill among attempts once, or say why it stays whole."""
     if bill["category"] == "credits":
         weights = {}
@@ -198,7 +202,7 @@ def allocate(line, bill, reports, sessions, feeds):
         unit, reason = "credits", None
     else:
         unit = bill["denominator"]
-        weights, reason = weigh(line, bill, unit, reports, sessions, feeds)
+        weights, reason = weigh(line, bill, unit, reports, sessions, feeds, providers)
     total = sum(weights.values()) if reason is None else 0
     if reason is None and not total:
         reason = "no_usage"
@@ -209,19 +213,19 @@ def allocate(line, bill, reports, sessions, feeds):
     line["denominator"] = dict(unit=unit, total=plain(total))
     if unit == "attempt_minutes":
         line["denominator"].update(
-            total=number(total / 60),
+            total=number(total / 60), seconds=plain(total),
             estimated=number(sessions.estimated(weights, line["span"]) / 60))
     line["shares"] = split(line["amount"], weights)
 
 
-def weigh(line, bill, unit, reports, sessions, feeds):
+def weigh(line, bill, unit, reports, sessions, feeds, providers):
     """Return each attempt's weight, or the reason that no fair weight exists."""
     span, provider = line["span"], bill["provider"]
     if bill["unclear"]:
         return {}, "unclear_usage"
     # Dividing a bill over part of its usage would overcharge the attempts that were seen.
     needed = {provider} if provider else {SESSIONS} | (
-        set(feeds) if unit == "list_value" else set())
+        set(providers) if unit == "list_value" else set())
     needed |= {SESSIONS} if unit == "attempt_minutes" else set()
     if not all(covers(feeds.get(feed, []), span) for feed in needed):
         return {}, "unmeasured_time"
@@ -231,7 +235,11 @@ def weigh(line, bill, unit, reports, sessions, feeds):
         reports = bill["reports"]
     attempts = {report["attempt"] for report in reports}
     if not provider:
-        attempts |= sessions.active(span)
+        active = sessions.active(span)
+        if unit == "attempts" and any(sessions.seconds(name, span) is None
+                                      for name in active - attempts):
+            return {}, "unknown_denominator"  # it may have ended before this bill began
+        attempts |= active
     if unit == "attempts":
         return dict.fromkeys(sorted(attempts), Fraction(1)), None
     if unit == "attempt_minutes":
@@ -288,7 +296,7 @@ def compare(provider, funding, reports, lines, flags):
     return dict(provider=provider, funding=funding, reports=len(reports), charged=charge,
                 list_value=value, list_value_at_stale_rates=money(
                     (report["currency"], report["value"]) for report in reports
-                    if report["stale"]),
+                    if report["stale"] and report["value"] is not None),
                 reports_without_list_value=len(reports) - len(fresh),
                 list_value_per_unit_charged=ratio, not_comparable=sorted(reasons))
 
@@ -318,7 +326,7 @@ def reconcile(usage_rows, ledger, activity, prices, scenario=None):
             CATEGORIES.index(bill["category"]), bill["provider"] or "", bill["span"], bill["id"])):
         if bill["amount"] is not None:
             line = charge_line(bill, statement, flags)
-            allocate(line, bill, reports, sessions, feeds)
+            allocate(line, bill, reports, sessions, feeds, providers)
             lines.append(line)
     lines += direct_lines(direct, statement)
     gaps = {}

@@ -69,11 +69,11 @@ def scenario(plan):
     out += [f"- {fee['provider']} subscription costs {fee['amount']} {fee['currency']}."
             for fee in given["subscriptions"]]
     out += [f"- {rate['provider'] or 'all'} {rate['category']} repeats {rate['amount']} "
-            f"{rate['currency']} per {rate['days']} days and "
+            f"{rate['currency']} per {observed(rate)} and "
             f"{'scales with volume' if rate['scales_with_volume'] else 'ignores volume'}."
             for rate in given["charge_rates"]]
     out += [f"- {rate['provider']} {rate['funding'] or 'unknown funding'} usage repeats a list "
-            f"value of {rate['amount']} {rate['currency']} per {rate['days']} measured days and "
+            f"value of {rate['amount']} {rate['currency']} per {observed(rate, 'measured ')} and "
             "scales with volume." for rate in given["list_value_rates"]]
     out += [f"- {given['reports_without_list_value']} reports have no current list value and are "
             "left out.",
@@ -92,6 +92,13 @@ def scenario(plan):
     else:
         out += ["No list value is known.", ""]
     return out
+
+
+def observed(rate, kind=""):
+    """Print the observed time exactly, in days when two places are enough."""
+    if int(rate["seconds"]) % 864 == 0:
+        return f"{rate['days']} {kind}days"
+    return f"{rate['seconds']} {kind}seconds"
 
 
 def divided(line):

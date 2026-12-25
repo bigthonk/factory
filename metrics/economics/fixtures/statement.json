@@ -88,6 +88,7 @@
       "denominator": {
         "unit": "attempt_minutes",
         "total": "180",
+        "seconds": "10800",
         "estimated": "0"
       },
       "billed": "90",
@@ -196,6 +197,7 @@
       "denominator": {
         "unit": "attempt_minutes",
         "total": "540",
+        "seconds": "32400",
         "estimated": "30"
       },
       "billed": "45",
@@ -644,49 +646,55 @@
           "category": "credits",
           "provider": "gemini",
           "currency": "USD",
-          "days": "30",
+          "seconds": "2592000",
           "amount": "3",
-          "scales_with_volume": true
+          "scales_with_volume": true,
+          "days": "30"
         },
         {
           "category": "overage",
           "provider": "claude",
           "currency": "USD",
-          "days": "30",
+          "seconds": "2592000",
           "amount": "15",
-          "scales_with_volume": true
+          "scales_with_volume": true,
+          "days": "30"
         },
         {
           "category": "api",
           "provider": "grok",
           "currency": "USD",
-          "days": "30",
+          "seconds": "2592000",
           "amount": "12.5",
-          "scales_with_volume": true
+          "scales_with_volume": true,
+          "days": "30"
         },
         {
           "category": "compute",
           "provider": null,
           "currency": "USD",
-          "days": "30",
+          "seconds": "2592000",
           "amount": "45",
-          "scales_with_volume": false
+          "scales_with_volume": false,
+          "days": "30"
         },
         {
           "category": "ci",
           "provider": null,
           "currency": "USD",
-          "days": "20",
+          "seconds": "1728000",
           "amount": "10.5",
-          "scales_with_volume": true
+          "scales_with_volume": true,
+          "days": "20"
         },
         {
           "category": "api",
           "provider": "gemini",
           "currency": "USD",
-          "days": "30",
+          "seconds": "2592000",
           "amount": "0.42",
-          "scales_with_volume": true
+          "scales_with_volume": true,
+          "days": "30"
         }
       ],
       "list_value_rates": [
@@ -695,6 +703,7 @@
           "funding": "allowance",
           "currency": "USD",
           "amount": "128.896",
+          "seconds": "2592000",
           "days": "30"
         },
         {
@@ -702,6 +711,7 @@
           "funding": "credits",
           "currency": "USD",
           "amount": "10",
+          "seconds": "2592000",
           "days": "30"
         },
         {
@@ -709,6 +719,7 @@
           "funding": "allowance",
           "currency": "USD",
           "amount": "0.73",
+          "seconds": "864000",
           "days": "10"
         },
         {
@@ -716,6 +727,7 @@
           "funding": "api",
           "currency": "USD",
           "amount": "12",
+          "seconds": "2592000",
           "days": "30"
         }
       ],

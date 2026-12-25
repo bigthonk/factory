@@ -216,8 +216,8 @@ def load_scenario(data):
     days = whole(mapping(data, "file").get("days"), "days")
     if not days or days > 366:
         raise ValueError("days must be from 1 to 366")
-    volume = {text({"case": name}, "case"): Fraction(amount(data["volume"], name))
-              for name in mapping(data.get("volume"), "volume")}
+    volume = {text({"case": name}, "case"): Fraction(amount({"volume": value}, "volume"))
+              for name, value in mapping(data.get("volume"), "volume").items()}
     if not volume:
         raise ValueError("volume needs at least one case")
     variable = [name for name in CATEGORIES if name != "subscription"]
