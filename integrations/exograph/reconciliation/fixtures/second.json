@@ -1,0 +1,23 @@
+{
+  "note": "Synthetic. What a later read of the same repository adds after issue 8 landed.",
+  "lists": {
+    "issues": [
+      {"number": 8, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-05T08:50:00Z"}
+    ],
+    "issues/events": [
+      {"id": 502, "event": "closed", "created_at": "2026-01-05T08:50:00Z", "issue": {"number": 8}, "commit_id": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"}
+    ],
+    "pulls": [
+      {"number": 15, "state": "closed", "created_at": "2026-01-05T08:45:00Z", "updated_at": "2026-01-05T08:50:00Z", "merged_at": "2026-01-05T08:50:00Z", "merge_commit_sha": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5", "head": {"sha": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a"}, "base": {"ref": "main"}, "body": "Closes #8"}
+    ],
+    "pulls/15/commits": [
+      {"sha": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a"}
+    ],
+    "commits": [
+      {"sha": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"}
+    ]
+  },
+  "check_runs": [
+    {"id": 905, "name": "tests", "head_sha": "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a", "status": "completed", "conclusion": "success", "check_suite": {"id": 1005}}
+  ]
+}

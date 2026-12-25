@@ -1,0 +1,43 @@
+{
+  "task": {
+    "version": 1,
+    "attempt": {
+      "repository": "sample/export",
+      "issue": "7",
+      "run": "run-1",
+      "attempt": "7:2",
+      "revision": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b",
+      "actor": "agent:writer-b",
+      "model": "sample-model"
+    },
+    "topic": "empty-export",
+    "decisions": [],
+    "reproductions": [],
+    "anchors": [
+      {
+        "issue": "7",
+        "revision": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b",
+        "path": "src/export.py",
+        "line": 44
+      }
+    ],
+    "sources": {
+      "anchor:src/export.py:44@7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b": {
+        "origin": "export-guard",
+        "author": "agent:checkout",
+        "shared": true
+      }
+    }
+  },
+  "result": {
+    "outcome": "succeeded",
+    "basis": "reported_observation",
+    "finding": "An empty export needs no file",
+    "rationale": "No reader in the sample opens an empty export.",
+    "evidence": [
+      "anchor:src/export.py:44@7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b"
+    ],
+    "uncertainty": "Only the sample readers were checked.",
+    "next_action": "Ask a reviewer about other readers."
+  }
+}

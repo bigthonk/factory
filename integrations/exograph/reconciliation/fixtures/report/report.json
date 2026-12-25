@@ -1,0 +1,455 @@
+{
+  "as_of_minute": 60,
+  "attempts": [
+    {
+      "attempt": "attempt-1",
+      "checks": [
+        "failed"
+      ],
+      "issue": "issue-1",
+      "job_failed": true,
+      "landed": false,
+      "last_check": "failed",
+      "lookup": "no_hits",
+      "memory_failed": false,
+      "review": "accepted",
+      "save": "saved",
+      "worker": "worker-1"
+    },
+    {
+      "attempt": "attempt-2",
+      "checks": [
+        "passed"
+      ],
+      "issue": "issue-1",
+      "job_failed": true,
+      "landed": false,
+      "last_check": "passed",
+      "lookup": "ok",
+      "memory_failed": false,
+      "review": "rejected",
+      "save": "saved",
+      "worker": "worker-2"
+    },
+    {
+      "attempt": "attempt-3",
+      "checks": [
+        "passed"
+      ],
+      "issue": "issue-1",
+      "job_failed": false,
+      "landed": true,
+      "last_check": "passed",
+      "lookup": "ok",
+      "memory_failed": false,
+      "review": "accepted",
+      "save": "no_record",
+      "worker": "worker-1"
+    },
+    {
+      "attempt": "attempt-4",
+      "checks": [
+        "failed",
+        "passed"
+      ],
+      "issue": "issue-2",
+      "job_failed": false,
+      "landed": true,
+      "last_check": "passed",
+      "lookup": "unavailable",
+      "memory_failed": true,
+      "review": "accepted",
+      "save": "saved",
+      "worker": "worker-2"
+    }
+  ],
+  "costs": [
+    {
+      "actual_usd": "0.550000",
+      "attempts": 3,
+      "issue": "issue-1",
+      "tokens": 3200,
+      "tokens_covered": 3,
+      "usd_covered": 2
+    },
+    {
+      "actual_usd": "0.400000",
+      "attempts": 1,
+      "issue": "issue-2",
+      "tokens": 1500,
+      "tokens_covered": 1,
+      "usd_covered": 1
+    }
+  ],
+  "failures": {
+    "both": 0,
+    "job_only": 2,
+    "memory_only": 1,
+    "neither": 1,
+    "unknown": 0
+  },
+  "handoffs": [
+    {
+      "author_kept": true,
+      "citations": 2,
+      "citations_kept": 2,
+      "corrects": null,
+      "handoff": "evidence-1",
+      "issue": "issue-1",
+      "kind": "decision",
+      "landing": "replaced, landed, reversed",
+      "link_kept": null,
+      "made_in": "attempt-1",
+      "other_workers": {
+        "cited": 1,
+        "read": 1,
+        "retrieved": 1,
+        "verified": 1
+      },
+      "recorded_by": "worker-1",
+      "review": "accepted",
+      "stored_as_approved": true
+    },
+    {
+      "author_kept": true,
+      "citations": 1,
+      "citations_kept": 1,
+      "corrects": null,
+      "handoff": "evidence-2",
+      "issue": "issue-1",
+      "kind": "observation",
+      "landing": "replaced, landed, reversed",
+      "link_kept": null,
+      "made_in": "attempt-2",
+      "other_workers": {
+        "cited": 0,
+        "read": 1,
+        "retrieved": 1,
+        "verified": 0
+      },
+      "recorded_by": "worker-2",
+      "review": "rejected",
+      "stored_as_approved": true
+    },
+    {
+      "author_kept": true,
+      "citations": 3,
+      "citations_kept": 3,
+      "corrects": "evidence-2",
+      "handoff": "evidence-3",
+      "issue": "issue-1",
+      "kind": "observation",
+      "landing": null,
+      "link_kept": true,
+      "made_in": "reconciliation",
+      "other_workers": {
+        "cited": 0,
+        "read": 0,
+        "retrieved": 0,
+        "verified": 0
+      },
+      "recorded_by": "worker-1",
+      "review": null,
+      "stored_as_approved": true
+    },
+    {
+      "author_kept": true,
+      "citations": 1,
+      "citations_kept": 1,
+      "corrects": null,
+      "handoff": "evidence-4",
+      "issue": "issue-2",
+      "kind": "observation",
+      "landing": "landed",
+      "link_kept": null,
+      "made_in": "attempt-4",
+      "other_workers": {
+        "cited": 0,
+        "read": 0,
+        "retrieved": 0,
+        "verified": 0
+      },
+      "recorded_by": "worker-2",
+      "review": "accepted",
+      "stored_as_approved": true
+    },
+    {
+      "author_kept": true,
+      "citations": 3,
+      "citations_kept": 3,
+      "corrects": "evidence-1",
+      "handoff": "evidence-5",
+      "issue": "issue-1",
+      "kind": "observation",
+      "landing": null,
+      "link_kept": true,
+      "made_in": "reconciliation",
+      "other_workers": {
+        "cited": 0,
+        "read": 0,
+        "retrieved": 0,
+        "verified": 0
+      },
+      "recorded_by": "worker-2",
+      "review": null,
+      "stored_as_approved": true
+    },
+    {
+      "author_kept": true,
+      "citations": 3,
+      "citations_kept": 3,
+      "corrects": "evidence-2",
+      "handoff": "evidence-6",
+      "issue": "issue-1",
+      "kind": "observation",
+      "landing": null,
+      "link_kept": true,
+      "made_in": "reconciliation",
+      "other_workers": {
+        "cited": 0,
+        "read": 0,
+        "retrieved": 0,
+        "verified": 0
+      },
+      "recorded_by": "worker-1",
+      "review": null,
+      "stored_as_approved": true
+    }
+  ],
+  "memory": {
+    "as_of_minute": 60,
+    "comparison": {
+      "cohorts": [],
+      "compared": 0,
+      "excluded": {
+        "arm_not_recorded": [],
+        "mixed_arms": [],
+        "mixed_models": [],
+        "no_counterpart": [
+          "issue-1",
+          "issue-2"
+        ],
+        "not_started": []
+      },
+      "issues": 2
+    },
+    "coverage": {
+      "assigned_not_run": 0,
+      "attempts": 4,
+      "issues": 2,
+      "memory": {
+        "off": 0,
+        "on": 4
+      },
+      "not_recorded": 0,
+      "running_with_memory": 0
+    },
+    "failures": {
+      "not_recorded": {
+        "attempts": 0,
+        "failures": 0,
+        "missing": 0,
+        "observed": 0,
+        "repeated": 0
+      },
+      "off": {
+        "attempts": 0,
+        "failures": 0,
+        "missing": 0,
+        "observed": 0,
+        "repeated": 0
+      },
+      "on": {
+        "attempts": 4,
+        "failures": 3,
+        "missing": 0,
+        "observed": 4,
+        "repeated": 1
+      }
+    },
+    "lookups": {
+      "attempts": {
+        "attempts": 4,
+        "degraded": 1,
+        "missing": 0,
+        "observed": 4
+      },
+      "count": 4,
+      "ms": {
+        "median": null,
+        "missing": 4,
+        "recorded": 0,
+        "total": null
+      },
+      "statuses": {
+        "degraded": 0,
+        "denied": 0,
+        "no_hits": 1,
+        "ok": 2,
+        "stale": 0,
+        "timeout": 0,
+        "unavailable": 1
+      },
+      "tokens": {
+        "median": 154,
+        "missing": 1,
+        "recorded": 3,
+        "total": 475
+      }
+    },
+    "missed": {
+      "available": 4,
+      "handoffs": [
+        {
+          "evidence": "evidence-1",
+          "issue": "issue-2",
+          "open": false,
+          "reason": "not_retrieved_degraded"
+        },
+        {
+          "evidence": "evidence-3",
+          "issue": "issue-2",
+          "open": false,
+          "reason": "not_retrieved_degraded"
+        }
+      ],
+      "issues": 2,
+      "missed": 2,
+      "missing": 0,
+      "observed": 2,
+      "open": 0
+    },
+    "reuse": {
+      "dependent_checks": 0,
+      "distinct_evidence": 1,
+      "in_accepted_issues": 0,
+      "issues": 2,
+      "missing": 0,
+      "observed": 2,
+      "pairs": 1
+    },
+    "schema": "memory-report/0-draft",
+    "stages": {
+      "available": {
+        "from_other_worker": 4,
+        "issues": 2,
+        "missing": 0,
+        "observed": 2,
+        "own": 1,
+        "pairs": 5,
+        "unknown_author": 0
+      },
+      "cited": {
+        "from_other_worker": 1,
+        "from_previous": {
+          "issues": 2,
+          "kept": 1,
+          "previous": 2,
+          "skipped": 0
+        },
+        "issues": 2,
+        "missing": 0,
+        "observed": 2,
+        "own": 0,
+        "pairs": 1,
+        "unknown_author": 0
+      },
+      "read": {
+        "from_other_worker": 2,
+        "from_previous": {
+          "issues": 2,
+          "kept": 2,
+          "previous": 2,
+          "skipped": 0
+        },
+        "issues": 2,
+        "missing": 0,
+        "observed": 2,
+        "own": 0,
+        "pairs": 2,
+        "unknown_author": 0
+      },
+      "retrieved": {
+        "from_other_worker": 2,
+        "from_previous": {
+          "issues": 2,
+          "kept": 2,
+          "previous": 4,
+          "skipped": 0
+        },
+        "issues": 2,
+        "missing": 0,
+        "observed": 2,
+        "own": 0,
+        "pairs": 2,
+        "unknown_author": 0
+      },
+      "verified": {
+        "from_other_worker": 1,
+        "from_previous": {
+          "issues": 2,
+          "kept": 1,
+          "previous": 1,
+          "skipped": 0
+        },
+        "issues": 2,
+        "missing": 0,
+        "observed": 2,
+        "own": 0,
+        "pairs": 1,
+        "unknown_author": 0
+      }
+    },
+    "writes": {
+      "distinct_evidence": 6,
+      "records": 6
+    }
+  },
+  "outcomes": {
+    "accepted": 1,
+    "issues": 2,
+    "landed": 2,
+    "reopened": 1
+  },
+  "schema": "handoff-reuse/0-draft",
+  "simulated": true,
+  "unavailable": [
+    {
+      "measure": "lookup latency",
+      "missing": 4,
+      "of": 4,
+      "unit": "lookups"
+    },
+    {
+      "measure": "lookup tokens",
+      "missing": 1,
+      "of": 4,
+      "unit": "lookups"
+    },
+    {
+      "measure": "actual cost",
+      "missing": 1,
+      "of": 4,
+      "unit": "attempts"
+    },
+    {
+      "measure": "landed outcomes",
+      "missing": 1,
+      "of": 6,
+      "unit": "reads of GitHub"
+    },
+    {
+      "measure": "comparison with memory off",
+      "missing": 2,
+      "of": 2,
+      "unit": "issues"
+    }
+  ],
+  "writes": {
+    "approved": 6,
+    "as_approved": 6,
+    "found": 6,
+    "routine_not_saved": 3,
+    "telemetry_events_kept_local": 83
+  }
+}

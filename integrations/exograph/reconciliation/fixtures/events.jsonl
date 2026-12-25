@@ -1,0 +1,13 @@
+{"version":1,"id":"e1","seq":1,"issue":"7","attempt":"7:1","kind":"started","event_ms":60000,"x_author":"agent:writer-a","x_pull":"11"}
+{"version":1,"id":"e2","seq":2,"issue":"7","attempt":"7:1","kind":"review","revision":"7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a","event_ms":480000,"x_reviewer":"agent:reviewer","x_independent":"true","x_finding":"output-format","x_decision":"accepted"}
+{"version":1,"id":"e3","seq":3,"issue":"7","attempt":"7:2","kind":"started","event_ms":720000,"x_author":"agent:writer-b","x_pull":"12"}
+{"version":1,"id":"e4","seq":4,"issue":"7","attempt":"7:2","kind":"passed","revision":"7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b","event_ms":1080000}
+{"version":1,"id":"e5","seq":5,"issue":"7","attempt":"7:2","kind":"review","revision":"7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b","event_ms":1320000,"x_reviewer":"agent:reviewer","x_independent":"true","x_finding":"empty-export","x_decision":"rejected"}
+{"version":1,"id":"e6","seq":6,"issue":"7","attempt":"7:3","kind":"started","event_ms":1440000,"x_author":"agent:writer-a","x_pull":"13"}
+{"version":1,"id":"e7","seq":7,"issue":"7","attempt":"7:3","kind":"passed","revision":"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c","event_ms":1800000}
+{"version":1,"id":"e8","seq":8,"issue":"7","attempt":"7:3","kind":"review","revision":"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c","event_ms":1980000,"x_reviewer":"agent:reviewer","x_independent":"true","x_finding":"empty-file-written","x_decision":"accepted"}
+{"version":1,"id":"e9","seq":9,"issue":"7","attempt":"7:3","kind":"landed","revision":"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c","event_ms":2100000}
+{"version":1,"id":"e10","seq":10,"issue":"8","attempt":"8:1","kind":"started","event_ms":2280000,"x_author":"agent:writer-b","x_pull":"15"}
+{"version":1,"id":"e11","seq":11,"issue":"8","attempt":"8:1","kind":"passed","revision":"8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a","event_ms":2760000}
+{"version":1,"id":"e12","seq":12,"issue":"8","attempt":"8:1","kind":"review","revision":"8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a","event_ms":2940000,"x_reviewer":"agent:reviewer","x_independent":"true","x_finding":"rows-round-trip","x_decision":"accepted"}
+{"version":1,"id":"e13","seq":13,"issue":"8","attempt":"8:1","kind":"landed","revision":"8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a","event_ms":3000000}

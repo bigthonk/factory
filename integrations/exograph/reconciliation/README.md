@@ -1,0 +1,144 @@
+# From an approved handoff to what landed
+
+One worker leaves a handoff. Did anyone use it, did it survive review, and does memory still say the right thing after the merge is reversed? This directory connects the existing memory parts to answer that. The reader, the corrections and the report approve nothing, merge nothing and change no record. Only the demonstration plays the operator who approves.
+
+It needs Python 3.9 or newer and only the standard library. All data is **synthetic**.
+
+## Try it
+
+From the repository root:
+
+```sh
+python3 -m integrations.exograph.reconciliation
+python3 -m unittest discover -s integrations/exograph/reconciliation
+python3 -m unittest discover -s examples/replay
+```
+
+The suites run 64 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+
+```text
+{"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
+{"step": "worker B retrieves it and acts on it", "cites": ["ruling"], "check": [], "records": 1, "appends": 1}
+{"step": "review rejects worker B's change", "finding": "shortcut", "problem": ["empty-export"], "records": 2, "appends": 2}
+{"step": "GitHub is unreachable", "outcome": "unknown", "correction": "unsettled", "records": 2, "appends": 2}
+{"step": "the replacement lands", "accepted": 13, "ruling": "routine", "records": 2, "appends": 2}
+{"step": "a correction goes through approval", "author": "agent:writer-a", "corrects": ["shortcut"], "says": "Review rejected the finding behind pull request 12. Pull request 13 landed in its place.", "records": 3, "appends": 3}
+{"step": "reordered and repeated events", "same_candidate": true, "commit": "saved", "records": 3, "appends": 3}
+{"step": "memory is down when issue 8 starts", "lookup": "unavailable", "repeats": ["nested-values"], "accepted": 15, "lesson": "routine", "records": 4, "appends": 4}
+{"step": "the merge is reversed", "corrects": ["ruling", "shortcut"], "says": "Review rejected the finding behind pull request 12. Pull request 13 landed in its place. Pull request 14 reversed it later.", "records": 6, "appends": 6}
+{"step": "the report is ready", "verified_uses": 1, "missed": 2, "failures": {"neither": 1, "memory_only": 1, "job_only": 2, "both": 0, "unknown": 0}, "records": 6, "appends": 6}
+{"step": "the next worker asks before it follows a disputed ruling", "asks": ["ruling"], "current": ["ruling-reversed", "shortcut-reversed"], "older": ["correction", "ruling", "shortcut"], "records": 6, "appends": 6}
+{"step": "passed"}
+```
+
+`records` counts approved records and `appends` counts write requests, so every append here made one record. The numbers stay the same through the outage of GitHub, the repeated events and the outage of memory.
+
+1. Worker A exports rows as CSV, fails the check and gets a ruling from the owner. The ruling is previewed, approved and saved.
+2. Worker B is a new process with its own credential and no chat. It finds the ruling, exports JSON Lines and passes. Without the brief the same worker writes CSV.
+3. A reviewer rejects B's shortcut for empty files. A replacement lands, and it counts as accepted only with passing checks and an independent review of that very revision.
+4. B's saved shortcut is now wrong. A correction goes through the same `preview`, `decide` and `commit`. Events in another order, sent twice or read again later lead to the same record.
+5. Memory is down when issue 8 starts. The worker repeats A's failure and fixes it. Memory is back in time for its handoff, and the change lands after the same proof as the first one.
+6. The merge is reversed. Both handoffs of issue 7 get a new correction. The next worker reads those first, and asks about the ruling instead of following it.
+
+If you have an Exograph binary, the same steps run against the real thing in a temporary folder, with the same output:
+
+```sh
+python3 -m integrations.exograph.reconciliation --exograph path/to/exograph
+```
+
+Add `--report FOLDER` to write the report and the logs behind it. They are published in [fixtures/report](fixtures/report), and [report.md](fixtures/report/report.md) is the place to start. The [memory report](../../../metrics/memory/README.md) reads the same logs:
+
+```sh
+python3 -m metrics.memory.report --events integrations/exograph/reconciliation/fixtures/report/job.jsonl \
+  --memory integrations/exograph/reconciliation/fixtures/report/memory.jsonl
+```
+
+## Give a new worker the approved handoffs
+
+[worker_read](../worker_read/README.md) reads a note of its own that no writer fills yet. This reader takes the same task and returns the same fields, but reads the records that [worker_write](../worker_write/README.md) saved.
+
+```sh
+python3 -m integrations.exograph.reconciliation.reader --settings settings.json \
+  --identity agent:writer-b --previews previews/ < task.json
+```
+
+- `settings.json` is the operator's file for `worker_write`. `"enabled": false` switches this off too, before any request.
+- `previews/` is the operator's folder with the outputs of `worker_write preview`, each named `*.preview.json`. Workers must not be able to write there.
+- `task.json` is the envelope of `worker_read`. Set the credential of this one worker only for this command.
+
+A record reaches the brief only if it equals a preview that the operator's latest decision approves. Any other record gives the warning `unknown_claim`, and other lines of the note are ignored. Records of another revision are marked `drift`. A correction carries `disagrees_with` and the record it contradicts `disputed_by`, each with a list of locators. Both lines stay visible. A worker should ask a person before it follows a disputed one. This comes from the approved previews, read after the service answered, so it holds even if the note or the search has lost the correction, or if it was approved during the lookup. A correction also disputes its target if the note had lost the target when the correction was written. An approval counts only for the service and the vault that it names. Nothing from another vault reaches the brief, not even a locator.
+
+Pass only `brief` to the worker, as untrusted text. `found` lists the relevant records with the author that the service stamped, for the launcher. An outage or a refused credential gives an empty brief and `"continue_task": true`. The exit status is 2 only for unusable input. In Python, `reader.preflight` also takes a `Supervisor` and the lease check of [workers/memory](../../../workers/memory/README.md).
+
+## Propose a correction
+
+```python
+from integrations.exograph.outcomes import GitHub, reconcile
+from integrations.exograph.reconciliation.corrections import correct, link
+
+github = GitHub(repository, snapshot_id, snapshot)  # A complete read, or None during an outage.
+outcome = reconcile(link(record, pull, finding), event_lines, github, reverts=reverts)
+settings = load_settings("settings.json")  # From worker_write. It says where this worker saves.
+proposal = correct(record, outcome, github, "agent:writer-a", settings, anchor)
+```
+
+`record` is an entry of `reader.preflight(...).records` that the brief shows, and `finding` the name that reviewers use for its claim. If `proposal.status` is `proposed`, write `proposal.task` and `proposal.result` to files and save them:
+
+```sh
+python3 -m integrations.exograph.reconciliation.save preview --settings settings.json \
+  --task task.json --result result.json --current-revision COMMIT > correction.preview.json
+python3 -m integrations.exograph.worker_write decide --settings settings.json \
+  --preview correction.preview.json --approver person:NAME --approve
+python3 -m integrations.exograph.reconciliation.save commit --settings settings.json \
+  --task task.json --result result.json --current-revision COMMIT
+```
+
+`save` is `worker_write` with one more check. The task names its `destination`, which is the service and the vault that the settings gave the worker when `correct` ran. If the settings lead anywhere else at `preview` or `commit`, the answer is `rejected` with `wrong_target`, and nothing is sent. That holds after an approval too. `worker_write` itself refuses a task with a `destination` as invalid, so nobody saves a correction without this check by mistake. If a worker moves to another vault or service, look the record up there and run `correct` with that copy.
+
+Use the commit that a fresh reconciliation names as `--current-revision`. An approved correction is then refused as `stale_revision` once a reversal is known.
+
+| `status` | Meaning |
+| --- | --- |
+| `proposed` | Review rejected or disputed the finding and something landed, or the landing was reversed |
+| `routine` | It landed and no review spoke against it. Nothing is saved |
+| `unsettled` | No landing is certain. This includes open or closed pull requests, green checks and a GitHub outage |
+| `ambiguous` | Several pull requests claim to reverse the landing. A person has to look |
+
+- The correction cites the earlier record with its author, the merge and, if you pass one, a line of the settled commit as `anchor`. For a stacked merge, that commit is the one of the pull request that carried it to the default branch. Without an anchor it is saved as a hypothesis. The earlier record counts as shared only if it was read from the same service and vault that the correction goes to, and the line only if `anchor["shared"]` is `True`. The policy answers `private_source` to anything else. The reader notes the service, because two services can have vaults of the same name. The event `handoff` in the task names both. A service is known by its `endpoint`, so another address of the same service counts as another one.
+- The texts are fixed sentences with pull request numbers. No comment or worker text is copied.
+- The author of a record cannot correct it. The policy answers `self_endorsement`.
+- Its attempt ID comes from the facts, not from the snapshot. The same facts find the same record, and a second identity with the same facts gets `duplicate`. Another review, attestation or anchor gives a new proposal, which the policy compares with the saved one. The text gives only the number of reviews. The event `landing` in the task names all reviews and attestations, and the approved record holds its digest. Keep the task file.
+
+## The report
+
+`report.build(trace, stored)` joins the logs of a run with the records that a separate client read back.
+
+| Section | Meaning |
+| --- | --- |
+| Origin | **Made in** is the attempt that wrote the handoff, or `reconciliation` for a correction. **Stored as approved** means exactly one record with this ID that equals the approved one. **Author kept** means that the service's stamp names the worker who was assigned the attempt, or for a correction the identity that proposed it. **Evidence kept** counts citations whose origin, author and digest match both the launcher's sources and the stored record. **Link kept** means that a correction still cites and contradicts its record. |
+| Used | Other workers whose lookup found the record, who were shown it and who cited it, and uses that a reviewer confirmed. A lookup can find a record that the brief leaves out. A worker's own record never counts, and neither does a check by the worker or a writer of the record. If the assignment and the record name different authors, both count as one worker here, so nothing between them is reuse. The conflict is listed under **handoff authors** in the unavailable measurements. |
+| Failures | **Memory failed**: a lookup or save that did not work. **Job failed**: the last check of the last revision failed, an independent review rejected that revision, or it did not land. If the `started` event names no author, nobody can tell whether a review was independent. The review is then unknown. A later reversal does not change that. It shows under **Landing** and in the reopened issues. Without a record of the lookup, the handoff or that check the answer is unknown. An earlier failed check is in the list of checks and among the repeat failures. |
+| Costs, unavailable | Sums cover only attempts with a figure. What is missing is counted and never estimated. |
+
+Loopback times say nothing about a real service, so lookup latency stays unavailable here. Lookup tokens are the upper bound that the preflight charges, one for each byte. Token and dollar figures of attempts are invented.
+
+The report has counts, fixed words and labels such as `evidence-2`, which is the label the memory report uses for the same record. A word that is not on the list stops the report. The memory log has no place for work outside an attempt, so it files a correction under the latest attempt of its writer. Whoever holds the logs can trace a label. Keep real logs out of this repository. Neither the logs nor the report are written to memory.
+
+## Limits
+
+- A finding that review rejected is not corrected until something lands, because a correction needs a commit on the default branch.
+- The [outcome adapter](../outcomes/README.md) does not follow a change that lands again after its reversal, and it raises `ValueError` for a reversal that the snapshot does not show yet. Read GitHub again before passing it.
+- In the story worker A corrects B's handoff and also wrote the replacement. Use a separate identity if that matters to you.
+- The reader looks up the operator's decisions one preview at a time. If one approval is withdrawn and another given in that moment, the brief can hold both records.
+- If only the assignment of an attempt is missing from the memory log and its other events are there, the memory report refuses the log and there is no report.
+- The report does not check the type of `Trace.routine`, a counter that only the caller's code sets.
+- The first attempt of the story fails its check, but the result of its handoff says `succeeded`.
+- A `--previews` folder that does not exist gives a degraded lookup and exit status 0 instead of 2.
+- Records of other issues come from the service's search and can lag by a few seconds.
+- The story has two issues and no attempt without memory. It shows that the parts and measures work, not how much memory helps.
+
+## Possible next steps
+
+This would change another directory and is a proposal only. `worker_read.preflight` could take the note reader as an argument, for example `read=approved_records`, so that launchers need one hook. Input: the saved ruling from the story and the task of attempt `7:2`. Expected: `"state": "ready"` and the one `decision` line that this reader returns.
+
+`worker_write` could accept an optional `destination` in its task and refuse any other, which would make `save` unnecessary. Input: the task of a correction and settings with another vault. Expected: `"status": "rejected"`, `"reasons": ["wrong_target"]` and no request.
