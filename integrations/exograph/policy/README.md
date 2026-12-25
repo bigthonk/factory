@@ -64,17 +64,17 @@ Approval covers one memory write and never a merge or any other action.
 
 ## Approval
 
-Show the operator `content`, then store
+Show the operator `content` and `reasons`, then store
 `{"version": 1, "id": ..., "approver": ..., "decision": "approve", "digest": ...}`
 with `decision` set to `approve` or `reject`. The digest is SHA-256 over
 `content`, which is the whole candidate as sorted compact ASCII JSON. Any
-change to the text, cited evidence or its provenance, attempt, revision or target gives a new digest
-and needs a new approval, even for a retry with the same evidence. Redelivery
-of an unchanged candidate keeps its approval until a record uses it. An
-approval ID attached to a record in the supplied history is a replay. The
-digest already prevents use in another vault or path. The operator's store
-must issue a unique ID for each approval. A matching refusal always wins over
-history checks.
+change to the text, cited evidence or its provenance, attempt, revision or
+target gives a new digest and needs a new approval, even for a retry with the
+same evidence. Redelivery of an unchanged candidate keeps its approval until a
+record uses it. An approval ID attached to a record in the supplied history is
+a replay. The digest already prevents use in another vault or path. The
+operator's store must issue a unique ID for each approval. A matching refusal
+always wins over history checks.
 
 Persist only `result.content`. Evaluate again immediately before writing.
 The writer handles checksums and concurrent writes.
@@ -94,7 +94,7 @@ before persisting anything new. Dropping a field would hide it from the operator
 | `model` | Model ID or `None` |
 | `kind` | `decision`, `observation` or `hypothesis` |
 | `topic` | Up to 64 characters. Lowercase words joined by single hyphens. Use one topic per question. |
-| `finding`, `rationale` | One line, up to 1000 characters |
+| `finding`, `rationale` | One line, up to 1000 characters, none invisible |
 | `uncertainty`, `next_action` | Same, or `None`. A hypothesis must state its uncertainty. |
 | `citations` | Up to 16 entries with exactly `source`, `origin`, `author`, `revision` and `digest`, copied from the resolved sources |
 | `disagrees_with` | Integer IDs of saved records with a different finding on this topic |
@@ -102,7 +102,8 @@ before persisting anything new. Dropping a field would hide it from the operator
 A decision must repeat the exact text of a source whose author is that owner.
 It cannot cite a source with different decision text. Record that ruling separately.
 An observation needs at least one citation. A worker cannot cite its own
-statements, and each origin counts once.
+statements, and each origin counts once. Outside a quoted decision, the worker
+cannot name an owner or approver or speak for one.
 
 History entries have exactly `id`, `vault`, `repository`, `topic`, `kind`,
 `finding`, `origins` and `approval` (an approval ID or `None`). The writer
@@ -125,9 +126,9 @@ wins automatically.
 Text screening rejects common forms of secrets, private data, chat logs,
 injected instructions, claimed permission and claimed owner statements. The
 patterns can miss a paraphrase and can reject harmless wording. For example,
-commit hashes belong in `revision`, not in prose. Identifiers are screened for
-secrets and private data too, but hashes, long numbers and domain-style names
-are allowed there. The operator's review of the exact content remains the
-final check. Rewording can also hide a duplicate, although the same topic then
-appears as a disagreement. The policy cannot detect a conflict filed under
-another topic.
+commit hashes belong in `revision`, not in prose. Identifiers, including
+`model`, are screened for secrets and private data too, but hashes, long
+numbers and domain-style names are allowed there. Paths and topics count as
+prose. The operator's review of the exact content remains the final check.
+Rewording can also hide a duplicate, although the same topic then appears as a
+disagreement. The policy cannot detect a conflict filed under another topic.

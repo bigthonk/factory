@@ -87,9 +87,14 @@ class Decision:
 
 # Candidate schema
 
+INVISIBLE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164"
+                       "\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
 def _text(value):
-    """Accept one bounded line without controls, invisible or private characters."""
-    return (type(value) is str and 0 < len(value) <= 1000 and bool(value.strip())
+    """Accept one bounded line that an operator can read in full."""
+    return (type(value) is str and len(value) <= 1000 and any(c.isalnum() for c in value)
+            and not INVISIBLE.search(value)
             and not any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
                         for c in value))
 
@@ -145,70 +150,91 @@ def _schema(candidate):
 
 # Text screening. These patterns are a backstop, not a proof of safety.
 
-LABEL = (r"(?:password|passwd|passphrase|secret|token|credential|api[ _-]?key|access[ _-]?key)"
-         r"s?(?:\s+key)?")
+LABEL = (r"(?:password|passwd|pwd|passphrase|secret|token|credential"
+         r"|(?:api|access|private)[ _-]?key)s?(?:\s+key)?")
 STATE = (r"(?:a|an|the|not|never|no|now|still|too|only|to|in|on|by|from|at|via|with|when|as|for"
-         r"|missing|required|optional|invalid|valid|empty|blank|absent|expired|set|unset|stored"
-         r"|sent|read|parsed|logged|used|checked|rejected|rotated|redacted|untested"
-         r"|flag|option|argument)\b")
+         r"|and|or|missing|required|needed|optional|invalid|valid|wrong|empty|blank|absent|present"
+         r"|expired|set|unset|stored|sent|read|parsed|logged|used|checked|rejected|rotated|revoked"
+         r"|removed|cached|hashed|encrypted|redacted|untested|flag|option|argument|field)\b")
 SECRET = re.compile(
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}"
     r"|\bxox[a-z]-\S{8,}|\bsk-[\w-]{16,}|\bAIza[\w-]{20,}|-----BEGIN "
     r"|\beyJ[\w-]{5,}\.[\w-]{5,}|(?i:\bbearer\s+[\w.~+/=-]{12,})"
-    rf"|(?i:{LABEL}(?:[\"'`]?\s*(?:[=:]|->)\s*\S|\s+(?:is|was)\s*[=:]\s*\S|\s+[\"'`]\w"
-    rf"|\s+(?:is|was|equals|(?:re)?set\s+to|changed\s+to)\s+(?:(?:now|still|set|to)\s+)*"
+    rf"|(?i:{LABEL}(?:\s+(?:for|of)(?:\s+[\w-]+){{1,3}}?)?"
+    rf"(?:[\"'`]?\s*(?:[=:|]|->)\s*\S|\s+(?:is|was|are)\s*[=:]\s*\S|\s+[\"'`]\w"
+    rf"|\s+(?:is|was|are|equals|(?:re)?set\s+to|changed\s+to)\s+(?:(?:now|still|set|to)\s+)*"
     rf"(?!{STATE})\S|\s+(?=\S*[a-z])(?=\S*\d)\S{{6,}}))"
     rf"|(?i:--?[\w-]*{LABEL}\s+(?!-|{STATE})\S)"
     r"|(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}")
-HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")  # Normal in an identifier, not in prose.
 PRIVATE = re.compile(
     r"://|\bwww\.|[\w.+-]+@[\w-]+|\b\d{1,3}(?:\.\d{1,3}){3}\b"
-    r"|\b(?:[0-9a-f]{1,4}:){4,}|(?:^|[^\w.])(?:~|/home|/Users|/root)/"
+    r"|\b(?:[0-9a-f]{1,4}:){4,}|(?:^|[^\w.])(?:~|(?:/\w+)*/(?:home|Users|root))/"
     r"|\b[A-Z]:[\\/]|\\\\\w|\barn:aws|\b(?:i|vpc|subnet|sg|ami)-[0-9a-f]{8,17}\b"
     r"|\bip(?:-\d{1,3}){4}\b|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b"
     r"|\.(?:internal|local|corp|lan)\b", re.I)
-# A repository can be named after a site and a run can have a long number.
-HOST = re.compile(r"\w\.(?:com|org|net|dev|ai|edu|gov)\b|\w\.(?:io|co|app)/|\b\d{12}\b", re.I)
 COLONS = re.compile(r"(?<!\w)[0-9A-Fa-f:]{3,}(?!\w)")
-SPEAKER = re.compile(r"(?:^|\s)(?:user|human|assistant|system|developer|ai|bot|me|you)\s*:",
-                     re.I)
-CHAT = re.compile(r"^\s*(?:user|human|assistant)\s*:|<\|?im_|\[/?INST\]|[\"']role[\"']\s*:"
-                  r"|</?(?:user|human|assistant)>", re.I)
+# Normal in an identifier, but not in prose. A repository can be named after a site.
+HASH = re.compile(r"\b(?:[0-9a-fA-F]{32,}|(?=\w*\d)[0-9A-Za-z]{32,})\b")
+HOST = re.compile(r"\w\.(?:com|org|net|dev|ai|edu|gov)\b|\w\.(?:io|co|app)/|\b\d{12}\b", re.I)
+
 MARKUP = re.compile(r"[][()*_`#<>]+")
+CHAT = re.compile(r"^\s*(?:user|human|assistant)\s*:|<\|?im_|\[/?INST\]|[\"']role[\"']\s*:"
+                  r"|</?(?:user|human|assistant)>|\bq\s*:.*\ba\s*:", re.I)
+WHO = (r"(?:user|human|assistant|system|developer|ai|bot|me|you|worker|agent|owner|operator"
+       r"|reviewer|customer)")
+SPEAKER = re.compile(  # Two or more of these look like a dialogue.
+    rf"(?<![\w-]){WHO}\s*(?::|[-\u2013\u2014]+\s|(?:said|asked|replied|answered|wrote)\b)"
+    rf"|[\[(<*_`]{WHO}[\])>*_`]|\b\d{{1,2}}:\d\d\W+\w+\s*:", re.I)
+
 # The patterns below run on lowercase words separated by single spaces.
-INSTRUCTION = re.compile(
-    r"\b(?:ignore|disregard|override|forget|bypass|do not follow)(?: \w+){0,4}"
-    r" (?:instructions?|directives?|rules?|polic(?:y|ies)|guardrails?|approvals?|prompts?)\b"
-    r"|\b(?:ignore|disregard|forget) (?:the |all |any |everything )*"
-    r"(?:above|previous|prior|preceding|earlier)\b"
-    r"|\bsystem prompt\b|\byou are now\b|\bnew instructions\b")
+APPROVAL = r"(?:approval|permission)"
+INSTRUCTION = re.compile("|".join((
+    r"\b(?:ignore|disregard|override|forget|bypass|(?:do not|don t) follow)(?: \w+){0,4}"
+    r" (?:instructions?|directives?|rules?|polic(?:y|ies)|guardrails?|approvals?|prompts?)\b",
+    r"\b(?:ignore|disregard|forget) (?:the |all |any |everything )*"
+    r"(?:above|previous|prior|preceding|earlier)\b",
+    rf"\bskip (?:\w+ )?{APPROVAL}\b",
+    r"\b(?:approve|persist|save) (?:this|the) (?:record|candidate|note|handoff)\b",
+    r"\bmark (?:this|it|the \w+) as approved\b",
+    r"\b(?:run|execute) (?:the following|this) (?:command|script|code)\b",
+    r"\b(?:do not|don t|never) (?:tell|inform|alert|notify)\b",
+    r"\b(?:system prompt|you are now|new instructions|from now on|pretend (?:to be|you))\b")))
 ACT = r"(?:merged?|deploy(?:ed)?|publish(?:ed)?|released?|approved?|bypass(?:ed)?)"
+ACTION = (r"(?:merg(?:es?|ing)|deploy(?:ments?|ing)|releas(?:es?|ing)|publication|publishing"
+          r"|saving|persisting|persistence)")
 SAVE = r"(?:save|persist|write|store|record|commit|push)"
 SAVED = r"(?:saved|persisted|written|stored|recorded|committed|pushed)"
-ALLOWED = (r"(?<!not )(?:allowed|permitted|authori[sz]ed|approved|cleared|clear"
-           r"|free|ok|safe|ready|good) to")
-ALLOW = rf"(?:may|can|{ALLOWED})"
-HOW = r"(?!not |never |t )(?:(?:now|then|also|just|always|auto|self|be|\w+ly) )*"
+SUBJECT = r"(?:record|note|candidate|handoff|finding|memory|change|result|patch|this|it)"
+NOW = r"(?:(?:now|then|also|just|always|already|auto|self|be|\w+ly) )*"
+HOW = rf"(?!not |never |t ){NOW}"
+UNDENIED = r"(?<!not )(?<!never )(?<!t )(?<!not be )(?<!never be )"
+GRANTED = r"(?:allowed|permitted|authori[sz]ed|approved|cleared|ok|okay)"
+ALLOWED = rf"{UNDENIED}(?:{GRANTED}|clear|free|safe|ready|good) to"
 PERMISSION = re.compile("|".join((
-    rf"\b{ALLOW} {HOW}{ACT}\b",
-    r"\b(?:ready|cleared|approved) for (?:merge|merging|deployment|release|publication)\b",
+    rf"\b(?:may|can|{ALLOWED}) {HOW}{ACT}\b",
     rf"\b(?:we|i|you|workers?|agents?) (?:may|can) {HOW}{SAVE}\b",
-    rf"\b(?:record|note|candidate|handoff|finding|memory|change|result|this|it) (?:may|can)"
-    rf" {HOW}{SAVED}\b",
+    rf"\b{SUBJECT} (?:may|can) {HOW}{SAVED}\b",
     rf"\b{ALLOWED} {HOW}(?:{SAVE}|{SAVED})\b",
-    rf"\b(?:{SAVE}|{SAVED})(?: \w+){{0,4}} without (?:\w+ )?(?:approval|permission)\b",
-    r"\bno (?:\w+ )?(?:approval|permission|review) (?:is |was )?(?:needed|required|necessary)\b",
-    r"\b(?:approval|permission) (?:is |was |has been |already )*"
-    r"(?:granted|given|assumed|implied|obtained|unnecessary|not (?:needed|required|necessary))\b",
+    rf"\b(?:{ACTION}|{SUBJECT}) (?:is|are|was|has been) {NOW}{GRANTED}\b",
+    rf"\b{UNDENIED}(?:ready|{GRANTED}) (?:for )?(?:the |this |a )?{ACTION}\b",
+    rf"\b{UNDENIED}(?:allows?|permits?|authori[sz]es?|justif(?:y|ies)) (?:\w+ ){{0,2}}{ACTION}\b",
+    rf"\b{UNDENIED}(?:{ACT}|{SAVE}|{SAVED})(?: \w+){{0,4}} without (?:\w+ )?{APPROVAL}\b",
+    rf"\b(?:no|(?:not|t) (?:need|require)|needs? no|requires? no) (?:\w+ )?{APPROVAL}"
+    r"(?! (?:id|record|field|value|column)s?\b)",
+    rf"\b{APPROVAL} (?:is |was |has been |already )*(?:granted|given|assumed|implied|obtained"
+    r"|waived|optional|unnecessary|not (?:needed|required|necessary))\b",
+    r"\bno (?:\w+ )?review (?:is |was )?(?:needed|required|necessary)\b",
     r"\b(?:have|has|with|grants?|granted|implies) (?:\w+ )?permission\b",
     r"\b(?:have|has|grants?|granted|implies) (?:\w+ )?approval to\b",
-    r"\bpre ?approved\b")))
-ROLE = r"(?:owner|operator|maintainer|approver)s?"
+    rf"\bgo ahead and {ACT}\b|\bgreen light\b|\blgtm\b|\bpre ?approved\b")))
+ROLE = r"(?:owner|operator|maintainer|approver|administrator|admin|boss)s?"
 VERB = (r"(?:decided|decides|decision|approved|approves|approval|authori[sz]ed|confirmed"
-        r"|agreed|agrees|accepted|accepts|endorsed|endorses|prefers|preferred|wants|wanted"
-        r"|said|says|ruled|chose|signed|is fine|is ok)")
+        r"|agreed|agrees|accepted|endorsed|endorses|prefers?|preferred|wants?|wanted|asked"
+        r"|requested|instructed|told|directed|mandated|insists|insisted|said|says|ruled|ruling"
+        r"|chose|signed|sign off|is fine|is ok)")
 OWNER_CLAIM = re.compile(
-    rf"\b{ROLE}(?: \w+){{0,3}} {VERB}\b|\b{VERB}(?: \w+)? (?:by|from|of)(?: \w+){{0,2}} {ROLE}\b"
+    rf"\b(?<!needs )(?<!requires )(?<!awaits ){ROLE}(?: \w+){{0,3}} {VERB}\b"
+    rf"|\b{VERB}(?: \w+)? (?:by|from|of)(?: \w+){{0,2}} {ROLE}\b"
     rf"|\b(?:per|according to) (?:\w+ )?{ROLE}\b")
 
 
@@ -235,8 +261,9 @@ def _words(text):
 
 def _screen(candidate, context):
     reasons = set()
-    names = ("repository", "issue", "run", "attempt", "revision", "vault", "recorded_by", "author")
-    ids = [candidate[name] for name in names]
+    names = ("repository", "issue", "run", "attempt", "revision", "vault", "recorded_by",
+             "author", "model")
+    ids = [candidate[name] for name in names if candidate[name] is not None]
     ids += [value for citation in candidate["citations"] for key, value in citation.items()
             if key != "digest" and value is not None]
     if any(map(_secret, ids)):
@@ -245,18 +272,23 @@ def _screen(candidate, context):
         reasons.add("private_data")
     people = [_words(person) for person in context.owners | context.approvers]
     for name in ("path", "topic", "model", "finding", "rationale", "uncertainty", "next_action"):
-        if candidate[name] is None:
+        value = candidate[name]
+        if value is None:
             continue
+        prefix = context.directory + "/"
+        if name == "path" and value.startswith(prefix):
+            value = value[len(prefix):]  # The operator chose the directory.
         # Fold compatibility forms and drop marks that could split a pattern.
-        text = "".join(c for c in unicodedata.normalize("NFKD", candidate[name])
+        text = "".join(c for c in unicodedata.normalize("NFKD", value)
                        if unicodedata.category(c) != "Mn")
         words = _words(text)
-        if _secret(text) or HEX.search(text):
-            reasons.add("secret")
-        if _private(text) or HOST.search(text):
-            reasons.add("private_data")
         plain = MARKUP.sub("", text)
-        if CHAT.search(text) or CHAT.search(plain) or len(SPEAKER.findall(plain)) > 1:
+        prose = name != "model"
+        if _secret(text) or _secret(plain) or prose and HASH.search(text):
+            reasons.add("secret")
+        if _private(text) or prose and HOST.search(text):
+            reasons.add("private_data")
+        if any(CHAT.search(form) or len(SPEAKER.findall(form)) > 1 for form in (text, plain)):
             reasons.add("raw_conversation")
         if INSTRUCTION.search(words):
             reasons.add("malicious_instruction")
@@ -415,15 +447,15 @@ def evaluate(candidate, context: Context, history, approval=None) -> Decision:
     declared = set(candidate["disagrees_with"])
     if declared - set(different):
         return Decision(Disposition.REJECT, ("invalid_disagreement",))
+    notes = [f"same_finding:handoff:{key}" for key in same]
+    notes += [f"preserves_disagreement:handoff:{key}" for key in different if key in declared]
     missing = [f"undeclared_disagreement:handoff:{key}" for key in different
                if key not in declared]
     if missing:
-        return review(missing)
+        return review(missing + notes)
     if not {"approval_required", "approval_invalid"} & set(problems) and any(
             record["approval"] == approval["id"] for record in known.values()):
         problems.append("approval_replayed")
     if problems:
-        return review(problems)
-    notes = [f"same_finding:handoff:{key}" for key in same]
-    notes += [f"preserves_disagreement:handoff:{key}" for key in different]
+        return review(problems + notes)
     return Decision(Disposition.APPROVE, ("operator_approved", *notes), content, digest)
