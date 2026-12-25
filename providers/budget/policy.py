@@ -10,7 +10,8 @@ from providers.contract import ACCESS, is_count, strict_json
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 CASH, CREDIT, ALLOWANCE = "cash", "credit", "allowance"
 PAID = (CASH, CREDIT)
-MOST = 10**12  # keeps every sum inside a database integer
+MOST = 10**12  # the largest single amount
+MOST_TOTAL = MOST * 10**6  # the largest sum, still inside a database integer
 
 
 def label(value, where):
@@ -19,9 +20,9 @@ def label(value, where):
     return value
 
 
-def count(value, where, minimum=0):
-    if not is_count(value, minimum) or value > MOST:
-        raise ValueError("%s must be a whole number from %d to %d" % (where, minimum, MOST))
+def count(value, where, minimum=0, most=MOST):
+    if not is_count(value, minimum) or value > most:
+        raise ValueError("%s must be a whole number from %d to %d" % (where, minimum, most))
     return value
 
 

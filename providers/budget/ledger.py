@@ -8,8 +8,8 @@ from dataclasses import astuple, dataclass
 from time import gmtime, strftime
 from typing import Mapping, Optional
 
-from providers.budget.policy import ALLOWANCE, CASH, MOST, PAID, count, label, parse_policy, seconds
-from providers.contract import ACCESS
+from providers.budget.policy import ALLOWANCE, CASH, MOST, MOST_TOTAL, PAID, count, label, parse_policy, seconds
+from providers.contract import ACCESS, is_count
 
 # Reserved, started and uncertain attempts hold their full maximum.
 # Settled, cancelled and expired attempts count only what was charged.
@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS attempts (
     funding TEXT NOT NULL REFERENCES sources, maximum INTEGER NOT NULL, lasts INTEGER NOT NULL,
     request TEXT, request_cents INTEGER,
     state TEXT NOT NULL, deadline INTEGER NOT NULL, closed INTEGER,
-    finished INTEGER NOT NULL DEFAULT 0, flag TEXT);
+    finished INTEGER NOT NULL DEFAULT 0, -- 1 once the client stopped, 2 if it reported unexpected billing
+    flag TEXT);
 CREATE TABLE IF NOT EXISTS charges (
     id TEXT PRIMARY KEY, key TEXT NOT NULL REFERENCES attempts,
     funding TEXT NOT NULL REFERENCES sources, amount INTEGER NOT NULL);
@@ -179,8 +180,11 @@ class Ledger:
         """Confirm that the client has stopped. Nothing can settle before this.
 
         After a crash, call it once the process is known to be gone. A cost the
-        client reports can raise the hold but never lower it.
+        client reports can raise the hold but never lower it. News of a higher
+        cost reopens a settled attempt. A repeated report changes nothing.
         """
+        if reported_cents is not None and not is_count(reported_cents):
+            raise ValueError("a reported cost must be a whole number of cents")
         with self._transaction() as db:
             self._context(db)
             row = self._attempt(db, key)
@@ -188,15 +192,23 @@ class Ledger:
                 raise ValueError("this attempt did not start")
             if row["state"] == "started":
                 self._reopen(db, key)
-            db.execute("UPDATE attempts SET finished = 1 WHERE key = ?", (key,))
+            news = False
             if reported_cents is not None:
-                paid = self._kind(db, row["funding"]) in PAID
+                funding = row["funding"] if self._kind(db, row["funding"]) in PAID else CASH
                 # An absurd report is capped at what can be stored, not dropped.
-                claim = {row["funding"] if paid else CASH: min(reported_cents, MOST)}
-                self._state(db, row, claim)
-                self._compare(db, row, claim)
-            if unexpected_billing:
-                self._flag(db, key, "unexpected_billing")
+                stored = min(reported_cents, MOST_TOTAL)
+                known = db.execute("SELECT amount FROM stated WHERE key = ? AND funding = ?",
+                                   (key, funding)).fetchone()
+                if stored > (known["amount"] if known else 0):
+                    news = stored > self._charged(db, key).get(funding, 0)
+                    self._state(db, row, {funding: stored})
+                    self._compare(db, row, {funding: reported_cents})
+            if row["state"] == "settled" and news:
+                self._reopen(db, key, "reported_after_settlement")
+            if unexpected_billing and row["finished"] != 2:
+                self._reopen(db, key, "unexpected_billing")
+            db.execute("UPDATE attempts SET finished = max(finished, ?) WHERE key = ?",
+                       (2 if unexpected_billing else 1, key))
             return self._attempt(db, key)["state"]
 
     # Trusted billing evidence
@@ -232,7 +244,7 @@ class Ledger:
             row = self._attempt(db, key)
             for funding, amount in totals.items():
                 self._kind(db, funding)
-                count(amount, "total")
+                count(amount, "total", most=MOST_TOTAL)
             totals = {funding: amount for funding, amount in totals.items() if amount}
             if row["state"] in OPEN and not row["finished"]:
                 raise ValueError("cancel or finish this attempt before settling it")
@@ -332,10 +344,14 @@ class Ledger:
             if over(grant.amount, funding=wanted.funding):
                 return "grant_exhausted"
         if kind != ALLOWANCE:
-            if wanted.request is not None and wanted.maximum + sum(
-                    self._total(db, skip=wanted.key, kind=paid, request=wanted.request)
-                    for paid in PAID) > wanted.request_cents:
-                return "over_request_limit"
+            if wanted.request is not None:
+                # A later proposal cannot raise the limit that the request began with.
+                lowest = db.execute("SELECT min(request_cents) AS cents FROM attempts WHERE request = ?",
+                                    (wanted.request,)).fetchone()["cents"]
+                limit = wanted.request_cents if lowest is None else min(lowest, wanted.request_cents)
+                held = sum(self._total(db, skip=wanted.key, kind=paid, request=wanted.request) for paid in PAID)
+                if held + wanted.maximum > limit:
+                    return "over_request_limit"
             if over(policy.limits[kind].per_run, kind=kind, run=wanted.run):
                 return "over_run_limit"
             if over(policy.limits[kind].monthly, kind=kind, since=_month_start(now)):
@@ -369,7 +385,6 @@ class Ledger:
     def _state(self, db, row, totals, statement=False):
         """Keep the largest unconfirmed claim about an attempt, and the largest statement."""
         for funding, amount in totals.items():
-            count(amount, "reported cost")
             db.execute("INSERT OR IGNORE INTO stated VALUES (?, ?, 0, 0)", (row["key"], funding))
             db.execute("UPDATE stated SET amount = max(amount, ?), statement = max(statement, ?) "
                        "WHERE key = ? AND funding = ?",

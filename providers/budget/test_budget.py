@@ -225,6 +225,15 @@ class LimitTests(LedgerCase):
         self.refused(book.reserve(replace(second, key="c", funding="launch-credit")), "over_request_limit")
         self.assertTrue(book.reserve(replace(second, key="d", request="other")))
 
+    def test_a_later_proposal_cannot_raise_the_request_limit(self):
+        book = self.book()
+        first, second = (replace(api(key), request="r", request_cents=cents) for key, cents in (("a", 50), ("b", 100)))
+        self.start(book, first)
+        self.refused(book.reserve(second), "over_request_limit")
+        self.start(book, replace(second, request="r2"))
+        self.refused(book.reserve(replace(second, key="c", request="r2", request_cents=50, maximum=1)),
+                     "over_request_limit")
+
     def test_clock_cannot_go_back_to_an_earlier_budget(self):
         book = self.book()
         book.advance("2026-02-01T00:00:00Z")
@@ -252,9 +261,8 @@ class ReconciliationTests(LedgerCase):
                 "from providers.budget.replay import api\n"
                 "book = Ledger(sys.argv[1])\n"
                 "for key in ('ran', 'waiting'):\n"
-                "    assert book.reserve(api(key))\n"
-                "assert book.start('ran')\n"
-                "os._exit(9)\n")
+                "    book.reserve(api(key))\n"
+                "os._exit(9 if book.start('ran') else 1)\n")
         process = subprocess.run([sys.executable, "-c", code, book.path], cwd=str(ROOT))
         self.assertEqual(process.returncode, 9)
         self.assertEqual(self.cash(book), 100)
@@ -352,6 +360,36 @@ class ReconciliationTests(LedgerCase):
         book.review("a")
         self.assertEqual(book.settle("a", {"cash": 60}), "settled")
         self.assertEqual(self.cash(book), 60)
+
+    def test_news_of_a_higher_cost_reopens_a_settled_attempt(self):
+        for report in ({"reported_cents": 90}, {"reported_cents": 30}, {"unexpected_billing": True}):
+            with self.subTest(report=report), TemporaryDirectory() as root:
+                book = ledger(root)
+                spend(book, api("a"), 20)
+                self.assertEqual(book.finish("a", reported_cents=20), "settled")
+                self.assertEqual(book.finish("a", **report), "uncertain")
+                self.assertEqual(self.cash(book), max(50, report.get("reported_cents", 0)))
+                self.refused(book.reserve(api("b", run="run-2")), "needs_review")
+                book.review("a")
+                self.assertEqual(book.settle("a", {"cash": 20}), "settled")
+                self.assertEqual(book.finish("a", **report), "settled")  # nothing new
+                self.assertIsNone(book.attempt("a")["flag"])
+
+    def test_huge_amounts_are_flagged_and_can_still_settle(self):
+        most = 10**12
+        rules = json.loads(policy(limits={"cash": {"per_run_cents": most, "monthly_cents": most}}))
+        rules["routes"]["claude-api"]["funding"]["cash"] = most
+        book = self.book()
+        book.configure(json.dumps(rules))
+        self.start(book, api("a", maximum=most))
+        book.finish("a", most + 1)
+        self.assertEqual(book.attempt("a")["flag"], "over_maximum")
+        book.finish("a", 10**40)
+        book.charge("bill-1", "a", "cash", most)
+        book.charge("bill-2", "a", "cash", 1)
+        book.review("a")
+        self.assertEqual(book.settle("a", {"cash": most + 1}), "settled")
+        self.assertEqual(self.cash(book), most + 1)
 
     def test_cash_charged_to_a_credit_or_subscription_is_cash(self):
         for proposal in (api("a", "launch-credit"), plan("a")):
@@ -491,7 +529,7 @@ class SelectionTests(LedgerCase):
         self.assertEqual(sum(calls.values()), 0)
 
     def test_a_charge_on_a_subscription_is_flagged_even_if_unreadable(self):
-        for cost, held in ((40, 40), ("lots", 0), (10**30, 10**12)):
+        for cost, held in ((40, 40), ("lots", 0), (10**30, 10**18)):
             with self.subTest(cost=cost), TemporaryDirectory() as root:
                 book = ledger(root)
                 row = dict(json.loads(replay.API_DONE), cost_cents=cost)
