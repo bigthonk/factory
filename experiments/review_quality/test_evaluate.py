@@ -2,10 +2,13 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
 
 from experiments.review_quality import evaluate as ev
 from review.route import route
@@ -40,7 +43,8 @@ def small(revisions=(("r1", "author", "bad()"),), defects=(DEFECT,), **identitie
     return ev.Study(
         {"data": "synthetic", "cases": [dict(
             id="c", language="python", risk="high", criteria="It works",
-            revisions=[dict(id=r, author=a, diff=["+++ b/x.py", "+" + line]) for r, a, line in revisions])]},
+            revisions=[dict(id=r, author=a, diff=["+++ b/x.py", "@@ -0,0 +1 @@", "+" + line])
+                       for r, a, line in revisions])]},
         {"c": list(defects)},
         {"arms": {"g": "gem"}, "identities": people,
          "models": {"claude-example": "claude", "gemini-example": "gemini", "codex-example": "codex"}})
@@ -117,7 +121,7 @@ class FixtureTests(unittest.TestCase):
     def test_every_flag_appears(self):
         self.assertEqual(set(kinds(self.report)), {
             "stale review", "unavailable", "non-independent fallback", "independent fallback",
-            "non-independent reviewer", "no independent review", "model mismatch"})
+            "non-independent reviewer", "no independent review", "model mismatch", "not blind"})
 
     def test_repeated_comments_and_revisions(self):
         five_rounds = self.trials["case-06", "codex"]
@@ -189,9 +193,36 @@ class BlindingTests(unittest.TestCase):
         for line in ("bad()  # by Author", "bad()  # BUG"):
             with self.subTest(line), self.assertRaisesRegex(ValueError, "the packet would show"):
                 small([("r1", "author", line)])
-        with self.assertRaisesRegex(ValueError, "c@r2: the packet would show 'gem'"):
+        with self.assertRaisesRegex(ValueError, "c@r2: the packet would show an author"):
             small([("r1", "gem", "bad()"), ("r2", "author", "fine()  # first written by gem")])
         small([("r1", "author", "bad()  # debugger")])
+
+    def test_packet_errors_do_not_quote_the_answer(self):
+        cases, key = (json.loads((FIXTURES / part).read_text(encoding="utf-8")) for part in ("cases.json", "key.json"))
+        defect = key["case-01"][0]
+        diff = cases["cases"][0]["revisions"][0]["diff"]
+        for hidden in ("author-1", "claude-example", defect["id"], defect["claim"]):
+            leaky = copy.deepcopy(cases)
+            leaky["cases"][0]["revisions"][0]["diff"] = [*diff[:-1], f"{diff[-1]}  # {hidden}"]
+            with tempfile.TemporaryDirectory() as folder:
+                shutil.copy(FIXTURES / "key.json", folder)
+                shutil.copy(FIXTURES / "roster.json", folder)
+                (Path(folder) / "cases.json").write_text(json.dumps(leaky), encoding="utf-8")
+                for args in (["--packet", "case-01@r1"], []):
+                    out, err = io.StringIO(), io.StringIO()
+                    with self.subTest(hidden, args=args), contextlib.redirect_stdout(out), \
+                            contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stopped:
+                        shutil.copy(FIXTURES / "log.jsonl", folder)
+                        ev.main(["--inputs", folder, *args])
+                    self.assertEqual((stopped.exception.code, out.getvalue()), (2, ""))
+                    self.assertNotIn(hidden, err.getvalue())
+
+    def test_packets_do_not_need_a_log(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as out:
+            for part in ("cases.json", "key.json", "roster.json"):
+                shutil.copy(FIXTURES / part, folder)
+            ev.main(["--inputs", folder, "--packet", "case-05@r2"])
+        self.assertIn("Add counts one more use", out.getvalue())
 
     def test_gemini_route_reviews_blind_and_the_authors_provider_cannot(self):
         config = load_config(PROVIDERS / "operator.json")
@@ -265,11 +296,22 @@ class IndependenceTests(unittest.TestCase):
         study = small(author={"provider": "claude", "model": "unlisted"})
         self.assert_not_scored("non-independent reviewer", review(), study)
 
-    def test_an_author_of_an_earlier_revision_is_not_independent(self):
+    def test_an_author_of_any_revision_is_not_independent(self):
         study = small([("r1", "gem", "bad()"), ("r2", "author", "fine()")])
         row, _, report = score(dict(kind="revised", author="author", revision="r2"),
                                review(revision="r2"), study=study)
         self.assertEqual((row["scored"], kinds(report)), (False, ["non-independent reviewer"]))
+        # The second revision need not appear in this arm's log.
+        study = small([("r1", "author", "bad()"), ("r2", "gem", "fine()")])
+        self.assert_not_scored("non-independent reviewer", review(), study)
+        study = small([("r1", "author", "bad()"), ("r2", "other", "fine()")],
+                      other={"provider": "codex", "model": "codex-example"})
+        row, _, report = score(review(finding()), dict(HIT, adjudicator="other"), study=study)
+        self.assertEqual((row["scored"], kinds(report)), (False, ["non-independent adjudicator"]))
+
+    def test_landing_without_an_independent_review_is_flagged(self):
+        self.assertEqual(kinds(score(dict(kind="landed"))[2]), ["no independent review"])
+        self.assertEqual(kinds(score(review(), dict(kind="landed"))[2]), [])
 
     def test_independent_fallback_is_not_credited_to_the_arm(self):
         study = small(other={"provider": "codex", "model": "codex-example"})
@@ -317,13 +359,23 @@ class IndependenceTests(unittest.TestCase):
         study = small(other={"provider": "codex", "model": "codex-example"})
         row, _, report = score(review(finding(), reviewer="other"), dict(HIT, adjudicator="gem"),
                                review(finding()), HIT, study=study)
-        self.assertEqual((row["scored"], row["reason"]), (False, "independent fallback; answer key seen"))
+        self.assertEqual((row["scored"], row["reason"]), (False, "independent fallback; not blind"))
 
         study, events = ev.load(FIXTURES)
         graded_first = next(n for n, e in enumerate(events) if e["issue"] == "case-03" and e["kind"] == "graded")
         events[graded_first] = dict(events[graded_first], adjudicator="reviewer-codex")
         rows = {(r["case"], r["arm"]): r for r in ev.evaluate(study, events)["trials"]}
-        self.assertEqual(rows["case-03", "codex"]["reason"], "answer key seen")
+        self.assertEqual(rows["case-03", "codex"]["reason"], "not blind")
+
+    def test_a_second_look_from_another_arm_is_not_blind(self):
+        study, events = ev.load(FIXTURES)
+        stand_in = next(e for e in events if e["issue"] == "case-02" and e["kind"] == "review" and e["arm"] == "gemini")
+        events = [dict(e, reviewer="reviewer-codex") if e is stand_in else e for e in events]
+        rows = {(r["case"], r["arm"]): r for r in ev.evaluate(study, events)["trials"]}
+        self.assertEqual(rows["case-02", "codex"]["reason"], "not blind")
+
+    def test_a_person_can_grade_when_a_model_family_is_unknown(self):
+        self.assertTrue(score(review(finding()), HIT, review(model="unlisted"))[0]["scored"])
 
     def test_a_reviewer_on_one_arm_cannot_grade_the_same_case_on_another(self):
         study, events = ev.load(FIXTURES)
@@ -352,6 +404,19 @@ class ScoringTests(unittest.TestCase):
         row, totals, _ = score(revised, review(finding()), HIT, review(revision="r2", minutes=3), study=study)
         self.assertEqual((row["caught"], row["missed"], row["only_in_stale_review"]), ([], ["bug"], ["bug"]))
         self.assertEqual(totals["review_minutes"]["sum"], 8)
+
+    def test_clearing_a_defect_that_is_still_there_is_a_miss(self):
+        study = small([("r1", "author", "bad()"), ("r2", "author", "bad() ")],
+                      [dict(DEFECT, revisions=["r1", "r2"])])
+        done = [dict(id="f1", evidence=dict(command="run", observed="fine"))]
+        events = (dict(kind="passed", revision="r1"), review(finding()), HIT,
+                  dict(kind="revised", author="author", revision="r2"), dict(kind="passed", revision="r2"),
+                  review(revision="r2", fixed=done))
+        row, _, report = score(*events, study=study)
+        self.assertEqual(row["router_recommendation"], "operator decision")
+        self.assertEqual((row["missed"], row["wrongly_cleared"]), (["bug"], ["bug"]))
+        self.assertIn("bug (wrongly cleared)", ev.markdown(report))
+        self.assertEqual(score(*events, review(finding(), revision="r2"), study=study)[0]["caught"], ["bug"])
 
     def test_repeating_a_fixed_defect_is_a_false_positive(self):
         study = small([("r1", "author", "bad()"), ("r2", "author", "fine()")])
@@ -442,6 +507,7 @@ class InputTests(unittest.TestCase):
             "not in the roster": [START, review(reviewer="stranger")],
             "current revision": [START, dict(kind="requested", revision="r2")],
             "nonnegative integer": [START, review(minutes=True)],
+            "another claim": [START, review(finding()), review(dict(finding(), claim="Something else"))],
             "at least one ruling": [START, review(finding()), graded()],
             "cannot name a model": [START, review(reviewer="judge", model="codex-example")],
             "was not reported": [START, HIT],
@@ -467,6 +533,13 @@ class InputTests(unittest.TestCase):
     def test_bad_cases_and_keys(self):
         with self.assertRaisesRegex(ValueError, "anchor"):
             small(defects=[dict(DEFECT, revisions=["r1", "r2"])])
+        study = small([("r1", "author", "++bad();")], [dict(DEFECT, anchor="++bad()")])
+        self.assertEqual(ev.added(study.cases["c"]["revisions"][0]), ["++bad();"])
+        for size, body in ((2, ["+a", "@@ -0,0 +1 @@"]), (2, ["+a", "b"]), (2, ["+a"]), (1, ["+a", "+b"]), (1, ["-a"])):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "hunk"):
+                ev.added({"diff": ["--- /dev/null", "+++ b/x.py", f"@@ -0,0 +1,{size} @@", *body]})
+        with self.assertRaisesRegex(ValueError, "at least one hunk"):
+            ev.added({"diff": []})
         with self.assertRaisesRegex(ValueError, "repeated defect"):
             small(defects=[DEFECT, DEFECT])
         with self.assertRaisesRegex(ValueError, "unknown author provider"):
@@ -474,12 +547,18 @@ class InputTests(unittest.TestCase):
         study, _ = ev.load(FIXTURES)
         cases = {"data": "synthetic", "cases": list(study.cases.values())}
         roster = {"arms": study.arms, "models": study.models, "identities": study.people}
+        with self.assertRaisesRegex(ValueError, "c: a hunk"):  # clean controls are checked too
+            broken = {"id": "c", "language": "go", "risk": "low", "criteria": "It works",
+                      "revisions": [{"id": "r1", "author": "author-1", "diff": ["@@ -0,0 +1,2 @@", "+a"]}]}
+            ev.Study({"data": "synthetic", "cases": [broken]}, {"c": []}, roster)
         with self.assertRaisesRegex(ValueError, "exactly the cases"):
             ev.Study(cases, {}, roster)
         with self.assertRaisesRegex(ValueError, "reserved"):
             ev.Study(cases, study.key, dict(roster, models=dict(study.models, **{"claude-example": "person"})))
         with self.assertRaisesRegex(ValueError, "'provider' must be one of"):
             small(gem={"provider": "gemni", "model": "gemini-example"})
+        with self.assertRaisesRegex(ValueError, "at least one arm"):
+            ev.Study(cases, study.key, dict(roster, arms={}))
         with self.assertRaisesRegex(ValueError, "its own reviewer"):
             ev.Study(cases, study.key, dict(roster, arms={"a": "reviewer-codex", "b": "reviewer-codex"}))
         broken = copy.deepcopy(roster)

@@ -16,7 +16,7 @@ python3 -m unittest discover -s experiments/review_quality
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 46 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
+The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 52 and 4 tests, both `OK`. They pass on Python 3.9 and 3.12. Invalid input exits with status 2 and prints no report.
 
 ## Sample result
 
@@ -45,7 +45,7 @@ What the cases show:
 
 ## Independence
 
-An arm is one assigned reviewer. A review counts for its arm only if that reviewer did it, and its identity, provider and model family differ from everyone who has authored the change so far. The family comes from the model, because one provider's route can serve another's model. If a review names the model that answered, that model decides. Otherwise the roster's model is assumed, and `model_confirmed` in the JSON shows how many reviews named theirs.
+An arm is one assigned reviewer. A review counts for its arm only if that reviewer did it, and its identity, provider and model family differ from everyone who authored any revision of the case, whether or not that revision appears in the arm's log. The family comes from the model, because one provider's route can serve another's model. If a review names the model that answered, that model decides. Otherwise the roster's model is assumed, and `model_confirmed` in the JSON shows how many reviews named theirs.
 
 | Flag | Meaning |
 | --- | --- |
@@ -55,10 +55,10 @@ An arm is one assigned reviewer. A review counts for its arm only if that review
 | `independent fallback` | A stand-in is independent, but its work says nothing about the assigned reviewer |
 | `model mismatch` | A different model answered than the roster names |
 | `unresolved stop` | The review followed an outcome that only an operator may move past, such as `approval_required` or a model mismatch, with no `resumed` event in between |
-| `answer key seen` | The reviewer graded this case, on any arm, before reviewing it |
+| `not blind` | The reviewer had already graded or adjudicated this case, or reviewed it on another arm |
 | `stale review` | The change had a newer revision when the review arrived |
 | `non-independent adjudicator` | Shares an identity, provider or family with anyone who authors or reviews the same case, on any arm and at any time. Their rulings are ignored. |
-| `no independent review` | The router recommends an operator decision, but no review of the current revision was independent |
+| `no independent review` | The change landed or the router recommends an operator decision, but no review of the current revision was independent |
 
 The last flag points at a gap in the review path. The router compares names, not model families, so it accepts a review from the author's own family. This experiment reports that and leaves the recommendation as it is.
 
@@ -69,7 +69,7 @@ The last flag points at a gap in the review path. The router compares names, not
 | Measure | Definition |
 | --- | --- |
 | Caught | Planted defects reported in scope as a blocker or should-fix, in a counted review of a revision that contains them. Each counts once per trial. |
-| Missed | Planted defects in a revision that got a counted, current review, and not caught. One reported only as a nit or out of scope is missed and marked underrated, because the router would let it through. |
+| Missed | Planted defects in a revision that got a counted, current review, and not caught. One reported only as a nit or out of scope is missed and marked underrated, because the router would let it through. One that a later review marks as fixed while it is still there is missed too, unless it is reported again. |
 | False positives | Distinct blocker or should-fix findings ruled false, or that describe a defect the reviewed revision does not have |
 | Repeats | Findings that match one the same arm already raised in that trial |
 | Review minutes | All counted reviews in scored trials, including stale ones and repeats |
@@ -92,11 +92,11 @@ Unknown minutes and costs are shown with their coverage. A rate is left blank if
 | File | Content |
 | --- | --- |
 | [cases.json](fixtures/cases.json) | Criteria, language, risk class and the diff and author of each revision |
-| [key.json](fixtures/key.json) | Planted defects for each case, or `[]` for a clean control. `anchor` is text on an added line of exactly the revisions that have the defect, and loading fails if it is not. |
+| [key.json](fixtures/key.json) | Planted defects for each case, or `[]` for a clean control. `anchor` is text on an added line of exactly the revisions that have the defect. Loading fails if it is not, or if a diff's hunk sizes are wrong. |
 | [roster.json](fixtures/roster.json) | The reviewer for each arm, the model behind each identity and the family of each model. A person has `"person": true`. |
 | [log.jsonl](fixtures/log.jsonl) | What happened, ordered by minute. Exact repeats of an event are ignored. |
 
-`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. It is also refused if it would show the name of anyone who authored the case or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
+`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. It needs no log. The reviewer sees only the criteria, revision and diff, and its error messages do not quote the inputs. It is also refused if it would show the name or model of anyone who authored the case, or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
 
 ## Proposed event extension
 
@@ -112,6 +112,8 @@ This is a local proposal, and no shared file changes. Events keep the fields of 
 | `graded` | `adjudicator`, `rulings`, optional `minutes` |
 
 A ruling has a `finding` and a `ruling`: `defect` with the `defect` from the key, `false`, `extra`, or `repeat` with the earlier finding in `of`.
+
+A ruling belongs to a finding ID and is reused whenever that ID comes back on the same arm. As the router requires, one ID must always mean one problem. To enforce that, an ID keeps its first claim, apart from case and spacing. Record a reworded comment under a new ID and rule it a `repeat`.
 
 ```json
 {"id":"x1","minute":14,"issue":"case-01","arm":"gemini","kind":"graded","adjudicator":"person-1","minutes":2,"rulings":[{"finding":"f1","ruling":"defect","defect":"negative-amount"}]}
