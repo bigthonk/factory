@@ -1,0 +1,330 @@
+{
+  "as_of_minute": 52,
+  "comparison": {
+    "cohorts": [
+      {
+        "model": "model-1",
+        "off": {
+          "accepted": 2,
+          "active_minutes": {
+            "applicable": 2,
+            "median": 12.5,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "total": 25
+          },
+          "actual_usd_micros": {
+            "applicable": 2,
+            "median": 130000,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "total": 260000
+          },
+          "attempts": 3,
+          "degraded": {
+            "attempts": 0,
+            "degraded": 0,
+            "missing": 0,
+            "observed": 0
+          },
+          "first_check": {
+            "applicable": 2,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "passed": 0
+          },
+          "first_start": 1,
+          "issues": 2,
+          "last_start": 14,
+          "reopened": 0,
+          "repeat_failures": {
+            "applicable": 2,
+            "issues": 1,
+            "missing": 0,
+            "observed": 2,
+            "open": 0
+          },
+          "retries": {
+            "applicable": 2,
+            "count": 1,
+            "missing": 0,
+            "observed": 2,
+            "open": 0
+          },
+          "running": 0,
+          "tokens": {
+            "applicable": 2,
+            "median": 1300,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "total": 2600
+          },
+          "workers": 2
+        },
+        "on": {
+          "accepted": 2,
+          "active_minutes": {
+            "applicable": 2,
+            "median": 12,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "total": 24
+          },
+          "actual_usd_micros": {
+            "applicable": 2,
+            "median": 80000,
+            "missing": 1,
+            "observed": 1,
+            "open": 0,
+            "total": 80000
+          },
+          "attempts": 3,
+          "degraded": {
+            "attempts": 3,
+            "degraded": 1,
+            "missing": 0,
+            "observed": 3
+          },
+          "first_check": {
+            "applicable": 2,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "passed": 1
+          },
+          "first_start": 22,
+          "issues": 2,
+          "last_start": 31,
+          "reopened": 0,
+          "repeat_failures": {
+            "applicable": 2,
+            "issues": 1,
+            "missing": 0,
+            "observed": 2,
+            "open": 0
+          },
+          "retries": {
+            "applicable": 2,
+            "count": 1,
+            "missing": 0,
+            "observed": 2,
+            "open": 0
+          },
+          "running": 0,
+          "tokens": {
+            "applicable": 2,
+            "median": 950,
+            "missing": 0,
+            "observed": 2,
+            "open": 0,
+            "total": 1900
+          },
+          "workers": 3
+        },
+        "risk": "low",
+        "size": "small",
+        "task": "fix",
+        "workers_in_both": 1
+      }
+    ],
+    "compared": 4,
+    "excluded": {
+      "arm_not_recorded": [
+        "issue-6"
+      ],
+      "mixed_arms": [
+        "issue-5"
+      ],
+      "mixed_models": [],
+      "no_counterpart": [
+        "issue-7"
+      ],
+      "not_started": [
+        "issue-8"
+      ]
+    },
+    "issues": 8
+  },
+  "coverage": {
+    "assigned_not_run": 0,
+    "attempts": 10,
+    "issues": 8,
+    "memory": {
+      "off": 4,
+      "on": 5
+    },
+    "not_recorded": 1,
+    "running_with_memory": 1
+  },
+  "failures": {
+    "not_recorded": {
+      "attempts": 1,
+      "failures": 0,
+      "missing": 1,
+      "observed": 0,
+      "repeated": 0
+    },
+    "off": {
+      "attempts": 4,
+      "failures": 3,
+      "missing": 0,
+      "observed": 4,
+      "repeated": 1
+    },
+    "on": {
+      "attempts": 5,
+      "failures": 1,
+      "missing": 2,
+      "observed": 3,
+      "repeated": 1
+    }
+  },
+  "lookups": {
+    "attempts": {
+      "attempts": 5,
+      "degraded": 3,
+      "missing": 0,
+      "observed": 5
+    },
+    "count": 5,
+    "ms": {
+      "median": 260,
+      "missing": 1,
+      "recorded": 4,
+      "total": 2620
+    },
+    "statuses": {
+      "degraded": 1,
+      "denied": 0,
+      "no_hits": 0,
+      "ok": 2,
+      "stale": 0,
+      "timeout": 1,
+      "unavailable": 1
+    },
+    "tokens": {
+      "median": 75,
+      "missing": 1,
+      "recorded": 4,
+      "total": 450
+    }
+  },
+  "missed": {
+    "available": 6,
+    "handoffs": [
+      {
+        "evidence": "evidence-2",
+        "issue": "issue-4",
+        "open": false,
+        "reason": "not_read"
+      },
+      {
+        "evidence": "evidence-1",
+        "issue": "issue-7",
+        "open": true,
+        "reason": "not_retrieved_degraded"
+      },
+      {
+        "evidence": "evidence-2",
+        "issue": "issue-7",
+        "open": true,
+        "reason": "not_retrieved_degraded"
+      }
+    ],
+    "issues": 4,
+    "missed": 3,
+    "missing": 0,
+    "observed": 4,
+    "open": 2
+  },
+  "reuse": {
+    "dependent_checks": 1,
+    "distinct_evidence": 1,
+    "in_accepted_issues": 2,
+    "issues": 4,
+    "missing": 2,
+    "observed": 2,
+    "pairs": 2
+  },
+  "schema": "memory-report/0-draft",
+  "stages": {
+    "available": {
+      "from_other_worker": 6,
+      "issues": 4,
+      "missing": 0,
+      "observed": 4,
+      "own": 0,
+      "pairs": 7,
+      "unknown_author": 1
+    },
+    "cited": {
+      "from_other_worker": 2,
+      "from_previous": {
+        "issues": 2,
+        "kept": 2,
+        "previous": 3,
+        "skipped": 0
+      },
+      "issues": 4,
+      "missing": 2,
+      "observed": 2,
+      "own": 0,
+      "pairs": 2,
+      "unknown_author": 0
+    },
+    "read": {
+      "from_other_worker": 3,
+      "from_previous": {
+        "issues": 4,
+        "kept": 3,
+        "previous": 4,
+        "skipped": 0
+      },
+      "issues": 4,
+      "missing": 0,
+      "observed": 4,
+      "own": 0,
+      "pairs": 4,
+      "unknown_author": 1
+    },
+    "retrieved": {
+      "from_other_worker": 4,
+      "from_previous": {
+        "issues": 4,
+        "kept": 4,
+        "previous": 6,
+        "skipped": 0
+      },
+      "issues": 4,
+      "missing": 0,
+      "observed": 4,
+      "own": 0,
+      "pairs": 5,
+      "unknown_author": 1
+    },
+    "verified": {
+      "from_other_worker": 2,
+      "from_previous": {
+        "issues": 2,
+        "kept": 2,
+        "previous": 2,
+        "skipped": 0
+      },
+      "issues": 4,
+      "missing": 2,
+      "observed": 2,
+      "own": 0,
+      "pairs": 2,
+      "unknown_author": 0
+    }
+  },
+  "writes": {
+    "distinct_evidence": 2,
+    "records": 4
+  }
+}
