@@ -35,10 +35,18 @@ Use this checklist after filling in a [worksheet](worksheet.md). The operator do
 These commands run from the repository root. They expect the private `.local/` directory from the [README](README.md), with the replacement's worksheet saved there as `replacement.md`. Git ignores everything in it.
 
 ```sh
-python3 docs/inventory/inventory.py export .local/inventory.md > .local/old.json
-python3 docs/inventory/inventory.py export .local/replacement.md > .local/new.json
-diff .local/old.json .local/new.json
+(
+  stage=$(mktemp -d .local/compare.XXXXXX) || exit 1
+  trap 'rm -rf "$stage"' EXIT
+  umask 077
+  python3 docs/inventory/inventory.py export .local/inventory.md > "$stage/old.json" &&
+  python3 docs/inventory/inventory.py export .local/replacement.md > "$stage/new.json" &&
+  mv -f "$stage/old.json" "$stage/new.json" .local/ &&
+  diff .local/old.json .local/new.json
+)
 ```
+
+Both exports go to a new private directory first. If either one fails, the commands print its error, compare nothing and leave any earlier `old.json` and `new.json` as they were. Fix the worksheet and run them again before reading those files. The exit status is 0 only when both exports succeeded and are identical.
 
 ## Share
 

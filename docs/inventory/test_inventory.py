@@ -1,7 +1,10 @@
 import contextlib
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -271,6 +274,61 @@ class RedactionTests(unittest.TestCase):
                 self.assertRegex(str(caught.exception), r"line \d+")
                 self.assertNotIn(self.CANARY, str(caught.exception))
                 self.assertEqual(printed.getvalue(), "")
+
+
+class CompareCommandTests(unittest.TestCase):
+    """Run the shell block that compare.md tells operators to paste."""
+    EARLIER = {"old.json": "earlier old export\n", "new.json": "earlier new export\n"}
+    INVALID = swap(EXAMPLE, "| Observed | worker | heartbeat | E6 |", "| Observed | worker | heartbeat | E99 |")
+
+    def compare(self, old, new, earlier):
+        """Return the exit status, how often diff ran, and the files left beside the worksheets."""
+        block, = re.findall(r"(?ms)^```sh\n(.*?)^```$", (HERE / "compare.md").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tool, private, wrappers = root / "docs/inventory", root / ".local", root / "bin"
+            for path in (tool, private, wrappers):
+                path.mkdir(parents=True)
+            for name in ("inventory.py", "worksheet.md"):
+                shutil.copy(HERE / name, tool)
+            worksheets = {"inventory.md": old, "replacement.md": new}
+            for name, text in {**worksheets, **earlier}.items():
+                (private / name).write_text(text, encoding="utf-8")
+            wrapper = wrappers / "diff"
+            wrapper.write_text(f'#!/bin/sh\necho run >> "$DIFF_LOG"\nexec "{shutil.which("diff")}" "$@"\n',
+                               encoding="utf-8")
+            wrapper.chmod(0o755)
+            log = root / "diff.log"
+            env = {**os.environ, "DIFF_LOG": str(log), "PATH": f"{wrappers}{os.pathsep}{os.environ['PATH']}"}
+            done = subprocess.run(["sh", "-c", block], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True)
+            runs = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+            left = {path.name: path.read_text(encoding="utf-8") if path.is_file() else None
+                    for path in private.iterdir() if path.name not in worksheets}
+            return done, runs, left
+
+    def test_a_failed_export_keeps_earlier_files_and_is_never_compared(self):
+        pairs = {"old": (self.INVALID, EXAMPLE), "new": (EXAMPLE, self.INVALID),
+                 "both": (self.INVALID, self.INVALID)}
+        for invalid, (old, new) in pairs.items():
+            for earlier in (self.EARLIER, {}):
+                with self.subTest(invalid=invalid, earlier=bool(earlier)):
+                    done, runs, left = self.compare(old, new, earlier)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("worksheet not accepted", done.stderr)
+                    self.assertEqual(done.stdout, "")
+                    self.assertEqual(runs, 0)
+                    self.assertEqual(left, earlier)
+
+    def test_valid_exports_are_published_and_compared(self):
+        changed = swap(EXAMPLE, "| Observed | worker | heartbeat | E6 |", "| Observed | person | heartbeat | E6 |")
+        for new, status in ((EXAMPLE, 0), (changed, 1)):
+            with self.subTest(status=status):
+                done, runs, left = self.compare(EXAMPLE, new, self.EARLIER)
+                self.assertEqual((done.returncode, done.stderr, runs), (status, "", 1))
+                self.assertEqual(bool(done.stdout), bool(status))
+                self.assertEqual({name: json.loads(text) for name, text in left.items()},
+                                 {"old.json": inventory.export(EXAMPLE), "new.json": inventory.export(new)})
 
 
 class ValidationTests(unittest.TestCase):
