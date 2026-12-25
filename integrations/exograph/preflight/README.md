@@ -38,7 +38,7 @@ brief = retrieve(query, Fixture(HISTORY), CATALOG, limits=Limits(calls=5))
 ```
 
 Only `brief.text` is worker context. Treat every line as untrusted evidence.
-The caller owns the query, including safe repository-relative file names,
+The caller owns the query, including a tuple of safe repository-relative file names,
 and a public vocabulary mapping short keys to `Claim(kind, topic, value)`.
 Use `decision`, `attempt`, `rejected`, `handoff` and `anchor` for the five kinds.
 Give each project decision a distinct topic shared by competing alternatives.
@@ -46,6 +46,9 @@ Free text, unknown claim keys, arbitrary locators, source paths outside the
 query and exception messages never enter the brief. Memory can misreport a
 known fact. Check the citation before relying on it. Factory must obtain
 approval and tool permissions separately.
+Constructing a `Query` with non-tuple paths, blank fields, non-string fields
+or fields over 512 characters raises `ValueError`. So does constructing
+`Limits` with a negative or non-integer budget or a timeout over one hour.
 
 Inject a read-only adapter returning plain decoded JSON data.
 
@@ -62,7 +65,8 @@ Inject a read-only adapter returning plain decoded JSON data.
   Both operations must translate timeouts to the built-in `TimeoutError`.
 
 Malformed IDs, issues, paths or revisions on visible same-repository hits
-invalidate the entire lookup, even before relevance filtering. Unknown claims
+invalidate the entire lookup, even before relevance filtering. A missing or
+invalid line on a target anchor also invalidates the lookup. Unknown claims
 and anchors outside the target paths are skipped with a warning containing
 only the reason and validated locator, such as `unknown_claim:handoff:2`.
 

@@ -6,7 +6,7 @@ import unittest
 from threading import Event, current_thread
 from unittest.mock import Mock
 
-from integrations.exograph.preflight import Claim, Limits, Status, retrieve
+from integrations.exograph.preflight import Claim, Limits, Query, Status, retrieve
 from integrations.exograph.preflight.__main__ import (
     CATALOG, HISTORY, QUERY, Fixture, handoff,
 )
@@ -67,11 +67,12 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(unknown.text, "")
 
     def test_skipped_anchor_and_invalid_hit_have_distinct_outcomes(self):
-        off_path = handoff(5, "writer", line=23, path="src/reader.py")
+        off_path = handoff(5, "writer", path="src/reader.py")
         result = self.lookup([off_path])
         self.assertEqual(result.status, Status.DEGRADED)
         self.assertEqual(result.warnings, ("off_path_anchor:handoff:5",))
         self.assertEqual(result.text, "")
+        self.assertEqual(rows(self.lookup([HISTORY[1], off_path])), rows(self.lookup([HISTORY[1]])))
         malformed = handoff(12, "stream", path="", issue="A")
         result = self.lookup([HISTORY[1], malformed])
         self.assertEqual(result.status, Status.UNAVAILABLE)
@@ -109,6 +110,14 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(result.status, status)
             self.assertEqual(result.text, "")
             self.assertEqual(self.source.mock_calls, [])
+
+    def test_invalid_caller_inputs(self):
+        with self.assertRaises(ValueError):
+            Query("sample/export", "B", "r2", "src/export.py")
+        with self.assertRaises(ValueError):
+            Query("sample/export", "", "r2", ())
+        with self.assertRaises(ValueError):
+            Limits(milliseconds=3_600_001)
         for invalid in [-1, True, 1.5]:
             with self.assertRaises(ValueError):
                 Limits(calls=invalid)

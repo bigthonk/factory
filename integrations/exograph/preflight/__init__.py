@@ -15,6 +15,13 @@ class Query:
     revision: str
     paths: tuple[str, ...]
 
+    def __post_init__(self):
+        if type(self.paths) is not tuple:
+            raise ValueError("paths must be a tuple")
+        if any(type(v) is not str or len(v) > 512 or not v.strip()
+               for v in (self.repository, self.issue, self.revision, *self.paths)):
+            raise ValueError("expected nonblank query fields up to 512 characters")
+
 
 class Source(Protocol):
     def search(self, query: Query, *, limit: int, timeout: float) -> list[dict]:
@@ -166,12 +173,12 @@ def _lookup(query, source, catalog, limits, deadline):
                    revision="current" if hit.revision == query.revision else "drift",
                    kind=claim.kind, topic=claim.topic, value=claim.value)
         if claim.kind == "anchor":
-            line = record["line"]
-            if type(line) is not int or not 1 <= line <= 2**31 - 1:
-                raise ValueError
             if hit.path not in query.paths:
                 warnings.add(f"off_path_anchor:{locator}")
                 continue
+            line = record["line"]
+            if type(line) is not int or not 1 <= line <= 2**31 - 1:
+                raise ValueError
             row["anchor"] = f"{hit.path}:{line}"
         rows.append(row)
     return _render(rows, warnings, limits.tokens)
@@ -187,10 +194,6 @@ def retrieve(query: Query, source: Source, catalog: Mapping[str, Claim], *,
     if not limits.calls or not limits.tokens:
         reason = "call_limit" if not limits.calls else "token_limit"
         return Brief(Status.DEGRADED, warnings=(reason,))
-    if any(type(v) is not str or len(v) > 512 or not v.strip()
-           for v in (query.repository, query.issue, query.revision, *query.paths)):
-        raise ValueError("expected nonblank query fields up to 512 characters")
-
     deadline = monotonic() + limits.milliseconds / 1000
     results = Queue(maxsize=1)
 
