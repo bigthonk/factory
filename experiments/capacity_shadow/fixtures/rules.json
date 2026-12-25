@@ -1,0 +1,34 @@
+{
+  "operator": {
+    "version": 1,
+    "allow_metered_api": false,
+    "allow_paid_overages": false,
+    "routes": {
+      "claude-plan": {"provider": "claude", "model": "claude-example", "access": "subscription", "permission": "workspace-write"},
+      "claude-api": {"provider": "claude", "model": "claude-example", "access": "metered_api", "permission": "workspace-write", "reserve_cents": 50},
+      "codex-plan": {"provider": "codex", "model": "codex-example", "access": "subscription", "permission": "workspace-write"},
+      "gemini-plan": {"provider": "gemini", "model": "gemini-example", "access": "subscription", "permission": "read-only"}
+    },
+    "policies": {
+      "implement": {
+        "primary": "claude-plan",
+        "alternatives": ["claude-api", "codex-plan"],
+        "fallback_on": ["quota_exhausted", "quota_unavailable"]
+      },
+      "review": {
+        "primary": "gemini-plan",
+        "alternatives": ["claude-plan"],
+        "fallback_on": ["quota_exhausted", "quota_unavailable"]
+      }
+    }
+  },
+  "pools": {
+    "alpha": {"provider": "claude", "limits": {"5h": 20, "week": 200}, "review_reserve": 1, "priority_reserve": 1},
+    "beta": {"provider": "codex", "limits": {"5h": 16, "week": 200}, "review_reserve": 3, "priority_reserve": 1}
+  },
+  "route_pool": {"claude-plan": "alpha", "codex-plan": "beta", "gemini-plan": "beta"},
+  "repos": {"orchard": 3, "grove": 3},
+  "global_cap": 6,
+  "load_percent": {"build": 15, "light": 5, "review": 5, "recovery": 15},
+  "review_turns": 1
+}

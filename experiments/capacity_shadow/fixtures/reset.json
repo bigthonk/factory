@@ -1,0 +1,23 @@
+{
+  "name": "reset",
+  "about": "Little allowance is left until both five-hour windows reset at minute 300.",
+  "start": 240,
+  "end": 380,
+  "background": [[240, 20]],
+  "ci_wait": [[240, 0]],
+  "host_gaps": [],
+  "quota_gaps": {"alpha": [[300, 303]]},
+  "used_before": {"alpha": {"5h": 12, "week": 40}, "beta": {"5h": 9, "week": 40}},
+  "outside": {},
+  "overages_off": {"claude-plan": true, "codex-plan": true, "gemini-plan": true},
+  "tasks": [
+    {"repo": "orchard", "issue": "index", "arrives": 240, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/index"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "search", "arrives": 242, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/search"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "theme", "arrives": 241, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/theme"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "icons", "arrives": 246, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/icons"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "export", "arrives": 262, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/export"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "forms", "arrives": 265, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/forms"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "cache", "arrives": 296, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/cache"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "soak", "arrives": 250, "priority": 4, "kind": "light", "requires": [], "reads": [], "writes": ["src/soak"], "turns": 1, "work": 10, "review": 4, "backlog": true}
+  ]
+}

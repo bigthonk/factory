@@ -1,0 +1,19 @@
+{
+  "name": "control",
+  "about": "Light work and ample allowance. Both schedulers should agree.",
+  "start": 60,
+  "end": 140,
+  "background": [[60, 20]],
+  "ci_wait": [[60, 0]],
+  "host_gaps": [],
+  "quota_gaps": {},
+  "used_before": {"alpha": {"5h": 2, "week": 20}, "beta": {"5h": 2, "week": 20}},
+  "outside": {},
+  "overages_off": {"claude-plan": true, "codex-plan": true, "gemini-plan": true},
+  "tasks": [
+    {"repo": "orchard", "issue": "index", "arrives": 60, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/index"], "turns": 2, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "guide", "arrives": 62, "priority": 1, "kind": "light", "requires": [], "reads": [], "writes": ["src/guide"], "turns": 1, "work": 10, "review": 6},
+    {"repo": "orchard", "issue": "search", "arrives": 70, "priority": 1, "kind": "build", "requires": ["index"], "reads": [], "writes": ["src/search"], "turns": 2, "work": 25, "review": 6},
+    {"repo": "grove", "issue": "theme", "arrives": 75, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/theme"], "turns": 2, "work": 20, "review": 6}
+  ]
+}

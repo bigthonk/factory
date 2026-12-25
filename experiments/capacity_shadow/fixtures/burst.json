@@ -1,0 +1,27 @@
+{
+  "name": "burst",
+  "about": "Ten issues, outside use and host load arrive together, and two attempts crash.",
+  "start": 60,
+  "end": 220,
+  "background": [[60, 20], [82, 70], [100, 45], [112, 10]],
+  "ci_wait": [[60, 0]],
+  "host_gaps": [],
+  "quota_gaps": {},
+  "used_before": {"alpha": {"5h": 0, "week": 20}, "beta": {"5h": 0, "week": 20}},
+  "outside": {"alpha": [[81, 3]], "beta": [[85, 3]]},
+  "overages_off": {"claude-plan": true, "codex-plan": true, "gemini-plan": true},
+  "tasks": [
+    {"repo": "orchard", "issue": "index", "arrives": 60, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/index"], "turns": 2, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "search", "arrives": 80, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/search"], "turns": 2, "work": 24, "review": 6, "crash": 9},
+    {"repo": "orchard", "issue": "export", "arrives": 81, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/export"], "turns": 2, "work": 24, "review": 6},
+    {"repo": "orchard", "issue": "cache", "arrives": 82, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/cache"], "turns": 2, "work": 24, "review": 6},
+    {"repo": "orchard", "issue": "labels", "arrives": 83, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/labels"], "turns": 2, "work": 24, "review": 6},
+    {"repo": "orchard", "issue": "notes", "arrives": 84, "priority": 2, "kind": "light", "requires": [], "reads": [], "writes": ["src/notes"], "turns": 1, "work": 8, "review": 4},
+    {"repo": "grove", "issue": "theme", "arrives": 80, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/theme"], "turns": 2, "work": 24, "review": 6},
+    {"repo": "grove", "issue": "icons", "arrives": 81, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/icons"], "turns": 2, "work": 24, "review": 6, "crash": 9},
+    {"repo": "grove", "issue": "forms", "arrives": 82, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/forms"], "turns": 2, "work": 24, "review": 6},
+    {"repo": "grove", "issue": "mobile", "arrives": 83, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/mobile"], "turns": 2, "work": 24, "review": 6},
+    {"repo": "grove", "issue": "guide", "arrives": 84, "priority": 2, "kind": "light", "requires": [], "reads": [], "writes": ["src/guide"], "turns": 1, "work": 8, "review": 4},
+    {"repo": "grove", "issue": "footer", "arrives": 150, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/footer"], "turns": 2, "work": 15, "review": 6}
+  ]
+}
