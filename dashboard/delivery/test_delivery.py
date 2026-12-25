@@ -460,10 +460,32 @@ class ReopenTest(unittest.TestCase):
         # Without the first record, nothing says which event had the evidence.
         data["log"].remove(next(r for r in data["log"] if r["kind"] == "accepted"))
         view = report.build(data)
-        self.assertIn("cannot be told apart", issue(view, API, 1)["waits"]["problem"])
+        self.assertIn("cannot be matched", issue(view, API, 1)["waits"]["problem"])
         row = find(view, 0, API)
         self.assertEqual((row["rework"]["known"], row["waits"]["wait"]["unknown"]), (1, 1))
         self.assertIn("1 more unknown", build.show_rework(row)[0])
+
+    def test_a_missing_acceptance_event_cannot_hide_a_retry(self):
+        def late(data):
+            next(e for e in data["events"] if e["id"] == "x3")["minute"] = 751
+
+        def lost(data):
+            data["events"] = [e for e in data["events"] if e["id"] != "x3"]
+        for change in (late, lost):
+            data = self.accept_twice_in_one_minute(first_has_evidence=False)
+            change(data)
+            view = report.build(data)
+            self.assertIn("cannot be matched", issue(view, API, 1)["waits"]["problem"])
+            rework = find(view, 0, API)["rework"]
+            self.assertEqual((rework["known"], rework["retries"]), (1, 0))
+            self.assertIn("1 more unknown", build.show_rework(find(view, 0, API))[0])
+
+    def test_an_unrecorded_acceptance_beside_a_late_event_cannot_hide_a_retry(self):
+        # One record and one event share the minute, but they are different acceptances.
+        data = self.accept_twice_in_one_minute(first_has_evidence=False)
+        data["log"].remove(next(r for r in data["log"] if r["kind"] == "accepted"))
+        next(e for e in data["events"] if e["id"] == "x3")["minute"] = 751
+        self.assertIn("cannot be matched", issue(report.build(data), API, 1)["waits"]["problem"])
 
     def test_a_landing_named_only_by_a_failed_acceptance_is_unclear_rework(self):
         data = inputs()

@@ -13,6 +13,7 @@ from metrics.verified import report as verified
 # What integrations/github says about an issue.
 STATUSES = ("landed", "reopened", "merged_elsewhere", "in_progress", "open",
             "closed_without_landing", "unknown")
+NO_MATCH = "the event log does not accept it at the same minute"
 WAITS = [stage for stage, kind in timeline.STAGES.items() if kind == "wait"]
 FILES = ("outcomes", "log", "events", "spans", "prices")
 TOP = {"note", "as_of", "minute_zero", "events_through", "periods", *FILES}
@@ -91,7 +92,9 @@ def matches(row, repository, events, zero):
     """Return the accepted events that could be the acceptance which the verified report counts.
 
     Events do not say which acceptance had evidence, so pair them with the records of that
-    minute in order. All of the minute's events are returned when they cannot be paired.
+    minute in order. This is safe only if both logs agree on that minute and the ones beside it,
+    where a badly rounded event would be. Otherwise return every event found there, and None if
+    the right one may be missing.
     """
     def minute_of(record):
         return seconds(zero, record["at"]) // 60
@@ -101,25 +104,25 @@ def matches(row, repository, events, zero):
     reopens = {r["at"] for r in repository.of("reopened", issue=row["issue"])}
     standing = [(repository.judge(r, reopens)[0], r["recorded_at"], r["id"], r) for r in claims]
     chosen = min((s for s in standing if s[0]), key=lambda s: s[:3])[3]
-    records = [r for r in claims if minute_of(r) == minute_of(chosen)]
-    name = "%s#%d" % (row["repository"], row["issue"])
+    minute, name = minute_of(chosen), "%s#%d" % (row["repository"], row["issue"])
+    records = [r for r in claims if abs(minute_of(r) - minute) <= 1]
     found = [e for e in events if e["issue"] == name and e["kind"] == "accepted"
-             and e["minute"] == minute_of(chosen)]
-    if len(found) == len(records) == len({r["at"] for r in records}):
+             and abs(e["minute"] - minute) <= 1]
+    same = [r for r in records if minute_of(r) == minute]
+    if [e["minute"] for e in found] == [minute_of(r) for r in records] and (
+            len(same) == len({r["at"] for r in same})):
         return [found[records.index(chosen)]]
-    return found
+    return found + [None] * (len(found) < len(records))
 
 
 def trace(row, repository, events, spans, zero, through):
     """Time one issue from its claim to its first verified acceptance, whatever happened later."""
     if through < row["accepted_at"]:
         return dict(problem="the event log is complete only to " + through)
-    results = [replay(row, accepted, events, spans, zero)
+    results = [replay(row, accepted, events, spans, zero) if accepted else dict(problem=NO_MATCH)
                for accepted in matches(row, repository, events, zero)]
-    if not results:
-        return dict(problem="the event log does not accept it at the same minute")
     if any(result != results[0] for result in results):
-        return dict(problem="its acceptances within one minute cannot be told apart")
+        return dict(problem="its acceptances cannot be matched to their records")
     return results[0]
 
 
@@ -139,7 +142,7 @@ def replay(row, accepted, events, spans, zero):
         if card and card["accepted_minute"] == minute:
             break
     else:
-        return dict(problem="the event log does not accept it at the same minute")
+        return dict(problem=NO_MATCH)
     before, ever = ({e["attempt"] for e in group if e["issue"] == name
                      and e["kind"] == "started" and "attempt" in e}
                     for group in (known[:end], events))
