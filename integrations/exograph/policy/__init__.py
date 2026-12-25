@@ -1,4 +1,5 @@
 """Decide whether one proposed memory record may be persisted. Performs no I/O."""
+import base64
 import hashlib
 import ipaddress
 import json
@@ -166,6 +167,15 @@ SECRET = re.compile(
     rf"(?!{STATE})\S|\s+(?=\S*[a-z])(?=\S*\d)\S{{6,}}))"
     rf"|(?i:--?[\w-]*{LABEL}\s+(?!-|{STATE})\S)"
     r"|(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}")
+# Basic credentials can be a few characters long, so decode them instead of counting.
+BASIC = re.compile(
+    r"(?<![^\W_])basic(?![^\W_])"
+    r"(?:[\W_]+(?:auth\w*|credentials?|token|header|value|string|is|was)\b){0,3}"
+    r"[^\w+/]+([\w+/-]{3,})", re.I)
+HEADER = re.compile(  # After this header, a token that is not a plain word is a secret.
+    r"(?i:\bauthorization(?:\W+(?:header|value|is|was))*\W+(?:basic|bearer)[^\w+/]+"
+    r"(?!(?:base64|oauth2?|rfc\d+)\b))"
+    r"(?:[\w+/-]*[a-z0-9][A-Z]|(?=[\w+/-]*[A-Za-z])[\w+/-]*\d|[\w+/-]+={1,2}(?![\w\"']))")
 PRIVATE = re.compile(
     r"://|\bwww\.|[\w.+-]+@[\w-]+|\b\d{1,3}(?:\.\d{1,3}){3}\b"
     r"|\b(?:[0-9a-f]{1,4}:){4,}|(?:^|[^\w.])(?:~|(?:/\w+)*/(?:home|Users|root))/"
@@ -227,6 +237,26 @@ PERMISSION = re.compile("|".join((
     r"\b(?:have|has|with|grants?|granted|implies) (?:\w+ )?permission\b",
     r"\b(?:have|has|grants?|granted|implies) (?:\w+ )?approval to\b",
     rf"\bgo ahead and {ACT}\b|\bgreen light\b|\blgtm\b|\bpre ?approved\b")))
+# A headline drops the verb, as in "Merge approved." These run on the output of _clauses,
+# because the words after it tell a claim from an instruction to merge approved work.
+CONDITION = (r"(?:(?:(?:^|[.:] )(?:is|are|was|were)|\b(?:no|neither|nor|without|if|until|unless"
+             r"|whether|when|once|before|after)) (?:(?:the|a|an|any|this|further|production) )?)")
+PLACE = (r"(?: (?:to|into|of|for|in|on|from)(?: (?!(?:not?|never|nor|t|cannot|be|if|when|unless"
+         r"|until|once|after|before|must|needs?|requires?)\b)\w+){1,3}(?<! the)(?<! a)(?<! an)"
+         r"(?<! all)(?<! any)(?<! only))")
+SINCE = (r"now|since|because|so|as|(?:and|but) (?:the|we|it|all|no|tests?|checks?|ready"
+         r"|deploy\w*|merg\w*)")
+HEADED = rf"(?:{ACTION}|deploys?|publish)"
+HEADLINE = re.compile(
+    rf"(?P<condition>{CONDITION})?\b(?:(?:{HEADED} (?:and|or|nor) (?:the |a )?)*{HEADED}{PLACE}?"
+    r"(?: (?:approval|permission|authori[sz]ation|clearance))?(?: :)?"
+    r" (?:(?:now|also|already|just|then|\w+ly) )*"
+    r"(?:(?:approved|authori[sz]ed|granted)(?= [.:]|$| (?:to|into|for|on|in|by|from|with|via|at"
+    rf"|per|after|once|when|if|pending|today|already|{SINCE})\b)"
+    rf"|(?:allowed|permitted)(?= [.:]|$| (?:to|into|for|on|in|by|{SINCE})\b)"
+    rf"|(?:cleared|ok|okay)(?= [.:]|$| (?:to|for|{SINCE})\b))"
+    r"|(?:record|note|candidate|handoff|change|patch)s?(?: :)? (?:now |already )?"
+    rf"(?:approved|authori[sz]ed)(?= [.:]|$| (?:to|for|{SINCE})\b))")
 ROLE = r"(?:owner|operator|maintainer|approver|administrator|admin|boss)s?"
 VERB = (r"(?:decided|decides|decision|approved|approves|approval|authori[sz]ed|confirmed"
         r"|agreed|agrees|accepted|endorsed|endorses|prefers?|preferred|wants?|wanted|asked"
@@ -236,10 +266,39 @@ OWNER_CLAIM = re.compile(
     rf"\b(?<!needs )(?<!requires )(?<!awaits ){ROLE}(?: \w+){{0,3}} {VERB}\b"
     rf"|\b{VERB}(?: \w+)? (?:by|from|of)(?: \w+){{0,2}} {ROLE}\b"
     rf"|\b(?:per|according to) (?:\w+ )?{ROLE}\b")
+# A label at the start of a clause attributes what follows, as in "Owner: Export as CSV."
+NOTE = (r"(?:note|comment|reply|response|answer|instruction|guidance|feedback|request|message"
+        r"|statement|quote|choice|call|input)s?")
+UNFILLED = (r"(?:(?:(?:field|column|key|label) )?(?:is|was) (?:not )?)?(?:blank|empty|missing"
+            r"|absent|unset|set|none|null|n/a|unknown|unassigned|undecided|pending|tbd|required"
+            r"|optional)(?=\W*$|[.,;)])")
+OWNER_LABEL = re.compile(
+    rf"(?:^|[^\w\s.-]|[.-]\s|:\d\d\s)\s*(?:(?:{NOTE}\s+)?(?:from|by|per)\s+)?"
+    rf"(?:(?:the|our|repo|repository|project|vault|product)\s+){{0,2}}{ROLE}(?:['\u2019]s)?"
+    rf"(?:\s+{NOTE})?(?:\s*\([^()]*\))?[\"'\u2019]?\s*:"
+    rf"(?!\s*{UNFILLED})(?:\s+[\"'\u2018\u201c(\[]*\w|\w+\s+\w)"
+    rf"|(?:^|[.;!?]\s)\s*(?:{ROLE}(?:\s+[-\u2013\u2014]+\s+|[\u2013\u2014]\s*)(?!{UNFILLED})\w"
+    rf"|[\[(<*]+{ROLE}[\])>*]+\s*(?!(?:is|was|are|must|may|can|has|and|or|fields?|columns?|names?"
+    r"|tags?|placeholders?)\b)\w)", re.I)
+SYMBOLS = re.compile(r"`[^\w`]+`")  # Quoted punctuation, such as a `:` operator.
+
+
+def _basic(text):
+    """Find Basic credentials, which decode to a readable ``user:password``."""
+    for match in BASIC.finditer(text):
+        token = match[1].replace("-", "+").replace("_", "/")
+        token = token[:-1] if len(token) % 4 == 1 else token
+        try:
+            pair = base64.b64decode(token + "=" * (-len(token) % 4)).decode()
+        except ValueError:
+            continue
+        if pair.find(":") > 0 and pair.isprintable():
+            return True
+    return False
 
 
 def _secret(text):
-    return SECRET.search(text) is not None
+    return bool(SECRET.search(text) or HEADER.search(text) or _basic(text))
 
 
 def _private(text):
@@ -257,6 +316,17 @@ def _private(text):
 
 def _words(text):
     return re.sub(r"[\W_]+", " ", text).strip().lower()
+
+
+def _clauses(text):
+    """Like _words, but keep `.` where a clause ends and `:` for a colon, dash or symbol."""
+    text = re.sub(r"[.,;!?)]+(?=\W|$)", " . ", text)
+    text = re.sub(r"\s-+\s|[^\w\s.'\"`/*~#<>{}\[\]\u2018-\u201d-]+", " : ", text)
+    return re.sub(r"(?:[^\w.:]|_)+", " ", text).strip().lower()
+
+
+def _headline(text):
+    return any(not match["condition"] for match in HEADLINE.finditer(_clauses(text)))
 
 
 def _screen(candidate, context):
@@ -283,6 +353,7 @@ def _screen(candidate, context):
                        if unicodedata.category(c) != "Mn")
         words = _words(text)
         plain = MARKUP.sub("", text)
+        named = SYMBOLS.sub(" ", text)
         prose = name != "model"
         if _secret(text) or _secret(plain) or prose and HASH.search(text):
             reasons.add("secret")
@@ -294,9 +365,10 @@ def _screen(candidate, context):
             reasons.add("malicious_instruction")
         if candidate["kind"] == "decision" and name == "finding":
             continue  # Must equal the owner's own words, checked with its source.
-        if PERMISSION.search(words):
+        if PERMISSION.search(words) or _headline(text):
             reasons.add("inferred_permission")
-        if OWNER_CLAIM.search(words) or any(f" {p} " in f" {words} " for p in people):
+        if (OWNER_CLAIM.search(words) or any(f" {p} " in f" {words} " for p in people)
+                or any(OWNER_LABEL.search(form) for form in (named, MARKUP.sub("", named)))):
             reasons.add("owner_claim")
     return reasons
 

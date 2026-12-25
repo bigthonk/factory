@@ -126,7 +126,9 @@ wins automatically.
 Text screening rejects common forms of secrets, private data, chat logs,
 injected instructions, claimed permission and claimed owner statements. The
 patterns can miss a paraphrase and can reject harmless wording. For example,
-commit hashes belong in `revision`, not in prose. Identifiers, including
+commit hashes belong in `revision`, not in prose, and a clause that starts
+with `Owner:` or `Operator:` reads as that person's words unless the value is
+a placeholder such as `unknown`. Identifiers, including
 `model`, are screened for secrets and private data too, but hashes, long
 numbers and domain-style names are allowed there. Paths and topics count as
 prose. The operator's review of the exact content remains the final check.
