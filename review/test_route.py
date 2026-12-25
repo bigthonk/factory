@@ -122,7 +122,7 @@ class FindingTests(unittest.TestCase):
         for first, second in ((nit, outside), (outside, nit)):
             row = Stream().review(first).review(second).row()
             self.assertEqual((row["unresolved"], row["recommendation"]), ([], "check"))
-            self.assertEqual([c["severity"] for c in row["nits"][0]["claims"]],
+            self.assertEqual([c["severity"] for c in row["nits"][0]["reports"]],
                              [first["severity"], second["severity"]])
         row = Stream().review(nit).review(outside).row()
         self.assertEqual(row["reviews"][1]["out_of_scope"], ["F"])
@@ -254,6 +254,28 @@ class AdjudicationTests(unittest.TestCase):
         stream.review(lesser).decide(decision("F", "dismiss"))
         self.assertEqual(stream.review(claim).row(1)["unresolved"], [])
 
+    def test_known_reports_change_nothing_after_a_finding_reopens(self):
+        lesser = finding(severity="should-fix", evidence=dict(RAN, observed="misaligned"))
+        stream = Stream().review(finding()).revise().review(revision="r2", fixed=["F"])
+        stream.review(lesser, revision="r2")
+        for stale in (finding(), finding(evidence=dict(RAN, observed="never seen before"))):
+            row = stream.review(stale).row()
+            self.assertEqual(row["reviews"][-1]["duplicates"], ["F"])
+            self.assertEqual(row["unresolved"][0]["severity"], "should-fix")
+
+        for report in (finding(), finding(evidence=None)):
+            stream = Stream().review(report).decide(decision("F", "dismiss"))
+            stream.review(lesser).decide(decision())
+            row = stream.review(report).row(1)
+            self.assertEqual(row["recommendation"], "fix")
+            self.assertEqual(row["reviews"][-1]["duplicates"], ["F"])
+
+        stream = Stream().review(finding()).decide(decision("F", "dismiss")).decide(decision())
+        self.assertTrue(stream.row(1)["unresolved"][0]["reproduced"])
+        row = stream.review(finding()).row(1)
+        self.assertEqual(row["recommendation"], "fix")
+        self.assertEqual(row["reviews"][-1]["duplicates"], ["F"])
+
     def test_minor_advice_does_not_reopen_a_dismissed_blocker(self):
         other = dict(RAN, observed="label slightly off")
         stream = Stream().review(finding()).decide(decision("F", "dismiss")).add("passed", revision="r1")
@@ -298,6 +320,7 @@ class InputTests(unittest.TestCase):
             Stream().review(finding(severity="urgent")),
             Stream().review(finding(evidence={"command": "tool"})),
             Stream().review(finding()).decide(decision("F", "fixed")),
+            Stream().review().add("adjudication", adjudicator="adjudicator", revision="r1"),
             Stream().add("landed").review(),
             Stream().add("started", author="worker-a", revision="r1"),
         ]
