@@ -1,0 +1,19 @@
+{"id":"m1","minute":0,"issue":"A","kind":"started"}
+{"id":"m2","minute":1,"issue":"B","kind":"started"}
+{"id":"m3","minute":2,"issue":"F","kind":"started"}
+{"id":"m4","minute":3,"issue":"A","kind":"passed"}
+{"id":"m5","minute":4,"issue":"B","kind":"passed"}
+{"id":"m6","minute":5,"issue":"A","kind":"review"}
+{"id":"m7","minute":6,"issue":"B","kind":"review"}
+{"id":"m8","minute":7,"issue":"A","kind":"landed"}
+{"id":"m9","minute":8,"issue":"E","kind":"deferred","reason":"Waits for D, which changes the same files"}
+{"id":"m10","minute":9,"issue":"B","kind":"review"}
+{"id":"m11","minute":10,"issue":"D","kind":"started"}
+{"id":"m12","minute":11,"issue":"F","kind":"deferred","reason":"No worker slot is free"}
+{"id":"m13","minute":12,"issue":"B","kind":"review"}
+{"id":"m14","minute":14,"issue":"D","kind":"passed"}
+{"id":"m15","minute":15,"issue":"B","kind":"review"}
+{"id":"m16","minute":17,"issue":"D","kind":"review"}
+{"id":"m17","minute":18,"issue":"B","kind":"review"}
+{"id":"m18","minute":20,"issue":"D","kind":"review"}
+{"id":"m19","minute":24,"issue":"C","kind":"started"}

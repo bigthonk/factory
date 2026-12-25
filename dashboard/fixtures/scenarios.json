@@ -1,0 +1,17 @@
+[
+  {"page": "index", "name": "Mixed work", "events": "mixed.jsonl", "as_of": 30,
+   "expected": ["A", "B", "C", "D", "E", "F"],
+   "about": "Six issues in different states, with complete evidence."},
+  {"page": "empty", "name": "Empty", "events": "empty.jsonl", "as_of": 10,
+   "expected": ["A", "B"],
+   "about": "Two issues are expected, but the event file has nothing in it."},
+  {"page": "stale", "name": "Stale", "events": "stale.jsonl", "as_of": 95,
+   "expected": ["A", "B", "C"],
+   "about": "The events stopped at minute 12 and the page was built for minute 95."},
+  {"page": "partial", "name": "Partial", "events": "partial.jsonl", "as_of": 30,
+   "expected": ["A", "B", "C", "D", "E"],
+   "about": "Some events are missing, one has an unknown kind and the last line is cut off."},
+  {"page": "duplicate", "name": "Duplicate", "events": "duplicate.jsonl", "as_of": 14,
+   "expected": ["A", "B"],
+   "about": "Some events repeat, one arrives out of order and one reuses an id with different content."}
+]

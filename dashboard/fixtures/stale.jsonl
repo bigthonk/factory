@@ -1,0 +1,6 @@
+{"id":"s1","minute":0,"issue":"A","kind":"started"}
+{"id":"s2","minute":2,"issue":"B","kind":"started"}
+{"id":"s3","minute":5,"issue":"A","kind":"passed"}
+{"id":"s4","minute":8,"issue":"A","kind":"review"}
+{"id":"s5","minute":9,"issue":"C","kind":"deferred","reason":"Waits for A"}
+{"id":"s6","minute":12,"issue":"A","kind":"review"}
