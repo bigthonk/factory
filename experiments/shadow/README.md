@@ -61,7 +61,7 @@ A stream is a JSON Lines file with one decision per line, ordered by minute. Eve
 - `assign` adds `worker`, `policy` and an integer `budget`. Use the same budget unit in both streams.
 - `defer` adds a `reason`. Use the same short words in both streams, because the text is compared exactly.
 
-Take a new snapshot for each dispatcher pass. A repeated line with the same ID and content is ignored. A second assignment of an issue is flagged, and the first is the one compared. Any other second decision on an issue is an error, as are blank lines, unknown fields, decisions from another snapshot and issues the snapshot does not contain.
+Take a new snapshot for each dispatcher pass. A repeated line with the same ID and content is ignored. A second assignment of an issue is flagged, and the first is the one compared. Any other second decision on an issue is an error, as are blank lines, repeated or unknown fields, decisions from another snapshot and issues the snapshot does not contain.
 
 ## Limits
 

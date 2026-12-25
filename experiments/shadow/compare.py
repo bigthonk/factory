@@ -150,16 +150,28 @@ def needs_attention(report):
     return bool(report["undecided"] or report["differences"] or report["flags"])
 
 
+def unique(pairs):
+    """Build an object, refusing repeated keys because the last would silently win."""
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("repeated key in an object")
+    return record
+
+
+def parse(data):
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+
+
 def load(path, lines=False):
-    """Read one JSON document, or one per line, and name the file and line in any error."""
+    """Read one JSON document, or one per line, and name the file and line in any parse error."""
     place, rows = str(path), []
     try:
-        with open(path, encoding="utf-8") as stream:
+        with open(path, "rb") as stream:
             if not lines:
-                return json.load(stream)
+                return parse(stream.read())
             for number, line in enumerate(stream, 1):
                 place = f"{path} line {number}"
-                rows.append(json.loads(line))
+                rows.append(parse(line))
         return rows
     except (ValueError, RecursionError) as error:
         raise ValueError(f"{place}: {error}") from error
@@ -180,7 +192,7 @@ def main():
             raise ValueError("both streams come from the same file")
         streams = load(args.existing, lines=True), load(args.proposed, lines=True)
         report = compare(load(args.snapshot), *streams, args.tolerance)
-    except (OSError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         print(f"cannot compare: {error}", file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2))

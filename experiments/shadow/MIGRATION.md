@@ -9,7 +9,7 @@ One rule holds throughout: **only one dispatcher can act on the queue at any tim
 ## Checks before the comparison
 
 - [ ] Name the component that assigns work today, and how you would see a second one running.
-- [ ] Give the proposed dispatcher its own identity with read-only access. On a disposable project, try to claim an issue, merge and deploy with that identity, and confirm that each is refused.
+- [ ] Give the proposed dispatcher its own identity with read-only access. On a disposable project, try to claim an issue, merge and deploy with that identity, and confirm that each is refused. Give it the same role on the real project and check its effective permissions there too, since a refusal on one project says nothing about another.
 - [ ] Confirm that the proposed dispatcher records decisions to a file and has no route to start a worker.
 - [ ] Freeze each snapshot in a file before either dispatcher reads it. Record its checksum and confirm that both read that version.
 - [ ] Confirm that each stream was written by its own dispatcher. A copied stream always matches.
@@ -50,7 +50,7 @@ A switch is a separate decision by the operator, based on the recorded compariso
 During the comparison, the proposed dispatcher should have changed nothing, but check before relying on that:
 
 1. Stop the proposed dispatcher and remove its access.
-2. Look for anything its identity changed, such as claims, workers, comments or merges.
+2. Look for anything its identity changed, such as claims, workers, comments, merges or deployments.
 3. Stop any worker it started, then release that worker's claim. A claim left behind would keep the existing dispatcher from picking up the issue.
 4. Confirm that the existing dispatcher is still making decisions. If it slowed down or failed, restore its saved configuration and check again.
 
@@ -66,4 +66,4 @@ After a switch:
 6. Take a new snapshot after its first pass. Check that it picked up released issues and left active claims alone.
 7. Keep the snapshots, streams and reports, and write down what triggered the rollback.
 
-Neither list undoes work that already merged. Review it separately.
+Neither list undoes work that already merged or deployed. Review it separately.

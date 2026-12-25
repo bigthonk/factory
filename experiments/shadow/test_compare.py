@@ -79,13 +79,23 @@ class FixtureTests(unittest.TestCase):
     def test_parse_errors_name_the_file_and_line(self):
         with tempfile.TemporaryDirectory() as folder:
             stream = Path(folder, "stream.jsonl")
-            first = json.dumps(assign("p"))
-            for name, second in {"blank line": "\n", "deep nesting": "[" * 200000}.items():
+            first = json.dumps(assign("p")).encode()
+            for name, second in {"blank line": b"\n", "deep nesting": b"[" * 200000, "not UTF-8": b'"\xff"',
+                                 "repeated key": b'{"budget": 35, "budget": 20}'}.items():
                 with self.subTest(name):
-                    stream.write_text(first + "\n" + second, encoding="utf-8")
+                    stream.write_bytes(first + b"\n" + second)
                     result = self.run_script("--proposed", stream)
                     self.assertEqual((result.returncode, result.stdout), (2, ""))
                     self.assertIn("stream.jsonl line 2", result.stderr)
+
+    def test_a_repeated_key_cannot_hide_a_claim(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "snapshot.json")
+            text = (HERE / "snapshot.json").read_text(encoding="utf-8")
+            path.write_text(text.replace('"claims": ["worker-2"]', '"claims": ["worker-2"], "claims": []'), encoding="utf-8")
+            result = self.run_script("--snapshot", path)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertIn("repeated key", result.stderr)
 
 
 class DifferenceTests(unittest.TestCase):
