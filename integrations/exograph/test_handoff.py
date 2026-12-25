@@ -86,11 +86,16 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(group, dict(status="unknown", evidence=[]))
 
     def test_invalid_lookup_does_not_leave_partial_evidence(self):
-        for bad in ("{", self.lines[0], '{"jsonrpc":"2.0","error":{}}',
+        for bad in ("{", "[" * 10000, self.lines[0], '{"jsonrpc":"2.0","error":{}}',
                     '{"jsonrpc":"2.0","result":{"isError":true}}'):
             with self.subTest(bad=bad):
                 self.assertEqual(self.replay(self.lines[:3] + [bad]), preview("unavailable"))
         self.assertEqual(self.replay(self.lines[1:]), preview("unavailable"))
+
+        stale = json.loads(self.lines[0])
+        stale["result"]["structuredContent"]["current"] = False
+        self.assertEqual(self.replay([json.dumps(stale)] + self.lines[1:]),
+                         preview("unavailable"))
 
     def test_competing_corrections_do_not_pick_a_winner(self):
         other = json.loads(self.lines[1])

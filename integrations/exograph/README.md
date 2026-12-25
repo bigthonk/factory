@@ -44,5 +44,7 @@ no permissions.
 
 Disabled mode skips the read. Unavailable mode simulates a failed lookup.
 A file error, invalid JSON, tool error or broken correction also yields
-the unavailable preview, discarding partial results so a missing correction
-cannot silently revive an earlier decision.
+the unavailable preview. For example, if a visible correction points to
+a stale source, the replay discards partial results for all three topics.
+If retrieval omits the correction itself or the visibility or freshness
+filter excludes it, the worker can only report the remaining evidence.

@@ -51,7 +51,7 @@ def preview(memory="replay"):
         try:
             with RESPONSES.open(encoding="utf-8") as lines:
                 claims = evidence(lines)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             memory = "unavailable"
     elif memory not in ("disabled", "unavailable"):
         raise ValueError("unknown memory mode")
