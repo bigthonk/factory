@@ -46,9 +46,9 @@ Fill in the copy by hand from records you already have. The tool never connects 
 
 | Finding | Meaning |
 | --- | --- |
-| `matches` | Every observation agrees with the policy |
-| `differs` | No observation agrees with the policy |
-| `mixed` | Some observations agree and others do not |
+| `matches` | Every observation has the same listed answer as the policy |
+| `differs` | No observation has the policy's answer |
+| `mixed` | Some observations have the policy's answer and others do not |
 | `partly observed` | Nothing disagrees, but at least one observation is unknown |
 | `unwritten` | It happens, and no policy covers it |
 | `not observed` | There may be a policy, but nothing shows what happens |
@@ -56,7 +56,7 @@ Fill in the copy by hand from records you already have. The tool never connects 
 | `unknown` | Neither side is known |
 | `compare by hand` | Both sides say `other`, so read the notes |
 
-A match covers only the tasks and window you recorded. The tool checks that you cited a record, but only you can judge whether the record supports the answer.
+A match covers only the tasks and window you recorded, and it compares only the listed answers. If policy allows three attempts and the scheduler stops after five, both rows say `attempt limit` and the finding is `matches`. Compare limits, timing and exceptions yourself. The tool checks that you cited a record, but only you can judge whether the record supports the answer.
 
 ## What the redacted export contains
 

@@ -21,10 +21,10 @@ class WorksheetError(ValueError):
 def sections(text):
     """Split into (heading, line number, [(line number, line), ...]), keyed by any heading."""
     found = [("", 1, [])]
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(text.split("\n"), 1):
         line = line.rstrip()
-        if "<!--" in line or line.lstrip().startswith(("```", "~~~")):
-            raise WorksheetError(number, "comments and code fences are not supported")
+        if re.search(r"<[A-Za-z/!?]", line) or re.match(r"\s*(```|~~~)", line):
+            raise WorksheetError(number, "HTML, comments and code fences are not supported")
         if re.match(r"\s+[#|]", line):
             raise WorksheetError(number, "start headings and table rows at the first column")
         if re.match(r"#+ ", line):
@@ -39,7 +39,7 @@ def table(lines, number, header):
     rows = []
     for n, line in lines:
         if "|" in line:
-            if len(line) < 2 or line[0] != "|" or line[-1] != "|":
+            if len(line) < 2 or line[0] != "|" or line[-1] != "|" or "\\|" in line:
                 raise WorksheetError(n, "use | only in table rows, as the first and last character")
             rows.append((n, [cell.strip() for cell in line[1:-1].split("|")]))
     if (len(rows) < 2 or rows[0][1] != header or len(rows[1][1]) != len(header)
@@ -166,9 +166,11 @@ def export(text):
     kinds = read_evidence(lines, number, vocabulary)
 
     start = next((i for i, part in enumerate(found) if part[0] == order[0]), len(found))
-    for _, _, lines in found[:start]:
+    for heading, number, lines in found[:start]:
+        if any(name in heading for name, _, _ in expected):
+            raise WorksheetError(number, "transitions belong under their stage headings")
         for n, line in lines:
-            if [cell.strip() for cell in line.strip("|").split("|")] == VIEW_HEADER:
+            if re.match(r"\W*(intended|observed)\W*\|", line, re.I):
                 raise WorksheetError(n, "transition tables belong under their own headings")
     for wanted, (heading, number, lines) in zip(order, found[start:]):
         if heading != wanted:

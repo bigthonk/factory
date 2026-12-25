@@ -343,7 +343,7 @@ Look for the approved revision against the revision that landed.
 | Intended | code host | exact revision | E1 |
 | Observed | code host | later revisions too | E12 |
 
-Notes: The added work had its own approval on C-3. The combined revision had none.
+Notes: The added work had its own approval on C-3. The combined revision had none. C-3 landed at the revision that was approved, which fits either rule.
 
 Open question: Which code host setting let the older approval count?
 
@@ -517,6 +517,6 @@ Look for an issue or change that refers back to work already counted as done.
 | Intended | unknown | unknown | none |
 | Observed | unknown | unknown | none |
 
-Notes: The guide's page on incidents may cover this.
+Notes: The guide has a page on this, but it has not been read.
 
 Open question: What does that page say, and has any landed issue been reopened?

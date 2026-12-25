@@ -14,7 +14,8 @@ Use this checklist after filling in a [worksheet](worksheet.md). The operator do
 - [ ] Fill in the Observed rows from records. Leave `unknown` where a record is missing, even if you are fairly sure.
 - [ ] Check that each record shows the answer itself. A client's name does not show the rule that chose it, and a merge does not show who allowed it.
 - [ ] Add another Observed row when two tasks behaved differently.
-- [ ] Run `check` and read every finding other than `matches`.
+- [ ] Run `check` and read every finding.
+- [ ] For each `matches`, compare the details that the listed answers leave out, such as limits, timing and exceptions. If they disagree, say so in Notes and treat it as a difference.
 - [ ] For each `differs` or `mixed`, decide whether the policy or the behavior is wrong. Record the decision in Notes. Leave the Observed rows as they are.
 - [ ] For each `unwritten`, decide whether people rely on the behavior.
 - [ ] For each `policy unknown`, look for the policy and ask whoever would own it. Change the Intended row to the answer, or to `no policy` once you have looked.
@@ -27,9 +28,17 @@ Use this checklist after filling in a [worksheet](worksheet.md). The operator do
 - [ ] Give the replacement its own worksheet, with the same Intended rows and `Basis` set to `fictional`.
 - [ ] Fill in its Observed rows from the replayed or simulated run.
 - [ ] Compare the two runs task by task before looking at any export. For each fictional task and transition, check the owner, the action and the record behind it. The export merges tasks, so it cannot show that two of them swapped behavior.
-- [ ] Export both worksheets and compare them privately, for example with `diff old.json new.json`. The `basis` line will differ. Explain every other difference.
+- [ ] Export both worksheets and compare them with the commands below. The `basis` line will differ. Explain every other difference.
 - [ ] Compare the private notes as well. The export leaves out timing, limits and the meaning of `other`.
 - [ ] Do not replace a component while its owner or action is unknown for a transition it handles. Trace that transition first, or have the operator accept the gap in writing.
+
+These commands run from the repository root. They expect the private `.local/` directory from the [README](README.md), with the replacement's worksheet saved there as `replacement.md`. Git ignores everything in it.
+
+```sh
+python3 docs/inventory/inventory.py export .local/inventory.md > .local/old.json
+python3 docs/inventory/inventory.py export .local/replacement.md > .local/new.json
+diff .local/old.json .local/new.json
+```
 
 ## Share
 

@@ -70,20 +70,59 @@ class ExampleTests(unittest.TestCase):
             self.assertIs(type(event["minute"]), int)
             self.assertTrue(all(type(event[key]) is str for key in ("id", "issue", "kind")))
 
-    def test_observed_owners_appear_in_cited_events(self):
-        parts = inventory.sections(EXAMPLE)
-        lines = next(lines for heading, _, lines in parts if heading == "## Evidence")
+    def cited(self):
+        lines = next(lines for heading, _, lines in inventory.sections(EXAMPLE) if heading == "## Evidence")
         cited = {}
         for _, (key, kind, _, kept) in inventory.table(lines, 0, inventory.EVIDENCE_HEADER):
-            cited[key] = re.findall(r"\be\d+\b", kept)
+            cited[key] = [self.events[name] for name in re.findall(r"\be\d+\b", kept)]
             self.assertEqual(bool(cited[key]), kind in ("event log", "code host record"))
+        return cited
+
+    def test_cited_events_show_what_the_evidence_says(self):
+        passed = dict(kind="passed", actor="code host")
+        asked = dict(kind="review requested", actor="scheduler", by="checks passed")
+        claimed = dict(kind="claimed", actor="scheduler", client="default", model="default",
+                       choice_rule="fixed default")
+        started = dict(kind="started", actor="worker")
+        beat = dict(kind="heartbeat", actor="worker")
+        c2, c3 = dict(change="C-2", revision="c2r1"), dict(change="C-3", revision="c3r1")
+        expected = {
+            "E3": [dict(kind="selected", actor="scheduler", by="label")] * 2,
+            "E5": [dict(claimed, attempt=attempt) for attempt in (1, 1, 1, 2)],
+            "E7": [dict(started, attempt=attempt, worktree=worktree, base="main")
+                   for attempt, worktree in ((1, "w1"), (1, "w2"), (2, "w4"))],
+            "E8": [dict(started, issue="L-3", attempt=1, worktree="w3", base="C-2")],
+            "E10": [dict(passed, **c2), dict(asked, **c2), dict(passed, **c3), dict(asked, **c3)],
+            "E11": [dict(started, issue="L-2", attempt=1, worktree="w2"),
+                    dict(c2, id="e13", kind="finding", actor="reviewer"),
+                    dict(kind="pushed", actor="worker", attempt=1, worktree="w2", change="C-2",
+                         revision="c2r2", fixes="e13")],
+            "E12": [dict(kind="approved", actor="reviewer", change="C-2", revision="c2r2"),
+                    dict(kind="merged", change="C-3", into="C-2", result="c2r3"),
+                    dict(kind="approval accepted", actor="code host", change="C-2", revision="c2r3",
+                         approval="c2r2")],
+            "E15": [dict(beat, attempt=1), dict(kind="stall reported", actor="person", attempt=1,
+                                                by="manual check", claim="held"),
+                    dict(kind="released", actor="person", attempt=1)],
+        }
+        cited = self.cited()
+        for key, facts in expected.items():
+            self.assertEqual(len(cited[key]), len(facts), key)
+            for event, fact in zip(cited[key], facts):
+                self.assertEqual({name: event.get(name) for name in fact}, fact, key)
+        for event in cited["E6"]:
+            self.assertIn((event["kind"], event["actor"]), {("claimed", "scheduler"), ("heartbeat", "worker")})
+
+    def test_observed_owners_appear_in_cited_events(self):
+        parts = inventory.sections(EXAMPLE)
+        cited = self.cited()
         checked = 0
         for heading, _, lines in parts:
             if not heading.startswith("### "):
                 continue
             for _, (view, owner, _, keys) in inventory.table(lines, 0, inventory.VIEW_HEADER):
                 if view == "Observed" and owner != "unknown":
-                    actors = {self.events[e]["actor"] for key in keys.split(", ") for e in cited[key]}
+                    actors = {event["actor"] for key in keys.split(", ") for event in cited[key]}
                     self.assertIn(owner, actors, heading)
                     checked += 1
         self.assertGreater(checked, 0)
@@ -139,19 +178,23 @@ class ExampleTests(unittest.TestCase):
         last = max(event["minute"] for event in EVENTS
                    if event["kind"] == "heartbeat" and event["issue"] == "L-1" and event["attempt"] == 1)
         self.assertEqual(last, 12)
-        self.assertEqual(self.one("L-1", "stall reported")["minute"], 63)
-        self.assertEqual(self.one("L-1", "released")["minute"], 64)
+        self.assertEqual(self.one("L-1", "stall reported", actor="person", claim="held")["minute"], 63)
+        self.assertEqual(self.one("L-1", "released", actor="person")["minute"], 64)
+        self.one("L-1", "claimed", actor="scheduler", attempt=2, by="automatic retry")
+        self.one("L-1", "started", attempt=2, inherits="nothing")
         self.assertEqual(finding(self.result, "recovery.release"), ("differs", "differs"))
         self.assertEqual(finding(self.result, "recovery.fence"), ("not observed", "not observed"))
 
     def test_stacked_change_was_done_before_it_landed(self):
-        stacked = self.one("L-3", "merged")
-        landed = self.one("L-2", "merged", into="main")
+        self.one("L-3", "selected", actor="person", by="hand", needs="L-2",
+                 override="started before L-2 landed")
+        stacked = self.one("L-3", "merged", actor="person")
+        landed = self.one("L-2", "merged", actor="person", into="main")
         self.assertEqual((stacked["into"], stacked["result"]), (landed["change"], landed["revision"]))
-        self.assertEqual(landed["minute"] - self.one("L-3", "closed")["minute"], 12)
+        self.assertEqual(landed["minute"] - self.one("L-3", "closed", actor="scheduler", by="C-3 merged")["minute"], 12)
         self.assertNotEqual(self.one("L-2", "approved")["revision"], landed["revision"])
         self.assertEqual(finding(self.result, "merge.complete"), ("matches", "differs"))
-        accepted = self.one("L-2", "approval accepted")
+        accepted = self.one("L-2", "approval accepted", actor="code host")
         self.assertEqual((accepted["approval"], accepted["revision"]), ("c2r2", landed["revision"]))
         self.assertEqual(finding(self.result, "review.bind"), ("matches", "differs"))
 
@@ -273,7 +316,8 @@ class ValidationTests(unittest.TestCase):
         self.rejected("needs 4 cells", self.ROW, "| Observed | worker | heartbeat |")
         self.rejected("cite listed", self.ROW, "| Observed | worker | heartbeat | E99 |")
         self.rejected("unique ID", "| E7 | event log |", "| E6 | event log |")
-        self.rejected("comments", self.ROW, f"<!-- {self.ROW} -->")
+        for hidden in (f"<!-- {self.ROW} -->", self.ROW + "\n\n<table>", self.ROW + "\n\n```"):
+            self.rejected("HTML, comments", self.ROW, hidden)
 
     def test_a_displayed_row_is_never_skipped(self):
         bare = self.ROW.strip("| ")
@@ -287,7 +331,12 @@ class ValidationTests(unittest.TestCase):
                 self.rejected("expected the heading", before, f"{extra}\n\n{table}\n\n{before}")
             self.rejected("first column", before, f" {before}\n\n{table}\n\n{before}")
         self.rejected("nothing between", "## Intake", "## Intake\n\n" + table)
-        self.rejected("under their own headings", "## Intake", f"### intake.select\n\n{table}\n\n## Intake")
+        for level in ("#", "##", "###", "####"):
+            self.rejected("under their stage", "## Intake",
+                          f"{level} **intake.select**\n\n{table}\n\n## Intake")
+        for early in (table, table.replace("| View", "| **View**").replace("Observed", "**Observed**"),
+                      self.ROW.strip("| ")):
+            self.rejected("under their own headings", "## Intake", f"## More\n\n{early}\n\n## Intake")
         self.rejected("first column", self.ROW, self.ROW + "\n  " + self.ROW)
         for new in (self.ROW + "\nObserved", "\n" + self.ROW):
             self.rejected("keep table rows together", self.ROW, new)
@@ -295,6 +344,8 @@ class ValidationTests(unittest.TestCase):
     def test_shifted_or_broken_columns_are_rejected(self):
         for new in ("|" + self.ROW, self.ROW + "|"):
             self.rejected("needs 4 cells", self.ROW, new)
+        self.rejected(r"use \| only", self.ROW, "| Observed | worker | heartbeat \\| E6 |")
+        self.rejected(r"use \| only", self.ROW, "text\u2028" + self.ROW)
         header = "| ID | Kind | What it shows | Kept at |\n"
         for rule in ("| --- | --- | | --- |", "| --- | --- | --- |", "| --- | --- | x | --- |"):
             self.rejected("original table header", header + "| --- | --- | --- | --- |", header + rule)

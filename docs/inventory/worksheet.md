@@ -24,7 +24,7 @@ Every transition has one Intended row and one or more Observed rows. Add an Obse
 - **Action** is one of the choices printed above the table. Use `other` when none fits and explain it in Notes.
 - **unknown** is a valid answer in any Owner or Action cell. Leave it in place until you have evidence, and write what would settle it under Open question.
 
-Notes and Open question stay in your private copy. Write `none` when there is nothing to add.
+Notes and Open question stay in your private copy. Write `none` when there is nothing to add. Vertical bars are for table rows only, and the checker rejects HTML, comments and code fences.
 
 Owners: `person` `scheduler` `worker` `reviewer` `provider client` `code host` `nobody` `other`
 
