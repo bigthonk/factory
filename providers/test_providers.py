@@ -13,7 +13,7 @@ from unittest import mock
 import dry_run
 from clients import CLIENTS, FakeAntigravity, fake_clients
 from config import parse_config
-from contract import FALLBACK_CAUSES, FINDINGS_SCHEMA, Budget, strict_json
+from contract import FALLBACK_CAUSES, FINDINGS_SCHEMA, OPERATOR_CAUSES, Budget, strict_json
 from dry_run import BUDGET, available, blind_review, fixture, implement
 from selection import eligible_routes, run, run_all
 
@@ -206,13 +206,25 @@ class OutcomeTests(unittest.TestCase):
             "approval_required": {"status": "error", "code": "approval_required"},
             "model_mismatch": {"model": "other-model"},
             "unexpected_billing": {"cost_cents": 1},
+            "budget_exceeded": {"usage": {"input_tokens": 5000, "total_tokens": -1}},
         }
         defects = ({}, {"usage": []}, {"extra": 1}, {"status": "fine"}, {"output": ""})
         for (reason, stop), defect, code in itertools.product(stops.items(), defects, (0, 1)):
+            if reason == "budget_exceeded" and "usage" in defect:
+                continue  # the defect would replace the counts that show the overrun
             with self.subTest(reason=reason, defect=defect, exit_code=code):
                 response = dict(envelope("claude_done", **dict(stop, **defect)), exit_code=code)
                 result, clients = play(config, implement(1), {"claude-plan": [response]})
                 self.assertEqual((result.state, result.reason), ("paused", reason))
+                self.assertEqual(clients["codex-plan"].invocations, [])
+
+    def test_explicit_stop_codes_are_kept(self):
+        config = operator({"fallback_on": list(FALLBACK_CAUSES)})
+        for code in ("cancelled",) + OPERATOR_CAUSES:
+            with self.subTest(code=code):
+                response = raw("claude_quota_exhausted", stdout=json.dumps({"status": "error", "code": code}))
+                result, clients = play(config, implement(1), {"claude-plan": [response]})
+                self.assertEqual(result.reason, code)
                 self.assertEqual(clients["codex-plan"].invocations, [])
 
     def test_uninterpretable_charge_stops_for_a_person(self):
@@ -520,6 +532,25 @@ class AntigravityTests(unittest.TestCase):
         # Progress text before the reason does not hide it.
         response = raw("gemini_auth_required", stderr="Connecting...\nauthentication required: sign in")
         self.assertEqual(self.review(response)[0].reason, "auth_required")
+
+    def test_incidental_stderr_does_not_authorize_a_switch(self):
+        config = operator(
+            {"primary": "gemini-plan", "alternatives": ["codex-plan"], "fallback_on": ["timeout", "quota_exhausted"]}
+        )
+        request = replace(implement(1), permission="read-only")
+        echo = "working on: " + UntrustedTextTests.ATTACK
+        retry = "timed out connecting, retrying\n"
+        for response, reason in (
+            (dict(envelope("gemini_quota_exhausted", error="invalid model selection"), stderr=retry + "connected"), "failed"),
+            (raw("gemini_auth_required", stderr=retry + "authentication required: sign in"), "auth_required"),
+            (dict(envelope("gemini_quota_exhausted", error="tool failed"), stderr=echo), "failed"),
+            (raw("gemini_auth_required", stderr=echo + "\ntool failed"), "failed"),
+            (raw("gemini_auth_required", stderr=""), "failed"),
+        ):
+            with self.subTest(response=response):
+                result, clients = play(config, request, {"gemini-plan": [response]})
+                self.assertEqual((result.reason, result.why), (reason, "cause_not_authorized"))
+                self.assertEqual(clients["codex-plan"].invocations, [])
 
     def test_client_side_timeout(self):
         result, _ = self.review(envelope("gemini_quota_exhausted", error="timed out after 60s"))

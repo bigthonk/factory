@@ -1,30 +1,28 @@
 """Four fake clients. They read scripted responses and never start a process."""
 import json
 
-from contract import FALLBACK_CAUSES, FINDINGS_SCHEMA, Outcome, is_count, strict_json, valid_output
+from contract import (
+    FALLBACK_CAUSES,
+    FINDINGS_SCHEMA,
+    OPERATOR_CAUSES,
+    Outcome,
+    is_count,
+    strict_json,
+    valid_output,
+)
 
 USAGE_FIELDS = ("input_tokens", "cached_tokens", "output_tokens", "total_tokens")
 
 
-def _note_usage(result, *args):
-    """Record token counts, or return the defect so the caller can raise it later."""
-    try:
-        result["usage"] = _usage(*args)
-    except ValueError as defect:
-        return defect
-    return None
-
-
 def _usage(row, names=USAGE_FIELDS):
-    """Normalize token counts. Absent stays None; a bad value is a ValueError."""
+    """Return (counts, valid). A bad count becomes None and the others are kept."""
     if row is None:
-        return None
+        return None, True
     if not isinstance(row, dict):
-        raise ValueError("usage must be an object")
-    counts = {field: row.get(name) for field, name in zip(USAGE_FIELDS, names)}
-    if any(value is not None and not is_count(value) for value in counts.values()):
-        raise ValueError("invalid token count")
-    return counts
+        return None, False
+    reported = {field: row.get(name) for field, name in zip(USAGE_FIELDS, names)}
+    counts = {field: value if is_count(value) else None for field, value in reported.items()}
+    return counts, all(value is None or is_count(value) for value in reported.values())
 
 
 class FakeClient:
@@ -93,7 +91,7 @@ class FakeClient:
         row = strict_json(raw["stdout"])
         if not isinstance(row, dict):
             raise ValueError("unexpected envelope")
-        defect = _note_usage(result, row.get("usage"))
+        result["usage"], usage_valid = _usage(row.get("usage"))
         # A charge we cannot interpret, or any charge on a subscription.
         cost = row.get("cost_cents")
         if cost is not None:
@@ -103,14 +101,14 @@ class FakeClient:
             if cost and route.access == "subscription":
                 return "unexpected_billing"
         code, model = row.get("code"), row.get("model")
-        if code == "approval_required":
+        if code == "cancelled" or code in OPERATOR_CAUSES:
             return code
         if isinstance(model, str):
             result["reported_model"] = model
             if model != route.model:
                 return "model_mismatch"
-        if defect:
-            raise defect
+        if not usage_valid:
+            raise ValueError("invalid usage")
         if not set(row) <= {"status", "code", "model", "output", "usage", "cost_cents"}:
             raise ValueError("unexpected field")
         if row.get("status") == "error" and raw["exit_code"] != 0:
@@ -184,37 +182,39 @@ class FakeAntigravity(FakeClient):
             return True
         return any(line.strip().lower().startswith(self.NOTICE) for line in stderr.splitlines())
 
-    def _error(self, *messages):
-        # Match the start of a diagnostic only. Model output is never searched.
-        for message in messages:
-            for prefix, status in self.ERRORS:
-                if message.strip().lower().startswith(prefix):
-                    return status
+    def _error(self, error, stderr):
+        # Classify one message: the envelope's error, or else the last line of
+        # stderr. Earlier lines can be progress or echoed text, and model output
+        # is never searched.
+        message = error.strip() or (stderr.strip().splitlines() or [""])[-1]
+        for prefix, status in self.ERRORS:
+            if message.strip().lower().startswith(prefix):
+                return status
         return "failed"
 
     def parse(self, raw, route, request, result):
         stdout, stderr, code = raw["stdout"], raw.get("stderr", ""), raw["exit_code"]
         if not stdout.strip() and code != 0:
-            return self._error(*stderr.splitlines())
+            return self._error("", stderr)
         row = strict_json(stdout)
         if not isinstance(row, dict) or not isinstance(row.get("status"), str):
             raise ValueError("unexpected envelope")
         names = ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens")
-        defect = _note_usage(result, row.get("usage"), names)
+        result["usage"], usage_valid = _usage(row.get("usage"), names)
         status = row["status"]
         if status in ("CANCELED", "INTERRUPTED"):
             return "cancelled"
         if status == "WAITING":
             return "approval_required"
-        if defect:
-            raise defect
+        if not usage_valid:
+            raise ValueError("invalid usage")
         if status in ("INVALID", "RUNNING"):
             return "failed"
         if status == "ERROR" and code != 0:
             error = row.get("error", "")
             if not isinstance(error, str):
                 raise ValueError("error must be a string")
-            return self._error(error, *stderr.splitlines())
+            return self._error(error, stderr)
         if status != "SUCCESS" or code != 0:
             raise ValueError("status and exit code disagree")
         if request.output == "findings":

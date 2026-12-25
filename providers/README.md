@@ -44,9 +44,9 @@ Load the operator file from a location that issue authors and agents cannot chan
 
 ## Requests and outcomes
 
-A `Request` ([contract.py](contract.py)) carries trusted instructions, untrusted text, a permission, an output shape and a budget. The capabilities a client needs follow from the permission and output. Issue text and diffs are passed as one quoted JSON value and are never read during selection. That protects routing and permissions. It does not stop a model from being misled by what it reads.
+A `Request` ([contract.py](contract.py)) carries trusted instructions, untrusted text, a permission, an output shape and a budget. The capabilities a client needs follow from the permission and output. Issue text and diffs are passed as one quoted JSON value and are never read during selection. Client error messages are, so a client that repeats issue text as its final error could trigger a switch, but only to an alternative the operator listed. Quoting protects routing and permissions. It does not stop a model from being misled by what it reads.
 
-A budget covers all attempts together. An attempt starts only when its full share of time and tokens is left, and unknown usage is charged at the full share. Token use is known only afterwards, so an attempt can overrun its share. That pauses the request with `budget_exceeded`, whether the attempt succeeded or failed. A request that has too little left to start its next attempt pauses with `budget_exhausted`. Each call to `run` starts with a full budget, so a caller that reruns a paused request must pass what remains.
+A budget covers all attempts together. An attempt starts only when its full share of time and tokens is left, and unknown usage is charged at the full share or at the parts that were reported, if those are higher. Token use is known only afterwards, so an attempt can overrun its share. That pauses the request with `budget_exceeded`, whether the attempt succeeded or failed. A request that has too little left to start its next attempt pauses with `budget_exhausted`. Each call to `run` starts with a full budget, so a caller that reruns a paused request must pass what remains.
 
 Every client returns the same `Outcome`. Unknown usage, cost or model is `null`, never zero. `cancel_at` simulates a cancellation at a given second. A live adapter would have to stop the client process.
 
@@ -64,7 +64,7 @@ The fake Gemini subscription client builds the command and reads the envelope de
 - Headless runs use `auto` mode where it is available, which approves workspace edits. The adapter always sets `--mode`, using `plan` for read-only work. It never adds `--dangerously-skip-permissions`.
 - The JSON envelope does not name the model, so `reported_model` stays `null`.
 
-The guide does not list error texts for quota or timeouts, or the wording of approval notices. Those strings in [clients.py](clients.py) and [responses.json](fixtures/responses.json) are invented. Check them against real output before building a live adapter. Also confirm there that `plan` mode blocks writes, since allow rules in the user's settings take precedence over it. A read-only checkout is a stronger guarantee. The prompt is one command argument here, and operating systems limit that size (128 KiB is typical on Linux), so large diffs need another way in.
+The guide does not list error texts for quota or timeouts, or the wording of approval notices. Those strings in [clients.py](clients.py) and [responses.json](fixtures/responses.json) are invented. Check them against real output before building a live adapter. The adapter takes a failure's reason from the envelope's `error`, or from the last stderr line when there is none. Also confirm there that `plan` mode blocks writes, since allow rules in the user's settings take precedence over it. A read-only checkout is a stronger guarantee. The prompt is one command argument here, and operating systems limit that size (128 KiB is typical on Linux), so large diffs need another way in.
 
 The Claude, Codex, Grok and metered Gemini clients share an invented envelope. Their capabilities are invented too and say nothing about the real products.
 
