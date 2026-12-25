@@ -83,10 +83,11 @@ Only observation time advances `cooldown`. Repeated polls cannot establish recov
 A `stale_sample` (age greater than `max_age`, default 3), `future_sample`
 or `older_sample` than the last accepted reading defers every proposal.
 Reuse the identical snapshot, including row order, within a timestamp.
-A changed snapshot
-(`conflicting_sample`) or inconsistent work for one occupied key
-(`conflicting_work`) requires a newer, consistent observation. If a route
-changed, cancel the abandoned local hold before reporting its replacement.
+A changed snapshot (`conflicting_sample`) requires a newer observation.
+The gate checks for inconsistent work under one key within a snapshot
+or against a local hold (`conflicting_work`). Callers must ensure consistency
+across successive snapshots. If a route changed, cancel the abandoned local
+hold before reporting its replacement in a newer snapshot.
 These failures keep holds, discard the sample's readings, reset any cooldown
 in progress and request a retry in one minute. Malformed values such as
 negative counts or a backwards simulation clock raise `ValueError`.
