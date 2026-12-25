@@ -100,21 +100,22 @@ class Notes:
         for saved in records:
             if saved.candidate["repository"] != query.repository:
                 raise ValueError("a record of another repository")
+            known = allowed.get(saved.key)
+            usable = known is not None and known.record == saved.record
+            if usable:  # A relevant record may be disputed by one that is not relevant itself.
+                self.disagreements += [(record_id(saved), old)
+                                       for old in saved.candidate["disagrees_with"]]
             paths = [citation["source"].split(":")[1] for citation in saved.candidate["citations"]
                      if citation["source"].startswith("anchor:")]
             path = next((path for path in paths if path in query.paths), None)
             if saved.candidate["issue"] != query.issue and path is None:
                 continue
-            known = allowed.get(saved.key)
-            usable = known is not None and known.record == saved.record
             row = dict(id=record_id(saved), repository=query.repository, visible=True,
                        issue=saved.candidate["issue"], revision=saved.candidate["revision"],
                        path=path or saved.candidate["path"], claim=saved.key if usable else None)
             if self.rows.setdefault(row["id"], row) != row:
                 raise ValueError("two records share an ID")
             self.records.append(saved)
-            if usable:
-                self.disagreements += [(row["id"], old) for old in saved.candidate["disagrees_with"]]
 
     def search(self, query, *, limit, timeout):
         def rank(row):
@@ -165,17 +166,18 @@ def preflight(task, identity, settings, previews, *, supervisor=None,
     seen = []
 
     def look(call):
-        allowed = approved(settings, previews)
         remote = Reader(connect(settings.client, worker.secret), worker, query.repository,
                         int(query.issue), call.io, call.cancellation)
         try:
             remote.open()
             _, here = remote.saved()
-            notes = Notes((*here, *remote.elsewhere()), allowed, query)
+            records = (*here, *remote.elsewhere())
         except WrongWorker:
             raise PermissionError from None
         finally:
             remote.close()
+        allowed = approved(settings, previews)  # Last, because the reads may have taken long.
+        notes = Notes(records, allowed, query)
         brief = notes.mark(retrieve(
             query, notes, {key: claim(saved) for key, saved in allowed.items()}, limits=LIMITS))
         seen.append((brief, tuple(notes.records)))

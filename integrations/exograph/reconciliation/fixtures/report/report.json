@@ -81,7 +81,8 @@
     "both": 0,
     "job_only": 2,
     "memory_only": 1,
-    "neither": 1
+    "neither": 1,
+    "unknown": 0
   },
   "handoffs": [
     {

@@ -177,7 +177,7 @@ class ReaderTests(Case):
         self.assertEqual(self.look().brief, "")
         decide(self.settings, self.previews[0], self.approver, True)
         self.assertEqual(self.look().reason, "ok")
-        self.configure(approvers=["person:other"])
+        self.configure(approvers=self.given["owners"])  # Another person now.
         self.assertEqual(self.look().brief, "")
 
     def test_a_decision_covers_one_preview_and_no_changed_one(self):
@@ -218,6 +218,27 @@ class ReaderTests(Case):
             found = self.look(revision=R1)  # The line fits only without its mark.
         self.assertEqual((found.state, found.brief, found.warnings), ("degraded", "", ("token_limit",)))
 
+    def test_a_correction_counts_even_if_it_is_not_relevant_itself(self):
+        saved = self.ruling()
+        outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
+        proposal = correct(saved, outcome, self.reversed, B)  # No anchor, so no path in common.
+        self.offer(proposal.task, proposal.result)
+        found = self.look(issue="8", revision=R3)
+        self.assertEqual(found.records, (saved,))
+        self.assertEqual(self.rows(found)[0]["disputed_by"], [locator(self.stored()[-1])])
+        self.assertEqual(worker.work({}, found.brief)["cited"], [])
+
+    def test_a_withdrawal_during_the_lookup_counts(self):
+        self.ruling()
+        elsewhere = reader.Reader.elsewhere
+
+        def slow(remote):
+            decide(self.settings, self.previews[0], self.approver, False)
+            return elsewhere(remote)
+
+        with patch.object(reader.Reader, "elsewhere", slow):
+            self.assertEqual(self.look().brief, "")
+
     def test_an_approved_record_of_another_repository_is_refused(self):
         saved = self.ruling()
         place = saved.candidate["path"].replace("export", "other")
@@ -246,7 +267,7 @@ class ReaderTests(Case):
         self.service.tokens[A], self.service.tokens[B] = self.service.tokens[B], self.service.tokens[A]
         found = self.look()
         self.assertEqual((found.state, found.brief, found.continue_task), ("denied", "", True))
-        self.service.tokens[A] = self.service.tokens[B] = "gone"
+        self.service.tokens = {name: secrets.token_hex(16) for name in self.service.tokens}
         self.assertEqual(self.look().reason, "credentials")
 
     def test_an_outage_is_degraded_and_a_later_task_recovers(self):
@@ -565,7 +586,10 @@ class StoryTests(unittest.TestCase):
         def landing_words(trace, stored):
             trace.handoffs[0]["outcome"] = ("accepted", "private-canary")
 
-        for change in (review_words, save_words, outcome_words, landing_words):
+        def kind_words(trace, stored):
+            trace.handoffs[0]["saved"].candidate["kind"] = "private-canary"
+
+        for change in (review_words, save_words, outcome_words, landing_words, kind_words):
             with self.assertRaises(ValueError) as caught:
                 self.build(change)
             self.assertNotIn("canary", str(caught.exception))
@@ -610,6 +634,15 @@ class StoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build(lambda trace, stored: trace.handoffs.pop())
 
+        def reassigned(trace, stored):
+            swap = {A: B, B: A}
+            for row in trace.memory:
+                if row["kind"] == "assigned" and row["attempt"] == "7:2":
+                    row["worker"] = swap[row["worker"]]
+
+        self.assertEqual([row["author_kept"] for row in self.build(reassigned)["handoffs"]],
+                         [True, False, True, True, True, True])
+
         def unvouched(trace, stored):
             for source in trace.handoffs[2]["task"]["sources"].values():
                 source["author"] = "agent:someone"
@@ -617,20 +650,20 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(self.build(unvouched)["handoffs"][2]["citations_kept"], 0)
 
     def test_memory_and_job_failures_stay_apart(self):
-        self.assertEqual(self.build()["failures"], dict(neither=1, memory_only=1, job_only=2, both=0))
+        self.assertEqual(self.build()["failures"], dict(neither=1, memory_only=1, job_only=2, both=0, unknown=0))
 
         def unsaved(trace, stored):
             trace.saves.update({"7:3": "unavailable", "7:2": "unresolved"})
 
         self.assertEqual(self.build(unsaved)["failures"],
-                         dict(neither=0, memory_only=2, job_only=1, both=1))
+                         dict(neither=0, memory_only=2, job_only=1, both=1, unknown=0))
 
         def red(trace, stored):
             for row in trace.job:
                 if row["kind"] == "passed" and row["change"] == "pull-15":
                     row["kind"] = "failed"
 
-        self.assertEqual(self.build(red)["failures"], dict(neither=1, memory_only=0, job_only=2, both=1))
+        self.assertEqual(self.build(red)["failures"], dict(neither=1, memory_only=0, job_only=2, both=1, unknown=0))
 
         def objection(trace, stored):
             for row in trace.runs:
@@ -638,7 +671,35 @@ class StoryTests(unittest.TestCase):
                     row["x_decision"] = "rejected"
 
         self.assertEqual(self.build(objection)["failures"],
-                         dict(neither=0, memory_only=1, job_only=3, both=0))
+                         dict(neither=0, memory_only=1, job_only=3, both=0, unknown=0))
+
+    def test_only_a_review_that_counts_can_fail_a_job(self):
+        def objection(**fields):
+            def change(trace, stored):
+                at = next(n for n, row in enumerate(trace.runs) if row["id"] == "e9")
+                trace.runs.insert(at, dict(trace.runs[at - 1], x_decision="rejected", **fields))
+            return change
+
+        self.assertTrue(self.build(objection())["attempts"][2]["job_failed"])
+        for fields in (dict(x_reviewer=A.upper()), dict(x_independent="false"), dict(revision=R2)):
+            row = self.build(objection(**fields))["attempts"][2]
+            self.assertEqual((row["review"], row["job_failed"]), ("accepted", False))
+
+    def test_a_lost_observation_is_neither_success_nor_failure(self):
+        def lose(log, kind, attempt=None, change=None):
+            def run(trace, stored):
+                rows = getattr(trace, log)
+                rows[:] = [row for row in rows if row["kind"] not in kind or (
+                    row.get("attempt"), row.get("change")) != (attempt, change)]
+            return run
+
+        for change, measure in ((lose("memory", ["lookup"], "8:1"), "lookups"),
+                                (lambda trace, stored: trace.saves.pop("7:3"), "handoff results"),
+                                (lose("job", ["passed"], None, "pull-13"), "checks")):
+            result = self.build(change)
+            self.assertEqual(result["failures"]["unknown"], 1, measure)
+            self.assertIn(dict(measure=measure, missing=1, of=4, unit="attempts"), result["unavailable"])
+            self.assertIn("| unknown |", report.to_markdown(result))
 
     def test_missing_measurements_are_counted_and_never_filled_in(self):
         def lose(trace, stored):

@@ -2,5 +2,5 @@
 
 `reader` gives a fresh worker the approved records. `corrections` turns a landed or reversed
 outcome into one more handoff for the same approval. `report` says what was really used.
-Nothing here approves, merges or decides about a build.
+None of them approves, merges or decides about a build. The demonstration plays the operator.
 """

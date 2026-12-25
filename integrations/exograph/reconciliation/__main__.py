@@ -369,7 +369,7 @@ def steps(story):
                and entry["link_kept"] in (None, True) for entry in report["handoffs"]),
            "keep author and evidence")
     expect(report["memory"]["reuse"]["pairs"] == 1 and report["failures"] == dict(
-        neither=1, memory_only=1, job_only=2, both=0), "separate memory and job failures")
+        neither=1, memory_only=1, job_only=2, both=0, unknown=0), "separate memory and job failures")
     yield row("the report is ready", verified_uses=report["memory"]["reuse"]["pairs"],
               missed=report["memory"]["missed"]["missed"], failures=report["failures"])
 

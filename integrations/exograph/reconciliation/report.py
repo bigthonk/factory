@@ -8,6 +8,7 @@ import json
 
 from integrations.exograph.reconciliation.corrections import RUN, VERDICTS
 from integrations.exograph.reconciliation.reader import locator, record_id
+from integrations.exograph.policy import KINDS
 from integrations.exograph.worker_write.task import load_task
 from metrics.memory import report as reuse
 from metrics.scorecard import scorecard
@@ -97,7 +98,7 @@ def _used(attempts, source):
                         and row["relation"][source] == "other"}) for stage in STAGES}
 
 
-def _handoffs(trace, stored, labels):
+def _handoffs(trace, stored, workers, labels):
     ran = {(row["issue"], row["attempt"]) for row in trace.job if row["kind"] == "started"}
     attempts = reuse.collect(list(enumerate(trace.memory, 1)), ran).attempts.values()
     found = {}
@@ -117,14 +118,16 @@ def _handoffs(trace, stored, labels):
                  for row in have.candidate["citations"]} if have else set()
         author = entry["task"]["attempt"]["actor"]
         decision, landing = entry["outcome"] or (None, None)
-        origin = (None if want.candidate["run"] == RUN else
-                  labels["attempt"][want.candidate["attempt"]])
+        origin, assigned = "reconciliation", author
+        if want.candidate["run"] != RUN:
+            attempt = want.candidate["attempt"]
+            origin, assigned = labels["attempt"][attempt], workers[attempt]
         old = entry["corrects"]
         yield dict(
             handoff=labels["evidence"][source], issue=labels["issue"][want.candidate["issue"]],
-            kind=want.candidate["kind"], recorded_by=labels["worker"][author],
-            made_in=origin or "reconciliation",
-            stored_as_approved=kept, author_kept=bool(have) and have.record.author == author,
+            kind=_word(want.candidate["kind"], KINDS), recorded_by=labels["worker"][author],
+            made_in=origin, stored_as_approved=kept,
+            author_kept=bool(have) and have.record.author == author == assigned,
             citations=len(cited), citations_kept=len(cited & vouched & still),
             other_workers=_used(attempts, source),
             review=_word(decision, VERDICTS), landing=_word(landing, LANDINGS),
@@ -136,30 +139,39 @@ def _handoffs(trace, stored, labels):
         raise ValueError("memory holds a record that nobody approved here")
 
 
+def _reviews(events, author):
+    """The decisions of others about the last revision of one attempt, as `outcomes` counts them."""
+    revisions = [event["revision"] for event in events if "revision" in event]
+    return [_word(event["x_decision"], DECISIONS) for event in events
+            if event["kind"] == "review" and "x_decision" in event
+            and event.get("x_independent") == "true" and event["revision"] == revisions[-1]
+            and event.get("x_reviewer", author).lower() != author.lower()]
+
+
 def _attempts(trace, workers, labels):
-    landed = {event["attempt"] for event in trace.runs if event["kind"] == "landed"}
-    decisions, pulls = {}, trace.pulls()
-    for event in trace.runs:
-        if event["kind"] == "review" and event.get("x_independent") == "true":
-            decisions.setdefault(event["attempt"], []).append(event["x_decision"])
-    for event in trace.runs:
-        if event["kind"] != "started":
+    pulls = trace.pulls()
+    for start in trace.runs:
+        if start["kind"] != "started":
             continue
-        name = event["attempt"]
-        change = "pull-" + pulls[name]
-        checks = [row["kind"] for row in trace.job if row.get("change") == change
+        name = start["attempt"]
+        events = [event for event in trace.runs if event["attempt"] == name]
+        checks = [row["kind"] for row in trace.job if row.get("change") == "pull-" + pulls[name]
                   and row["kind"] in ("passed", "failed")]
         looks = [row["status"] for row in trace.memory
                  if row["kind"] == "lookup" and row["attempt"] == name]
         save = _word(trace.saves.get(name), SAVES)
-        reviewed = [_word(decision, DECISIONS) for decision in decisions.get(name, [])]
+        review = _reviews(events, start["x_author"])[-1:]
+        landed = any(event["kind"] == "landed" for event in events)
+        # None means that the log does not say, which is neither a success nor a failure.
+        memory_failed = (True if any(look in reuse.DEGRADED for look in looks) or save in UNSAVED
+                         else False if looks and save else None)
+        job_failed = (True if checks[-1:] == ["failed"] or review == ["rejected"] or not landed
+                      else False if checks else None)
         yield dict(
-            attempt=labels["attempt"][name], issue=labels["issue"][event["issue"]],
+            attempt=labels["attempt"][name], issue=labels["issue"][start["issue"]],
             worker=labels["worker"][workers[name]], lookup=looks[-1] if looks else None, save=save,
-            checks=checks, review=reviewed[-1] if reviewed else None, landed=name in landed,
-            memory_failed=any(look in reuse.DEGRADED for look in looks) or save in UNSAVED,
-            job_failed=(checks[-1:] != ["passed"] or reviewed[-1:] == ["rejected"]
-                        or name not in landed))
+            checks=checks, review=review[0] if review else None, landed=landed,
+            memory_failed=memory_failed, job_failed=job_failed)
 
 
 def build(trace, stored):
@@ -178,6 +190,7 @@ def build(trace, stored):
     quadrants = {name: sum((row["memory_failed"], row["job_failed"]) == pair for row in attempts)
                  for name, pair in dict(neither=(False, False), memory_only=(True, False),
                                         job_only=(False, True), both=(True, True)).items()}
+    quadrants["unknown"] = len(attempts) - sum(quadrants.values())
     tokens = {row["attempt"]: row["tokens"] for row in trace.memory if row["kind"] == "usage"}
     costs = []
     for name, label in labels["issue"].items():
@@ -189,6 +202,9 @@ def build(trace, stored):
                           usd_covered=actual["attempts_covered"]))
     ran = len(attempts)
     gaps = [
+        ("lookups", sum(row["lookup"] is None for row in attempts), ran, "attempts"),
+        ("handoff results", sum(row["save"] is None for row in attempts), ran, "attempts"),
+        ("checks", sum(not row["checks"] for row in attempts), ran, "attempts"),
         ("lookup latency", memory["lookups"]["ms"]["missing"], memory["lookups"]["count"], "lookups"),
         ("lookup tokens", memory["lookups"]["tokens"]["missing"], memory["lookups"]["count"], "lookups"),
         ("attempt tokens", ran - sum(c["tokens_covered"] for c in costs), ran, "attempts"),
@@ -202,7 +218,7 @@ def build(trace, stored):
     ]
     return dict(
         schema=SCHEMA, simulated=True, as_of_minute=memory["as_of_minute"],
-        handoffs=list(_handoffs(trace, stored, labels)), attempts=attempts,
+        handoffs=list(_handoffs(trace, stored, workers, labels)), attempts=attempts,
         failures=quadrants, costs=costs,
         unavailable=[dict(measure=name, missing=missing, of=of, unit=unit)
                      for name, missing, of, unit in gaps if missing],
@@ -222,6 +238,10 @@ def _say(value):
     if value is None:
         return "-"
     return {True: "yes", False: "no"}[value] if type(value) is bool else str(value).replace("_", " ")
+
+
+def _known(value):
+    return "unknown" if value is None else value
 
 
 def to_markdown(report):
@@ -265,11 +285,12 @@ def to_markdown(report):
     lines += table(["Attempt", "Issue", "Worker", "Lookup", "Save", "Memory failed", "Checks", "Review",
                     "Landed", "Job failed"], [
         [row["attempt"], row["issue"], row["worker"], _say(row["lookup"]), _say(row["save"]),
-         _say(row["memory_failed"]), ", ".join(row["checks"]) or "-", _say(row["review"]),
-         _say(row["landed"]), _say(row["job_failed"])] for row in report["attempts"]])
+         _say(_known(row["memory_failed"])), ", ".join(row["checks"]) or "-", _say(row["review"]),
+         _say(row["landed"]), _say(_known(row["job_failed"]))] for row in report["attempts"]])
     lines += [
-        "Only memory failed: %d. Only the job failed: %d. Both: %d. Neither: %d."
-        % (split["memory_only"], split["job_only"], split["both"], split["neither"]), "",
+        "Only memory failed: %d. Only the job failed: %d. Both: %d. Neither: %d. "
+        "Not known: %d." % tuple(split[name] for name in (
+            "memory_only", "job_only", "both", "neither", "unknown")), "",
         "Repeat failures: %d of %d recorded failures had already happened in an earlier attempt."
         % (sum(row["repeated"] for row in repeats.values()),
            sum(row["failures"] for row in repeats.values())), "",

@@ -45,7 +45,7 @@ A memory failure is a lookup or a save that did not work. A job failure is a las
 | attempt-3 | issue-1 | worker-1 | ok | no record | no | passed | accepted | yes | no |
 | attempt-4 | issue-2 | worker-2 | unavailable | saved | yes | failed, passed | accepted | yes | no |
 
-Only memory failed: 1. Only the job failed: 2. Both: 0. Neither: 1.
+Only memory failed: 1. Only the job failed: 2. Both: 0. Neither: 1. Not known: 0.
 
 Repeat failures: 1 of 3 recorded failures had already happened in an earlier attempt.
 

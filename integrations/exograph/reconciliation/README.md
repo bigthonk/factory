@@ -1,6 +1,6 @@
 # From an approved handoff to what landed
 
-One worker leaves a handoff. Did anyone use it, did it survive review, and does memory still say the right thing after the merge is reversed? This directory connects the existing memory parts to answer that. It never approves, merges or changes a record.
+One worker leaves a handoff. Did anyone use it, did it survive review, and does memory still say the right thing after the merge is reversed? This directory connects the existing memory parts to answer that. The reader, the corrections and the report approve nothing, merge nothing and change no record. Only the demonstration plays the operator who approves.
 
 It needs Python 3.9 or newer and only the standard library. All data is **synthetic**.
 
@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 38 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+The suites run 42 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -26,7 +26,7 @@ The suites run 38 and 4 tests and each prints `OK`. The first command follows tw
 {"step": "reordered and repeated events", "same_candidate": true, "commit": "saved", "records": 3, "appends": 3}
 {"step": "memory is down when issue 8 starts", "lookup": "unavailable", "repeats": ["nested-values"], "accepted": 15, "lesson": "routine", "records": 4, "appends": 4}
 {"step": "the merge is reversed", "corrects": ["ruling", "shortcut"], "says": "Review rejected the finding behind pull request 12. Pull request 13 landed in its place. Pull request 14 reversed it later.", "records": 6, "appends": 6}
-{"step": "the report is ready", "verified_uses": 1, "missed": 2, "failures": {"neither": 1, "memory_only": 1, "job_only": 2, "both": 0}, "records": 6, "appends": 6}
+{"step": "the report is ready", "verified_uses": 1, "missed": 2, "failures": {"neither": 1, "memory_only": 1, "job_only": 2, "both": 0, "unknown": 0}, "records": 6, "appends": 6}
 {"step": "the next worker asks before it follows a disputed ruling", "asks": ["ruling"], "current": ["ruling-reversed", "shortcut-reversed"], "older": ["correction", "ruling", "shortcut"], "records": 6, "appends": 6}
 {"step": "passed"}
 ```
@@ -101,9 +101,9 @@ proposal = correct(record, outcome, github, "agent:writer-a", anchor)
 
 | Section | Meaning |
 | --- | --- |
-| Origin | **Made in** is the attempt that wrote the handoff, or `reconciliation` for a correction. **Stored as approved** means exactly one record with this ID that equals the approved one. **Author kept** compares the service's stamp with the worker who ran the attempt. **Evidence kept** counts citations whose origin, author and digest match both the launcher's sources and the stored record. **Link kept** means that a correction still cites and contradicts its record. |
-| Used | Other workers who retrieved, read or cited the record, and uses that a reviewer confirmed. A worker's own record never counts, and neither does a check by the worker or a writer of the record. |
-| Failures | **Memory failed**: a lookup or save that did not work. **Job failed**: the last check did not pass, the last review rejected it, or it did not land. An earlier failed check is in the list of checks and among the repeat failures. |
+| Origin | **Made in** is the attempt that wrote the handoff, or `reconciliation` for a correction. **Stored as approved** means exactly one record with this ID that equals the approved one. **Author kept** means that the service's stamp names the worker who was assigned the attempt, or for a correction the identity that proposed it. **Evidence kept** counts citations whose origin, author and digest match both the launcher's sources and the stored record. **Link kept** means that a correction still cites and contradicts its record. |
+| Used | Other workers whose lookup found the record, who were shown it and who cited it, and uses that a reviewer confirmed. A lookup can find a record that the brief leaves out. A worker's own record never counts, and neither does a check by the worker or a writer of the record. |
+| Failures | **Memory failed**: a lookup or save that did not work. **Job failed**: the last check failed, the last independent review of the last revision rejected it, or it did not land. Without a record of the lookup, the handoff or a check the answer is unknown. An earlier failed check is in the list of checks and among the repeat failures. |
 | Costs, unavailable | Sums cover only attempts with a figure. What is missing is counted and never estimated. |
 
 Loopback times say nothing about a real service, so lookup latency stays unavailable here. Lookup tokens are the upper bound that the preflight charges, one for each byte. Token and dollar figures of attempts are invented.
