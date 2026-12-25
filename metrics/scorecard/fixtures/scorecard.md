@@ -36,7 +36,7 @@ Worker minutes over the same observed issues: 49. Overlapping workers each count
 
 ## Cost in USD
 
-Estimated and actual cover different attempts. Do not add or subtract them.
+Estimated and actual costs may cover different attempts. Do not add them.
 
 | Basis | Recorded | Attempts covered | Attempts |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ Landed and accepted show the minute each was reached. Costs show the attempts co
 | `A` | 2 | 10 | 10 | 3 | passed | 0 | 0 | 0 | 13 | 14 | 0 | 0.400000 (1 of 1) | 0.380000 (1 of 1) |
 | `B` | 3 | 18 | 23 | 11 | failed | 1 | 1 | 1 | 34 | 35 | 0 | 1.500000 (3 of 3) | 0.800000 (2 of 3) |
 | `C` | 12 | 8 | 8 | 2 | passed | 0 | 0 | 0 | 34 | 34 | 0 | 0.200000 (1 of 1) | missing (0 of 1) |
-| `D` | missing | 30 so far | 30 | missing | failed | 0 | 0 | 1 | 24 | - | 0 | missing (0 of 1) | missing (0 of 1) |
-| `E` | 10 so far | not applicable | - | not applicable | not applicable | - | - | 0 | - | - | 0 | not applicable | not applicable |
-| `F` | 5 | 10 so far | 10 | not applicable | passed | 1 | 0 | 0 | 17 | - | 1 | 0.100000 (1 of 2) | 0.100000 (1 of 2) |
+| `D` | missing | 30 so far | 30 so far | missing | failed | 0 | 0 | 1 | 24 | - | 0 | missing (0 of 1) | missing (0 of 1) |
+| `E` | 10 so far | not applicable | not applicable | not applicable | not applicable | not applicable | not applicable | 0 | - | - | 0 | not applicable | not applicable |
+| `F` | 5 | 10 so far | 10 so far | not applicable | passed | 1 | 0 | 0 | 17 | - | 1 | 0.100000 (1 of 2) | 0.100000 (1 of 2) |
 | `G` | 20 | 8 | 8 | 7 so far | passed | 0 | 0 | 0 | - | - | 0 | 0.150000 (1 of 1) | 0.150000 (1 of 1) |

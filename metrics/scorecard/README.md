@@ -30,22 +30,24 @@ Applicable issues are the observed, open and missing ones together. Totals and m
 
 | Measure | Definition | Missing when |
 | --- | --- | --- |
-| Queue time | From `queued` to the first `started`. | There is no `queued`, an attempt has no start, or a change exists with no attempt. |
-| Active time | Minutes with at least one attempt running. Overlapping workers count once. | An attempt has no start, or a change exists with no attempt. |
+| Queue time | From `queued` to the first `started`. | Work is recorded with no `queued`, an attempt that ran has no start, or a change exists with no attempt. |
+| Active time | Minutes with at least one attempt running. Overlapping workers count once. | An attempt that ran has no start, or a change exists with no attempt. |
 | Worker minutes | The same intervals added up, so overlapping workers each count. | As for active time. |
 | Review delay | Minutes with at least one review request waiting for its first `review`. Asking again while waiting does not restart the clock. | A `review` has no waiting request. |
-| First check | The first `passed` or `failed` on the issue, across all its changes. A replacement change does not reset it. The denominator is issues with an observed check. | A change exists with no check. |
+| First check | The first `passed` or `failed` on the issue, across all its changes. A replacement change does not reset it. The denominator is issues with an observed first check. | A change exists but the issue has no check, or a change landed before the issue's first check. |
 | Retries | Attempts started when an earlier attempt exists and none is running. One started while another runs is a parallel attempt. | As for active time. |
 | Interventions | Recorded `intervention` events. The denominator is all issues. | Never detected. Zero means none recorded. |
 | Landed | At least one of the issue's changes has reached the default branch. The denominator is all issues. | Never detected. |
 | Accepted | An `accepted` event names changes that met the acceptance criteria, and all of them have reached the default branch. The later of the two sets the minute. The denominator is all issues. | Never detected. |
-| Cost | The sum of `cost` events, kept apart by basis. Coverage is attempts with a cost of that basis out of all attempts. | No attempt has a cost of that basis. A recorded zero is observed. |
+| Cost | The sum of `cost` events, kept apart by basis. Coverage is attempts with a cost of that basis out of all attempts named in the log. | No attempt has a cost of that basis. A recorded zero is observed. |
+
+An attempt ran if the log has its start, its stop or an actual cost. One with only an estimate is a plan, so it affects cost coverage and nothing else.
 
 Every accepted issue has landed, so "landed, not accepted" is the difference between the two. Repeated acceptances count once. `reopened` cancels earlier acceptances until a new one arrives.
 
 Active time and review delay can overlap, so do not add them. Active time is added up across issues, so two issues worked on at once both count.
 
-Estimated and actual cost are never combined, and neither fills a gap in the other. They usually cover different attempts, so their difference means little unless both cover all of them.
+Estimated and actual cost are never combined, and neither fills a gap in the other. They may cover different attempts, so their difference means little unless both cover all of them.
 
 ## Stacked changes
 
@@ -72,7 +74,7 @@ This is a local proposal. It keeps the `id`, `issue`, `minute` and `kind` fields
 
 Here `C` is accepted at minute 34, when `b2` carries `c1` to the default branch.
 
-- An issue with one attempt or one change may leave out its name, as the replay does. Mixing named and unnamed ones on an issue is an error.
+- An issue with one attempt or one change may leave out its name, as the replay does. Mixing named and unnamed ones on an issue is an error. An unnamed change belongs to its issue alone, so no other event can refer to it.
 - Attempt names are local to an issue. Change names are shared, so one change can serve two issues. Record its landing once.
 - A `passed` or `failed` event is the combined result for one revision, not one job.
 - `cost` events add up. Send increments, not running totals. Refunds are not supported.

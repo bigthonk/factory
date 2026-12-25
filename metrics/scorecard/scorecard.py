@@ -60,24 +60,28 @@ def validate(event):
 
 def new_issue():
     return dict(
-        queued=None, attempts={}, changes=set(), unnamed=set(), checks=[],
+        queued=None, attempts={}, changes=set(), checks=[], late_check=False,
         requests={}, waits=[], reviews=0, unmatched_reviews=0, retries=0,
         parallel=0, interventions=0, acceptances=[], reopened=0,
     )
 
 
+def has_run(attempt):
+    """An attempt with only an estimate is still a plan."""
+    return attempt["start"] is not None or attempt["stop"] is not None or "actual" in attempt["costs"]
+
+
 def names_in(event, row, field, plural=None):
-    """Return the named attempts or changes. An unnamed one takes the issue's name."""
+    """Return the named attempts or changes, or a placeholder no event can name."""
     issue = event["issue"]
     if field in event:
         names = [event[field]]
     elif plural in event:
         names = event[plural]
     else:
-        names = [issue]
-        row["unnamed"].add(field)
+        names = [issue + " unnamed"]
     used = set(row[field + "s"]) | set(names)
-    if field in row["unnamed"] and used != {issue}:
+    if issue + " unnamed" in used and len(used) > 1:
         raise ValueError("issue " + issue + " mixes named and unnamed " + field + "s")
     return names
 
@@ -102,16 +106,15 @@ def collect(events):
 
         if kind in ("started", "stopped", "cost"):
             name = names_in(event, row, "attempt")[0]
-            known = name in attempts
-            if kind == "started":
-                if known:
-                    raise ValueError(where + "attempt already recorded")
-                if any(a["stop"] is None for a in attempts.values()):
-                    row["parallel"] += 1
-                elif attempts:
-                    row["retries"] += 1
             attempt = attempts.setdefault(name, dict(start=None, stop=None, costs={}))
             if kind == "started":
+                if attempt["start"] is not None or attempt["stop"] is not None:
+                    raise ValueError(where + "attempt already started or stopped")
+                others = [a for a in attempts.values() if a is not attempt and has_run(a)]
+                if any(a["stop"] is None for a in others):
+                    row["parallel"] += 1
+                elif others:
+                    row["retries"] += 1
                 attempt["start"] = minute
             elif kind == "stopped":
                 if attempt["stop"] is not None:
@@ -123,7 +126,7 @@ def collect(events):
                 costs = attempt["costs"]
                 costs[event["basis"]] = costs.get(event["basis"], 0) + micros
         elif kind == "queued":
-            if row["queued"] is not None or attempts:
+            if row["queued"] is not None or any(map(has_run, attempts.values())):
                 raise ValueError(where + "issue already queued or started")
             row["queued"] = minute
         elif kind == "intervention":
@@ -136,6 +139,8 @@ def collect(events):
             row["changes"].update(names)
             change = names[0]
             if kind in ("passed", "failed"):
+                if not row["checks"] and row["changes"] & landed:
+                    row["late_check"] = True
                 row["checks"].append(kind)
             elif kind == "review_requested":
                 row["requests"].setdefault(change, minute)
@@ -176,7 +181,8 @@ def measure(status, minutes=None, **extra):
 
 
 def score_issue(row, reached, as_of):
-    attempts = list(row["attempts"].values())
+    recorded = list(row["attempts"].values())
+    attempts = [a for a in recorded if has_run(a)]
     lost_start = any(a["start"] is None for a in attempts)
     absent = "missing" if row["changes"] else "not_applicable"
 
@@ -213,7 +219,9 @@ def score_issue(row, reached, as_of):
         review = measure("not_applicable")
     review["reviews"] = row["reviews"]
 
-    if row["checks"]:
+    if row["late_check"]:
+        first_check = dict(status="missing", result=None)
+    elif row["checks"]:
         first_check = dict(status="observed", result=row["checks"][0])
     else:
         first_check = dict(status=absent, result=None)
@@ -235,7 +243,7 @@ def score_issue(row, reached, as_of):
         accepted_minute=min(accepted, default=None),
         verified_off_default=bool(row["acceptances"]) and not accepted,
         reopened=row["reopened"],
-        cost={basis: total_cost(attempts, basis) for basis in BASES},
+        cost={basis: total_cost(recorded, basis) for basis in BASES},
     )
 
 
@@ -338,11 +346,11 @@ def show(value):
     return "-" if value is None else value
 
 
-def show_time(row):
+def show_measure(row, key="minutes"):
     if row["status"] == "observed":
-        return row["minutes"]
+        return row[key]
     if row["status"] == "open":
-        return "%d so far" % row["minutes"]
+        return "%d so far" % row[key]
     return row["status"].replace("_", " ")
 
 
@@ -393,7 +401,7 @@ def to_markdown(card):
         "- Recorded interventions: %d." % total["interventions"]["count"],
         "- Completed reviews: %d." % total["review_delay"]["reviews"],
         "", "## Cost in USD", "",
-        "Estimated and actual cover different attempts. Do not add or subtract them.", "",
+        "Estimated and actual costs may cover different attempts. Do not add them.", "",
     ]
     lines += table(["Basis", "Recorded", "Attempts covered", "Attempts"], [
         [basis.capitalize(), total["cost"][basis]["usd"] or "missing",
@@ -404,10 +412,10 @@ def to_markdown(card):
     lines += table(
         ["Issue", "Queue", "Active", "Worker", "Review", "First check", "Retries", "Parallel",
          "Interventions", "Landed", "Accepted", "Reopened", "Estimated", "Actual"],
-        [["`%s`" % name, show_time(r["queue_time"]), show_time(r["active_time"]),
-          show(r["active_time"]["worker_minutes"]), show_time(r["review_delay"]),
-          r["first_check"]["result"] or r["first_check"]["status"].replace("_", " "),
-          show(r["retries"]["count"]), show(r["retries"]["parallel"]), r["interventions"],
+        [["`%s`" % name, show_measure(r["queue_time"]), show_measure(r["active_time"]),
+          show_measure(r["active_time"], "worker_minutes"), show_measure(r["review_delay"]),
+          show_measure(r["first_check"], "result"), show_measure(r["retries"], "count"),
+          show_measure(r["retries"], "parallel"), r["interventions"],
           show(r["landed_minute"]), show(r["accepted_minute"]), r["reopened"],
           show_cost(r["cost"]["estimated"]), show_cost(r["cost"]["actual"])]
          for name, r in card["issues"].items()],

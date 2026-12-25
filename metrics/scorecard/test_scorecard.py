@@ -161,6 +161,41 @@ class RuleTests(unittest.TestCase):
         row = self.issue((1, "A", "failed", dict(change="x")), (2, "A", "passed", dict(change="y")))
         self.assertEqual(row["first_check"]["result"], "failed")
 
+    def test_first_check_after_a_landing_is_missing(self):
+        row = self.issue((1, "A", "landed", dict(change="x")), (2, "A", "passed", dict(change="y")))
+        self.assertEqual(row["first_check"], dict(status="missing", result=None))
+
+    def test_unnamed_change_is_not_shared(self):
+        card = build(stream((1, "A", "accepted"), (2, "B", "landed", dict(change="A"))))
+        self.assertIsNone(card["issues"]["A"]["landed_minute"])
+        self.assertIsNone(card["issues"]["A"]["accepted_minute"])
+        self.assertEqual(card["summary"]["changes"]["total"], 2)
+
+    def test_estimate_before_start_is_a_plan(self):
+        estimate = dict(basis="estimated", usd="0.5")
+        rows = [
+            (0, "A", "cost", dict(estimate, attempt="x")), (0, "A", "cost", dict(estimate, attempt="y")),
+            (1, "A", "queued")]
+        self.assertEqual(self.issue(*rows, as_of=4)["queue_time"], at("open", 3))
+        self.assertEqual(self.issue(*rows)["active_time"]["status"], "not_applicable")
+        row = self.issue(*rows, (3, "A", "started", dict(attempt="x")), (5, "A", "stopped", dict(attempt="x")))
+        self.assertEqual(row["queue_time"], at("observed", 2))
+        self.assertEqual(row["active_time"], at("observed", 2, worker_minutes=2))
+        self.assertEqual((row["retries"]["count"], row["retries"]["parallel"]), (0, 0))
+        self.assertEqual(row["cost"]["estimated"], dict(usd="1.000000", attempts_covered=2, attempts=2))
+
+    def test_actual_cost_without_start_is_missing(self):
+        row = self.issue((0, "A", "queued"), (1, "A", "cost", dict(attempt="x", basis="actual", usd="1")))
+        for field in ("queue_time", "active_time", "retries"):
+            self.assertEqual(row[field]["status"], "missing")
+
+    def test_markdown_keeps_statuses(self):
+        card = build(stream((0, "A", "started"), (1, "B", "stopped"), (2, "C", "queued")))
+        rows = [line for line in to_markdown(card).splitlines() if line.startswith("| `")]
+        self.assertIn("| 2 so far | 2 so far |", rows[0])
+        self.assertIn("| missing | missing | missing |", rows[1])
+        self.assertIn("| not applicable | not applicable | 0 |", rows[2])
+
     def test_deep_stack(self):
         row = self.issue(
             (1, "A", "landed", dict(change="x", into="y")), (2, "A", "accepted", dict(changes=["x"])),
@@ -223,6 +258,9 @@ class RuleTests(unittest.TestCase):
             "second landing": [(1, "A", "landed"), (2, "A", "landed")],
             "self landing": [(1, "A", "landed", dict(change="x", into="x"))],
             "mixed attempts": [(1, "A", "started", dict(attempt="x")), (2, "A", "stopped")],
+            "issue name as attempt": [(1, "A", "started", dict(attempt="A")), (2, "A", "stopped")],
+            "issue name as change": [(1, "A", "passed"), (2, "A", "landed", dict(change="A"))],
+            "start after stop": [(1, "A", "stopped"), (2, "A", "started")],
             "mixed changes": [(1, "A", "passed"), (2, "A", "landed", dict(change="x"))],
         }
         for name, rows in cases.items():
