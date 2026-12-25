@@ -16,6 +16,7 @@ POLICY = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-a
 CARDS = 3
 STAGES = {"quota_wait": "Quota", "ci_queue": "CI queue", "review": "Review", "merge": "Merge",
           "human_intervention": "A person"}
+ESTIMATED = "split with an estimated session end"
 KINDS = {"reopened": "reopened", "reverted": "reverted", "follow_up": "follow-up fix"}
 
 
@@ -107,7 +108,7 @@ def show_rate(segment):
     if cost["problems"]:
         return unknown(*cost["problems"])
     return cell(cost["per_usd"], "%s USD each" % cost["usd_each"] if cost["usd_each"]
-                else "no verified issue to divide by")
+                else "no verified issue to divide by", cost["estimated"] and ESTIMATED)
 
 
 def show_billed(segment, costs):
@@ -118,9 +119,10 @@ def show_billed(segment, costs):
     if segment["repository"] and report.has_unattributed(costs):
         gaps.append("some charges have no known repository")
     if not gaps:
-        return cell(money(cost["billed"]))
+        return cell(money(cost["billed"]), cost["estimated"] and ESTIMATED)
     # The rest could change this either way. An invoice can replace the charges it covers.
-    return cell(money(cost["billed"]) + " known", *gaps) if cost["billed"] else unknown(*gaps)
+    return cell(money(cost["billed"]) + " known", *gaps, cost["estimated"] and ESTIMATED) if (
+        cost["billed"]) else unknown(*gaps)
 
 
 def show_list_value(cost, problems):
@@ -135,29 +137,23 @@ def show_list_value(cost, problems):
     return cell(money(cost["list_value"]) + (" known" if missing else ""), notes)
 
 
-def show_spread(values, waits, critical=False):
+def show_spread(values, segment, empty="no verified issues"):
     """Show a median and p90 with the number of issues behind them."""
-    if not values["issues"]:
-        return unknown("no usable events") if waits["unknown"] else none("no verified issues")
-    partly = values["issues"] - waits["fully_timed"] if critical else 0
-    return cell("%s / %s" % (hours(values["median_ms"]), hours(values["p90_ms"])),
-                count(values["issues"], "issue"), partly and "%d timed only in part" % partly,
-                waits["unknown"] and "%d more unknown" % waits["unknown"])
-
-
-def show_stage(segment, stage):
     if not segment["accepted"]:
         return none("no verified issues")
-    values = segment["waits"]["stages"][stage]
-    lost = values["missing"] + segment["waits"]["unknown"]
     if not values["issues"]:
-        return unknown("not timed for " + count(lost, "issue")) if lost else none("none recorded")
+        return unknown("not timed for " + count(values["unknown"], "issue")) if (
+            values["unknown"]) else none(empty)
     return cell("%s / %s" % (hours(values["median_ms"]), hours(values["p90_ms"])),
-                count(values["issues"], "issue"), lost and "%d more not timed" % lost)
+                count(values["issues"], "issue"),
+                values.get("partly") and "%d timed only in part" % values["partly"],
+                values["unknown"] and "%d more not timed" % values["unknown"])
 
 
 def show_reviews(segment, view):
     reviews = segment["reviews"]
+    if segment["per_day"] is None:
+        return none("not observed yet")
     if reviews is None:
         return unknown("the event log is complete only to " + clock(view["events_through"]))
     blind = reviews["without_events"] and "no events for " + ", ".join(reviews["without_events"])
@@ -203,7 +199,8 @@ def show_rework(segment):
                    lost and "%d more unknown" % lost)
               if rework["known"] else unknown("no usable events"))
     after = cell("%d of %d" % (rework["after"], segment["accepted"]), ", ".join(
-        "%d %s" % (total, KINDS[kind]) for kind, total in rework["kinds"].items() if total))
+        "%d %s" % (total, KINDS[kind]) for kind, total in rework["kinds"].items() if total),
+        rework["unclear"] and "%d more unclear" % rework["unclear"])
     return [before, after]
 
 
@@ -229,8 +226,7 @@ def cards(view):
         rows = [
             ("Per day", escape(total["per_day"]) if total["per_day"] else none("not observed yet")),
             ("Per USD billed", show_rate(total)),
-            ("Waiting, median / p90", show_spread(
-                total["waits"]["wait"], total["waits"], critical=True)),
+            ("Waiting, median / p90", show_spread(total["waits"]["wait"], total)),
             ("Regressed in 7 days", show_regressed(total)),
         ]
         parts.append(
@@ -245,7 +241,7 @@ def headline(view):
     counted = sum(p["segments"][0]["accepted"] for p in view["periods"])
     unverified = sum(i["state"] == "unverified" for i in view["issues"])
     unpriced = sum(bool(p["segments"][0]["cost"]["problems"]) for p in view["periods"])
-    return "%s in %s. %s landed without verification. Periods without a cost rate: %d of %d." % (
+    return "%s in %s. In the whole GitHub read, %s landed without verification. Periods without a cost rate: %d of %d." % (
         count(counted, "verified issue"), count(len(view["periods"]), "period"),
         count(unverified, "issue"), unpriced, len(view["periods"]))
 
@@ -271,21 +267,22 @@ def waits(view):
     return by_period(
         view, "Waits before acceptance, and unresolved reviews",
         ["Claim to acceptance, median / p90", "Waiting, median / p90", "Unresolved reviews at close"],
-        lambda period, s: [show_spread(s["waits"]["elapsed"], s["waits"]),
-                           show_spread(s["waits"]["wait"], s["waits"], critical=True),
+        lambda period, s: [show_spread(s["waits"]["elapsed"], s),
+                           show_spread(s["waits"]["wait"], s),
                            show_reviews(s, view)])
 
 
 def stages(view):
     return by_period(view, "Waits by cause, median / p90", list(STAGES.values()),
-                     lambda period, s: [show_stage(s, stage) for stage in STAGES])
+                     lambda period, s: [show_spread(s["waits"]["stages"][stage], s, "none recorded")
+                                       for stage in STAGES])
 
 
 def quality(view):
     return by_period(
         view, "First pass, rework, regressions and human time",
         ["First check passed", "Regressed in 7 days", "Retried before acceptance",
-         "Reworked after acceptance", "Human time"],
+         "Recorded rework after acceptance", "Human time"],
         lambda period, s: [show_first_check(s), show_regressed(s), *show_rework(s),
                            show_people(s)])
 
@@ -333,7 +330,8 @@ def show_issue(row, as_of):
         times = [unknown(found["problem"])] * 2
     else:
         times = [hours(found["elapsed_ms"]),
-                 cell(hours(found["wait_ms"]), "" if found["fully_timed"] else "timed only in part")]
+                 unknown("no time recorded") if found["wait_ms"] is None else cell(
+                     hours(found["wait_ms"]), not found["fully_timed"] and "timed only in part")]
     after = ", ".join("%s %s%s" % (KINDS[r["kind"]], day(r["at"]), "" if r["in_window"] else
                                    " (after 7 days)") for r in row["regressions"])
     person = {"observed": "%d min" % people["minutes"], "missing": None,
@@ -341,7 +339,9 @@ def show_issue(row, as_of):
                   people["status"]]
     return [issue_name(row), clock(row["accepted_at"]), *times,
             unknown() if row["first_check"] == "missing" else row["first_check"],
-            show_window(row["window"], as_of), escape(after) or "–", unknown() if person is None else person,
+            show_window(row["window"], as_of), escape(after) or (
+                unknown("see below") if row["window"]["loose_ends"] else none("none recorded")),
+            unknown() if person is None else person,
             escape(row["github_status"].replace("_", " "))]
 
 
@@ -354,7 +354,7 @@ def issue_tables(view):
               for r in view["issues"] if r["period"] is None]
     parts = [table("Verified issues", [
         "Issue", "Accepted", "Claim to acceptance", "Waiting", "First check", "7-day window",
-        "After acceptance", "Human time", "On GitHub now"],
+        "Rework after acceptance", "Human time", "On GitHub now"],
         [(escape(name), rows) for name, rows in counted if rows])]
     if others:
         parts.append(table("Other issues", ["Issue", "State", "Reason", "On GitHub now"],

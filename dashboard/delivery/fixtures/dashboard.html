@@ -78,7 +78,7 @@ td small { min-width: 7rem; }
 <nav aria-label="Sections"><ul><li><a href="#throughput">Throughput and cost</a></li><li><a href="#waits">Waits</a></li><li><a href="#causes">Waits by cause</a></li><li><a href="#quality">Quality and human time</a></li><li><a href="#costs">Billed spend and replacement value</a></li><li><a href="#issues">Issues</a></li></ul></nav>
 </header>
 <main id="main" tabindex="-1">
-<p class="headline">6 verified issues in 3 periods. 1 issue landed without verification. Periods without a cost rate: 1 of 3.</p>
+<p class="headline">6 verified issues in 3 periods. In the whole GitHub read, 1 issue landed without verification. Periods without a cost rate: 1 of 3.</p>
 <ul class="cards"><li><h2>2 Feb to 8 Feb 2026</h2><p class="hero"><b>3</b> verified issues</p><dl><dt>Per day</dt><dd>0.429</dd><dt>Per USD billed</dt><dd>0.0769<small>13 USD each</small></dd><dt>Waiting, median / p90</dt><dd>4.4 h / 8.0 h<small>3 issues</small></dd><dt>Regressed in 7 days</dt><dd>1 of 3</dd></dl></li>
 <li><h2>9 Feb to 15 Feb 2026</h2><p class="hero"><b>2</b> verified issues</p><dl><dt>Per day</dt><dd>0.286</dd><dt>Per USD billed</dt><dd><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>missing bill</small></dd><dt>Waiting, median / p90</dt><dd>14.1 h / 24.0 h<small>2 issues</small><small>1 timed only in part</small></dd><dt>Regressed in 7 days</dt><dd>0 of 1<small>1 pending</small></dd></dl></li>
 <li><h2>16 Feb to 22 Feb 2026</h2> <span class="mark"><span class="icon" aria-hidden="true">!</span> Partial, 3 of 7 days observed</span><p class="hero"><b>1</b> verified issue</p><dl><dt>Per day</dt><dd>0.333</dd><dt>Per USD billed</dt><dd>0.0625<small>16 USD each</small></dd><dt>Waiting, median / p90</dt><dd>1.3 h / 1.3 h<small>1 issue</small></dd><dt>Regressed in 7 days</dt><dd><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span><small>no window has a known result</small><small>1 pending</small></dd></dl></li></ul>
@@ -141,7 +141,7 @@ td small { min-width: 7rem; }
 </table></div></section>
 <section aria-labelledby="quality"><h2 id="quality" tabindex="-1">Quality and human time</h2><p class="about">Each figure follows the issues verified in the period, wherever they are now.</p>
 <div class="scroll" role="region" tabindex="0" aria-label="First pass, rework, regressions and human time"><table><caption>First pass, rework, regressions and human time</caption>
-<thead><tr><th scope="col">Repository</th><th scope="col">First check passed</th><th scope="col">Regressed in 7 days</th><th scope="col">Retried before acceptance</th><th scope="col">Reworked after acceptance</th><th scope="col">Human time</th></tr></thead>
+<thead><tr><th scope="col">Repository</th><th scope="col">First check passed</th><th scope="col">Regressed in 7 days</th><th scope="col">Retried before acceptance</th><th scope="col">Recorded rework after acceptance</th><th scope="col">Human time</th></tr></thead>
 <tbody><tr class="period"><th scope="rowgroup" colspan="6">2 Feb to 8 Feb 2026</th></tr>
 <tr><th scope="row">All repositories</th><td>2 of 3</td><td>1 of 3</td><td>1 of 3<small>1 retry</small></td><td>1 of 3<small>1 reopened</small></td><td>50 min<small>complete for 3 of 3 issues</small></td></tr>
 <tr><th scope="row">example/api</th><td>2 of 2</td><td>1 of 2</td><td>0 of 2</td><td>1 of 2<small>1 reopened</small></td><td>20 min<small>complete for 2 of 2 issues</small></td></tr>
@@ -180,18 +180,18 @@ td small { min-width: 7rem; }
 </table></div></section>
 <section aria-labelledby="issues"><h2 id="issues" tabindex="-1">Issues</h2><p class="about">The evidence behind the counts.</p>
 <div class="scroll" role="region" tabindex="0" aria-label="Verified issues"><table><caption>Verified issues</caption>
-<thead><tr><th scope="col">Issue</th><th scope="col">Accepted</th><th scope="col">Claim to acceptance</th><th scope="col">Waiting</th><th scope="col">First check</th><th scope="col">7-day window</th><th scope="col">After acceptance</th><th scope="col">Human time</th><th scope="col">On GitHub now</th></tr></thead>
+<thead><tr><th scope="col">Issue</th><th scope="col">Accepted</th><th scope="col">Claim to acceptance</th><th scope="col">Waiting</th><th scope="col">First check</th><th scope="col">7-day window</th><th scope="col">Rework after acceptance</th><th scope="col">Human time</th><th scope="col">On GitHub now</th></tr></thead>
 <tbody><tr class="period"><th scope="rowgroup" colspan="9">2 Feb to 8 Feb 2026</th></tr>
-<tr><th scope="row">example/api#1</th><td>2026-02-02 12:30 UTC</td><td>3.5 h</td><td>2.2 h</td><td>passed</td><td>clean</td><td>–</td><td>0 min</td><td>landed</td></tr>
+<tr><th scope="row">example/api#1</th><td>2026-02-02 12:30 UTC</td><td>3.5 h</td><td>2.2 h</td><td>passed</td><td>clean</td><td>–<small>none recorded</small></td><td>0 min</td><td>landed</td></tr>
 <tr><th scope="row">example/api#2</th><td>2026-02-05 15:45 UTC</td><td>6.8 h</td><td>4.4 h</td><td>passed</td><td>regressed</td><td>reopened 10 Feb</td><td>20 min</td><td>landed</td></tr>
-<tr><th scope="row">example/web#1</th><td>2026-02-03 20:00 UTC</td><td>11.0 h</td><td>8.0 h</td><td>failed</td><td>clean</td><td>–</td><td>30 min</td><td>landed</td></tr>
+<tr><th scope="row">example/web#1</th><td>2026-02-03 20:00 UTC</td><td>11.0 h</td><td>8.0 h</td><td>failed</td><td>clean</td><td>–<small>none recorded</small></td><td>30 min</td><td>landed</td></tr>
 </tbody>
 <tbody><tr class="period"><th scope="rowgroup" colspan="9">9 Feb to 15 Feb 2026</th></tr>
-<tr><th scope="row">example/api#3</th><td>2026-02-10 14:30 UTC</td><td>5.5 h</td><td>4.2 h</td><td>passed</td><td>clean</td><td>–</td><td>0 min</td><td>landed</td></tr>
-<tr><th scope="row">example/web#2</th><td>2026-02-13 13:00 UTC</td><td>28.0 h</td><td>24.0 h<small>timed only in part</small></td><td>passed</td><td>pending until 20 Feb</td><td>–</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span></td><td>landed</td></tr>
+<tr><th scope="row">example/api#3</th><td>2026-02-10 14:30 UTC</td><td>5.5 h</td><td>4.2 h</td><td>passed</td><td>clean</td><td>–<small>none recorded</small></td><td>0 min</td><td>landed</td></tr>
+<tr><th scope="row">example/web#2</th><td>2026-02-13 13:00 UTC</td><td>28.0 h</td><td>24.0 h<small>timed only in part</small></td><td>passed</td><td>pending until 20 Feb</td><td>–<small>none recorded</small></td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span></td><td>landed</td></tr>
 </tbody>
 <tbody><tr class="period"><th scope="rowgroup" colspan="9">16 Feb to 22 Feb 2026</th></tr>
-<tr><th scope="row">example/api#4</th><td>2026-02-17 11:35 UTC</td><td>2.6 h</td><td>1.3 h</td><td>passed</td><td>pending until 24 Feb</td><td>–</td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span></td><td>landed</td></tr>
+<tr><th scope="row">example/api#4</th><td>2026-02-17 11:35 UTC</td><td>2.6 h</td><td>1.3 h</td><td>passed</td><td>pending until 24 Feb</td><td>–<small>none recorded</small></td><td><span class="mark"><span class="icon" aria-hidden="true">?</span> Unknown</span></td><td>landed</td></tr>
 </tbody>
 </table></div>
 <div class="scroll" role="region" tabindex="0" aria-label="Other issues"><table><caption>Other issues</caption>

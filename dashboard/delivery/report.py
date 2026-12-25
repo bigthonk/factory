@@ -84,41 +84,46 @@ def issue_key(name):
     return repository, int(number)
 
 
-def trace(row, events, spans, zero):
+def trace(row, events, spans, zero, through):
     """Time one issue from its claim to its first verified acceptance, whatever happened later."""
     name = "%s#%d" % (row["repository"], row["issue"])
+    if through < row["accepted_at"]:
+        return dict(problem="the event log is complete only to " + through)
     minute = seconds(zero, row["accepted_at"]) // 60
-    # Another issue's landing can carry this issue's change to the default branch.
+    # Another issue's landing in this repository can carry this issue's change with it.
     known = [e for e in events if e["minute"] <= minute and (
-        e["issue"] == name or e["kind"] == "landed")]
+        e["issue"] == name or
+        e["kind"] == "landed" and issue_key(e["issue"])[0] == row["repository"])]
     if not any(e["issue"] == name for e in known):
         return dict(problem="no events before its acceptance")
-    # A reopen in the same minute, and what this issue did after it, belong to later rework.
-    reopen = next((n for n, e in enumerate(known) if e["issue"] == name
-                   and e["kind"] == "reopened" and e["minute"] == minute), len(known))
-    first = known[:reopen] + [e for e in known[reopen:] if e["issue"] != name]
-    for known in (first, known):
-        card = scorecard.build(known, minute)["issues"].get(name)
+    # Stop at the event that completes the acceptance. The rest of that minute is later work.
+    for end in range(1 + sum(e["minute"] < minute for e in known), len(known) + 1):
+        card = scorecard.build(known[:end], minute)["issues"].get(name)
         if card and card["accepted_minute"] == minute:
             break
     else:
         return dict(problem="the event log does not accept it at the same minute")
     own = [s for s in spans if s["kind"] == "clock" or s["issue"] == name]
-    found = timeline.build(known, own, minute)["issues"][name]
+    found = timeline.build(known[:end], own, minute)["issues"][name]
     if found["state"] != "accepted":
         return dict(problem="its claim is missing from the event log")
+    # With nothing recorded, the timeline's zero says only that no wait was seen.
+    blank = found["elapsed_ms"] and found["unrecorded_ms"] == found["elapsed_ms"]
     return dict(
-        problem=None, elapsed_ms=found["elapsed_ms"], wait_ms=found["critical_wait_ms"],
-        # Otherwise a span nobody recorded could move the critical path either way.
-        fully_timed=not found["ambiguous_ms"] and not found["unrecorded_ms"],
+        problem=None, elapsed_ms=found["elapsed_ms"],
+        wait_ms=None if blank else found["critical_wait_ms"],
+        # Otherwise a span that is lost or incomplete could move the critical path either way.
+        fully_timed=not found["ambiguous_ms"] and not found["unrecorded_ms"] and all(
+            stage["status"] != "missing" for stage in found["stages"].values()),
         stages={stage: {key: found["stages"][stage][key] for key in ("status", "elapsed_ms")}
                 for stage in WAITS},
         retries=card["retries"]["count"])
 
 
-def spread(values):
+def spread(values, rows):
     """Return the median, and the nearest-rank p90, which is a value that occurred."""
-    return dict(issues=len(values), median_ms=scorecard.median(values),
+    values = [value for value in values if value is not None]
+    return dict(issues=len(values), unknown=rows - len(values), median_ms=scorecard.median(values),
                 p90_ms=timeline.percentile(values, 90))
 
 
@@ -127,14 +132,15 @@ def summarize_waits(rows):
     stages = {}
     for stage in WAITS:
         found = [w["stages"][stage] for w in known]
-        stages[stage] = dict(
-            spread([s["elapsed_ms"] for s in found if s["status"] == "observed"]),
-            missing=sum(s["status"] == "missing" for s in found))
+        used = [s for s in found if s["status"] != "not_recorded"]
+        # An issue without usable events may have waited here too.
+        stages[stage] = spread([s["elapsed_ms"] for s in used if s["status"] == "observed"],
+                               len(used) + len(rows) - len(known))
+    waited = [w for w in known if w["wait_ms"] is not None]
     return dict(
-        unknown=len(rows) - len(known),
-        fully_timed=sum(w["fully_timed"] for w in known),
-        elapsed=spread([w["elapsed_ms"] for w in known]),
-        wait=spread([w["wait_ms"] for w in known]),
+        elapsed=spread([w["elapsed_ms"] for w in known], len(rows)),
+        wait=dict(spread([w["wait_ms"] for w in waited], len(rows)),
+                  partly=sum(not w["fully_timed"] for w in waited)),
         stages=stages)
 
 
@@ -182,8 +188,13 @@ def read_costs(period, close, prices, owner):
         # Its amounts belong to other days, so none of them describe this period.
         return nothing("the statement covers %s to %s and not the observed time" % tuple(span))
 
+    # A bill divided by time that includes a guessed session end has estimated shares.
+    guessed = {name for line in result["lines"] for name in line["shares"]
+               if Fraction((line["denominator"] or {}).get("estimated", "0"))}
+
     def part(attempts, billed=None):
         return dict(
+            estimated=any(a["attempt"] in guessed for a in attempts),
             billed=add_up(c for a in attempts for c in a["charged"].values())
             if billed is None else billed,
             list_value=add_up(a["list_value"] for a in attempts),
@@ -206,7 +217,8 @@ def read_costs(period, close, prices, owner):
         bills_missing=sum(c["bills_not_received"] for c in result["charges"].values()),
         unattributed=part(unowned, add_up(whole + [part(unowned)["billed"]])),
         unowned=[a["attempt"] for a in unowned],
-        total=part(attempts, result["total_charged"]["known"]),
+        # Dividing a bill does not change the total.
+        total=dict(part(attempts, result["total_charged"]["known"]), estimated=False),
         repositories={name: part(group) for name, group in groups.items()})
 
 
@@ -234,12 +246,14 @@ def segment_cost(costs, repository, accepted):
     if repository is None:
         part, problems = costs.get("total"), costs["problems"]
     else:
-        nothing = dict(billed={}, list_value={}, reports=0, without_list_value=0)
+        nothing = dict(billed={}, list_value={}, reports=0, without_list_value=0,
+                       estimated=False)
         part = costs["repositories"].get(repository, nothing) if costs["known"] else None
         problems = list(costs["problems"])
         if has_unattributed(costs):
             problems.append("some charges have no known repository")
-    return dict(part or dict(billed=None, list_value=None, reports=None, without_list_value=None),
+    return dict(part or dict(billed=None, list_value=None, reports=None, without_list_value=None,
+                             estimated=False),
                 **rate(accepted, part and part["billed"], problems))
 
 
@@ -256,6 +270,8 @@ def segment(rows, observed, repository, reviews, costs):
         pending_with_regression=total["pending_with_regression"],
         rework=dict(retried=sum(n > 0 for n in known), retries=sum(known), known=len(known),
                     after=sum(bool(k) for k in kinds),
+                    unclear=sum(not row["regressions"] and bool(row["window"]["loose_ends"])
+                                for row in rows),
                     kinds={kind: sum(kind in k for k in kinds) for kind in verified.REGRESSIONS}),
         people=total["interventions"], waits=summarize_waits(rows), reviews=reviews,
         cost=segment_cost(costs, repository, len(rows)))
@@ -287,7 +303,8 @@ def build(inputs):
         observed = seconds(start, close)
         rows = [r for r in issues if r["accepted_at"] and start <= r["accepted_at"] < close]
         for row in rows:
-            row.update(period=number, waits=trace(row, events, inputs["spans"], zero))
+            row.update(period=number, waits=trace(
+                row, events, inputs["spans"], zero, inputs["events_through"]))
         costs = read_costs(given, close, inputs["prices"], owner)
         segments = []
         for repository in [None] + repositories:

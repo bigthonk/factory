@@ -122,12 +122,14 @@ class WorkedFixtureTest(unittest.TestCase):
 
     def test_waits(self):
         first = find(self.view, 0)["waits"]
-        self.assertEqual(first["elapsed"], dict(issues=3, median_ms=6.75 * HOUR, p90_ms=11 * HOUR))
-        self.assertEqual(first["wait"], dict(issues=3, median_ms=265 * 60_000, p90_ms=8 * HOUR))
+        self.assertEqual(first["elapsed"], dict(issues=3, unknown=0, median_ms=6.75 * HOUR,
+                                                p90_ms=11 * HOUR))
+        self.assertEqual(first["wait"], dict(issues=3, unknown=0, partly=0,
+                                             median_ms=265 * 60_000, p90_ms=8 * HOUR))
         second = find(self.view, 1)["waits"]
-        self.assertEqual(second["wait"], dict(issues=2, median_ms=847.5 * 60_000, p90_ms=24 * HOUR))
-        self.assertEqual(second["fully_timed"], 1)
-        self.assertEqual(second["stages"]["merge"]["missing"], 1)
+        self.assertEqual(second["wait"], dict(issues=2, unknown=0, partly=1,
+                                              median_ms=847.5 * 60_000, p90_ms=24 * HOUR))
+        self.assertEqual(second["stages"]["merge"]["unknown"], 1)
 
     def test_unresolved_reviews(self):
         ages = [find(self.view, n, WEB)["reviews"]["oldest_ms"] for n in range(3)]
@@ -206,6 +208,19 @@ class CostTest(unittest.TestCase):
         self.assertNotEqual(find(before, 0, API)["cost"]["billed"],
                             find(after, 0, API)["cost"]["billed"])
 
+    def test_shares_with_an_estimated_session_are_marked(self):
+        data = inputs()
+        bill(data, 0, "machines-1")["denominator"] = "attempt_minutes"
+        sessions = data["periods"][0]["activity"]["sessions"]
+        next(s for s in sessions if s["attempt"] == "api-1-a")["end"] = None
+        view = report.build(data)
+        costs = view["periods"][0]["costs"]
+        for repository, marked in ((None, False), (API, True), (WEB, True)):
+            row = find(view, 0, repository)
+            self.assertIsNotNone(row["cost"]["per_usd"])
+            for text in (build.show_rate(row), build.show_billed(row, costs)):
+                self.assertEqual(build.ESTIMATED in text, marked)
+
     def test_zero_charge_gives_no_ratio(self):
         data = inputs()
         for item in data["periods"][0]["ledger"]["bills"]:
@@ -235,7 +250,8 @@ class CostTest(unittest.TestCase):
             self.assertEqual(find(view, 0, repository)["cost"]["problems"],
                              ["some charges have no known repository"])
         self.assertEqual(view["periods"][0]["costs"]["unattributed"], dict(
-            billed={"USD": "9"}, list_value={"USD": "7.5"}, reports=1, without_list_value=0))
+            billed={"USD": "9"}, list_value={"USD": "7.5"}, reports=1, without_list_value=0,
+            estimated=False))
         self.assertIn("<td>9 USD</td><td>7.5 USD<small>covers 1 of 1 usage report</small></td>",
                       build.render(view))
         self.assertTrue(any("Attempt web-1-b" in note for note in view["notes"]))
@@ -337,6 +353,14 @@ class ReopenTest(unittest.TestCase):
                 record["at"] = record["recorded_at"] = "2026-02-05T15:45:30Z"
         self.assertEqual(issue(report.build(data), API, 2)["waits"], usual)
 
+    def test_work_started_in_the_minute_of_acceptance_is_not_a_retry(self):
+        data = inputs()
+        place = 1 + next(n for n, e in enumerate(data["events"]) if e["kind"] == "accepted")
+        first = data["events"][place - 1]
+        data["events"].insert(place, dict(id="x1", issue=first["issue"], minute=first["minute"],
+                                          kind="started", attempt="api-1-b"))
+        self.assertEqual(issue(report.build(data), API, 1)["waits"]["retries"], 0)
+
     def test_verified_once_however_often_it_is_accepted(self):
         view = report.build(inputs())
         self.assertEqual(sum(find(view, n, API)["accepted"] for n in range(3)), 4)
@@ -351,8 +375,8 @@ class EvidenceTest(unittest.TestCase):
         view = report.build(data)
         self.assertEqual(issue(view, WEB, 2)["waits"]["problem"],
                          "the event log does not accept it at the same minute")
-        self.assertEqual(find(view, 1)["waits"]["unknown"], 1)
-        self.assertIn("1 more unknown", build.render(view))
+        self.assertEqual(find(view, 1)["waits"]["elapsed"]["unknown"], 1)
+        self.assertIn("1 more not timed", build.render(view))
 
     def test_missing_spans_can_move_critical_waits_either_way(self):
         data = inputs()
@@ -364,6 +388,39 @@ class EvidenceTest(unittest.TestCase):
         data["spans"].append(dict(id="x1", kind="span", issue="example/web#2", stage="local_build",
                                   start_ms=909_000_000, end_ms=997_200_000))
         self.assertEqual(issue(report.build(data), WEB, 2)["waits"]["wait_ms"], 0)
+
+    def test_untimed_issue_has_unknown_waits_and_a_known_duration(self):
+        data = inputs()
+        data["spans"] = [s for s in data["spans"] if s["issue"] != "example/api#1"]
+        data["events"] = [e for e in data["events"] if e["issue"] != "example/api#1"
+                          or not e["kind"].startswith("review")]
+        view = report.build(data)
+        self.assertEqual((issue(view, API, 1)["waits"]["wait_ms"],
+                          issue(view, API, 1)["waits"]["elapsed_ms"]), (None, 3.5 * HOUR))
+        waits = find(view, 0, API)["waits"]
+        self.assertEqual((waits["wait"]["issues"], waits["wait"]["unknown"]), (1, 1))
+        self.assertEqual(waits["elapsed"]["issues"], 2)
+        self.assertIn("no time recorded", build.render(view))
+
+    def test_an_unusable_span_makes_timing_partial(self):
+        data = inputs()
+        data["spans"].append(dict(id="x1", kind="span", issue="example/api#1", stage="local_build",
+                                  start_ms=36_000_000))
+        self.assertFalse(issue(report.build(data), API, 1)["waits"]["fully_timed"])
+
+    def test_an_incomplete_event_log_gives_no_waits_or_retries(self):
+        data = inputs()
+        data["events_through"] = "2026-02-03T08:00:00Z"
+        row = find(report.build(data), 0, WEB)
+        self.assertEqual((row["waits"]["wait"]["unknown"], row["rework"]["known"]), (1, 0))
+        self.assertIn("Unknown", build.show_rework(row)[0])
+
+    def test_another_repository_cannot_land_the_change(self):
+        data = inputs()
+        event = next(e for e in data["events"]
+                     if e["issue"] == "example/web#2" and e["kind"] == "landed")
+        event["issue"] = "example/api#3"
+        self.assertIn("does not accept", issue(report.build(data), WEB, 2)["waits"]["problem"])
 
     def test_a_repository_without_outcomes_stops_the_page(self):
         data = inputs()
@@ -380,6 +437,7 @@ class EvidenceTest(unittest.TestCase):
         cell = build.show_regressed(find(report.build(data), 0, WEB))
         self.assertIn("no window has a known result", cell)
         self.assertIn("1 unclear", cell)
+        self.assertIn("1 more unclear", build.show_rework(find(report.build(data), 0, WEB))[1])
 
     def test_unwatched_window_is_not_shown_as_running(self):
         data = inputs()
@@ -395,7 +453,7 @@ class EvidenceTest(unittest.TestCase):
         view = report.build(data)
         row = find(view, 0, WEB)
         self.assertEqual(row["waits"]["wait"]["issues"], 0)
-        self.assertIn("Unknown", build.show_spread(row["waits"]["wait"], row["waits"]))
+        self.assertIn("Unknown", build.show_spread(row["waits"]["wait"], row))
         self.assertIn("Unknown", build.show_reviews(row, view))
         self.assertIn("no events for example/web", build.show_reviews(find(view, 0), view))
 

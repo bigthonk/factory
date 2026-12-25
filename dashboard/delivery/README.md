@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 37 and 4 tests, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 43 and 4 tests, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -38,12 +38,13 @@ For your own data, pass `--settings` and `--out`. Invalid input exits with statu
 | `prices` | Dated API list prices |
 | `periods` | UTC days from `start` up to but not including `end`, each with its own `ledger`, `usage` and `activity`. Set all three to null if there is no cost statement. |
 
-Four rules join the files. None changes a shared format.
+Five rules join the files. None changes a shared format.
 
 - The event log names an issue `repository#number`, such as `example/api#1`.
 - Every repository in the event log or the acceptance records has GitHub outcomes read by `as_of`. Otherwise the tool stops, because the totals would leave its work out.
 - An event minute is the UTC time since `minute_zero`, rounded down.
 - An attempt has the same name in the event log and the cost files, and no two issues share it.
+- A change name, such as `web-pull-21`, is used by one repository only.
 
 ## Definitions
 
@@ -51,7 +52,7 @@ Four rules join the files. None changes a shared format.
 
 **Observed time.** The oldest GitHub read limits every period, because nothing later is known for all repositories. A period that ends after it is marked partial, and its rate uses only the observed days. An issue accepted later is listed and not counted.
 
-**Billed spend.** Charges in the period from the cost statement, such as the period's share of a subscription, credits used and invoices. It covers all work, including work that was never verified, and it is not the cost of those particular issues. A repository gets the charges divided among its attempts. Charges that cannot be divided, or whose attempt is not in the event log, are shown under "No known repository". An amount marked "known" has a gap beside it, and the final figure could be higher or lower. If the statement does not cover exactly the observed time, its amounts are left out.
+**Billed spend.** Charges in the period from the cost statement, such as the period's share of a subscription, credits used and invoices. It covers all work, including work that was never verified, and it is not the cost of those particular issues. A repository gets the charges divided among its attempts. Charges that cannot be divided, or whose attempt is not in the event log, are shown under "No known repository". The total includes them. An amount marked "known" has a gap beside it, and the final figure could be higher or lower. If the statement does not cover exactly the observed time, its amounts are left out. A note marks shares that rest on an estimated session end.
 
 **Verified issues per USD.** Verified issues divided by billed spend. It is unknown, with the reason, when any of these is true.
 
@@ -62,7 +63,7 @@ Four rules join the files. None changes a shared format.
 
 **Replacement value.** What the same tokens would cost at API list prices. Nobody paid it. It has its own column and never fills a gap in billed spend or changes the total. If the ledger divides a bill by `list_value`, list prices do decide how that bill is split between repositories, and so their rates.
 
-**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
+**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It is unknown when no time was recorded, and when the event log is not complete up to the acceptance. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
 
 **Unresolved reviews.** Review requests with no answer in the event log when the period closed, for any issue. A request for a change that was later replaced stays unresolved until the log answers it.
 
@@ -73,7 +74,7 @@ Four rules join the files. None changes a shared format.
 | First check passed | Issues whose first check passed, out of those with a known first check |
 | Regressed in 7 days | Issues reopened, reverted or fixed again within 168 hours, out of complete windows. Pending and unclear windows are printed beside it. A window stays pending until someone has watched all of it. |
 | Retried before acceptance | Issues that needed another attempt after an earlier one ended |
-| Reworked after acceptance | Issues with any later reopen, revert or follow-up fix, even after seven days |
+| Recorded rework after acceptance | Issues with any later reopen, revert or follow-up fix, even after seven days. Issues are unclear when GitHub shows something the records do not explain. |
 | Human time | Recorded intervention minutes. A record of 0 minutes counts. No record is unknown. |
 
 **Unknown and `–`.** Unknown means that it happened or may have happened and the inputs do not show it. `–` means there is nothing to measure, such as a pass rate with no verified issues. Neither is a zero.
@@ -109,4 +110,4 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 - The page trusts its inputs and adds no evidence. The limits of the three reports apply.
 - Evidence that arrives late changes past periods. Quote the read time with any figure.
 - An issue can be verified in one period and paid for in an earlier one. Compare several periods before drawing a conclusion.
-- Issue names, minutes and attempt names must follow the rules above. When they do not, the waits or the repository are unknown and the page lists the record.
+- The tool stops on an issue name without a repository, a repository without outcomes, or a change that lands twice. If only minutes or attempt names disagree, the waits or the repository are unknown and the page lists the record.
