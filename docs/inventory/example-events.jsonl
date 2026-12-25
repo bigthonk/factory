@@ -1,0 +1,33 @@
+{"id":"e01","minute":0,"issue":"L-1","kind":"selected","actor":"scheduler","by":"label"}
+{"id":"e02","minute":1,"issue":"L-1","kind":"claimed","actor":"scheduler","attempt":1,"client":"default"}
+{"id":"e03","minute":2,"issue":"L-1","kind":"started","actor":"worker","attempt":1,"worktree":"w1","base":"main"}
+{"id":"e04","minute":3,"issue":"L-2","kind":"selected","actor":"scheduler","by":"label"}
+{"id":"e05","minute":3,"issue":"L-2","kind":"claimed","actor":"scheduler","attempt":1,"client":"default"}
+{"id":"e06","minute":4,"issue":"L-2","kind":"started","actor":"worker","attempt":1,"worktree":"w2","base":"main"}
+{"id":"e07","minute":7,"issue":"L-1","kind":"heartbeat","actor":"worker","attempt":1}
+{"id":"e08","minute":9,"issue":"L-2","kind":"heartbeat","actor":"worker","attempt":1}
+{"id":"e09","minute":12,"issue":"L-1","kind":"heartbeat","actor":"worker","attempt":1}
+{"id":"e10","minute":15,"issue":"L-2","kind":"opened","actor":"worker","change":"C-2","revision":"c2r1","into":"main"}
+{"id":"e11","minute":18,"issue":"L-2","kind":"passed","actor":"code host","change":"C-2","revision":"c2r1"}
+{"id":"e12","minute":19,"issue":"L-2","kind":"review requested","actor":"scheduler","change":"C-2","revision":"c2r1"}
+{"id":"e13","minute":26,"issue":"L-2","kind":"finding","actor":"reviewer","change":"C-2","revision":"c2r1"}
+{"id":"e14","minute":28,"issue":"L-3","kind":"selected","actor":"person","by":"hand","needs":"L-2"}
+{"id":"e15","minute":28,"issue":"L-3","kind":"claimed","actor":"scheduler","attempt":1,"client":"default"}
+{"id":"e16","minute":29,"issue":"L-3","kind":"started","actor":"worker","attempt":1,"worktree":"w3","base":"C-2"}
+{"id":"e17","minute":33,"issue":"L-2","kind":"pushed","actor":"worker","attempt":1,"worktree":"w2","change":"C-2","revision":"c2r2"}
+{"id":"e18","minute":36,"issue":"L-2","kind":"passed","actor":"code host","change":"C-2","revision":"c2r2"}
+{"id":"e19","minute":41,"issue":"L-2","kind":"approved","actor":"reviewer","change":"C-2","revision":"c2r2"}
+{"id":"e20","minute":44,"issue":"L-3","kind":"opened","actor":"worker","change":"C-3","revision":"c3r1","into":"C-2"}
+{"id":"e21","minute":47,"issue":"L-3","kind":"passed","actor":"code host","change":"C-3","revision":"c3r1"}
+{"id":"e22","minute":48,"issue":"L-3","kind":"review requested","actor":"scheduler","change":"C-3","revision":"c3r1"}
+{"id":"e23","minute":55,"issue":"L-3","kind":"approved","actor":"reviewer","change":"C-3","revision":"c3r1"}
+{"id":"e24","minute":58,"issue":"L-3","kind":"merged","actor":"person","change":"C-3","revision":"c3r1","into":"C-2","result":"c2r3"}
+{"id":"e25","minute":58,"issue":"L-3","kind":"closed","actor":"scheduler"}
+{"id":"e26","minute":60,"issue":"L-2","kind":"passed","actor":"code host","change":"C-2","revision":"c2r3"}
+{"id":"e27","minute":63,"issue":"L-1","kind":"stall reported","actor":"person","attempt":1}
+{"id":"e28","minute":64,"issue":"L-1","kind":"released","actor":"person","attempt":1}
+{"id":"e29","minute":65,"issue":"L-1","kind":"claimed","actor":"scheduler","attempt":2,"client":"default"}
+{"id":"e30","minute":66,"issue":"L-1","kind":"started","actor":"worker","attempt":2,"worktree":"w4","base":"main"}
+{"id":"e31","minute":70,"issue":"L-2","kind":"merged","actor":"person","change":"C-2","revision":"c2r3","into":"main"}
+{"id":"e32","minute":70,"issue":"L-2","kind":"closed","actor":"scheduler"}
+{"id":"e33","minute":78,"issue":"L-1","kind":"heartbeat","actor":"worker","attempt":2}

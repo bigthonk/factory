@@ -1,0 +1,580 @@
+{
+  "format": "factory-inventory-draft-1",
+  "basis": "fictional",
+  "transitions": [
+    {
+      "id": "intake.select",
+      "intended": {
+        "owner": "scheduler",
+        "action": "label or field",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "person",
+          "action": "assigned by hand",
+          "evidence": [
+            "event log"
+          ]
+        },
+        {
+          "owner": "scheduler",
+          "action": "label or field",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "mixed",
+        "action": "mixed"
+      }
+    },
+    {
+      "id": "intake.block",
+      "intended": {
+        "owner": "scheduler",
+        "action": "held until landed",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "person",
+          "action": "started on top",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "differs",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "claim.acquire",
+      "intended": {
+        "owner": "scheduler",
+        "action": "atomic record",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "scheduler",
+          "action": "unknown",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "claim.renew",
+      "intended": {
+        "owner": "worker",
+        "action": "heartbeat",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "worker",
+          "action": "heartbeat",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "matches"
+      }
+    },
+    {
+      "id": "claim.release",
+      "intended": {
+        "owner": "scheduler",
+        "action": "change merged",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "worktree.create",
+      "intended": {
+        "owner": "worker",
+        "action": "default branch",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "worker",
+          "action": "default branch",
+          "evidence": [
+            "event log"
+          ]
+        },
+        {
+          "owner": "worker",
+          "action": "prerequisite branch",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "mixed"
+      }
+    },
+    {
+      "id": "worktree.remove",
+      "intended": {
+        "owner": "scheduler",
+        "action": "after landing",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "nobody",
+          "action": "left in place",
+          "evidence": [
+            "file state"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "differs",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "provider.select",
+      "intended": {
+        "owner": "scheduler",
+        "action": "fixed default",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "scheduler",
+          "action": "fixed default",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "matches"
+      }
+    },
+    {
+      "id": "provider.fallback",
+      "intended": {
+        "owner": "person",
+        "action": "ask a person",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "retry.start",
+      "intended": {
+        "owner": "scheduler",
+        "action": "automatic",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "scheduler",
+          "action": "automatic",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "matches"
+      }
+    },
+    {
+      "id": "retry.state",
+      "intended": {
+        "owner": "no policy",
+        "action": "no policy",
+        "evidence": [
+          "configuration",
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "worker",
+          "action": "fresh worktree",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "unwritten",
+        "action": "unwritten"
+      }
+    },
+    {
+      "id": "retry.stop",
+      "intended": {
+        "owner": "scheduler",
+        "action": "attempt limit",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "review.request",
+      "intended": {
+        "owner": "scheduler",
+        "action": "checks pass",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "scheduler",
+          "action": "checks pass",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "matches"
+      }
+    },
+    {
+      "id": "review.rework",
+      "intended": {
+        "owner": "worker",
+        "action": "same worktree",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "worker",
+          "action": "same worktree",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "matches"
+      }
+    },
+    {
+      "id": "review.bind",
+      "intended": {
+        "owner": "code host",
+        "action": "exact revision",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "person",
+          "action": "any later revision",
+          "evidence": [
+            "code host record"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "differs",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "review.escalate",
+      "intended": {
+        "owner": "person",
+        "action": "independent decision",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "merge.approve",
+      "intended": {
+        "owner": "no policy",
+        "action": "decision per change",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "merge.land",
+      "intended": {
+        "owner": "person",
+        "action": "prerequisite first",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "person",
+          "action": "through prerequisite",
+          "evidence": [
+            "code host record"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "merge.complete",
+      "intended": {
+        "owner": "scheduler",
+        "action": "on default branch",
+        "evidence": [
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "scheduler",
+          "action": "merged anywhere",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "matches",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "recovery.detect",
+      "intended": {
+        "owner": "scheduler",
+        "action": "missed heartbeat",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "person",
+          "action": "person notices",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "differs",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "recovery.release",
+      "intended": {
+        "owner": "scheduler",
+        "action": "expires",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "person",
+          "action": "released by hand",
+          "evidence": [
+            "event log"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "differs",
+        "action": "differs"
+      }
+    },
+    {
+      "id": "recovery.fence",
+      "intended": {
+        "owner": "no policy",
+        "action": "no policy",
+        "evidence": [
+          "configuration",
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "recovery.reconcile",
+      "intended": {
+        "owner": "no policy",
+        "action": "no policy",
+        "evidence": [
+          "configuration",
+          "written policy"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "nobody",
+          "action": "left in place",
+          "evidence": [
+            "file state"
+          ]
+        }
+      ],
+      "finding": {
+        "owner": "unwritten",
+        "action": "unwritten"
+      }
+    },
+    {
+      "id": "recovery.restart",
+      "intended": {
+        "owner": "scheduler",
+        "action": "durable record",
+        "evidence": [
+          "configuration"
+        ]
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "not observed",
+        "action": "not observed"
+      }
+    },
+    {
+      "id": "recovery.reopen",
+      "intended": {
+        "owner": "unknown",
+        "action": "unknown",
+        "evidence": []
+      },
+      "observed": [
+        {
+          "owner": "unknown",
+          "action": "unknown",
+          "evidence": []
+        }
+      ],
+      "finding": {
+        "owner": "unknown",
+        "action": "unknown"
+      }
+    }
+  ]
+}

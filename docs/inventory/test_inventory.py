@@ -1,0 +1,231 @@
+import contextlib
+import io
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+import inventory
+
+HERE = Path(__file__).parent
+EXAMPLE = inventory.EXAMPLE.read_text(encoding="utf-8")
+BLANK = inventory.WORKSHEET.read_text(encoding="utf-8")
+EVENTS = [json.loads(line) for line in
+          (HERE / "example-events.jsonl").read_text(encoding="utf-8").splitlines()]
+STAGES = ["Intake", "Claims", "Worktrees", "Provider choice", "Retry", "Review", "Merge", "Recovery"]
+
+
+def swap(text, old, new):
+    if text.count(old) != 1:
+        raise AssertionError(f"expected one copy of {old!r}")
+    return text.replace(old, new)
+
+
+def finding(result, name):
+    row = next(row for row in result["transitions"] if row["id"] == name)
+    return row["finding"]["owner"], row["finding"]["action"]
+
+
+class WorksheetTests(unittest.TestCase):
+    def test_every_stage_has_transitions(self):
+        stages = {}
+        for heading, _, _ in inventory.sections(BLANK):
+            if heading.startswith("## "):
+                stage = heading[3:]
+            elif heading.startswith("### "):
+                stages.setdefault(stage, []).append(heading)
+        self.assertEqual(list(stages), STAGES)
+
+    def test_blank_worksheet_is_all_unknown(self):
+        result = inventory.export(BLANK)
+        self.assertEqual({finding(result, row["id"]) for row in result["transitions"]},
+                         {("unknown", "unknown")})
+
+    def test_readme_counts_transitions(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"{len(inventory.template()[1])} transitions", readme)
+
+
+class ExampleTests(unittest.TestCase):
+    def setUp(self):
+        self.result = inventory.export(EXAMPLE)
+        self.events = {event["id"]: event for event in EVENTS}
+
+    def one(self, issue, kind, **fields):
+        found = [event for event in EVENTS if event["issue"] == issue and event["kind"] == kind
+                 and all(event.get(key) == value for key, value in fields.items())]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_committed_export_is_current(self):
+        committed = (HERE / "example-export.json").read_text(encoding="utf-8")
+        self.assertEqual(committed, json.dumps(self.result, indent=2) + "\n")
+
+    def test_events_extend_the_starter_shape(self):
+        self.assertEqual(len(self.events), len(EVENTS))
+        minutes = [event["minute"] for event in EVENTS]
+        self.assertEqual(minutes, sorted(minutes))
+        for event in EVENTS:
+            self.assertIs(type(event["minute"]), int)
+            self.assertTrue(all(type(event[key]) is str for key in ("id", "issue", "kind")))
+
+    def test_observed_owners_appear_in_cited_events(self):
+        parts = inventory.sections(EXAMPLE)
+        lines = next(lines for heading, _, lines in parts if heading == "## Evidence")
+        cited = {}
+        for _, (key, kind, _, kept) in inventory.table(lines, 0, inventory.EVIDENCE_HEADER):
+            cited[key] = re.findall(r"\be\d+\b", kept)
+            self.assertEqual(bool(cited[key]), kind in ("event log", "code host record"))
+        checked = 0
+        for heading, _, lines in parts:
+            if not heading.startswith("### "):
+                continue
+            for _, (view, owner, _, keys) in inventory.table(lines, 0, inventory.VIEW_HEADER):
+                if view == "Observed" and owner not in ("unknown", "nobody"):
+                    actors = {self.events[e]["actor"] for key in keys.split(", ") for e in cited[key]}
+                    self.assertIn(owner, actors, heading)
+                    checked += 1
+        self.assertGreater(checked, 0)
+
+    def test_stalled_worker_was_released_by_hand(self):
+        last = max(event["minute"] for event in EVENTS
+                   if event["kind"] == "heartbeat" and event["issue"] == "L-1" and event["attempt"] == 1)
+        self.assertEqual(last, 12)
+        self.assertEqual(self.one("L-1", "stall reported")["minute"], 63)
+        self.assertEqual(self.one("L-1", "released")["minute"], 64)
+        self.assertEqual(finding(self.result, "recovery.release"), ("differs", "differs"))
+        self.assertEqual(finding(self.result, "recovery.fence"), ("not observed", "not observed"))
+
+    def test_stacked_change_was_done_before_it_landed(self):
+        stacked = self.one("L-3", "merged")
+        landed = self.one("L-2", "merged", into="main")
+        self.assertEqual((stacked["into"], stacked["result"]), (landed["change"], landed["revision"]))
+        self.assertEqual(landed["minute"] - self.one("L-3", "closed")["minute"], 12)
+        self.assertNotEqual(self.one("L-2", "approved")["revision"], landed["revision"])
+        self.assertEqual(finding(self.result, "merge.complete"), ("matches", "differs"))
+        self.assertEqual(finding(self.result, "review.bind"), ("differs", "differs"))
+
+    def test_merging_does_not_show_permission(self):
+        self.assertEqual(finding(self.result, "merge.approve"), ("not observed", "not observed"))
+
+
+class FindingTests(unittest.TestCase):
+    def test_every_documented_finding(self):
+        cases = {
+            "matches": ("a", ["a", "a"]),
+            "differs": ("a", ["b", "unknown"]),
+            "mixed": ("a", ["a", "b"]),
+            "partly observed": ("a", ["a", "unknown"]),
+            "unwritten": ("no policy", ["a"]),
+            "not observed": ("a", ["unknown"]),
+            "policy unknown": ("unknown", ["a"]),
+            "unknown": ("unknown", ["unknown"]),
+            "compare by hand": ("other", ["other", "a"]),
+        }
+        for expected, (intended, seen) in cases.items():
+            self.assertEqual(inventory.compare(intended, seen), expected)
+        self.assertEqual(inventory.compare("no policy", ["unknown"]), "not observed")
+        self.assertEqual(inventory.compare("other", ["a"]), "differs")
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        table = readme.split("## Read the findings")[1].split("##")[0]
+        self.assertEqual(re.findall(r"^\| `([^`]+)`", table, re.M), list(cases))
+
+
+class RedactionTests(unittest.TestCase):
+    CANARY = "PRIVATE-CANARY"
+
+    def test_free_text_never_reaches_the_export(self):
+        text = re.sub(r"(?m)^((?:Installation|Observation window|Tasks traced|Notes|Open question):).*",
+                      rf"\1 {self.CANARY}", EXAMPLE)
+        text = re.sub(r"(?m)^(\| E\d+ \| [^|]+ \|).*", rf"\1 {self.CANARY} | {self.CANARY} |", text)
+        text = text.replace("## What happened", f"## {self.CANARY}\n\n{self.CANARY}")
+        self.assertGreater(text.count(self.CANARY), 80)
+        self.assertEqual(inventory.export(text), inventory.export(EXAMPLE))
+
+    def test_export_uses_only_published_words(self):
+        vocabulary, transitions = inventory.template()
+        kinds = set(vocabulary["Records"] + vocabulary["Statements"])
+        for row, (name, _, choices) in zip(inventory.export(EXAMPLE)["transitions"], transitions):
+            self.assertEqual(row["id"], name)
+            for view in [row["intended"]] + row["observed"]:
+                self.assertEqual(set(view), {"owner", "action", "evidence"})
+                self.assertIn(view["owner"], vocabulary["Owners"] + ["unknown", "no policy"])
+                self.assertIn(view["action"], choices + ["unknown", "no policy"])
+                self.assertLessEqual(set(view["evidence"]), kinds)
+
+    def test_repeated_behavior_is_not_counted(self):
+        row = "| Observed | worker | heartbeat | E6 |\n"
+        self.assertEqual(inventory.export(swap(EXAMPLE, row, row * 3)), inventory.export(EXAMPLE))
+
+    def test_errors_do_not_quote_the_worksheet(self):
+        edits = [
+            ("| Observed | worker | heartbeat | E6 |", f"| Observed | {self.CANARY} | heartbeat | E6 |"),
+            ("| Observed | worker | heartbeat | E6 |", f"| Observed | worker | {self.CANARY} | E6 |"),
+            ("| Observed | worker | heartbeat | E6 |", f"| Observed | worker | heartbeat | {self.CANARY} |"),
+            ("| Observed | worker | heartbeat | E6 |", f"| {self.CANARY} | worker | heartbeat | E6 |"),
+            ("### claim.renew", f"### {self.CANARY}"),
+            ("Basis: fictional", f"Basis: {self.CANARY}"),
+            ("| E6 | event log |", f"| E6 | {self.CANARY} |"),
+            ("| E6 | event log |", f"| {self.CANARY} | event log |"),
+        ]
+        for old, new in edits:
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "copy.md"
+                path.write_text(swap(EXAMPLE, old, new), encoding="utf-8")
+                with self.assertRaises(SystemExit) as caught, \
+                        contextlib.redirect_stdout(io.StringIO()) as printed:
+                    inventory.main(["export", str(path)])
+                self.assertRegex(str(caught.exception), r"line \d+")
+                self.assertNotIn(self.CANARY, str(caught.exception))
+                self.assertEqual(printed.getvalue(), "")
+
+
+class ValidationTests(unittest.TestCase):
+    ROW = "| Observed | worker | heartbeat | E6 |"
+
+    def rejected(self, rule, old, new):
+        with self.assertRaisesRegex(inventory.WorksheetError, rule):
+            inventory.export(swap(EXAMPLE, old, new))
+
+    def test_policy_cannot_support_an_observation(self):
+        for source in ("E1", "E2", "none"):
+            self.rejected("must cite a record", self.ROW, f"| Observed | worker | heartbeat | {source} |")
+
+    def test_a_record_cannot_support_policy(self):
+        for source in ("E6", "none"):
+            self.rejected("must cite a statement", "| Intended | worker | heartbeat | E2 |",
+                          f"| Intended | worker | heartbeat | {source} |")
+
+    def test_no_policy_is_not_an_observation(self):
+        self.rejected("owner is not", self.ROW, "| Observed | no policy | heartbeat | E6 |")
+
+    def test_unknown_needs_an_open_question(self):
+        self.rejected("open question", "Open question: Who is told when a change reaches the limit?",
+                      "Open question: none")
+
+    def test_other_needs_notes(self):
+        self.rejected("explain 'other'", self.ROW, "| Observed | worker | other | E6 |")
+
+    def test_choices_cannot_be_widened_in_a_copy(self):
+        self.rejected("must match worksheet.md", "`heartbeat` `fixed deadline`",
+                      "`heartbeat` `private word` `fixed deadline`")
+
+    def test_transitions_cannot_be_dropped_or_repeated(self):
+        start, end = EXAMPLE.index("### recovery.reopen"), len(EXAMPLE)
+        for text in (EXAMPLE[:start], EXAMPLE + EXAMPLE[start:end]):
+            with self.assertRaisesRegex(inventory.WorksheetError, "transitions, found"):
+                inventory.export(text)
+        middle = EXAMPLE[EXAMPLE.index("### claim.renew"):EXAMPLE.index("### claim.release")]
+        self.rejected("expected transition claim.renew", middle, "")
+
+    def test_rows_and_evidence_are_well_formed(self):
+        self.rejected("Observed rows", self.ROW + "\n", "")
+        self.rejected("needs 4 cells", self.ROW, "| Observed | worker | heartbeat |")
+        self.rejected("cite listed", self.ROW, "| Observed | worker | heartbeat | E99 |")
+        self.rejected("unique ID", "| E7 | event log |", "| E6 | event log |")
+        self.rejected("comments", self.ROW, f"<!-- {self.ROW} -->")
+
+
+if __name__ == "__main__":
+    unittest.main()
