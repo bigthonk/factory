@@ -79,6 +79,15 @@ class Decision:
     proposal: Optional[Offer] = None
 
 
+@dataclass(frozen=True)
+class Hold:
+    repo: str
+    pool: str
+    amount: int
+    # Optional proposals are valid only against this particular allowance.
+    backing: Optional[Signal] = None
+
+
 class Balance:
     """A verified outside allowance, less this simulation's separate usage."""
 
@@ -150,6 +159,7 @@ class Planner:
         self._now = 0
         self._balances = {name: Balance() for name in pools}
         self._held = {}
+        self.expired = ()
         self._done = set()
 
     def settle(self, key, *, cancelled=False):
@@ -157,9 +167,9 @@ class Planner:
         with self._lock:
             if key not in self._held:
                 return False
-            _, pool, amount = self._held.pop(key)
+            hold = self._held.pop(key)
             if not cancelled:
-                self._balances[pool].usage[self._now] += amount
+                self._balances[hold.pool].usage[self._now] += hold.amount
                 self._done.add(key)
             return True
 
@@ -167,12 +177,23 @@ class Planner:
         balance = self._balances[pool]
         if balance.unknown:
             return None
-        reserved = sum(n for _, p, n in self._held.values() if p == pool)
-        return max(0, balance.last.remaining - sum(balance.usage.values()) - reserved)
+        reserved = sum(h.amount for h in self._held.values() if h.pool == pool)
+        return balance.last.remaining - sum(balance.usage.values()) - reserved
 
     def unused(self):
+        """Signed balances after holds and usage. Unknown pools report None."""
         with self._lock:
             return {p: self._free(p) for p in self.pools}
+
+    def _expire_backlog(self):
+        expired = []
+        for key, hold in self._held.items():
+            balance = self._balances[hold.pool]
+            if hold.backing and (balance.unknown or not hold.backing.agrees_with(balance.last)):
+                expired.append(key)
+        for key in expired:
+            del self._held[key]
+        self.expired = tuple(expired)
 
     def poll(self, now, tasks, signals):
         """Serialize observation, ranking and reservation for simultaneous offers."""
@@ -187,6 +208,7 @@ class Planner:
             for pool, balance in self._balances.items():
                 balance.observe(now, by_pool[pool], self.pools[pool].unit, self.max_age)
 
+            self._expire_backlog()
             order = sorted(tasks, key=lambda t: (t.backlog, t.priority, t.key))
             return [self._decide(t) for t in order]
 
@@ -202,7 +224,7 @@ class Planner:
                 return Decision(task.key, "fixed assignment skips backlog")
             if task.approved is not True or task.kind not in ("review", "regression"):
                 return Decision(task.key, "no approved backlog work")
-        active = sum(repo == task.repo for repo, _, _ in self._held.values())
+        active = sum(h.repo == task.repo for h in self._held.values())
         if active >= self.repo_slots.get(task.repo, 0):
             return Decision(task.key, "repository share full")
 
@@ -219,7 +241,9 @@ class Planner:
 
         # Dimensionless whole task counts, with ties in authorized input order.
         _, best = max(choices, key=lambda pair: pair[0])
-        self._held[task.key] = (task.repo, self.permitted[best.provider], best.amount)
+        pool = self.permitted[best.provider]
+        backing = self._balances[pool].last if task.backlog else None
+        self._held[task.key] = Hold(task.repo, pool, best.amount, backing)
         return Decision(task.key, f"priority {task.priority}, chose {best.provider} ({detail})", best)
 
     def _capacity(self, task, offer):
@@ -234,7 +258,7 @@ class Planner:
         balance = self._balances[pool]
         if balance.unknown:
             return 0, f"unknown ({balance.unknown})"
-        workers = sum(p == pool for _, p, _ in self._held.values())
+        workers = sum(h.pool == pool for h in self._held.values())
         if workers >= policy.workers:
             return 0, "worker limit"
         floor = 0 if task.kind == "review" else policy.review_reserve

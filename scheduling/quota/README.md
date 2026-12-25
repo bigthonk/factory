@@ -50,7 +50,7 @@ non-included billing or extra spend. These are examples on one workload.
 - Ordinary builds protect the review reserve. Foreground reviews can use it.
   Approved backlog reviews and regressions must leave both the review and
   priority reserves intact and have a known reset within three minutes.
-  Reserves apply to allowance. Worker slots reopen on settlement.
+  Reserves apply to allowance. Worker slots reopen on settlement or expiry.
 - A `Signal` reports remaining included allowance **after outside use and
   before local usage and holds**. This synthetic convention avoids counting
   local usage twice. Never derive an entitlement from usage. Each pool needs
@@ -60,15 +60,22 @@ non-included billing or extra spend. These are examples on one workload.
   cannot establish a reset. Readings cannot backdate a refill or overwrite
   an earlier verified balance. After a rejected batch, all readings must be
   newer than its latest usable timestamp, even if another report lacked a
-  date. A known reset
-  cannot move within a window. Allowance cannot increase until a fresh
-  observation at or after that boundary. With no known reset, ordinary work
-  can use verified remaining capacity but no refill is assumed.
+  date. A known reset cannot move within a window. Allowance cannot increase
+  until a fresh observation at or after that boundary. With no known reset,
+  ordinary work can use verified remaining capacity but no refill is assumed.
 - Polls and settlements serialize within one planner. Use stable unique task
   keys and settle the current hold once. `settle(key)` consumes the proposed
   amount at the latest poll minute. `settle(key, cancelled=True)` releases
-  an unused hold and allows a retry. Unsettled holds survive reset. The
-  example assumes ordered settlement events and no partial charges.
+  an unused hold and allows a retry. The example assumes ordered settlement
+  events and no partial charges.
+- Optional proposals remain unstarted until settlement. They expire before
+  ranking if the pool becomes unknown, its allowance changes or it resets.
+  `planner.expired` lists the keys released by the latest poll. An expired
+  task needs a new proposal before it can settle. Offering it again in the
+  same poll subjects it to the new window's limits after foreground work.
+  Foreground holds survive reset. If the verified allowance falls below
+  committed holds and usage, `unused()` shows a negative balance and the
+  pool cannot fund new proposals.
 
 Run the offline checks from the same directory.
 

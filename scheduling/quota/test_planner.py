@@ -112,6 +112,51 @@ class SchedulingTests(unittest.TestCase):
         self.assertTrue(all(d.proposal for d in p.poll(1, [REVIEW, urgent], [SIGNAL])))
         self.assertEqual(p.unused()["joint"], 0)
 
+    def test_optional_hold_cannot_consume_reserves_after_refill(self):
+        p = planner()
+        self.assertTrue(p.poll(0, [EXTRA], [SIGNAL])[0].proposal)
+        urgent = replace(BUILD, offers=(Offer("Codex", "turns", 2),))
+        refill = replace(SIGNAL, remaining=3, observed=3, reset=10)
+        decisions = p.poll(3, [urgent, REVIEW], [refill])
+        self.assertTrue(all(d.proposal for d in decisions))
+        self.assertFalse(p.settle("extra"))
+        self.assertEqual(p.expired, ("extra",))
+        self.assertEqual(p.unused()["joint"], 0)
+
+    def test_optional_hold_expires_on_exhaustion_uncertainty_or_debit(self):
+        for now, signals in [
+            (3, [replace(SIGNAL, remaining=0, observed=3, reset=10)]),
+            (3, [SIGNAL]), (1, []), (1, [replace(SIGNAL, remaining=3, observed=1)]),
+        ]:
+            with self.subTest(signals=signals):
+                p = planner()
+                p.poll(0, [EXTRA], [SIGNAL])
+                p.poll(now, [], signals)
+                self.assertFalse(p.settle("extra"))
+                self.assertEqual(p.expired, ("extra",))
+
+    def test_optional_hold_repeated_and_then_reconsidered_in_new_window(self):
+        p = planner()
+        p.poll(0, [EXTRA], [SIGNAL])
+        same = replace(SIGNAL, observed=1)
+        self.assertIn("already reserved", p.poll(1, [EXTRA], [same])[0].reason)
+        self.assertEqual(p.expired, ())
+        refill = replace(SIGNAL, observed=3, reset=6)
+        self.assertTrue(p.poll(3, [EXTRA], [refill])[0].proposal)
+        self.assertEqual(p.expired, ("extra",))
+        self.assertTrue(p.settle("extra"))
+        self.assertEqual(p.unused()["joint"], 3)
+
+    def test_committed_deficit_stays_visible_and_blocks_work(self):
+        p = planner()
+        p.poll(0, [BUILD], [SIGNAL])
+        empty = replace(SIGNAL, remaining=0, observed=3, reset=6)
+        p.poll(3, [], [empty])
+        self.assertEqual(p.unused()["joint"], -1)
+        self.assertTrue(p.settle("build"))
+        self.assertEqual(p.unused()["joint"], -1)
+        self.assertIsNone(p.poll(3, [REVIEW], [empty])[0].proposal)
+
     def test_backlog_requires_approval_kind_and_near_reset(self):
         for task, signal in [
             (replace(EXTRA, approved=False), SIGNAL),
