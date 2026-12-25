@@ -209,7 +209,7 @@ class PlanTests(unittest.TestCase):
             snapshot(dict(good, requires="b")), snapshot(dict(good, waitd=3)),
             snapshot({k: v for k, v in good.items() if k != "reads"}),
         ] + [snapshot(dict(good, writes=[path]))
-             for path in ("/etc", "../x", "a/../b", "a\\b", "src/*.py", "src/[ab].py", "src/{a,b}.py", "", " a", 3)]
+             for path in ("/etc", "C:/repo/src", "c:src", "a\0b", "../x", "a/../b", "a\\b", "src/*.py", "src/[ab].py", "src/{a,b}.py", "", " a", 3)]
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 plan(value)
@@ -243,11 +243,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                 ('{"capacity": 1}', "missing fields"),
                 ("{%s, \"budget_remaining\": null, \"tasks\": []}" % limits, "repeated key"),
                 ('{%s, "tasks": [{"writes": ["a"], "writes": []}]}' % limits, "repeated key"),
+                ("[" * 100000 + "]" * 100000, "error"),
             ):
                 path.write_text(text, encoding="utf-8")
                 done = subprocess.run([sys.executable, "-B", str(HERE / "plan.py"), str(path)],
                                       capture_output=True, text=True)
-                with self.subTest(text=text):
+                with self.subTest(text=text[:80]):
                     self.assertEqual((done.returncode, done.stdout), (2, ""))
                     self.assertIn(error, done.stderr)
 

@@ -42,7 +42,7 @@ In [queue.json](queue.json), four slots and 20 budget units are available. `paym
 
 Each task has `issue`, `priority` (0 is most urgent), `requires`, `reads`, `writes`, `estimate` (an integer in the budget's unit, or `null` if unknown) and an optional `waited` count, default 0. A limited budget defers a task with an unknown estimate.
 
-Scopes are plain paths relative to one repository. A path covers itself and everything beneath it, and `.` covers the whole repository. Two issues collide when either writes something the other reads or writes. Matching is by path component and case-sensitive, so `src/a` and `src/ab` are separate. Symbolic links are not resolved. Absolute paths, `..`, backslashes and the pattern characters `*?[]{}` are rejected. For a file whose real name contains one, declare its parent directory.
+Scopes are plain paths relative to one repository. A path covers itself and everything beneath it, and `.` covers the whole repository. Two issues collide when either writes something the other reads or writes. Matching is by path component and case-sensitive, so `src/a` and `src/ab` are separate. Symbolic links are not resolved. Absolute paths (including `C:/`), `..`, backslashes, NUL characters and the pattern characters `*?[]{}` are rejected. For a file whose real name contains one, declare its parent directory.
 
 Malformed input fails with exit code 2 and no plan. Missing, misspelled or repeated fields are errors, because guessing could hide a collision or remove a limit.
 
@@ -73,7 +73,7 @@ The planner keeps no state. After each real scheduling pass, copy `next_waited` 
 
 `fairness.py` shows why both rules matter. A P2 task writes all of `service/` while a new P0 fix arrives there on every pass. With the default patience, it reaches level 0 after eight deferrals, holds back new fixes on pass 9 and starts on pass 10. With `--patience 1000`, it never starts in the 60 passes the test runs.
 
-A ready task eventually starts if its counts are saved, conflicting claims end, slots open and each pass has enough budget for it. The planner cannot fix an abandoned claim or an estimate that never fits. A high `next_waited` makes those cases visible.
+A ready task eventually starts if its counts are saved, new tasks arrive with `waited` at 0, conflicting claims end, slots open and each pass has enough budget for it. The planner cannot fix an abandoned claim or an estimate that never fits. A high `next_waited` makes those cases visible.
 
 ## Limits and proposed extensions
 
