@@ -121,6 +121,9 @@ class InputTests(unittest.TestCase):
                 self.reject(json.dumps({**self.row, **patch}))
         self.reject("")
         self.reject("[" * 100000)
+        self.row["attempts"][0]["billed_cents"] = 2**53 - 1
+        self.path.write_text(json.dumps(self.row), encoding="utf-8")
+        self.assertEqual(compare.read_issues(self.path)["work-2"], self.row)
 
     def test_cli_rejects_bad_line_without_partial_report(self):
         self.path.write_text(json.dumps(self.row) + "\n{}", encoding="utf-8")
