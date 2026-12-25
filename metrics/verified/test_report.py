@@ -91,7 +91,7 @@ class FixtureTests(unittest.TestCase):
         total = self.report["summary"]
         self.assertEqual(total["first_check"], dict(passed=5, observed=7, missing=2))
         self.assertEqual(total["interventions"], dict(
-            minutes=82, count=6, without_minutes=1, issues=dict(observed=4, partial=1, missing=4)))
+            minutes=82, count=6, without_minutes=1, issues=dict(observed=4, incomplete=1, missing=4)))
 
     def test_regressions(self):
         total = self.report["summary"]
@@ -337,7 +337,8 @@ class CoverageTests(unittest.TestCase):
 
     def test_intervention_minutes_keep_zero_unknown_and_missing_apart(self):
         for minutes, expected in (((), ("missing", 0, 0, 0)), ((0,), ("observed", 0, 0, 0)),
-                                  ((5, 7), ("observed", 2, 12, 0)), ((5, None), ("partial", 2, 5, 1))):
+                                  ((5, 7), ("observed", 2, 12, 0)), ((5, None), ("incomplete", 2, 5, 1)),
+                                  ((None,), ("incomplete", 1, 0, 1))):
             rows = [("intervention", day(4), dict(issue=1, **({} if m is None else {"minutes": m}))) for m in minutes]
             people = first(build([ONE], records(*rows)))["interventions"]
             self.assertEqual(tuple(people[k] for k in ("status", "count", "minutes", "without_minutes")), expected)
@@ -350,6 +351,12 @@ class InputTests(unittest.TestCase):
         self.assertEqual([u["reason"] for u in result["unmatched_records"]], [
             "issue not in the outcomes", "pull request not in the outcomes", "repository has no outcomes"])
         self.assertEqual(result["summary"]["accepted_issues"], 0)
+
+    def test_rework_on_an_unknown_issue_or_pull_is_not_a_link(self):
+        snapshot = outcomes({}, {18: pull(day(3))})
+        for row in (("follow_up", day(5), dict(issue=999, pull=18)), ("reverted", day(5), dict(pull=999, by=18))):
+            result = build([snapshot], records(row))
+            self.assertEqual((result["merged_pulls"][0]["link"], len(result["unmatched_records"])), ("no_link", 1))
 
     def test_links_that_github_does_not_name_are_listed(self):
         result = build([outcomes({1: issue(status="unknown", links=2)}, {})], [])

@@ -16,7 +16,7 @@ python3 -m unittest discover -s metrics/verified
 python3 -m unittest discover -s examples/replay
 ```
 
-The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Expect 35 and 4 tests, both `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
+The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Expect 36 and 4 tests, both `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
 
 ## Input
 
@@ -70,7 +70,7 @@ The regression rate is regressed out of regressed and clean. Pending and unclear
 
 **First-pass rate.** As in the scorecard, this is accepted issues whose first check passed, out of those whose first check is known. A replacement pull request does not reset it. The first check is missing if none was recorded, a linked pull request landed before it, results conflict at the same second, or an earlier linked pull request has checks on GitHub but none in the log.
 
-**Intervention minutes.** People's minutes add up for the whole issue, including work after acceptance. Coverage separates issues with all minutes, with some, and with no record. No record is not zero.
+**Intervention minutes.** People's minutes add up for the whole issue, including work after acceptance. Coverage separates issues with all minutes, with incomplete minutes, and with no record. No record is not zero.
 
 ## Fixture worked by hand
 
@@ -92,7 +92,7 @@ The report is as of 19 January 2026, 09:00 UTC. Tests compare the output with th
 - Of 19 merged pull requests, 11 are named in an acceptance (widgets 11, 13, 15, 16, 17, 19 and gadgets 11, 12, 14, 17, 19) and 3 are later work (widgets 22, gadgets 13, 15). Another 3 have only an issue link (widgets 12, 14 and gadgets 16), 1 has an uncertain link (gadgets 20) and 1 has none (gadgets 18). All but widgets 14 are on the default branch.
 - Complete windows with a known result are 3 regressed and 3 clean, so 3 of 6. With 1 unclear and 2 pending, that makes 9.
 - First checks passed on 5 of 7. `widgets#5` and `#7` failed theirs. `gadgets#4` has none, and `gadgets#5` landed before its first one.
-- Intervention minutes are 0 + (20+10) + 15 + 25 + 12 = 82 over 2+2+1+1 = 6 interventions. One on `widgets#6` has no minutes. 4 issues have all minutes, 1 has some and 4 have no record.
+- Intervention minutes are 0 + (20+10) + 15 + 25 + 12 = 82 over 2+2+1+1 = 6 interventions. One on `widgets#6` has no minutes. 4 issues have all minutes, 1 is incomplete and 4 have no record.
 
 ## Limits
 

@@ -11,9 +11,9 @@
       "interventions": {
         "count": 4,
         "issues": {
+          "incomplete": 1,
           "missing": 0,
-          "observed": 2,
-          "partial": 1
+          "observed": 2
         },
         "minutes": 45,
         "without_minutes": 1
@@ -46,9 +46,9 @@
       "interventions": {
         "count": 0,
         "issues": {
+          "incomplete": 0,
           "missing": 2,
-          "observed": 0,
-          "partial": 0
+          "observed": 0
         },
         "minutes": 0,
         "without_minutes": 0
@@ -81,9 +81,9 @@
       "interventions": {
         "count": 1,
         "issues": {
+          "incomplete": 0,
           "missing": 1,
-          "observed": 1,
-          "partial": 0
+          "observed": 1
         },
         "minutes": 25,
         "without_minutes": 0
@@ -116,9 +116,9 @@
       "interventions": {
         "count": 1,
         "issues": {
+          "incomplete": 0,
           "missing": 1,
-          "observed": 1,
-          "partial": 0
+          "observed": 1
         },
         "minutes": 12,
         "without_minutes": 0
@@ -452,7 +452,7 @@
       "interventions": {
         "count": 2,
         "minutes": 15,
-        "status": "partial",
+        "status": "incomplete",
         "without_minutes": 1
       },
       "issue": 6,
@@ -743,9 +743,9 @@
       "interventions": {
         "count": 1,
         "issues": {
+          "incomplete": 0,
           "missing": 3,
-          "observed": 1,
-          "partial": 0
+          "observed": 1
         },
         "minutes": 12,
         "without_minutes": 0
@@ -778,9 +778,9 @@
       "interventions": {
         "count": 5,
         "issues": {
+          "incomplete": 1,
           "missing": 1,
-          "observed": 3,
-          "partial": 1
+          "observed": 3
         },
         "minutes": 70,
         "without_minutes": 1
@@ -814,9 +814,9 @@
     "interventions": {
       "count": 6,
       "issues": {
+        "incomplete": 1,
         "missing": 4,
-        "observed": 4,
-        "partial": 1
+        "observed": 4
       },
       "minutes": 82,
       "without_minutes": 1

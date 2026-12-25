@@ -285,14 +285,15 @@ class Repository:
         """Add up people's minutes. A record of zero minutes says that nobody stepped in."""
         minutes = [e.get("minutes") for e in self.of("intervention", issue=number)]
         known = [m for m in minutes if m is not None]
-        status = "missing" if not minutes else "observed" if len(known) == len(minutes) else "partial"
+        status = "missing" if not minutes else "observed" if len(known) == len(minutes) else "incomplete"
         return dict(status=status, count=sum(m != 0 for m in minutes), minutes=sum(known),
                     without_minutes=len(minutes) - len(known))
 
     def merges(self, rows):
         """Give every merged pull request one place, by the best evidence for it."""
         accepted = {p for row in rows for p in row["pulls"]}
-        rework = {e["pull"] for e in self.of("follow_up")} | {e.get("by") for e in self.of("reverted")}
+        rework = {e["pull"] for e in self.of("follow_up") if e["issue"] in self.issues}
+        rework |= {e.get("by") for e in self.of("reverted") if e["pull"] in self.pulls}
         firm = set().union(*(issue["firm"] for issue in self.issues.values()))
         firm |= {p for e in self.of("accepted") if "evidence" in e and e["issue"] in self.issues
                  for p in e["pulls"]}
@@ -343,7 +344,7 @@ def summarize(rows, merges):
             minutes=sum(p["minutes"] for p in people), count=sum(p["count"] for p in people),
             without_minutes=sum(p["without_minutes"] for p in people),
             issues={status: sum(p["status"] == status for p in people)
-                    for status in ("observed", "partial", "missing")}),
+                    for status in ("observed", "incomplete", "missing")}),
     )
 
 
@@ -416,7 +417,7 @@ def show_regressions(row):
 def show_minutes(people):
     if people["status"] == "missing":
         return "missing"
-    return "%d%s" % (people["minutes"], " (partial)" if people["status"] == "partial" else "")
+    return "%d%s" % (people["minutes"], " (incomplete)" if people["status"] == "incomplete" else "")
 
 
 def to_markdown(report):
@@ -465,9 +466,9 @@ def to_markdown(report):
         "- First check passed: %s observed issues. Missing: %d."
         % (share(checks["passed"], checks["observed"]), checks["missing"]),
         "- Intervention minutes: %d over %d interventions, %d of them without minutes. Issues with all "
-        "minutes: %d. With some: %d. With no record: %d."
+        "minutes: %d. With incomplete minutes: %d. With no record: %d."
         % (people["minutes"], people["count"], people["without_minutes"], people["issues"]["observed"],
-           people["issues"]["partial"], people["issues"]["missing"]),
+           people["issues"]["incomplete"], people["issues"]["missing"]),
         "", "## Observation", "",
     ]
     lines += table(["Repository", "GitHub read at", "Regressions watched through"], [

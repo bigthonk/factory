@@ -39,7 +39,7 @@ An issue stays in the week of its first acceptance. Regressed counts only comple
 - Issues with a reopen: 2. With a revert: 1. With a follow-up fix: 1. These include pending windows and can overlap.
 - Issues with a regression after the window: 1.
 - First check passed: 5 of 7 observed issues. Missing: 2.
-- Intervention minutes: 82 over 6 interventions, 1 of them without minutes. Issues with all minutes: 4. With some: 1. With no record: 4.
+- Intervention minutes: 82 over 6 interventions, 1 of them without minutes. Issues with all minutes: 4. With incomplete minutes: 1. With no record: 4.
 
 ## Observation
 
@@ -59,7 +59,7 @@ An issue stays in the week of its first acceptance. Regressed counts only comple
 | `example/widgets#1` | 2026-01-03T04:00:00Z | 11 | clean | 2026-01-10T04:00:00Z | - | passed | 0 | landed |
 | `example/widgets#3` | 2026-01-06T00:00:00Z | 13 | regressed | 2026-01-13T00:00:00Z | follow-up 2026-01-11 | passed | missing | landed |
 | `example/widgets#5` | 2026-01-03T05:00:00Z | 15 | regressed | 2026-01-10T05:00:00Z | reopened 2026-01-08 | failed | 30 | reopened |
-| `example/widgets#6` | 2026-01-03T06:00:00Z | 16, 17 | regressed | 2026-01-10T06:00:00Z | reopened 2026-01-08 | passed | 15 (partial) | landed |
+| `example/widgets#6` | 2026-01-03T06:00:00Z | 16, 17 | regressed | 2026-01-10T06:00:00Z | reopened 2026-01-08 | passed | 15 (incomplete) | landed |
 | `example/widgets#7` | 2026-01-06T03:00:00Z | 19 | clean | 2026-01-13T03:00:00Z | - | failed | 25 | landed |
 
 ## Other issues
