@@ -1,0 +1,19 @@
+{
+  "attempt": {
+    "repository": "sample/export",
+    "issue": "B",
+    "run": "run-1",
+    "attempt": "B:2",
+    "revision": "B:r2",
+    "actor": "worker-2"
+  },
+  "result": {
+    "outcome": "succeeded",
+    "basis": "reported_observation",
+    "finding": "All checks passed",
+    "rationale": "The check run finished without failures.",
+    "evidence": ["event:b4", "ci_output:job-1"],
+    "uncertainty": "None known.",
+    "next_action": "Wait for review."
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "attempt": {
+    "repository": "sample/export",
+    "issue": "B",
+    "run": "run-1",
+    "attempt": "B:2",
+    "revision": "B:r2",
+    "actor": "worker-2"
+  },
+  "result": {
+    "outcome": "blocked",
+    "basis": "reported_observation",
+    "finding": "Sorting by key doubles the export time",
+    "rationale": "Sorting has to hold all rows in memory.",
+    "evidence": ["chat:turn-7", "reproduction:p9"],
+    "uncertainty": "No timing was recorded.",
+    "next_action": "Time both orders on the same synthetic input."
+  }
+}

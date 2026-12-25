@@ -1,0 +1,113 @@
+# Handoff drafts
+
+Turn one worker result into a short record that someone can review. This module
+proposes content. It cannot save, approve or send anything. Run from the
+repository root with Python 3.9+ and the standard library. All examples are
+synthetic.
+
+```sh
+python3 -m integrations.exograph.drafts decision
+python3 -m integrations.exograph.drafts failure
+python3 -m integrations.exograph.drafts unsupported
+python3 -m integrations.exograph.drafts noop
+python3 -m unittest discover -s integrations/exograph/drafts
+python3 -m unittest discover -s examples/replay
+```
+
+Each of the first four commands prints exactly the matching file in
+[fixtures/expected](fixtures/expected). Both test suites should print `OK`.
+
+| Example | Expected draft |
+| --- | --- |
+| [decision](fixtures/results/decision.json) | `candidate` with basis `human_decision`, one failed approach and one rejected alternative |
+| [failure](fixtures/results/failure.json) | `candidate` with basis `reported_observation`, reproduced in 3 of 3 runs |
+| [unsupported](fixtures/results/unsupported.json) | `unsupported`. The claimed observation cites a chat turn and an unknown record, so its basis drops to `agent_hypothesis`. |
+| [noop](fixtures/results/noop.json) | `no_record`. A passing check needs no handoff. |
+
+## Local interface proposal
+
+```python
+from integrations.exograph.drafts import draft
+from integrations.exograph.drafts.__main__ import load
+
+result, attempt, events, records = load("decision")
+proposal = draft(result, attempt, events, records)
+```
+
+The caller owns everything except `result`, which is untrusted worker output.
+
+* `attempt` is an `Attempt`. The worker cannot set its identity.
+* `events` holds one run's [v1 events](../../../contracts/events/README.md) as
+  binary lines. The v1 validator checks them. The attempt must appear under its
+  issue. Issue, attempt and revision IDs are the ones in that stream.
+* `records` holds `Decision`, `Reproduction` and `Anchor` evidence from that run
+  and repository. A `Decision` says that the caller knows a person made
+  this choice. Records for other issues are ignored.
+
+A result is a dictionary with `outcome` (`succeeded`, `failed` or `blocked`),
+`basis`, `finding`, `rationale`, `evidence`, `uncertainty` and `next_action`,
+plus optional `failed` and `rejected` lists. Evidence is a list of locators.
+Routine work can send `outcome` alone.
+
+`draft` returns a typed `Draft`, and `to_json()` gives deterministic output for the
+approval gate. `approval` is always `required` and `permissions` is always empty.
+Caller mistakes raise `ValueError`. A bad worker result never raises.
+
+## Sidecar version 1
+
+The sidecar is a separate document. It adds nothing to the v1 event stream,
+so existing event readers are unaffected.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Integer `1`. Changing fields or meanings requires a new version. |
+| `repository`, `run` | Caller-supplied scope, which v1 events do not carry |
+| `issue`, `attempt`, `revision` | v1 event IDs |
+| `actor` | Opaque reference to whoever reported the result |
+| `model` | Model ID. Omitted if unknown. |
+| `outcome` | How the worker says the attempt ended. This is not an acceptance or a landing. |
+| `basis` | What kind of claim the finding is, described below |
+| `finding`, `rationale` | The claim and the reporting actor's explanation |
+| `evidence` | Resolved locators with `kind` and the `revision` where each was recorded. Decisions add `actor`. Reproductions add `runs` and `failures`. |
+| `failed`, `rejected` | Approaches that did not work and alternatives not taken. Each has `approach`, `reason`, `basis`, `scope` (`paths` and `condition`) and `evidence`. |
+| `uncertainty`, `next_action` | What the actor does not know and what should happen next |
+
+Locators are `event:<id>`, `decision:<id>`, `reproduction:<id>` and
+`anchor:<path>:<line>@<revision>`.
+
+| Basis | Required evidence |
+| --- | --- |
+| `human_decision` | A cited `Decision` by someone other than the reporting actor. The finding must equal its `chosen` text, or the rejected approach must be in its `rejected` list. |
+| `reported_observation` | A cited reproduction or anchor. For the finding it must come from this revision. Failed and rejected approaches can cite earlier attempts at the issue. |
+| `agent_hypothesis` | None. Evidence never promotes a hypothesis. |
+
+A claim that misses its requirement becomes an `agent_hypothesis`. Only the
+finding and rejected approach are checked against a person's words. Every
+other sentence belongs to the reporting actor. A resolved locator shows that evidence
+exists. The reviewer still judges whether it supports the claim. Events add
+context but cannot support a claim alone, because they do not say what a check
+or review found.
+
+## Outcomes
+
+| Status | Meaning |
+| --- | --- |
+| `candidate` | Ready for review. Read `reasons` for lowered or missing evidence. |
+| `unsupported` | The finding has no usable evidence. The sidecar keeps it as a hypothesis. |
+| `no_record` | A succeeded attempt with no finding, or an observation that cites only started, passed or landed events and CI output. Failed or rejected approaches always prevent this. To keep a finding from routine work, cite an anchor. |
+| `invalid` | Malformed or disallowed content. There is no sidecar. |
+
+A `no_record` draft gives one reason, `no_finding` or `routine_evidence`. Other
+reasons name a field and position. None repeat worker text. For example,
+`unresolved:finding.evidence[1]` points to an unknown second locator. The
+other prefixes are `excluded`, `unsupported`, `unverified_decision`,
+`malformed` and `disallowed_text`.
+
+Locators starting with `ci_output:`, `chat:` or `log:` are always left out.
+Unknown fields, such as a transcript or an approval, invalidate the result.
+Text is one printable line of up to 280 characters, and lists hold up to 16
+entries. Links, email and IPv4 addresses, home paths, common credential
+shapes, long opaque tokens, chat turns and log timestamps are refused. This
+filter can refuse harmless text and can miss a secret or private name written as
+ordinary prose. The approval gate and the reviewer must still check privacy,
+duplicates and conflicting decisions before anything is saved.

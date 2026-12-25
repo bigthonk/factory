@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "repository": "sample/export",
+    "issue": "B",
+    "run": "run-1",
+    "attempt": "B:1",
+    "revision": "B:r1",
+    "actor": "worker-1"
+  },
+  "result": {
+    "outcome": "failed",
+    "basis": "reported_observation",
+    "finding": "The streaming writer creates no file for empty input",
+    "rationale": "The writer opens the file only when the first row arrives.",
+    "evidence": ["reproduction:p1", "anchor:src/export.py:23@B:r1", "event:b2"],
+    "failed": [
+      {
+        "approach": "Buffer every row before writing",
+        "reason": "Large input exceeded the memory budget.",
+        "basis": "reported_observation",
+        "scope": {"paths": ["src/export.py"], "condition": "Input larger than the memory budget"},
+        "evidence": ["reproduction:p2"]
+      }
+    ],
+    "uncertainty": "Only empty input was tried. Input with a single row was not.",
+    "next_action": "Open the file before reading the first row and repeat the empty input check."
+  }
+}
