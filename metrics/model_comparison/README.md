@@ -28,6 +28,16 @@ Lark has higher observed success rates and lower cost overall. All three
 comparisons reverse within **each** cohort. Seven of Lark's nine issues were
 small, compared with two of Finch's. This is Simpson's paradox.
 
+Finch helped rescue Lark's one verified large fix (`work-8`). That issue
+appears in both roles. The 240 cents cover generation alone. The rescue
+and review rows account for their own costs.
+
+The small, low-risk table includes this row.
+
+```text
+| generation | grove | lark-1 | 7 | 8 | 6/7 85.7% [48.7%, 97.4%] (0 missing) | 5/6 83.3% [43.6%, 97.0%] (0 missing) | 325 (0 missing) | 14 (0 missing) | 375 (0 missing) | 62.50 |
+```
+
 Compare rows only within the same task type, language, size, risk and role.
 The 95% Wilson intervals describe sampling uncertainty for each rate assuming
 independent issues. For example, 2/2 still spans 34.2% to 100%. They cannot
@@ -59,5 +69,5 @@ outcomes. Labels start with an ASCII letter or digit and may also contain
   known amounts with missing attempt counts. Zero is observed.
 - Cents per verified issue includes all billed attempts in the row, including
   failures and retries, divided by verified issues. For small Lark fixes,
-  (7 × 50 + 25 for a retry) / 6 = 62.50. A dash means no observations, no
+  (7 × 50 + 25 for a retry) / 6 = 62.50. `n/a` means no observations, no
   denominator, or a cost ratio withheld for missing bills or verification.

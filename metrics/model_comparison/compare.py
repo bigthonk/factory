@@ -75,7 +75,7 @@ def rate(observations):
     n = len(known)
     missing = len(observations) - n
     if not n:
-        return f"0/0 — ({missing} missing)"
+        return f"0/0 n/a ({missing} missing)"
     successes = sum(known)
     p = successes / n
     z = 1.96
@@ -93,9 +93,9 @@ def summarize(issues, attempts):
     cells = [len(issues), len(attempts), rate(verified), rate(first_pass)]
     for key in MEASURES:
         known = [a[key] for a in attempts if a[key] is not None]
-        total = sum(known) if known else "—"
+        total = sum(known) if known else "n/a"
         cells.append(f"{total} ({len(attempts) - len(known)} missing)")
-    per_result = "—"
+    per_result = "n/a"
     if accepted and None not in verified and all(a["billed_cents"] is not None for a in attempts):
         cents = sum(a["billed_cents"] for a in attempts)
         per_result = f"{Decimal(cents) / len(accepted):.2f}"
@@ -120,6 +120,7 @@ def report(issues):
         "",
         "Descriptive only. Assignment mix can reverse pooled rates. No ranking or routing.",
         "Rates show 95% Wilson intervals. First pass covers verified issues only.",
+        "Outcomes cover the whole issue, including later rescue. Costs cover only the row's attempts.",
         "Work and billed cents are observed attempt totals. Missing counts are in parentheses.",
         "An issue can appear under multiple participants. Do not add rows.",
         "Cohorts use task type / language / size / risk.",
@@ -146,9 +147,10 @@ def main():
     parser.add_argument("snapshot", nargs="?", type=Path, default=FIXTURE)
     args = parser.parse_args()
     try:
-        print(report(read_issues(args.snapshot)))
+        issues = read_issues(args.snapshot)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    print(report(issues))
 
 
 if __name__ == "__main__":

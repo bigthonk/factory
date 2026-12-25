@@ -60,10 +60,10 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("rescue | bay | finch-2 | 2 | 2 | 1/2", self.output)
 
     def test_missing_values_and_real_zeroes(self):
-        self.assertIn("90 (1 missing) | — |", self.output)
+        self.assertIn("90 (1 missing) | n/a |", self.output)
         self.assertIn("0 (1 missing) | 2 (1 missing)", self.output)
-        self.assertIn("0/0 — (1 missing)", self.output)
-        self.assertIn("— (1 missing) | — (1 missing) | 20 (0 missing) | —", self.output)
+        self.assertIn("0/0 n/a (1 missing)", self.output)
+        self.assertIn("n/a (1 missing) | n/a (1 missing) | 20 (0 missing) | n/a", self.output)
         rows = [self.issues["work-2"], self.issues["work-3"]]
         rows[1]["first_check_passed"] = None
         attempts = [r["attempts"][0] for r in rows]
@@ -73,14 +73,14 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(cells[3], "1/1 100.0% [20.7%, 100.0%] (1 missing)")
         self.assertEqual(cells[-1], "0.00")
         rows[1]["verified"] = None
-        self.assertEqual(compare.summarize(rows, attempts)[-1], "—")
+        self.assertEqual(compare.summarize(rows, attempts)[-1], "n/a")
 
     def test_no_verified_results(self):
         issue = self.issues["work-7"]
         cells = compare.summarize([issue], issue["attempts"])
         self.assertEqual(cells[2], "0/1 0.0% [0.0%, 79.3%] (0 missing)")
-        self.assertEqual(cells[3], "0/0 — (0 missing)")
-        self.assertEqual(cells[-1], "—")
+        self.assertEqual(cells[3], "0/0 n/a (0 missing)")
+        self.assertEqual(cells[-1], "n/a")
 
     def test_descriptive_and_order_independent(self):
         reverse = dict(reversed(list(self.issues.items())))
@@ -111,7 +111,7 @@ class InputTests(unittest.TestCase):
     def test_bad_labels_measures_and_shapes(self):
         for patch in ({"role": "other"}, {"provider": ""}, {"model_version": None},
                       {"rework_tokens": True}, {"human_minutes": -1}, {"billed_cents": 1.2},
-                      {"estimated_cents": 42}):
+                      {"estimated_cents": 42}, {"billed_cents": 2**53}):
             with self.subTest(patch=patch):
                 attempt = {**self.row["attempts"][0], **patch}
                 self.reject(json.dumps({**self.row, "attempts": [attempt]}))
