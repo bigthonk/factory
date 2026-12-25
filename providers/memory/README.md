@@ -12,7 +12,7 @@ python3 -m providers.memory.demo
 python3 -m providers.memory.matrix
 ```
 
-Expect 4, 53 and 51 passing tests respectively. The demo prints
+Expect 4, 53 and 55 passing tests respectively. The demo prints
 
 ```text
 worker                   state     path     why
@@ -46,7 +46,7 @@ The last command prints the matrix below.
 
 Operator settings ([sample](fixtures/operator.json)) name an `endpoint`, a `vault`, an `identity` and a `secret_ref`. All four are required unless memory is disabled. There are no default values and no second server to try. The endpoint has to be `https` and not loopback. A disposable local fixture needs `allow_loopback_fixture: true`. Load the file from a place that issue authors and agents cannot change, as with the [provider settings](../README.md).
 
-`secret_ref` is a name for the operator's broker to look up. A credential has to have between one minute and one hour left. Settings that contain a token fail to load, and the error does not repeat it.
+`secret_ref` is a name for the operator's broker to look up. A credential has to have between one minute and one hour left, both when it arrives and when a direct client gets it. Never put a token in this file. Errors name the field and do not repeat its value.
 
 ## Which path each client gets
 
@@ -66,13 +66,14 @@ A direct connection means the client holds the credential and talks to the serve
 
 Claude Code gets a direct connection only if all of these also hold. Otherwise it gets a handoff and `path_reasons` says why.
 
-- The launcher observed version 2.1.251 or newer, on Linux, with [bubblewrap](https://github.com/containers/bubblewrap) working. An unknown value counts as no.
+- The launcher observed version 2.1.251 or newer on Linux. An unknown value counts as no.
+- The launcher ran that client on that machine with a made-up credential, had it start a command, and saw that the command could not read the credential. This is `Host.child_hides_secret`. The documentation is not enough.
 - The mode is `retrieval_only`.
 - The server says the credential reaches the configured vault, no other vault, and cannot write.
 
 The current Exograph [access rules](https://github.com/bigthonk/exograph/blob/main/docs/CONTRACT.md) give an agent its own writable vault and the organization's vault. Its credentials therefore fail the last condition, and Claude Code gets a handoff too. The direct path is ready for a narrower credential.
 
-The generated arguments were tried once with Claude Code 2.1.354 against a loopback server and made-up credentials. It connected only to the named server, ignored servers in the checkout and home directory, and hid `note_append`. With the child scrub off, a shell command could read the token, which is why the scrub is required. With it on, the client refused to start on that machine because bubblewrap was missing, so **the scrub itself has not been checked here**. These trials are not part of the tests.
+The generated arguments were tried once with Claude Code 2.1.354 against a loopback server and made-up credentials. It connected only to the named server, ignored servers in the checkout and home directory, and hid `note_append`. With the child scrub off, a shell command could read the token, which is why the scrub is required. With it on, the client refused to start on that machine because [bubblewrap](https://github.com/containers/bubblewrap) was missing. **The scrub has therefore not been seen working**, that machine would get a handoff, and the demo's direct result rests on a made-up observation. These trials are not part of the tests.
 
 ## Using it from a launcher
 
@@ -104,7 +105,7 @@ Factory compares the identity the server reports with the configured one before 
 
 ### Writes
 
-`access.propose(note, lines)` describes a write and sends nothing. `access.commit(proposal)` asks `approve` for an approval of that exact proposal, including its attempt and revision. An approval from an `agent:` name is refused. A proposal is sent at most once. If the outcome is unclear the result is `uncertain`, and someone has to check the vault before trying again.
+`access.propose(note, lines)` describes a write and sends nothing. `access.commit(proposal)` asks `approve` for an approval of that exact proposal, including its attempt and revision. Only a `person:` name can approve. One adapter sends a proposal at most once, even if the attempt is closed and opened again. That memory ends with the process, so a launcher that restarts has to keep its own record. If the outcome is unclear the result is `uncertain`, and someone has to check the vault before trying again.
 
 ## Where the credential goes
 
@@ -112,10 +113,10 @@ Factory compares the identity the server reports with the configured one before 
 | --- | --- | --- |
 | Prompts, arguments, files and records | No | No, arguments name a variable |
 | Client process | No | One environment variable, until `close()` |
-| Commands the client starts | No | Removed by Claude Code's scrub |
+| Commands the client starts | No | No, if the launcher's observation holds |
 | Builds and tests Factory starts with `launch.base_environment` | No | No |
 
-Workers get a short list of ordinary variables. Anything else has to be named in `pass_names`, and that is the launcher's responsibility: only on the direct path can the adapter notice that a passed value contains the credential. Use `access.redact(text)` on output from a direct client before storing it. It finds exact copies only. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
+Workers get a short list of ordinary variables, with `HOME` set to the directory that was checked. Anything else has to be named in `pass_names`, and that is the launcher's responsibility: only on the direct path can the adapter notice that a passed value contains the credential. Use `access.redact(text)` on output from a direct client before storing it. It finds exact copies only. Read all output before closing: afterwards `redact` raises an error, and output that arrives late has to be discarded. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
 
 ## Personal servers
 

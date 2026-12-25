@@ -5,6 +5,8 @@
 """
 import hashlib
 import json
+import math
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -13,10 +15,11 @@ from typing import Optional, Tuple
 
 from providers.memory import launch
 from providers.memory.matrix import Host, choose_path
-from providers.memory.settings import Attempt, Problem, resolve_secret
+from providers.memory.settings import MIN_SECRET_SECONDS, Attempt, Problem, resolve_secret
 
 BRIEF_BYTES = 16 * 1024
 PROPOSAL_BYTES = 16 * 1024
+APPROVER = re.compile(r"person:[a-z0-9][a-z0-9._-]*")
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,7 @@ class MemoryAdapter:
         self.retrieve, self.approve, self.clock = retrieve, approve, clock
         self.system = system
         self._live, self._lock, self._closed = {}, threading.Lock(), False
+        self._sent = set()  # kept when an attempt is closed and opened again
 
     def open(self, attempt, checkout, home, host=Host()):
         access = Access(self, attempt)
@@ -145,7 +149,7 @@ class Access:
         self.found = ()  # files behind `personal_server_configured`
         self.arguments, self._settings = (), {}
         self._secret = self._session = None
-        self._closed, self._sent = False, set()
+        self._closed, self._home = False, None
         self._lock = threading.Lock()  # guards the fields above, never held during a call
         self._turn = threading.Lock()  # one session at a time
 
@@ -182,6 +186,7 @@ class Access:
     def _start(self, checkout, home, host):
         config, provider = self._adapter.config, self.attempt.provider
         self.arguments, self._settings = launch.isolation(provider)
+        self._home = str(home)
         # Checked before any credential is requested, and in every mode. Turning
         # memory off must not leave a worker with someone's personal memory.
         self.found = tuple(launch.personal_servers(provider, checkout, home, self._adapter.system))
@@ -240,13 +245,14 @@ class Access:
         """A verified session, for as long as this block and no longer."""
         with self._turn:
             config, adapter = self._adapter.config, self._adapter
-            secret = resolve_secret(config, adapter.broker, adapter.clock())
+            secret = resolve_secret(config, adapter.broker, adapter.clock)
             session, shared = None, False
             try:
                 session = self._connect(secret)
                 with self._lock:
-                    if not self._closed:
-                        self._session, shared = session, True  # a cancellation can close it
+                    if self._closed:
+                        raise Problem("cancelled")
+                    self._session, shared = session, True  # a cancellation can close it
                 info = self._call(session.info)
                 if not isinstance(info, SessionInfo):
                     raise Problem("session_invalid")
@@ -278,27 +284,42 @@ class Access:
         return session
 
     def environment(self, ambient, pass_names=()):
-        """The worker's environment. Only a direct connection adds a credential."""
+        """The worker's environment. Only a direct connection adds a credential.
+
+        HOME is the directory that was checked, whatever the ambient one says.
+        """
+        blocked = set(self._settings) | {launch.TOKEN_VARIABLE} | set(launch.REDIRECTS)
+        if set(pass_names) & blocked:
+            raise ValueError("pass_names cannot replace a memory setting or move the client's home")
+        result = launch.base_environment(ambient, pass_names)
+        result.update(self._settings, HOME=self._home)
+        # Last, and under the lock, so a cancelled attempt never gets a credential.
         with self._lock:
             if self._closed:
                 raise RuntimeError("memory access is closed")
             if self.state == "refused":
                 raise RuntimeError("do not start this worker: " + self.reason)
-            owned = dict(self._settings)
             if self._secret:
-                owned[launch.TOKEN_VARIABLE] = self._secret.reveal()
-        if set(pass_names) & (set(owned) | {launch.TOKEN_VARIABLE}):
-            raise ValueError("pass_names cannot replace a memory setting")
-        result = launch.base_environment(ambient, pass_names)
-        if self._secret and any(self._secret.reveal() in value for value in result.values()):
-            raise ValueError("a passed variable holds the memory credential")
-        result.update(owned)
+                if self._secret.expires_at < self._adapter.clock() + MIN_SECRET_SECONDS:
+                    raise Problem("credential_expired")
+                value = self._secret.reveal()
+                if any(value in text for text in result.values()):
+                    raise ValueError("a passed variable holds the memory credential")
+                result[launch.TOKEN_VARIABLE] = value
         return result
 
     def redact(self, text):
-        """Remove the credential from client output before Factory stores it."""
+        """Remove the credential from client output before Factory stores it.
+
+        Drain a direct client before closing. Later output cannot be checked, so
+        it is an error here and has to be discarded.
+        """
         with self._lock:
-            return text.replace(self._secret.reveal(), "[redacted]") if self._secret else text
+            if self._secret:
+                return text.replace(self._secret.reveal(), "[redacted]")
+            if self._closed and (self.path == "direct" or self.state == "cancelled"):
+                raise RuntimeError("the credential is gone; discard this output")
+            return text
 
     def untrusted(self):
         """The brief as an entry for `providers.contract.Request.untrusted`."""
@@ -340,9 +361,10 @@ class Access:
         with self._lock:
             if self._closed or self.state == "refused":
                 raise RuntimeError("memory access is closed")
-            if digest in self._sent:
+        with self._adapter._lock:
+            if digest in self._adapter._sent:
                 raise ValueError("this proposal was already sent or is being sent")
-            self._sent.add(digest)
+            self._adapter._sent.add(digest)
         result = None
         try:
             result = self._send(proposal, digest)
@@ -351,8 +373,8 @@ class Access:
             result = WriteResult("pending" if waiting else "not_written", problem.reason)
         finally:
             if result is not None and result.status in ("pending", "not_written"):
-                with self._lock:
-                    self._sent.discard(digest)
+                with self._adapter._lock:
+                    self._adapter._sent.discard(digest)
         return result
 
     def _send(self, proposal, digest):
@@ -364,9 +386,9 @@ class Access:
             isinstance(approval, Approval)
             and approval.digest == digest
             and isinstance(approval.approver, str)
-            and approval.approver.strip()
-            and not approval.approver.startswith("agent:")
+            and APPROVER.fullmatch(approval.approver)
             and type(approval.expires_at) in (int, float)
+            and math.isfinite(approval.expires_at)
         )
         if not valid:
             raise Problem("approval_invalid")

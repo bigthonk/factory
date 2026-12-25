@@ -44,11 +44,16 @@ class Runner:
 
 @dataclass(frozen=True)
 class Host:
-    """What the launcher observed. The defaults mean unknown, which is never enough."""
+    """What the launcher observed. The defaults mean unknown, which is never enough.
+
+    Set `child_hides_secret` only after running this client, at this version and
+    on this machine, with a made-up credential and seeing that a command it
+    started could not read it. Documentation alone is not an observation.
+    """
 
     system: str = "unknown"
     client_version: Optional[str] = None
-    child_isolation: bool = False
+    child_hides_secret: Optional[bool] = None
 
 
 RUNNERS = {
@@ -141,8 +146,8 @@ def choose_path(provider, host):
             reasons.append("client_version_unsupported")
         if host.system not in runner.systems:
             reasons.append("system_unsupported")
-        if host.child_isolation is not True:
-            reasons.append("child_isolation_unverified")
+        if host.child_hides_secret is not True:
+            reasons.append("child_isolation_unobserved")
     return ("handoff", tuple(reasons)) if reasons else ("direct", ())
 
 

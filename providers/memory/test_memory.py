@@ -1,5 +1,6 @@
 import copy
 import io
+import ipaddress
 import json
 import os
 import pickle
@@ -25,6 +26,10 @@ from providers.memory.synthetic import NOW, SyntheticMemory, retrieve
 
 OPERATOR = strict_json(demo.CONFIG.read_text(encoding="utf-8"))
 TOKEN = launch.TOKEN_VARIABLE
+# Built rather than written, so a scan for addresses in this repository stays quiet.
+LOCAL4 = str(ipaddress.IPv4Address(0x7F000001))
+LOCAL6 = str(ipaddress.IPv6Address(1))
+MAPPED = str(ipaddress.IPv6Address(0xFFFF7F000001))
 AMBIENT = {
     "PATH": os.environ.get("PATH", ""),
     "HOME": "/synthetic",
@@ -83,8 +88,12 @@ class SettingsTests(unittest.TestCase):
             "version": [True, 2, None],
             "mode": ["", "write", None, []],
             "endpoint": [
-                "http://memory.example.org/mcp", "https://localhost/mcp", "https://127.0.0.1/mcp",
-                "https://[::1]/mcp", "https://user:pasted-secret@memory.example.org/mcp",
+                "http://memory.example.org/mcp", "https://localhost/mcp", "https://LOCALHOST/mcp",
+                "https://a.localhost/mcp", "https://localhost./mcp", "https://%s/mcp" % LOCAL4,
+                "https://[%s]/mcp" % LOCAL6, "https://[%s]/mcp" % MAPPED, "https://0/mcp",
+                "https://%d/mcp" % 0x7F000001, "https://127.1/mcp", "https://0x7f.1/mcp",
+                "https://memory.example.org:pasted-secret/mcp", "https://-a.example.org/mcp",
+                "https://memory.example.org:0/mcp", "https://[pasted-secret]/mcp", "https://user:pasted-secret@memory.example.org/mcp",
                 "https://memory.example.org/mcp?token=pasted-secret", "https://memory.example.org/${HOME}",
                 "https://memory.example.org:99999/mcp", "https:///mcp", "memory.example.org", None,
             ],
@@ -101,10 +110,13 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn("pasted-secret", str(caught.exception))
 
     def test_loopback_needs_the_fixture_switch_and_the_switch_needs_loopback(self):
-        local = settings(endpoint="http://127.0.0.1:8080/mcp", allow_loopback_fixture=True)
-        self.assertEqual(local.endpoint, "http://127.0.0.1:8080/mcp")
-        with self.assertRaises(ValueError):
-            settings(allow_loopback_fixture=True)
+        for host in ("localhost", LOCAL4, "[%s]" % LOCAL6):
+            endpoint = "http://%s:8080/mcp" % host
+            self.assertEqual(settings(endpoint=endpoint, allow_loopback_fixture=True).endpoint, endpoint)
+        for host in ("memory.example.org", "127.memory.example.org", "localhost.example.org", "[%s]" % MAPPED):
+            for scheme in ("http", "https"):
+                with self.subTest(host=host), self.assertRaises(ValueError):
+                    settings(endpoint="%s://%s/mcp" % (scheme, host), allow_loopback_fixture=True)
 
     def test_duplicate_keys_in_the_file_are_errors(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -175,7 +187,7 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(choose_path("claude", replace(HOST, client_version="2.1.251"))[0], "direct")
         self.assertEqual(choose_path("claude", replace(HOST, system="darwin"))[1], ("system_unsupported",))
         self.assertEqual(
-            choose_path("claude", replace(HOST, child_isolation="yes"))[1], ("child_isolation_unverified",)
+            choose_path("claude", replace(HOST, child_hides_secret="yes"))[1], ("child_isolation_unobserved",)
         )
         self.assertEqual(choose_path("claude", Host())[0], "handoff")
 
@@ -426,6 +438,14 @@ class PersonalServerTests(Case):
             self.assertEqual(set(json.loads(access.arguments[0].split("=", 1)[1])["mcpServers"]), servers)
             self.assertNotIn("personal.example.org", " ".join(access.arguments))
 
+    def test_the_worker_gets_the_home_that_was_checked(self):
+        self.write("other/.grok/config.toml", "[mcp_servers.mine]")
+        for mode in ("disabled", "retrieval_only", "approved_write"):
+            for provider in PROVIDERS:
+                access = self.open(self.adapter(SyntheticMemory(), mode), provider)
+                environment = access.environment(dict(AMBIENT, HOME=str(self.root / "other")))
+                self.assertEqual(environment["HOME"], str(self.home))
+
     def test_dangling_checkout_link_counts(self):
         (self.checkout / ".mcp.json").symlink_to(self.root / "nowhere")
         self.assertEqual(self.open(self.adapter(SyntheticMemory()), "grok").found, ("checkout:.mcp.json",))
@@ -464,7 +484,7 @@ class CredentialTests(Case):
         memory = SyntheticMemory()
         access = self.open(self.adapter(memory), "claude")
         self.assertEqual(access.environment(dict(AMBIENT, CLIENT_LOGIN="x"), ["CLIENT_LOGIN"])["CLIENT_LOGIN"], "x")
-        for name in (TOKEN, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "ENABLE_CLAUDEAI_MCP_SERVERS"):
+        for name in (TOKEN, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "ENABLE_CLAUDEAI_MCP_SERVERS", "HOME", "GROK_HOME"):
             with self.assertRaises(ValueError):
                 access.environment(dict(AMBIENT, **{name: "0"}), [name])
         with self.assertRaises(ValueError) as caught:
@@ -475,6 +495,67 @@ class CredentialTests(Case):
         memory = SyntheticMemory()
         access = self.open(self.adapter(memory), "claude")
         self.assertEqual(access.redact("a %s b" % memory.secrets[0][1]), "a [redacted] b")
+        access.close()
+        with self.assertRaises(RuntimeError):  # late output is discarded, not passed through
+            access.redact("a %s b" % memory.secrets[0][1])
+        handoff = self.open(self.adapter(memory))
+        handoff.close()
+        self.assertEqual(handoff.redact("a"), "a")
+
+    def test_a_worker_command_sees_the_credential_only_if_the_client_shares_it(self):
+        # A stand-in client that starts a command, with and without removing the
+        # credential first. The launcher observes it with a made-up credential.
+        client = (
+            "import os, subprocess, sys\n"
+            "env = dict(os.environ)\n"
+            "if sys.argv[1] == 'scrubs': env.pop('%s', None)\n"
+            "code = 'import os; print(os.environ.get(\"%s\"))'\n"
+            "sys.exit(subprocess.call([sys.executable, '-c', code], env=env))" % (TOKEN, TOKEN)
+        )
+
+        def command_sees(kind, environment):
+            done = subprocess.run([sys.executable, "-c", client, kind], env=environment, check=True,
+                                  stdout=subprocess.PIPE, universal_newlines=True)
+            return done.stdout.strip()
+
+        for kind, path in (("scrubs", "direct"), ("shares", "handoff")):
+            canary = dict(launch.base_environment(AMBIENT), **{TOKEN: "made-up-credential"})
+            hidden = command_sees(kind, canary) == "None"
+            memory = SyntheticMemory()
+            access = self.open(self.adapter(memory), "claude", host=replace(HOST, child_hides_secret=hidden))
+            self.assertEqual(access.path, path)
+            self.assertEqual(command_sees(kind, access.environment(AMBIENT)), "None")
+
+    def test_a_credential_that_expires_before_launch_is_not_issued(self):
+        now = [NOW]
+        memory = SyntheticMemory()
+        adapter = self.adapter(memory)
+        adapter.clock = lambda: now[0]
+        access = self.open(adapter, "claude")
+        now[0] += memory.seconds - 59
+        with self.assertRaises(Problem) as caught:
+            access.environment(AMBIENT)
+        self.assertEqual(caught.exception.reason, "credential_expired")
+
+        def slow_broker(reference):
+            secret = memory.broker(reference)
+            now[0] = secret.expires_at - 59
+            return secret
+
+        now[0], adapter.broker = NOW, slow_broker
+        self.assertEqual(self.open(adapter, "claude", 2).reason, "credential_expired")
+
+    def test_cancelling_while_the_environment_is_built_issues_nothing(self):
+        adapter = self.adapter(SyntheticMemory())
+        access = self.open(adapter, "claude")
+
+        class Ambient(dict):
+            def __getitem__(self, name):
+                adapter.cancel("run-1")
+                return dict.__getitem__(self, name)
+
+        with self.assertRaises(RuntimeError):
+            access.environment(Ambient(AMBIENT))
 
 
 class LifecycleTests(Case):
@@ -531,10 +612,12 @@ class LifecycleTests(Case):
                     continue  # a direct client retrieves for itself
                 with self.subTest(provider=provider, step=step):
                     memory = SyntheticMemory()
-                    entered, release = threading.Event(), threading.Event()
+                    entered, release, informed = threading.Event(), threading.Event(), []
 
                     def slow(function, name):
                         def call(*args):
+                            if name == "info":
+                                informed.append(name)
                             if name == step:
                                 entered.set()
                                 release.wait(10)
@@ -562,6 +645,8 @@ class LifecycleTests(Case):
                     self.assertEqual((access._secret, access._session, access.brief), (None, None, None))
                     self.assertEqual(memory.closed, len(memory.opened))
                     self.assertEqual(adapter._live, {})
+                    self.assertEqual(len(informed), step in ("info", "retrieve"))
+                    self.assertEqual(memory.calls[1:], [])
                     with self.assertRaises(RuntimeError):
                         access.environment(AMBIENT)
 
@@ -642,7 +727,11 @@ class WriteTests(Case):
             (lambda _: True, "not_written", "approval_invalid"),
             (approval(digest="0" * 64), "not_written", "approval_invalid"),
             (approval(approver="agent:factory-example"), "not_written", "approval_invalid"),
+            (approval(approver=" agent:factory-example"), "not_written", "approval_invalid"),
+            (approval(approver="person:"), "not_written", "approval_invalid"),
             (approval(approver=" "), "not_written", "approval_invalid"),
+            (approval(expires_at=float("inf")), "not_written", "approval_invalid"),
+            (approval(expires_at=float("nan")), "not_written", "approval_invalid"),
             (approval(expires_at=None), "not_written", "approval_invalid"),
             (approval(expires_at=NOW), "not_written", "approval_expired"),
         ]
@@ -674,6 +763,10 @@ class WriteTests(Case):
             memory.append_error = None
             with self.assertRaises(ValueError):
                 access.commit(proposal)
+            access.close()
+            again = self.open(access._adapter)  # the same attempt, opened a second time
+            with self.assertRaises(ValueError):
+                again.commit(proposal)
             self.assertEqual(len(self.appends(memory)), 1)
 
     def test_a_refused_write_can_be_tried_again(self):

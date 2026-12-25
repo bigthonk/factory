@@ -14,6 +14,9 @@ TOKEN_VARIABLE = "FACTORY_MEMORY_TOKEN"
 # sign-in lives under HOME. Other names have to be passed on purpose.
 BASE_NAMES = ("HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "TZ", "USER")
 
+# These would move a client away from the home that was checked.
+REDIRECTS = ("HOME", "GROK_CONFIG", "GROK_HOME")
+
 # Documented places a client can pick up servers Factory did not name. A file in
 # a checkout is refused because it exists. A home or system file is refused if
 # it defines servers or plugins.

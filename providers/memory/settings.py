@@ -1,4 +1,5 @@
 """Operator settings, attempt metadata and short-lived credentials for worker memory."""
+import ipaddress
 import math
 import re
 from dataclasses import asdict, dataclass
@@ -40,8 +41,10 @@ _WORD = r"[a-z0-9][a-z0-9._-]*"
 _VAULT = re.compile(r"%s(/%s)?" % (_WORD, _WORD))
 _IDENTITY = re.compile("agent:" + _WORD)
 _SECRET_REF = re.compile("secret://%s(/%s)*" % (_WORD, _WORD))
-_ENDPOINT = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?")
-_LOOPBACK = re.compile(r"localhost|.*\.localhost|127\..*|0\.0\.0\.0|::1?|::ffff:.*")
+_ENDPOINT = re.compile(r"https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
+_LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+# A last label that starts with a digit is a number some resolvers read as an address.
+_HOSTNAME = re.compile(r"(%s\.)*(?![0-9])%s" % (_LABEL, _LABEL))
 
 
 class Problem(Exception):
@@ -114,14 +117,32 @@ class Attempt:
             raise ValueError("unknown provider")
 
 
+def _is_loopback(host):
+    """True or False for a clear host, None for one that cannot be judged."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if not _HOSTNAME.fullmatch(host):
+            return None
+        return host == "localhost" or host.endswith(".localhost")
+    if getattr(address, "ipv4_mapped", None) or address.is_unspecified:
+        return None
+    return address.is_loopback
+
+
 def _endpoint(value, loopback_fixture):
-    if not isinstance(value, str) or not _ENDPOINT.fullmatch(value):
+    shaped = isinstance(value, str) and _ENDPOINT.fullmatch(value)
+    parts = loopback = None
+    if shaped:
+        try:
+            parts = urlsplit(value)
+            if parts.port != 0:
+                loopback = _is_loopback(parts.hostname or "")
+        except ValueError:
+            pass  # its message can repeat part of the value
+    if loopback is None:
         raise ValueError("endpoint must be a plain https URL without credentials, query or fragment")
-    parts = urlsplit(value)
-    host = parts.hostname or ""
-    parts.port  # raises ValueError if out of range
-    loopback = bool(_LOOPBACK.fullmatch(host.rstrip(".")))
-    if not host or loopback != loopback_fixture or (parts.scheme == "http" and not loopback):
+    if loopback != loopback_fixture or (parts.scheme == "http" and not loopback):
         raise ValueError(
             "endpoint must be hosted https, or loopback with allow_loopback_fixture: true"
         )
@@ -168,7 +189,7 @@ def load_config(path):
         return parse_config(strict_json(file.read()))
 
 
-def resolve_secret(config, broker, now):
+def resolve_secret(config, broker, clock):
     """Ask the operator's broker for the one configured reference. Nothing else is tried."""
     secret, problem = None, None
     try:
@@ -177,6 +198,7 @@ def resolve_secret(config, broker, now):
         problem = "credential_unavailable"
     # Raised here rather than in the handler, so the broker's error is not chained.
     if problem is None:
+        now = clock()  # after the broker, which may have been slow
         if secret is None:
             problem = "credential_missing"
         elif not isinstance(secret, Secret):

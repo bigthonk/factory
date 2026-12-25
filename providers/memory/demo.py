@@ -10,7 +10,7 @@ from providers.memory.settings import MODES, Attempt, load_config
 from providers.memory.synthetic import NOW, SyntheticMemory, retrieve
 
 CONFIG = Path(__file__).with_name("fixtures") / "operator.json"
-HOST = Host("linux", "2.1.354", child_isolation=True)
+HOST = Host("linux", "2.1.354", child_hides_secret=True)
 
 
 def attempt(provider, number=1):
