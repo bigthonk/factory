@@ -1,0 +1,121 @@
+{
+  "note": "Synthetic. Every name, number, revision and date here is invented.",
+  "repository": "example/widgets",
+  "default_branch": "main",
+  "lists": {
+    "issues": [
+      {"number": 1, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 2, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 3, "state": "open", "state_reason": null, "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 4, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 5, "state": "open", "state_reason": "reopened", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 6, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 7, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 8, "state": "open", "state_reason": null, "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 9, "state": "open", "state_reason": null, "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 10, "state": "closed", "state_reason": "completed", "updated_at": "2026-01-20T00:00:00Z"},
+      {"number": 11, "state": "closed", "updated_at": "2026-01-03T00:00:00Z", "pull_request": {"merged_at": "2026-01-03T00:00:00Z"}},
+      {"number": 12, "state": "closed", "updated_at": "2026-01-06T00:00:00Z", "pull_request": {"merged_at": "2026-01-06T00:00:00Z"}},
+      {"number": 13, "state": "closed", "updated_at": "2026-01-04T00:00:00Z", "pull_request": {"merged_at": "2026-01-04T00:00:00Z"}},
+      {"number": 14, "state": "closed", "updated_at": "2026-01-07T00:00:00Z", "pull_request": {"merged_at": "2026-01-07T00:00:00Z"}},
+      {"number": 15, "state": "closed", "updated_at": "2026-01-03T01:00:00Z", "pull_request": {"merged_at": "2026-01-03T01:00:00Z"}},
+      {"number": 16, "state": "closed", "updated_at": "2026-01-03T02:00:00Z", "pull_request": {"merged_at": "2026-01-03T02:00:00Z"}},
+      {"number": 17, "state": "closed", "updated_at": "2026-01-10T00:00:00Z", "pull_request": {"merged_at": "2026-01-10T00:00:00Z"}},
+      {"number": 18, "state": "closed", "updated_at": "2026-01-05T00:00:00Z", "pull_request": {"merged_at": null}},
+      {"number": 19, "state": "closed", "updated_at": "2026-01-06T01:00:00Z", "pull_request": {"merged_at": "2026-01-06T01:00:00Z"}},
+      {"number": 20, "state": "open", "updated_at": "2026-01-09T00:00:00Z", "pull_request": {"merged_at": null}},
+      {"number": 21, "state": "open", "updated_at": "2026-01-09T00:00:00Z", "pull_request": {"merged_at": null}},
+      {"number": 22, "state": "closed", "updated_at": "2026-01-11T00:00:00Z", "pull_request": {"merged_at": "2026-01-11T00:00:00Z"}}
+    ],
+    "issues/events": [
+      {"id": 510, "event": "closed", "created_at": "2026-01-12T00:00:00Z", "issue": {"number": 10}, "commit_id": null},
+      {"id": 509, "event": "closed", "created_at": "2026-01-06T01:00:00Z", "issue": {"number": 7}, "commit_id": "merge-19"},
+      {"id": 508, "event": "closed", "created_at": "2026-01-10T00:00:00Z", "issue": {"number": 6}, "commit_id": "merge-17"},
+      {"id": 507, "event": "reopened", "created_at": "2026-01-08T01:00:00Z", "issue": {"number": 6}, "commit_id": null},
+      {"id": 506, "event": "closed", "created_at": "2026-01-03T02:00:00Z", "issue": {"number": 6}, "commit_id": "merge-16"},
+      {"id": 505, "event": "reopened", "created_at": "2026-01-08T00:00:00Z", "issue": {"number": 5}, "commit_id": null},
+      {"id": 504, "event": "closed", "created_at": "2026-01-03T01:00:00Z", "issue": {"number": 5}, "commit_id": "merge-15"},
+      {"id": 503, "event": "closed", "created_at": "2026-01-07T01:00:00Z", "issue": {"number": 4}, "commit_id": null},
+      {"id": 502, "event": "closed", "created_at": "2026-01-06T00:00:00Z", "issue": {"number": 2}, "commit_id": "merge-12"},
+      {"id": 501, "event": "closed", "created_at": "2026-01-03T00:00:00Z", "issue": {"number": 1}, "commit_id": "merge-11"}
+    ],
+    "pulls": [
+      {"number": 11, "state": "closed", "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-03T00:00:00Z", "merged_at": "2026-01-03T00:00:00Z", "merge_commit_sha": "merge-11", "head": {"sha": "head-11"}, "base": {"ref": "main"}, "body": "Closes #1"},
+      {"number": 12, "state": "closed", "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-06T00:00:00Z", "merged_at": "2026-01-06T00:00:00Z", "merge_commit_sha": "merge-12", "head": {"sha": "merge-13"}, "base": {"ref": "main"}, "body": "Closes #2"},
+      {"number": 13, "state": "closed", "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z", "merged_at": "2026-01-04T00:00:00Z", "merge_commit_sha": "merge-13", "head": {"sha": "head-13"}, "base": {"ref": "stack-a"}, "body": "Closes #3"},
+      {"number": 14, "state": "closed", "created_at": "2026-01-05T00:00:00Z", "updated_at": "2026-01-07T00:00:00Z", "merged_at": "2026-01-07T00:00:00Z", "merge_commit_sha": "merge-14", "head": {"sha": "head-14"}, "base": {"ref": "stack-a"}, "body": "Closes #4"},
+      {"number": 15, "state": "closed", "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-03T01:00:00Z", "merged_at": "2026-01-03T01:00:00Z", "merge_commit_sha": "merge-15", "head": {"sha": "head-15"}, "base": {"ref": "main"}, "body": "Fixes #5"},
+      {"number": 16, "state": "closed", "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-03T02:00:00Z", "merged_at": "2026-01-03T02:00:00Z", "merge_commit_sha": "merge-16", "head": {"sha": "head-16"}, "base": {"ref": "main"}, "body": "Fixes #6"},
+      {"number": 17, "state": "closed", "created_at": "2026-01-09T00:00:00Z", "updated_at": "2026-01-10T00:00:00Z", "merged_at": "2026-01-10T00:00:00Z", "merge_commit_sha": "merge-17", "head": {"sha": "head-17"}, "base": {"ref": "main"}, "body": "Fixes #6"},
+      {"number": 18, "state": "closed", "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z", "merged_at": null, "merge_commit_sha": "test-merge-18", "head": {"sha": "head-18"}, "base": {"ref": "main"}, "body": "Closes #7"},
+      {"number": 19, "state": "closed", "created_at": "2026-01-05T00:00:00Z", "updated_at": "2026-01-06T01:00:00Z", "merged_at": "2026-01-06T01:00:00Z", "merge_commit_sha": "merge-19", "head": {"sha": "head-19"}, "base": {"ref": "main"}, "body": "Replaces #18\n\nCloses #7"},
+      {"number": 20, "state": "open", "created_at": "2026-01-09T00:00:00Z", "updated_at": "2026-01-09T00:00:00Z", "merged_at": null, "merge_commit_sha": "test-merge-20", "head": {"sha": "head-20"}, "base": {"ref": "main"}, "body": "Closes #8"},
+      {"number": 21, "state": "open", "created_at": "2026-01-09T00:00:00Z", "updated_at": "2026-01-09T00:00:00Z", "merged_at": null, "merge_commit_sha": "test-merge-21", "head": {"sha": "head-21"}, "base": {"ref": "main"}, "body": "Closes #9"},
+      {"number": 22, "state": "closed", "created_at": "2026-01-09T00:00:00Z", "updated_at": "2026-01-11T00:00:00Z", "merged_at": "2026-01-11T00:00:00Z", "merge_commit_sha": "merge-22", "head": {"sha": "head-22"}, "base": {"ref": "main"}, "body": "Refs #10"}
+    ],
+    "pulls/11/commits": [
+      {"sha": "head-11"}
+    ],
+    "pulls/12/commits": [
+      {"sha": "head-12"},
+      {"sha": "merge-13"}
+    ],
+    "pulls/13/commits": [
+      {"sha": "head-13"}
+    ],
+    "pulls/14/commits": [
+      {"sha": "head-14"}
+    ],
+    "pulls/15/commits": [
+      {"sha": "head-15"}
+    ],
+    "pulls/16/commits": [
+      {"sha": "head-16"}
+    ],
+    "pulls/17/commits": [
+      {"sha": "head-17"}
+    ],
+    "pulls/18/commits": [
+      {"sha": "head-18"}
+    ],
+    "pulls/19/commits": [
+      {"sha": "head-19"}
+    ],
+    "pulls/20/commits": [
+      {"sha": "head-20"}
+    ],
+    "pulls/21/commits": [
+      {"sha": "head-21-old"},
+      {"sha": "head-21"}
+    ],
+    "pulls/22/commits": [
+      {"sha": "head-22"}
+    ],
+    "commits": [
+      {"sha": "merge-22"},
+      {"sha": "merge-19"},
+      {"sha": "merge-17"},
+      {"sha": "merge-16"},
+      {"sha": "merge-15"},
+      {"sha": "merge-12"},
+      {"sha": "merge-11"},
+      {"sha": "root"}
+    ]
+  },
+  "check_runs": [
+    {"id": 901, "name": "tests", "head_sha": "head-11", "status": "completed", "conclusion": "success", "check_suite": {"id": 701}},
+    {"id": 902, "name": "tests", "head_sha": "head-12", "status": "completed", "conclusion": "success", "check_suite": {"id": 702}},
+    {"id": 903, "name": "tests", "head_sha": "merge-13", "status": "completed", "conclusion": "success", "check_suite": {"id": 703}},
+    {"id": 904, "name": "tests", "head_sha": "head-13", "status": "completed", "conclusion": "success", "check_suite": {"id": 704}},
+    {"id": 905, "name": "tests", "head_sha": "head-14", "status": "completed", "conclusion": "success", "check_suite": {"id": 705}},
+    {"id": 906, "name": "tests", "head_sha": "head-15", "status": "completed", "conclusion": "success", "check_suite": {"id": 706}},
+    {"id": 907, "name": "tests", "head_sha": "head-16", "status": "completed", "conclusion": "success", "check_suite": {"id": 707}},
+    {"id": 908, "name": "tests", "head_sha": "head-17", "status": "completed", "conclusion": "success", "check_suite": {"id": 708}},
+    {"id": 909, "name": "tests", "head_sha": "head-18", "status": "completed", "conclusion": "failure", "check_suite": {"id": 709}},
+    {"id": 910, "name": "tests", "head_sha": "head-19", "status": "completed", "conclusion": "success", "check_suite": {"id": 710}},
+    {"id": 911, "name": "lint", "head_sha": "head-20", "status": "completed", "conclusion": "success", "check_suite": {"id": 711}},
+    {"id": 912, "name": "tests", "head_sha": "head-20", "status": "completed", "conclusion": "failure", "check_suite": {"id": 712}},
+    {"id": 913, "name": "tests", "head_sha": "head-21-old", "status": "completed", "conclusion": "success", "check_suite": {"id": 713}},
+    {"id": 914, "name": "tests", "head_sha": "head-22", "status": "completed", "conclusion": "success", "check_suite": {"id": 714}}
+  ]
+}
