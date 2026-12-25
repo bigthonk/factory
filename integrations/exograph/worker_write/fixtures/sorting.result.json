@@ -1,0 +1,9 @@
+{
+  "outcome": "blocked",
+  "basis": "reported_observation",
+  "finding": "Sorting a large export runs out of memory",
+  "rationale": "The sort keeps every row until the last one arrives.",
+  "evidence": ["reproduction:p1"],
+  "uncertainty": "Only one input size was tried.",
+  "next_action": "Measure an external sort with the same input."
+}

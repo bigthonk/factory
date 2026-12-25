@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "attempt": {
+    "repository": "sample/export",
+    "issue": "7",
+    "run": "run-1",
+    "attempt": "7:1",
+    "revision": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+    "actor": "agent:writer-a",
+    "model": "sample-model"
+  },
+  "topic": "output-format",
+  "events": [
+    {"version": 1, "id": "e1", "seq": 1, "issue": "7", "attempt": "7:1", "kind": "started", "event_ms": 0},
+    {"version": 1, "id": "e2", "seq": 2, "issue": "7", "attempt": "7:1", "kind": "passed", "revision": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "event_ms": 60000}
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "issue": "7",
+      "revision": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "actor": "person:olive",
+      "chosen": "Export rows as JSON Lines",
+      "rejected": ["Export rows as CSV"]
+    }
+  ],
+  "reproductions": [],
+  "anchors": [
+    {"issue": "7", "revision": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "path": "src/export.py", "line": 31}
+  ],
+  "sources": {
+    "decision:d1": {"origin": "ruling-1", "author": "person:olive", "shared": true},
+    "anchor:src/export.py:31@7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a": {
+      "origin": "export-writer", "author": "agent:checkout", "shared": true
+    }
+  }
+}

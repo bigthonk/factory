@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "enabled": true,
+  "endpoint": "https://memory.example/mcp",
+  "journal": "journal.sqlite",
+  "approvals": "approvals.jsonl",
+  "owners": ["person:olive"],
+  "approvers": ["person:oscar"],
+  "workers": {
+    "agent:writer-a": {
+      "vault": "team/smoke",
+      "repositories": ["sample/export"],
+      "token_env": "WRITER_A_MEMORY_TOKEN"
+    },
+    "agent:writer-b": {
+      "vault": "team/smoke",
+      "repositories": ["sample/export"],
+      "token_env": "WRITER_B_MEMORY_TOKEN"
+    }
+  }
+}

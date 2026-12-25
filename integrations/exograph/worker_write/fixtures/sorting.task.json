@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "attempt": {
+    "repository": "sample/export",
+    "issue": "8",
+    "run": "run-1",
+    "attempt": "8:1",
+    "revision": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b",
+    "actor": "agent:writer-b"
+  },
+  "topic": "row-order",
+  "events": [
+    {"version": 1, "id": "e3", "seq": 3, "issue": "8", "attempt": "8:1", "kind": "started", "event_ms": 0},
+    {"version": 1, "id": "e4", "seq": 4, "issue": "8", "attempt": "8:1", "kind": "review", "revision": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b", "event_ms": 90000}
+  ],
+  "decisions": [],
+  "reproductions": [
+    {"id": "p1", "issue": "8", "revision": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b", "runs": 3, "failures": 2}
+  ],
+  "anchors": [],
+  "sources": {
+    "reproduction:p1": {"origin": "large-export-check", "author": "agent:harness", "shared": true}
+  }
+}
