@@ -336,12 +336,18 @@ Host samples stop for ten minutes and one pool's reports for twenty-five.
   96 orchard/export#1
       existing: starts on claude-plan for 3 turns
       proposed: holds a slot; reserves claude-plan for 3 turns (7 left in 5h, reserve reached idle)
+  97-99 alpha pool
+      existing: keeps no hold
+      proposed: holds 3 turns for orchard/export#1, missing from the report from 94
   98 grove/icons#review
       existing: starts on gemini-plan for 1 turns
       proposed: holds a slot; reserves gemini-plan for 1 turns (9 left in 5h, reserve reached idle)
 * 98 grove/forms#1
       existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
       proposed: holds a slot; reserves claude-plan for 3 turns (4 left in 5h, reserve reached idle)
+  100-119 alpha pool
+      existing: keeps no hold
+      proposed: cannot hold 3 turns for orchard/export#1, missing from the report from 94 (unknown (5h: stale signal, week: stale signal))
   102 orchard/search#review
       existing: starts on gemini-plan for 1 turns
       proposed: holds a slot; reserves gemini-plan for 1 turns (5 left in 5h, reserve reached idle)

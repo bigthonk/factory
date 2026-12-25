@@ -8,7 +8,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from experiments.capacity_shadow.schedulers import Existing, Proposed, Rules, digest, item_of
-from experiments.capacity_shadow.world import World, audit, authority, jitter, measure, p90
+from experiments.capacity_shadow.world import (
+    World, audit, authority, earlier_reports, jitter, measure, p90)
 from experiments.shadow.compare import compare
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -66,12 +67,30 @@ def when(row):
     return str(row["first"]) + (f"-{row['last']}" if row["last"] > row["first"] else "")
 
 
+def keeps(tick):
+    """Turns the proposal holds for starts that a pool's last report does not show."""
+    for key, pool, turns, observed, reason in tick["kept"]:
+        since = f"the report from {observed}" if observed >= 0 else "any report"
+        yield f"{pool} pool", (f"cannot hold {turns} turns for {key}, missing from {since} ({reason})"
+                               if reason else
+                               f"holds {turns} turns for {key}, missing from {since}")
+
+
+def gather(pairs):
+    """Join the texts for each item, so that every item has one row a minute."""
+    joined = {}
+    for item, text in pairs:
+        joined.setdefault(item, []).append(text)
+    return [(item, "; ".join(texts)) for item, texts in joined.items()]
+
+
 def trace(rules, tape, name):
     """Every decision one scheduler makes in its own run of a tape."""
     world = World(rules, tape, SCHEDULERS[name](rules)).run()
     return [f"{when(row)} {row['item']}: {row['text']}" for row in collapse(
-        (tick["minute"], decision.key, dict(text=explain(decision)))
-        for tick in world.ticks for decision in tick["actual"][1])]
+        (tick["minute"], item, dict(text=text)) for tick in world.ticks
+        for item, text in [*gather(keeps(tick)),
+                           *((d.key, explain(d)) for d in tick["actual"][1])])]
 
 
 def compare_tick(tick):
@@ -117,8 +136,11 @@ def shadow(rules, tape):
 def contrast(rules, world):
     """Compare both answers to every input that offered or received a decision."""
     rows, counts, problems = [], Counter(), audit(world)
-    for tick in world.ticks:
-        minute, record = tick["minute"], json.loads(tick["input"])
+    records = [json.loads(tick["input"]) for tick in world.ticks]
+    for tick, record, earlier in zip(world.ticks, records, earlier_reports(records)):
+        minute = tick["minute"]
+        rows += [(minute, pool, dict(change="none", existing="keeps no hold", proposed=text))
+                 for pool, text in gather(keeps(tick))]
         existing, proposed = ({d.key: d for d in tick[name][1]} for name in ("actual", "shadow"))
         if not (record["followups"] or record["work"] or existing or proposed):
             continue
@@ -126,7 +148,7 @@ def contrast(rules, world):
         problems += [f"{minute} {f['issue']}: {f['stream']} {f['flag']}, {f['detail']}"
                      for f in report["flags"]]
         problems += [f"{found} (shadow)" for found in
-                     authority(rules, world.shadow, record, tick["shadow"][1])]
+                     authority(rules, world.shadow, record, earlier, tick["shadow"][1])]
         differ = {found["issue"] for found in report["differences"]}
         for key in items:
             pair = existing.get(key), proposed.get(key)

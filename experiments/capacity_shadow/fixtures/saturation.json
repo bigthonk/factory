@@ -3,7 +3,7 @@
   "about": "A busy host and a CI backlog while twelve issues wait.",
   "start": 60,
   "end": 130,
-  "background": [[60, 45], [75, 60], [110, 30], [150, 20]],
+  "background": [[60, 45], [75, 60], [110, 30]],
   "ci_wait": [[60, 1], [85, 12], [95, 2]],
   "host_gaps": [],
   "quota_gaps": {},

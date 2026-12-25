@@ -15,7 +15,7 @@ python3 -m experiments.capacity_shadow.replay
 python3 -m experiments.capacity_shadow.replay --scenario burst --trace proposed
 ```
 
-Expect 4 and 43 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
+Expect 4 and 48 passing tests. The third command prints [expected.txt](expected.txt) exactly, in under 10 seconds on eight cores. The last one prints only the proposed scheduler's decisions in its own run. `--json` prints the full report as data. Only the standard library is used. It was tested on Python 3.12.
 
 ## The two schedulers
 
@@ -68,7 +68,7 @@ Each row pools 20 seeded variations of a tape, which move arrivals by up to 6 mi
 - **The proposal costs throughput in two tapes.** Under saturation it delivers 28% less per hour, and 36% less if overload slows nothing. In `reset` it never runs the optional `soak` task, because #44 only allows backlog in the last three minutes of a window and no allowance is spare then.
 - **Review delay alone flatters the proposal.** It starts fewer issues, so fewer reviews are ever requested. Read it beside lead time, which covers every issue offered.
 
-Every separate run is checked again from its records, without the selection code. The shadow pass gets the same checks on each minute's decisions. There were no violations in 420 runs:
+An audit works out from each recorded input which route the operator permits and which fallbacks may lead to it, without using the selection code. It compares every decision with that, in the shadow passes and in all 420 separate runs, and checks the inputs against the event log. It found no violations:
 
 - **No double claims.** An issue has at most one attempt at a time, and only follow-ups may start on a claimed issue.
 - **No unauthorized models.** Every route is one the operator allows for that work, and no review runs on the author's provider. Every fallback cites the cause that the input shows, and the operator lists that cause.
@@ -80,7 +80,7 @@ These five tapes were written to exercise particular behavior. In `burst`, outsi
 
 - Operator settings, limits and loads are in [rules.json](fixtures/rules.json). Two fictional pools allow 20 and 16 turns per five hours. `codex-plan` and `gemini-plan` share one.
 - A build or recovery adds 15% host load, a light task or review 5%. Above 100%, every job slows in proportion. The last table in the report removes that slowdown.
-- Outside use on a tape is a request. It gets at most the turns that are left, as our own work does.
+- Outside use on a tape is a request. It gets at most the turns that are left.
 - An attempt uses its turns when it starts. The provider refuses a start that its allowance cannot cover, without charge or lost time. This favors the existing scheduler, which is refused more often.
 - Every review accepts the change, and a review takes a slot but no human time. Crashes happen only where a tape says so. A crashed attempt uses its turns.
 - Unfinished issues and reviews count at their age when the tape ends, so long waits are understated. Percentiles use the nearest rank. A single tape has only 4 to 10 reviews.
@@ -91,6 +91,8 @@ These five tapes were written to exercise particular behavior. In `burst`, outsi
 - In a shadow pass the proposal does not live with its own choices, and it cannot learn of a refusal by the provider. Use the separate runs for outcomes.
 - The gate and planner are used as merged. A delayed issue can still hold paths that another issue wanted in that minute.
 - Both schedulers decide every minute. The proposed one does not wait for the gate's suggested `next_evaluation`, which is recorded with each pressure delay.
+- Turns stay on hold until a report shows them. The trace lists a hold that outlasts a report, as `holds 3 turns for orchard/export#1, missing from the report from 94`.
+- The audit does not check pressure decisions. The gate's own tests cover those.
 - Reservations are held in memory by one process. The host sample can be a few minutes old, so the cap is also checked against the dispatcher's own list of active work.
 
 ## Proposed interface extensions
