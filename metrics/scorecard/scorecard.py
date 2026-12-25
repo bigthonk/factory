@@ -165,7 +165,7 @@ def collect(events):
                     raise ValueError(where + "change cannot land into itself")
                 else:
                     contents.setdefault(event["into"], {event["into"]}).update(carried)
-    return issues, landed, reached, last, len(seen)
+    return issues, set(contents), landed, reached, last, len(seen)
 
 
 def covered_minutes(intervals):
@@ -276,7 +276,7 @@ def summarize_time(rows):
 
 def build(events, as_of=None):
     """Return the scorecard. as_of closes the observation window, by default at the last event."""
-    raw, landed, reached, last, count = collect(events)
+    raw, stacked, landed, reached, last, count = collect(events)
     if as_of is None:
         as_of = last
     if type(as_of) is not int or as_of < last:
@@ -292,7 +292,7 @@ def build(events, as_of=None):
         r["worker_minutes"] for r in column("active_time") if r["status"] == "observed"
     )
     retries = [r for r in column("retries") if r["status"] == "observed"]
-    changes = set().union(*(r["changes"] for r in raw.values()))
+    changes = stacked.union(*(r["changes"] for r in raw.values()))
     attempts = [a for r in raw.values() for a in r["attempts"].values()]
     on_default = sum(m is not None for m in column("landed_minute"))
     accepted = sum(m is not None for m in column("accepted_minute"))

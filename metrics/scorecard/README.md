@@ -30,8 +30,8 @@ Applicable issues are the observed, open and missing ones together. Totals and m
 
 | Measure | Definition | Missing when |
 | --- | --- | --- |
-| Queue time | From `queued` to the first `started`. | An attempt ran with no `queued`, an attempt that ran has no start, or a change was recorded before any attempt ran. |
-| Active time | Minutes with at least one attempt running. Overlapping workers count once. | An attempt that ran has no start, or a change was recorded before any attempt ran. |
+| Queue time | From `queued` to the first `started`. | An attempt ran with no `queued`, an attempt that ran has no start, or the issue named a change before any of its own attempts ran. |
+| Active time | Minutes with at least one attempt running. Overlapping workers count once. | An attempt that ran has no start, or the issue named a change before any of its own attempts ran. |
 | Worker minutes | The same intervals added up, so overlapping workers each count. | As for active time. |
 | Review delay | Minutes with at least one review request waiting for its first `review`. Asking again while waiting does not restart the clock. | A `review` has no waiting request. |
 | First check | The first `passed` or `failed` on the issue, across all its changes. A replacement change does not reset it. The denominator is issues with an observed first check. | A change exists but the issue has no check, or any of the issue's changes landed before its first check. |
@@ -41,7 +41,9 @@ Applicable issues are the observed, open and missing ones together. Totals and m
 | Accepted | An `accepted` event names changes that met the acceptance criteria, and all of them have reached the default branch. The later of the two sets the minute. The denominator is all issues. | Never detected. |
 | Cost | The sum of `cost` events, kept apart by basis. Coverage is attempts with a cost of that basis out of all attempts named in the log. | No attempt has a cost of that basis. A recorded zero is observed. |
 
-An attempt ran if the log has its start, its stop or an actual cost. One with only an estimate is a plan, so it affects cost coverage and nothing else.
+An attempt ran if the log has its start, its stop or an actual cost. One with only an estimate is a plan. It counts toward cost coverage but not toward time or retries.
+
+"All issues" means every issue named in the log, including one that is only queued or only has an estimate. Attempts belong to one issue. If a change recorded under one issue later serves another, the second issue's queue and active time still come from its own attempts.
 
 Every accepted issue has landed, so "landed, not accepted" is the difference between the two. Repeated acceptances count once. `reopened` cancels earlier acceptances until a new one arrives.
 
@@ -51,7 +53,7 @@ Estimated and actual cost are never combined, and neither fills a gap in the oth
 
 ## Stacked changes
 
-`landed` puts a change on the default branch unless `into` names another change. A change landed into a parent reaches the default branch when that parent does, through any number of levels. If the parent had already landed, the child has not reached the default branch and is reported as landed only on another branch.
+`landed` puts a change on the default branch unless `into` names another change. A change landed into a parent reaches the default branch when that parent does, through any number of levels. If the parent had already landed, the child has not reached the default branch and is reported as landed only on another branch. Change counts include parents that appear only in `into`.
 
 ## Proposed event extension
 

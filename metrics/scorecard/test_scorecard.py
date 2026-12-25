@@ -180,6 +180,26 @@ class RuleTests(unittest.TestCase):
         for field in ("queue_time", "active_time", "retries"):
             self.assertEqual(row[field]["status"], "missing")
 
+    def test_shared_change_does_not_hide_own_attempts(self):
+        card = build(stream(
+            (0, "B", "queued"), (1, "A", "landed", dict(change="x")), (2, "B", "started"),
+            (3, "B", "stopped"), (4, "B", "accepted", dict(changes=["x"]))))
+        self.assertEqual(card["issues"]["B"]["queue_time"], at("observed", 2))
+        self.assertEqual(card["issues"]["B"]["active_time"], at("observed", 1, worker_minutes=1))
+
+    def test_every_named_issue_is_in_the_denominator(self):
+        card = build(stream(
+            (0, "A", "started"), (1, "A", "landed"), (2, "A", "accepted"), (3, "C", "queued"),
+            (3, "B", "cost", dict(basis="estimated", usd="0.50"))))
+        self.assertEqual(card["summary"]["issues"], 3)
+        self.assertIn("| Accepted | 1 | 3 |", to_markdown(card))
+        self.assertEqual(card["summary"]["active_time"]["applicable"], 1)
+
+    def test_parent_named_only_by_its_child_is_counted(self):
+        card = build(stream((1, "A", "landed", dict(change="x", into="y"))))
+        self.assertEqual(card["summary"]["changes"], dict(
+            total=2, on_default=0, landed_elsewhere=1, not_landed=1))
+
     def test_unnamed_change_is_not_shared(self):
         card = build(stream((1, "A", "accepted"), (2, "B", "landed", dict(change="A"))))
         self.assertIsNone(card["issues"]["A"]["landed_minute"])
