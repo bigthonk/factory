@@ -1,0 +1,96 @@
+"""Preview downstream-aware tie breaks using the unmodified dry-run dispatcher."""
+
+from collections import defaultdict, deque
+from collections.abc import Mapping
+
+from dispatcher import plan as dispatcher
+
+
+def _scores(tasks, claims, completed, minutes):
+    """Score dependency-ready roots on the portion that can eventually finish."""
+    children = defaultdict(list)
+    pending = {}
+    roots = []
+    for issue, task in tasks.items():
+        if issue in claims:
+            continue
+        needed = set(task["requires"]) - completed
+        if not needed:
+            roots.append(issue)
+        # Claims can eventually complete but cannot make an issue ready now.
+        pending[issue] = len(needed - claims.keys())
+        for parent in needed:
+            children[parent].append(issue)
+
+    # Missing parents never drain. Neither do cycles or their descendants.
+    queue = deque(i for i in pending if not pending[i])
+    order = []
+    while queue:
+        issue = queue.popleft()
+        order.append(issue)
+        for child in children[issue]:
+            pending[child] -= 1
+            if not pending[child]:
+                queue.append(child)
+
+    longest = {}
+    for issue in reversed(order):
+        longest[issue] = minutes.get(issue, 1) + max(
+            (longest[c] for c in children[issue] if c in longest), default=0
+        )
+
+    # Traverse once per ready root, keeping only one visited set at a time.
+    scores = {}
+    for root in sorted(roots):
+        seen = {root}
+        stack = [root]
+        while stack:
+            for child in children[stack.pop()]:
+                if child in longest and child not in seen:
+                    seen.add(child)
+                    stack.append(child)
+        scores[root] = {"dependents": len(seen) - 1, "critical_minutes": longest[root]}
+    return scores
+
+
+def plan(snapshot, minutes=None):
+    """Return a dispatcher plan plus scores. Durations are separate from costs."""
+    tasks, claims, completed = dispatcher.load(snapshot)
+    patience = snapshot.get("patience", dispatcher.PATIENCE)
+    if minutes is None:
+        minutes = {}
+    if not isinstance(minutes, Mapping):
+        raise ValueError("minutes must map issue IDs to durations")
+    for issue, duration in minutes.items():
+        if issue not in tasks and issue not in claims and issue not in completed:
+            raise ValueError(f"minutes: unknown issue {issue!r}")
+        dispatcher.integer(duration, f"{issue} minutes", 1)
+    scores = _scores(tasks, claims, completed, minutes)
+
+    def promotion(issue):
+        return tasks[issue]["waited"] // patience
+
+    def level(issue):
+        return max(0, tasks[issue]["priority"] - promotion(issue))
+
+    def rank(issue):
+        waited = tasks[issue]["waited"]
+        score = scores.get(issue)
+        count = length = 0
+        # Preserve the dispatcher's order among potential path holders.
+        if waited < patience and score and score["dependents"]:
+            count, length = score["dependents"], score["critical_minutes"]
+        return level(issue), -waited, -count, -length, issue
+
+    # The planner has no sort hook. Encode the order as temporary priority
+    # levels, compensating for its promotion without touching waited or scopes.
+    position = {i: n for n, i in enumerate(sorted(tasks, key=rank))}
+    rows = []
+    for task in snapshot["tasks"]:
+        issue = task["issue"]
+        rows.append(dict(task, priority=position[issue] + promotion(issue)))
+    result = dispatcher.plan(dict(snapshot, tasks=rows))
+    for row in result["assigned"] + result["deferred"]:
+        issue = row["issue"]
+        row.update(priority=tasks[issue]["priority"], effective_priority=level(issue))
+    return dict(result, scores=scores)
