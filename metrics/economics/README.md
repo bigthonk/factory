@@ -7,7 +7,7 @@ From the repository root, with Python 3.9 or newer and no other packages, run
 ```sh
 python3 metrics/economics/reconcile.py                  # prints fixtures/statement.md
 python3 metrics/economics/reconcile.py --format json    # prints fixtures/statement.json
-python3 -m unittest discover -s metrics/economics       # 66 tests, OK
+python3 -m unittest discover -s metrics/economics       # 67 tests, OK
 python3 -m unittest discover -s examples/replay         # 4 tests, OK
 ```
 
@@ -37,7 +37,7 @@ Each bill is divided among attempts once, by the `denominator` written in the le
 | `attempt_minutes` | Its session time. Attempts running side by side each count their own time. |
 | `list_value` | The list value of its usage |
 
-A provider's bill goes to attempts whose usage it paid for. Compute and CI go to attempts with a session in the bill's period, so the `sessions` feed must be complete for all of it. The bill stays whole if usage there falls outside its attempt's sessions, or if a session without an end could have reached it. With `list_value`, every provider must be measured too. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. So do a purchase's credits when each statement gives `credits_used_before`. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to at least three digits. The JSON has exact seconds beside each denominator and scenario rate.
+A provider's bill goes to attempts whose usage it paid for. With `attempt_minutes` it stays whole if any usage in its period, from any provider, falls outside its attempt's sessions. Compute and CI go to attempts with a session in the bill's period, so the `sessions` feed must be complete for all of it. The bill stays whole if usage there falls outside its attempt's sessions, or if a session without an end could have reached it. With `list_value`, every provider must be measured too. Credits always follow the credits used. Shares add up to the amount exactly. Fractions are rounded to six places, or to as many as the bill has, and the parts of a subscription in adjacent statements add up to its bill. So do a purchase's credits when each statement gives `credits_used_before`. A bill stays whole, with a reason, when its period was not fully measured, usage could belong to another bill (even one that has not arrived), or a denominator is unknown. Minutes are shown to two places and ratios to at least three digits. The JSON has exact seconds beside each denominator and scenario rate.
 
 ## List value
 

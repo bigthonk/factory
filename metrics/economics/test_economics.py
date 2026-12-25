@@ -493,6 +493,29 @@ class AllocationTests(unittest.TestCase):
         result = run([report(when=day(18))], plan, sessions)
         self.assertEqual(line(result, "plan")["unallocated"], "unknown_denominator")
 
+    def test_any_usage_outside_sessions_stops_a_plan_split_by_minutes(self):
+        plan = [bill("plan", "subscription", "10", denominator="attempt_minutes",
+                     start=day(5), end=day(6))]
+        sessions = [session(name, day(5, "09:00"), day(5, "10:00")) for name in ("A-1", "B-1")]
+        measured = [dict(DAYS, feed=name) for name in ("codex", "grok", "sessions")]
+        grok = dict(client="grok-chat", usage={})
+        whole, halves = ({}, "unknown_denominator"), ({"A-1": "5", "B-1": "5"}, None)
+        for other, when, expected in (
+                (dict(funding="api"), day(5, "13:00"), whole),  # the same provider
+                (dict(funding="credits"), day(5, "13:00"), whole),
+                (grok, day(5, "13:00"), whole),  # another provider
+                (dict(funding="api"), day(5, "09:45"), halves),  # inside its session
+                (grok, day(5, "09:45"), halves),
+                (dict(funding="api"), day(7), halves)):  # after the bill's period
+            with self.subTest(other=other, when=when):
+                rows = [*self.rows, report("r3", when=when, **other)]
+                found = line(run(rows, plan, sessions, measured=measured), "plan")
+                self.assertEqual((found["shares"], found["unallocated"]), expected)
+        # Equal shares do not rest on session time.
+        rows = [*self.rows, report("r3", funding="api", when=day(5, "13:00"))]
+        equal = run(rows, [dict(plan[0], denominator="attempts")], sessions, measured=measured)
+        self.assertEqual(line(equal, "plan")["shares"], halves[0])
+
     def test_shared_value_also_needs_sessions(self):
         for category in ("compute", "ci"):
             shared = [bill("shared", category, "10", denominator="list_value")]

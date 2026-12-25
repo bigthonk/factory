@@ -275,13 +275,13 @@ def weigh(line, bill, unit, reports, sessions, feeds, providers):
         needed.add(SESSIONS)
     if not all(covers(feeds.get(feed, []), span) for feed in needed):
         return {}, "unmeasured_time"
-    if provider:
-        reports = bill["reports"]
-    else:
-        reports = [report for report in reports if touches(span, *seen(report))]
-    attempts = {report["attempt"] for report in reports}
+    # Any usage outside its attempt's sessions shows that the feed was not complete after all,
+    # whoever provided it and whatever paid for it.
     if SESSIONS in needed and not sessions.explain(reports, span):
-        return {}, "unknown_denominator"  # the sessions feed was not complete after all
+        return {}, "unknown_denominator"
+    matched = bill["reports"] if provider else [
+        report for report in reports if touches(span, *seen(report))]
+    attempts = {report["attempt"] for report in matched}
     if not provider:
         # The sessions feed says who was active. A session with no recorded end may or may
         # not have reached this period, and neither may usage reported on both sides of it.
@@ -291,11 +291,11 @@ def weigh(line, bill, unit, reports, sessions, feeds, providers):
         attempts = running
     if unit == "list_value":
         if (any(report["value"] is None or report["stale"]
-                or not contains([span], *seen(report)) for report in reports)
-                or len({report["currency"] for report in reports}) > 1):
+                or not contains([span], *seen(report)) for report in matched)
+                or len({report["currency"] for report in matched}) > 1):
             return {}, "unknown_denominator"
         weights = dict.fromkeys(attempts, Fraction(0))
-        for report in reports:
+        for report in matched:
             weights[report["attempt"]] += report["value"]
         return weights, None
     if unit == "attempts":
