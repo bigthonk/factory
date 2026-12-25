@@ -422,6 +422,62 @@ class ReopenTest(unittest.TestCase):
         rework = find(report.build(data), 0, WEB)["rework"]
         self.assertEqual((rework["after"], rework["unclear"]), (1, 0))
 
+    def accept_twice_in_one_minute(self, first_has_evidence):
+        """Accept api#1 at minute 750, reopen it, retry it and accept it again, all at once."""
+        data = inputs()
+        place = 1 + next(n for n, e in enumerate(data["events"]) if e["kind"] == "accepted")
+        data["events"][place:place] = [
+            dict(id="x1", kind="reopened", minute=750, issue="example/api#1"),
+            dict(id="x2", kind="started", minute=750, issue="example/api#1", attempt="api-1-b"),
+            dict(id="x3", kind="accepted", minute=750, issue="example/api#1",
+                 changes=["api-pull-11"])]
+        if not first_has_evidence:
+            record = next(r for r in data["log"] if r["kind"] == "accepted")
+            self.assertEqual(record.pop("evidence"), "acceptance/api-1")
+        for name, second, fields in (
+                ("y1", 10, dict(kind="reopened")),
+                ("y2", 40, dict(kind="accepted", pulls=[11], evidence="acceptance/api-1-again"))):
+            at = "2026-02-02T12:30:%dZ" % second
+            data["log"].append(dict(fields, id=name, repository=API, issue=1, at=at, recorded_at=at))
+        data["outcomes"][0]["outcomes"]["issues"]["1"]["reopens"] = 1
+        return data
+
+    def test_retry_before_the_evidenced_acceptance_counts_within_one_minute(self):
+        view = report.build(self.accept_twice_in_one_minute(first_has_evidence=False))
+        row = issue(view, API, 1)
+        self.assertEqual(row["accepted_at"], "2026-02-02T12:30:40Z")
+        self.assertEqual((row["waits"]["problem"], row["waits"]["retries"]), (None, 1))
+        self.assertEqual(find(view, 0, API)["rework"]["retried"], 1)
+
+    def test_retry_after_the_evidenced_acceptance_does_not_count(self):
+        row = issue(report.build(self.accept_twice_in_one_minute(first_has_evidence=True)), API, 1)
+        self.assertEqual(row["accepted_at"], "2026-02-02T12:30:00Z")
+        self.assertEqual((row["waits"]["problem"], row["waits"]["retries"]), (None, 0))
+        self.assertEqual(row["window"]["status"], "regressed")
+
+    def test_acceptances_that_cannot_be_told_apart_give_unknown_retries(self):
+        data = self.accept_twice_in_one_minute(first_has_evidence=False)
+        # Without the first record, nothing says which event had the evidence.
+        data["log"].remove(next(r for r in data["log"] if r["kind"] == "accepted"))
+        view = report.build(data)
+        self.assertIn("cannot be told apart", issue(view, API, 1)["waits"]["problem"])
+        row = find(view, 0, API)
+        self.assertEqual((row["rework"]["known"], row["waits"]["wait"]["unknown"]), (1, 1))
+        self.assertIn("1 more unknown", build.show_rework(row)[0])
+
+    def test_a_landing_named_only_by_a_failed_acceptance_is_unclear_rework(self):
+        data = inputs()
+        usual = issue(report.build(data), WEB, 1)["accepted_at"]
+        data["log"].append(dict(id="x1", repository=WEB, kind="accepted", issue=1, pulls=[23, 24],
+                                evidence="acceptance/web-1-again", at="2026-02-17T19:00:00Z",
+                                recorded_at="2026-02-17T19:00:00Z"))
+        view = report.build(data)
+        row = find(view, 0, WEB)
+        self.assertEqual(issue(view, WEB, 1)["accepted_at"], usual)
+        self.assertEqual((row["windows"]["clean"], row["windows"]["unclear"]), (1, 0))
+        self.assertEqual((row["rework"]["after"], row["rework"]["unclear"]), (0, 1))
+        self.assertTrue(any("web#1: pull request 24 landed after" in n for n in view["notes"]))
+
     def test_verified_once_however_often_it_is_accepted(self):
         view = report.build(inputs())
         self.assertEqual(sum(find(view, n, API)["accepted"] for n in range(3)), 4)

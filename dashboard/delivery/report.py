@@ -87,18 +87,52 @@ def issue_key(name):
     return repository, int(number)
 
 
-def trace(row, events, spans, zero, through):
-    """Time one issue from its claim to its first verified acceptance, whatever happened later."""
+def matches(row, repository, events, zero):
+    """Return the accepted events that could be the acceptance which the verified report counts.
+
+    Events do not say which acceptance had evidence, so pair them with the records of that
+    minute in order. All of the minute's events are returned when they cannot be paired.
+    """
+    def minute_of(record):
+        return seconds(zero, record["at"]) // 60
+
+    claims = sorted(repository.of("accepted", issue=row["issue"]),
+                    key=lambda r: (r["at"], r["recorded_at"], r["id"]))
+    reopens = {r["at"] for r in repository.of("reopened", issue=row["issue"])}
+    standing = [(repository.judge(r, reopens)[0], r["recorded_at"], r["id"], r) for r in claims]
+    chosen = min((s for s in standing if s[0]), key=lambda s: s[:3])[3]
+    records = [r for r in claims if minute_of(r) == minute_of(chosen)]
     name = "%s#%d" % (row["repository"], row["issue"])
+    found = [e for e in events if e["issue"] == name and e["kind"] == "accepted"
+             and e["minute"] == minute_of(chosen)]
+    if len(found) == len(records) == len({r["at"] for r in records}):
+        return [found[records.index(chosen)]]
+    return found
+
+
+def trace(row, repository, events, spans, zero, through):
+    """Time one issue from its claim to its first verified acceptance, whatever happened later."""
     if through < row["accepted_at"]:
         return dict(problem="the event log is complete only to " + through)
+    results = [replay(row, accepted, events, spans, zero)
+               for accepted in matches(row, repository, events, zero)]
+    if not results:
+        return dict(problem="the event log does not accept it at the same minute")
+    if any(result != results[0] for result in results):
+        return dict(problem="its acceptances within one minute cannot be told apart")
+    return results[0]
+
+
+def replay(row, accepted, events, spans, zero):
+    """Time one issue up to the moment when the given accepted event takes effect."""
+    name = "%s#%d" % (row["repository"], row["issue"])
+    # Its other acceptances are not the verified one, so they must not end the replay.
+    events = [e for e in events if e is accepted or (e["issue"], e["kind"]) != (name, "accepted")]
     minute = seconds(zero, row["accepted_at"]) // 60
     # Another issue's landing in this repository can carry this issue's change with it.
     known = [e for e in events if e["minute"] <= minute and (
         e["issue"] == name or
         e["kind"] == "landed" and issue_key(e["issue"])[0] == row["repository"])]
-    if not any(e["issue"] == name for e in known):
-        return dict(problem="no events before its acceptance")
     # Stop at the event that completes the acceptance. The rest of that minute is later work.
     for end in range(1 + sum(e["minute"] < minute for e in known), len(known) + 1):
         card = scorecard.build(known[:end], minute)["issues"].get(name)
@@ -274,12 +308,15 @@ def unexplained(row, repository):
     The window lists what falls inside seven days. Later landings are added here.
     """
     number, window = row["issue"], row["window"]
-    linked = repository.issues[number]["firm"]
+    # As in the verified report, an acceptance with evidence links its pull requests even if it
+    # does not stand.
+    linked = repository.issues[number]["firm"].union(*(
+        r["pulls"] for r in repository.of("accepted", issue=number) if "evidence" in r))
     known = set(row["pulls"]) | {e["pull"] for e in repository.of("follow_up", issue=number)}
     known |= {by for pull in linked for _, _, by in repository.reverts.get(pull, ())}
     words = {"landed": "landed", "unknown": "may have landed"}
     late = []
-    for pull in sorted(linked - known):
+    for pull in sorted((linked - known) & set(repository.pulls)):
         found = repository.pulls[pull]
         if found["landing"] in words and (
                 found["at"] or found["not_before"] or "") >= window["ends_at"]:
@@ -341,7 +378,8 @@ def build(inputs):
         rows = [r for r in issues if r["accepted_at"] and start <= r["accepted_at"] < close]
         for row in rows:
             row.update(period=number, waits=trace(
-                row, events, inputs["spans"], zero, inputs["events_through"]))
+                row, joined[row["repository"]], events, inputs["spans"], zero,
+                inputs["events_through"]))
         costs = read_costs(given, close, inputs["prices"], owner)
         segments = []
         for repository in [None] + repositories:

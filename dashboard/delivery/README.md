@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 50 and 4 tests, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 54 and 4 tests, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -63,7 +63,7 @@ Five rules join the files. None changes a shared format.
 
 **Replacement value.** What the same tokens would cost at API list prices. Nobody paid it. It says "known" when a usage report has no value or a provider's usage was not measured for the whole period. It has its own column and never fills a gap in billed spend or changes the total. If the ledger divides a bill by `list_value`, list prices do decide how that bill is split between repositories, and so their rates.
 
-**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It is unknown when no time was recorded, and when the event log is not complete up to the acceptance. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
+**Waits.** Claim to acceptance runs from the first claim to the first acceptance. "Waiting" is the part held up by a wait, which the timeline calls critical waits. It is unknown when no time was recorded, when the event log is not complete up to the acceptance, and when an issue has several acceptances in one minute that give different answers and cannot be matched to their records. Issues timed only in part are counted beside it. Their figure could rise or fall, because a span that nobody recorded can change what held the issue up. Later rework does not change either figure. The median is the middle value, or the mean of the middle two. The p90 is the nearest rank, so with few issues it is the largest. Waits by cause include waits that held nothing up.
 
 **Unresolved reviews.** Review requests with no answer in the event log when the period closed, for any issue. If a read falls inside a minute, events from that minute are left out. A request for a change that was later replaced stays unresolved until the log answers it.
 
@@ -74,7 +74,7 @@ Five rules join the files. None changes a shared format.
 | First check passed | Issues whose first check passed, out of those with a known first check |
 | Regressed in 7 days | Issues reopened, reverted or fixed again within 168 hours, out of complete windows. Pending and unclear windows are printed beside it. A window stays pending until someone has watched all of it. |
 | Retried before acceptance | Issues that needed another attempt after an earlier one ended |
-| Recorded rework after acceptance | Issues with any later reopen, revert or follow-up fix, even after seven days. Issues are unclear when GitHub shows something the records do not explain. |
+| Recorded rework after acceptance | Issues with any later reopen, revert or follow-up fix, even after seven days. Issues are unclear when GitHub shows something the records do not explain, such as a linked pull request that landed later. |
 | Human time | Recorded intervention minutes. A record of 0 minutes counts. No record is unknown. |
 
 **Unknown and `–`.** Unknown means that it happened or may have happened and the inputs do not show it. `–` means there is nothing to measure, such as a pass rate with no verified issues. Neither is a zero.
