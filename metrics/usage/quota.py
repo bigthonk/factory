@@ -1,14 +1,15 @@
 """Check synthetic quota snapshots against a supplied clock. No external actions."""
-import argparse
 import json
 import sys
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal
 
 if __package__:  # imported from the repository root as metrics.usage.quota
-    from .usage import CLIENTS, FIXTURES, FUNDING, amount, instant, mapping, read_rows, show, text
+    from .usage import (CLIENTS, FIXTURES, FUNDING, amount, command_line, instant, mapping,
+                        read_rows, show, text)
 else:
-    from usage import CLIENTS, FIXTURES, FUNDING, amount, instant, mapping, read_rows, show, text
+    from usage import (CLIENTS, FIXTURES, FUNDING, amount, command_line, instant, mapping,
+                       read_rows, show, text)
 
 SCHEMA = "quota/0-draft"
 PROVIDERS = {provider for provider, _, _ in CLIENTS.values()}
@@ -21,8 +22,11 @@ def assess(row, now, max_age=timedelta(minutes=15)):
 
     Malformed values and a missing provider raise ValueError. Missing, stale or superseded ones are
     unknown. Only a fresh, fully described observation can be available or
-    exhausted, and `usable` is null for everything else.
+    exhausted, and `usable` is null for everything else. A `now` without a time
+    zone is taken as UTC.
     """
+    if now.tzinfo is not None:
+        now = now.astimezone(timezone.utc).replace(tzinfo=None)
     if max_age <= timedelta(0):
         raise ValueError("max_age must be positive")
     provider = text(mapping(row, "snapshot"), "provider")
@@ -54,7 +58,7 @@ def assess(row, now, max_age=timedelta(minutes=15)):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = command_line(__doc__)
     parser.add_argument("snapshots", nargs="?", default=FIXTURES / "quota.jsonl")
     parser.add_argument("--now", default="2026-02-03T12:00:00Z", help="simulated UTC time")
     parser.add_argument("--max-age-minutes", type=int, default=15)

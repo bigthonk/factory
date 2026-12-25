@@ -83,8 +83,8 @@ def remainder(whole_count, part, name):
 
 
 def check_total(every, name, *parts):
-    """Reject a total below its parts. Each part lists a count, then counts inside it."""
-    floor = sum(next((count for count in part if count is not None), 0) for part in parts)
+    """Reject a total below its parts. Each part lists counts where one contains the rest."""
+    floor = sum(max((count for count in part if count is not None), default=0) for part in parts)
     if every is not None and every < floor:
         raise ValueError(f"{name} is below its parts")
 
@@ -118,14 +118,19 @@ def read_grok(raw):
     sent, reply, every = raw["prompt_tokens"], raw["completion_tokens"], raw["total_tokens"]
     cached = raw["prompt_tokens_details.cached_tokens"]
     reasoning = raw["completion_tokens_details.reasoning_tokens"]
-    check_total(every, "total_tokens", (sent, cached), (reply, reasoning))
-    # Whether completion_tokens contains reasoning is settled by the total.
-    output = reply if reasoning == 0 else None
-    if None not in (sent, reply, every):
-        output = every - sent if every - sent in (reply, reply + (reasoning or 0)) else None
-        if output is None and reasoning is not None:
-            raise ValueError("total_tokens does not match its parts")
-    remainder(output, reasoning, "reasoning_tokens")
+    # Reasoning is either inside completion_tokens or beside it. The total decides,
+    # unless reasoning is zero or too large to be inside.
+    output = None
+    if None not in (reply, reasoning):
+        choices = {reply + reasoning} | ({reply} if reasoning <= reply else set())
+        output = choices.pop() if len(choices) == 1 else None
+        if None not in (sent, every):
+            if every - sent not in choices | {output}:
+                raise ValueError("total_tokens does not match its parts")
+            output = every - sent
+    elif None not in (sent, reply, every) and every == sent + reply:
+        output = reply
+    check_total(every, "total_tokens", (sent, cached), (output, reply, reasoning))
     return dict(input=sent, uncached_input=remainder(sent, cached, "cached_tokens"),
                 cached_input=cached, output=output)
 
@@ -251,12 +256,23 @@ def check_growth(old, new):
 
 
 def carry_claude_input(old, new):
-    """Fill the input side from message_start when message_delta repeats only output."""
-    write, lifetimes = CLAUDE_INPUT[2], CLAUDE_INPUT[3:]
-    carried = {name: old[name] if new[name] is None else new[name] for name in CLAUDE_INPUT}
-    if carried[write] != old[write]:  # the old lifetime split describes the old total
-        carried.update((name, new[name]) for name in lifetimes)
-    return dict(new, **carried)
+    """Fill the input side from message_start, but only where it still applies."""
+    main, lifetimes = CLAUDE_INPUT[:3], CLAUDE_INPUT[3:]
+    if all(new[name] is None for name in CLAUDE_INPUT):  # message_delta with only output
+        return dict(new, **{name: old[name] for name in CLAUDE_INPUT})
+    if (None not in [new[name] for name in main] and new[main[2]] == old[main[2]]
+            and new[lifetimes[0]] is None and new[lifetimes[1]] is None):
+        return dict(new, **{name: old[name] for name in lifetimes})
+    return new
+
+
+def components(raw, tokens):
+    """Return separate counts that must each grow on their own."""
+    write, long = tokens["cache_write"], tokens["cache_write_1h"]
+    short = raw.get("cache_creation.ephemeral_5m_input_tokens")
+    return dict(ordinary_input=remainder(tokens["uncached_input"], write, "cache_write"),
+                cache_write_short=remainder(write, long, "cache_write_1h")
+                if short is None else short)
 
 
 def fold(snapshots, charge, prices):
@@ -273,9 +289,7 @@ def fold(snapshots, charge, prices):
         carry = raw is not None and row["client"] == "claude-messages"
         raw = carry_claude_input(raw, row["raw"]) if carry else row["raw"]
         tokens = dict(dict.fromkeys(TOKENS), **CLIENTS[row["client"]][1](raw))
-        write, long = tokens["cache_write"], tokens["cache_write_1h"]
-        shorter = dict(cache_write_short=remainder(write, long, "cache_write_1h"))
-        highest = check_growth(highest, {**tokens, **shorter})
+        highest = check_growth(highest, {**tokens, **components(raw, tokens)})
     # A counter that ran under two models or two kinds of funding cannot be split.
     model = settle(row["model"] for row in snapshots)
     fundings = {row["funding"] for row in snapshots} - {None}
@@ -352,6 +366,8 @@ def load_prices(entries):
             rates = mapping(mapping(entry, "price").get("per_million"), "per_million")
             if not rates or set(rates) - set(RATES):
                 raise ValueError("per_million has no rates or an unknown rate name")
+            if "cache_write_1h" in rates and "cache_write" not in rates:
+                raise ValueError("cache_write_1h needs a cache_write rate")
             currency = entry.get("currency")
             if type(currency) is not str or not re.fullmatch(r"[A-Z]{3}", currency):
                 raise ValueError("currency must be three capital letters")
@@ -455,8 +471,15 @@ def read_rows(path):
     return rows
 
 
+def command_line(description):
+    """Build a parser whose errors do not repeat what was typed."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.error = lambda message: sys.exit("error: invalid arguments, see --help")
+    return parser
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = command_line(__doc__)
     parser.add_argument("reports", nargs="?", default=FIXTURES / "reports.jsonl")
     parser.add_argument("--prices", default=FIXTURES / "prices.json")
     parser.add_argument("--summary", action="store_true", help="print grouped totals only")

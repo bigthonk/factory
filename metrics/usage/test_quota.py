@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from quota import assess
 from usage import FIXTURES, read_rows
@@ -55,6 +55,11 @@ class QuotaTests(unittest.TestCase):
         for remaining in ("0", "25.5"):
             self.check("unknown", None, ["reset time passed"], remaining=remaining,
                        resets_at="2026-02-03T12:00:00Z")
+
+    def test_clock_with_a_time_zone(self):
+        zone = timezone(timedelta(hours=-7))
+        for now in (NOW.replace(tzinfo=timezone.utc), datetime(2026, 2, 3, 5, tzinfo=zone)):
+            self.assertEqual(assess(self.good, now), assess(self.good, NOW))
 
     def test_token_counts_say_nothing_about_quota(self):
         found = assess(dict(provider="gemini", tokens=dict(output=5), limit="100"), NOW)

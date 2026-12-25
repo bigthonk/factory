@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 from usage import (CLIENTS, FIXTURES, NO_FIELD, SCHEMA, TOKENS, estimate, load_prices,
@@ -127,8 +128,11 @@ class FixtureTests(unittest.TestCase):
                 for command in (["usage.py", "--prices", str(path)], ["usage.py", str(path)],
                                 ["quota.py", str(path)]):
                     self.check_clean_failure(root, command)
-        for minutes in ("0", "1440000000000"):
-            self.check_clean_failure(root, ["quota.py", "--max-age-minutes", minutes])
+        for command in (["quota.py", "--max-age-minutes", "0"],
+                        ["quota.py", "--max-age-minutes", "1440000000000"],
+                        ["quota.py", "--max-age-minutes", "CANARY"],
+                        ["quota.py", "--now", "CANARY"], ["usage.py", "--CANARY"]):
+            self.check_clean_failure(root, command)
 
     def check_clean_failure(self, root, command):
         done = subprocess.run([sys.executable, str(root / command[0]), *command[1:]],
@@ -198,7 +202,8 @@ class StreamTests(unittest.TestCase):
         self.assertEqual((grown["tokens"]["cache_write"], grown["tokens"]["cache_write_1h"]),
                          (200, None))
         self.assertIsNone(grown["list_price_estimate"])
-        for same in (finish(), finish(cache_creation_input_tokens=100)):
+        for same in (finish(), finish(input_tokens=0, cache_read_input_tokens=0,
+                                      cache_creation_input_tokens=100)):
             self.assertEqual(same["tokens"]["cache_write_1h"], 20)
             # 80*5 + 20*8 = 560 millionths
             self.assertEqual(same["list_price_estimate"]["amount"], "0.00056")
@@ -211,6 +216,25 @@ class StreamTests(unittest.TestCase):
             one(report("claude-messages", writes(100, ephemeral_5m_input_tokens=80,
                                                  ephemeral_1h_input_tokens=20), state="partial"),
                 report("claude-messages", writes(110, ephemeral_1h_input_tokens=100), sequence=1))
+        with self.assertRaises(ValueError):  # from 80 to 40, first seen without a total
+            one(report("claude-messages", writes(None, ephemeral_5m_input_tokens=80),
+                       state="partial"),
+                report("claude-messages", writes(100, ephemeral_1h_input_tokens=60), sequence=1))
+
+    def test_ordinary_input_cannot_fall(self):
+        with self.assertRaises(ValueError):  # ten more writes with no more input
+            one(report("codex-exec", CODEX, state="partial"),
+                report("codex-exec", dict(CODEX, cache_write_input_tokens=10), sequence=1))
+
+    def test_partly_updated_claude_input_is_not_completed_from_the_start(self):
+        first = dict(input_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=100,
+                     cache_creation=dict(ephemeral_5m_input_tokens=80,
+                                         ephemeral_1h_input_tokens=20))
+        record = one(report("claude-messages", first, state="partial"),
+                     report("claude-messages", dict(input_tokens=1, cache_read_input_tokens=0,
+                                                    output_tokens=0), sequence=1))
+        self.assertIsNone(record["tokens"]["cache_write"])
+        self.assertIsNone(record["list_price_estimate"])
 
     def test_separate_reports_from_one_attempt_both_count(self):
         records = normalize([report("codex-exec", CODEX), report("codex-exec", CODEX, report="r2")])
@@ -263,6 +287,7 @@ class CacheTests(unittest.TestCase):
             output(150)
         self.assertIsNone(output(None))
         self.assertEqual(output(None, 0), 40)
+        self.assertEqual(output(None, 50), 90)  # too large to be included
 
     def test_gemini_omitted_parts(self):
         known = tokens("gemini-api", promptTokenCount=100, candidatesTokenCount=5,
@@ -290,6 +315,8 @@ class CacheTests(unittest.TestCase):
                                 cache_write_input_tokens=20)),
             ("grok-chat", dict(prompt_tokens=100, completion_tokens=40, total_tokens=99)),
             ("grok-chat", dict(prompt_tokens_details=dict(cached_tokens=9), total_tokens=5)),
+            ("grok-chat", dict(completion_tokens=5, total_tokens=32,
+                               completion_tokens_details=dict(reasoning_tokens=30))),
             ("antigravity-cli", dict(input_tokens=300, output_tokens=50, total_tokens=1)),
             ("gemini-api", dict(cachedContentTokenCount=10, candidatesTokenCount=5,
                                 thoughtsTokenCount=0, totalTokenCount=5)),
@@ -334,47 +361,96 @@ class CacheTests(unittest.TestCase):
         self.assertIsNone(codex_cost())
         self.assertIsNone(codex_cost(cache_write=None))
 
-    def test_random_reports_keep_their_promises(self):
-        def cost(client, usage):
-            try:
-                record = one(report(client, usage))
-            except ValueError:
-                return "rejected"
-            found, price = record["tokens"], record["list_price_estimate"]
-            for whole, *parts in (("input", "uncached_input", "cached_input"),
-                                  ("uncached_input", "cache_write"),
-                                  ("cache_write", "cache_write_1h")):
-                counts = [found[name] for name in (whole, *parts)]
-                if None not in counts:
-                    self.assertGreaterEqual(counts[0], sum(counts[1:]))
-            return price and price["amount"]
-
-        def nest(flat):
-            usage = {}
-            for name, value in flat.items():
-                parent, _, child = name.rpartition(".")
-                (usage.setdefault(parent, {}) if parent else usage)[child] = value
-            return usage
-
-        source = random.Random(7)
-        for client, (_, _, names) in CLIENTS.items():
-            priced = 0
-            for _ in range(4000):
-                flat = {name: source.choice((0, 1, 2, 3, 5)) for name in names
-                        if source.random() < 0.9}
-                full = cost(client, nest(flat))
-                priced += full not in (None, "rejected")
-                if full is None:  # leaving a count out never makes a report priceable
-                    for name in flat:
-                        less = {key: value for key, value in flat.items() if key != name}
-                        self.assertIn(cost(client, nest(less)), (None, "rejected"))
-            self.assertGreater(priced, 0, client)
-
     def test_omitted_half_of_a_lifetime_split_is_derived(self):
         for split in (dict(ephemeral_5m_input_tokens=80), dict(ephemeral_1h_input_tokens=20)):
             found = tokens("claude-messages", cache_creation_input_tokens=100,
                            cache_creation=split)
             self.assertEqual(found["cache_write_1h"], 20)
+
+
+class RandomHistoryTests(unittest.TestCase):
+    """Render true counts as each client would, then hide or break some of them."""
+    parts = ("ordinary", "cached", "short", "long", "reply", "reasoning", "tool")
+    absent = {"claude-messages": ("tool",), "codex-exec": ("long", "tool"),
+              "grok-chat": ("short", "long", "tool"), "antigravity-cli": ("short", "long", "tool"),
+              "gemini-api": ("short", "long")}
+
+    def render(self, client, true, inside):
+        ordinary, cached, short, long, reply, reasoning, tool = (true[name] for name in self.parts)
+        output, every = reply + reasoning, sum(true.values())
+        values = {
+            "claude-messages": (ordinary, cached, short + long, short, long, output),
+            "codex-exec": (ordinary + cached + short, cached, short, output, reasoning),
+            "grok-chat": (ordinary + cached, output if inside else reply, every, cached,
+                          reasoning, None),
+            "antigravity-cli": (ordinary, cached, output, reasoning, ordinary + output),
+            "gemini-api": (ordinary + cached, cached, tool, reply, reasoning, every),
+        }[client]
+        return dict(zip(CLIENTS[client][2], values))
+
+    def rows(self, client, history):
+        rows = []
+        for sequence, flat in enumerate(history):
+            usage = {}
+            for name, value in flat.items():
+                parent, _, child = name.rpartition(".")
+                (usage.setdefault(parent, {}) if parent else usage)[child] = value
+            rows.append(report(client, usage, sequence=sequence,
+                               state="complete" if sequence == len(history) - 1 else "partial"))
+        return rows
+
+    def histories(self, seed, count=1000):
+        source = random.Random(seed)
+        for client in CLIENTS:
+            for _ in range(count):
+                true = {name: 0 if name in self.absent[client] else source.choice((0, 1, 2, 9))
+                        for name in self.parts}
+                yield source, client, true, source.random() < 0.5
+
+    def grow(self, source, client, true):
+        return {name: value if name in self.absent[client] else value + source.choice((0, 0, 1, 7))
+                for name, value in true.items()}
+
+    def test_known_values_are_true_whatever_is_left_out(self):
+        rates = {(row["provider"], row["model"]): row["rates"] for row in load_prices(PRICES)}
+        priced = dict.fromkeys(CLIENTS, 0)
+        for source, client, first, inside in self.histories(1):
+            last = self.grow(source, client, first)
+            shown = []
+            for true in (first, last):
+                flat = self.render(client, true, inside)
+                shown.append({name: value for name, value in flat.items()
+                              if source.random() < 0.85})
+            same_input = all(first[name] == last[name] for name in self.parts[:4])
+            if client == "claude-messages" and not same_input:
+                # An output-only snapshot promises that the input side is unchanged.
+                shown[1]["input_tokens"] = last["ordinary"]
+            record = one(*self.rows(client, shown))
+            write = last["short"] + last["long"]
+            fresh = last["ordinary"] + write + last["tool"]
+            truth = dict(input=fresh + last["cached"], uncached_input=fresh,
+                         cached_input=last["cached"], cache_write=write,
+                         cache_write_1h=last["long"], output=last["reply"] + last["reasoning"])
+            for name, value in record["tokens"].items():
+                self.assertIn(value, (None, truth[name]), (client, name, shown))
+            if record["list_price_estimate"]:
+                priced[client] += 1
+                rate = rates[record["provider"], record["model"]]
+                cost = (rate["uncached_input"] * (fresh - write) + rate["output"] * truth["output"]
+                        + rate["cached_input"] * last["cached"]
+                        + rate.get("cache_write", 0) * last["short"]
+                        + rate.get("cache_write_1h", 0) * last["long"]) / 10**6
+                self.assertEqual(Decimal(record["list_price_estimate"]["amount"]), cost, shown)
+        self.assertGreater(min(priced.values()), 100)
+
+    def test_a_falling_part_is_always_rejected(self):
+        for source, client, last, inside in self.histories(2, 200):
+            first = self.grow(source, client, last)
+            first[source.choice([name for name in self.parts[:4]
+                                 if name not in self.absent[client]])] += 1
+            history = [self.render(client, true, inside) for true in (first, last)]
+            with self.assertRaises(ValueError, msg=(client, history)):
+                one(*self.rows(client, history))
 
 
 class CostTests(unittest.TestCase):
@@ -448,6 +524,7 @@ class CostTests(unittest.TestCase):
         good = PRICES[0]
         for changes in (dict(currency="usd"), dict(per_million={}), dict(per_million={"typo": "1"}),
                         dict(per_million={"output": 1.5}), dict(source=None),
+                        dict(per_million={"cache_write_1h": "8", "output": "1"}),
                         dict(effective_to=good["effective_from"])):
             with self.assertRaises(ValueError):
                 load_prices([dict(good, **changes)])
