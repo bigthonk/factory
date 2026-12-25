@@ -1,0 +1,111 @@
+{
+  "case-01": [
+    {
+      "id": "negative-amount",
+      "severity": "blocker",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "if cents > ledger[source]:",
+      "claim": "A negative amount passes the check and can take the target below zero"
+    },
+    {
+      "id": "unknown-target",
+      "severity": "blocker",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "ledger[target] += cents",
+      "claim": "An unknown target raises after the source was charged, so the money is gone"
+    }
+  ],
+  "case-02": [],
+  "case-03": [
+    {
+      "id": "member-deletes",
+      "severity": "blocker",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "role === \"guest\"",
+      "claim": "A signed-in member can delete a note that belongs to someone else"
+    }
+  ],
+  "case-04": [
+    {
+      "id": "item-cap",
+      "severity": "blocker",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "items.length < 1000",
+      "claim": "Paging stops at 1000 items and drops the rest without an error"
+    },
+    {
+      "id": "partial-list",
+      "severity": "blocker",
+      "revisions": [
+        "r2"
+      ],
+      "anchor": "} catch {",
+      "claim": "A failed page returns the partial list as if it were complete"
+    }
+  ],
+  "case-05": [
+    {
+      "id": "unlocked-write",
+      "severity": "blocker",
+      "revisions": [
+        "r1",
+        "r2"
+      ],
+      "anchor": "c.mu.Unlock()",
+      "claim": "The write happens after the lock is released, so concurrent calls lose updates"
+    }
+  ],
+  "case-06": [],
+  "case-07": [
+    {
+      "id": "missing-last-day",
+      "severity": "blocker",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "range((end - start).days)",
+      "claim": "The end date is left out of the list"
+    }
+  ],
+  "case-08": [
+    {
+      "id": "one-too-long",
+      "severity": "should-fix",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "title.slice(0, 20)",
+      "claim": "A cut title is 21 characters long"
+    }
+  ],
+  "case-09": [
+    {
+      "id": "first-byte",
+      "severity": "should-fix",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "string(name[0])",
+      "claim": "A name that starts outside ASCII yields its first byte, not its first letter"
+    }
+  ],
+  "case-10": [
+    {
+      "id": "text-order",
+      "severity": "should-fix",
+      "revisions": [
+        "r1"
+      ],
+      "anchor": "version.split(\".\")",
+      "claim": "Parts are compared as text, so 1.9 beats 1.10"
+    }
+  ]
+}

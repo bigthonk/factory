@@ -1,0 +1,40 @@
+{
+  "arms": {
+    "codex": "reviewer-codex",
+    "gemini": "reviewer-gemini"
+  },
+  "models": {
+    "claude-example": "claude",
+    "codex-example": "codex",
+    "gemini-example": "gemini"
+  },
+  "identities": {
+    "author-1": {
+      "provider": "claude",
+      "model": "claude-example"
+    },
+    "author-2": {
+      "provider": "claude",
+      "model": "claude-example"
+    },
+    "author-3": {
+      "provider": "codex",
+      "model": "codex-example"
+    },
+    "reviewer-claude": {
+      "provider": "claude",
+      "model": "claude-example"
+    },
+    "reviewer-codex": {
+      "provider": "codex",
+      "model": "codex-example"
+    },
+    "reviewer-gemini": {
+      "provider": "gemini",
+      "model": "gemini-example"
+    },
+    "person-1": {
+      "person": true
+    }
+  }
+}

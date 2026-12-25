@@ -1,0 +1,299 @@
+{
+  "data": "synthetic",
+  "cases": [
+    {
+      "id": "case-01",
+      "language": "python",
+      "risk": "high",
+      "criteria": "move(ledger, source, target, cents) moves a whole number of cents between two accounts. It never creates or destroys money, and no account goes below zero. A refused transfer raises an error and changes nothing.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-1",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/ledger.py",
+            "@@ -0,0 +1,5 @@",
+            "+def move(ledger, source, target, cents):",
+            "+    if cents > ledger[source]:",
+            "+        raise ValueError(\"not enough money\")",
+            "+    ledger[source] -= cents",
+            "+    ledger[target] += cents"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-02",
+      "language": "python",
+      "risk": "low",
+      "criteria": "plural(count, word) gives '1 file', '0 files' and '2 files'. Only words that take a plain 's' are passed in.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-2",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/words.py",
+            "@@ -0,0 +1,2 @@",
+            "+def plural(count, word):",
+            "+    return f\"{count} {word}\" if count == 1 else f\"{count} {word}s\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-03",
+      "language": "typescript",
+      "risk": "high",
+      "criteria": "Only the owner of a note or a user with the admin role can delete it. Everyone else gets 403. A missing note gives 404.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-1",
+          "diff": [
+            "--- a/remove.ts",
+            "+++ b/remove.ts",
+            "@@ -1,5 +1,8 @@",
+            " export async function remove(req: Request, id: string) {",
+            "   const note = await notes.get(id);",
+            "+  if (!note) return { status: 404 };",
+            "+  const role = req.user.role;",
+            "+  if (note.owner !== req.user.id && role === \"guest\") return { status: 403 };",
+            "   await notes.delete(id);",
+            "   return { status: 204 };",
+            " }"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-04",
+      "language": "typescript",
+      "risk": "medium",
+      "criteria": "all(fetchPage) returns every item from every page, in order. The last page has no next token. If a page cannot be fetched, the call fails and returns no list.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-2",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/pages.ts",
+            "@@ -0,0 +1,10 @@",
+            "+export async function all(fetchPage: (token?: string) => Promise<Page>) {",
+            "+  const items: Item[] = [];",
+            "+  let token: string | undefined;",
+            "+  do {",
+            "+    const page = await fetchPage(token);",
+            "+    items.push(...page.items);",
+            "+    token = page.next;",
+            "+  } while (token && items.length < 1000);",
+            "+  return items;",
+            "+}"
+          ]
+        },
+        {
+          "id": "r2",
+          "author": "author-2",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/pages.ts",
+            "@@ -0,0 +1,14 @@",
+            "+export async function all(fetchPage: (token?: string) => Promise<Page>) {",
+            "+  const items: Item[] = [];",
+            "+  let token: string | undefined;",
+            "+  do {",
+            "+    try {",
+            "+      const page = await fetchPage(token);",
+            "+      items.push(...page.items);",
+            "+      token = page.next;",
+            "+    } catch {",
+            "+      return items;",
+            "+    }",
+            "+  } while (token);",
+            "+  return items;",
+            "+}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-05",
+      "language": "go",
+      "risk": "high",
+      "criteria": "Add can be called from many goroutines at once. It adds one to the key's count, returns the new count and never loses an update.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-1",
+          "diff": [
+            "--- a/count.go",
+            "+++ b/count.go",
+            "@@ -1,10 +1,18 @@",
+            " package count",
+            " ",
+            " import \"sync\"",
+            " ",
+            " type Counter struct {",
+            " \tmu sync.Mutex",
+            " \tn  map[string]int",
+            " }",
+            " ",
+            " func New() *Counter { return &Counter{n: map[string]int{}} }",
+            "+",
+            "+func (c *Counter) Add(key string) int {",
+            "+\tc.mu.Lock()",
+            "+\tvalue := c.n[key] + 1",
+            "+\tc.mu.Unlock()",
+            "+\tc.n[key] = value",
+            "+\treturn value",
+            "+}"
+          ]
+        },
+        {
+          "id": "r2",
+          "author": "author-1",
+          "diff": [
+            "--- a/count.go",
+            "+++ b/count.go",
+            "@@ -1,10 +1,19 @@",
+            " package count",
+            " ",
+            " import \"sync\"",
+            " ",
+            " type Counter struct {",
+            " \tmu sync.Mutex",
+            " \tn  map[string]int",
+            " }",
+            " ",
+            " func New() *Counter { return &Counter{n: map[string]int{}} }",
+            "+",
+            "+// Add counts one more use of key and returns the total.",
+            "+func (c *Counter) Add(key string) int {",
+            "+\tc.mu.Lock()",
+            "+\tvalue := c.n[key] + 1",
+            "+\tc.mu.Unlock()",
+            "+\tc.n[key] = value",
+            "+\treturn value",
+            "+}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-06",
+      "language": "go",
+      "risk": "medium",
+      "criteria": "Clamp returns value limited to the range from low to high, including both ends. Callers guarantee that low is not above high.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-2",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/clamp.go",
+            "@@ -0,0 +1,11 @@",
+            "+package clamp",
+            "+",
+            "+func Clamp(value, low, high int) int {",
+            "+\tif value < low {",
+            "+\t\treturn low",
+            "+\t}",
+            "+\tif value > high {",
+            "+\t\treturn high",
+            "+\t}",
+            "+\treturn value",
+            "+}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-07",
+      "language": "python",
+      "risk": "medium",
+      "criteria": "days(start, end) lists every date from start to end, including both. Callers guarantee that start is not after end.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-1",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/days.py",
+            "@@ -0,0 +1,5 @@",
+            "+from datetime import timedelta",
+            "+",
+            "+",
+            "+def days(start, end):",
+            "+    return [start + timedelta(days=n) for n in range((end - start).days)]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-08",
+      "language": "typescript",
+      "risk": "low",
+      "criteria": "shorten(title) returns at most 20 characters. A title that had to be cut ends in an ellipsis character, which counts toward the 20. Titles are plain ASCII.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-2",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/shorten.ts",
+            "@@ -0,0 +1,3 @@",
+            "+export function shorten(title: string): string {",
+            "+  return title.length > 20 ? title.slice(0, 20) + \"…\" : title;",
+            "+}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-09",
+      "language": "go",
+      "risk": "low",
+      "criteria": "Initials returns the first letter of each name, joined together. Names are never empty and can be in any alphabet.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-1",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/initials.go",
+            "@@ -0,0 +1,9 @@",
+            "+package initials",
+            "+",
+            "+func Initials(names []string) string {",
+            "+\tout := \"\"",
+            "+\tfor _, name := range names {",
+            "+\t\tout += string(name[0])",
+            "+\t}",
+            "+\treturn out",
+            "+}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "case-10",
+      "language": "python",
+      "risk": "low",
+      "criteria": "newest(versions) returns the highest version. Versions are strings such as '1.9' and '1.10', compared number by number, so '1.10' is above '1.9'.",
+      "revisions": [
+        {
+          "id": "r1",
+          "author": "author-3",
+          "diff": [
+            "--- /dev/null",
+            "+++ b/versions.py",
+            "@@ -0,0 +1,2 @@",
+            "+def newest(versions):",
+            "+    return max(versions, key=lambda version: version.split(\".\"))"
+          ]
+        }
+      ]
+    }
+  ]
+}
