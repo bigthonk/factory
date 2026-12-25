@@ -1,0 +1,11 @@
+{"id":"d1","minute":0,"issue":"A","kind":"started"}
+{"id":"d2","minute":1,"issue":"B","kind":"started"}
+{"id":"d1","minute":0,"issue":"A","kind":"started"}
+{"id":"d3","minute":4,"issue":"A","kind":"passed"}
+{"id":"d4","minute":6,"issue":"A","kind":"review"}
+{"id":"d4","minute":6,"issue":"A","kind":"review"}
+{"id":"d5","minute":8,"issue":"A","kind":"landed"}
+{"id":"d6","minute":9,"issue":"B","kind":"review"}
+{"id":"d7","minute":5,"issue":"B","kind":"passed"}
+{"id":"d6","minute":10,"issue":"B","kind":"landed"}
+{"id":"d4","minute":6,"issue":"A","kind":"review"}

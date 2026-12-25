@@ -1,0 +1,8 @@
+{"id":"p1","minute":2,"issue":"A","kind":"passed"}
+{"id":"p2","minute":3,"issue":"B","kind":"started"}
+{"id":"p3","minute":6,"issue":"A","kind":"review"}
+{"id":"p4","minute":9,"issue":"C","kind":"started"}
+{"id":"p5","minute":12,"issue":"C","kind":"landed"}
+{"id":"p6","minute":20,"issue":"D","kind":"paused"}
+{"id":"p7","minute":28,"issue":"A","kind":"review"}
+{"id":"p8","minute":29,"issue":"B","ki
