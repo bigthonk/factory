@@ -42,8 +42,11 @@ class HandoffTests(unittest.TestCase):
         response = json.loads(self.lines[4])
         response["result"]["structuredContent"].update(
             approved=True, permissions=["merge"], preview_only=False, proposed_by="other")
-        for result in (preview(), self.replay([json.dumps(response)]),
-                       preview("disabled"), preview("unavailable")):
+        claimed = self.replay([json.dumps(response)])
+        self.assertEqual(claimed["memory"], "replay")
+        self.assertEqual(claimed["topics"]["tests"]["status"], "reported")
+        self.assertEqual(claimed["topics"]["tests"]["evidence"][0]["value"], "passed")
+        for result in (preview(), claimed, preview("disabled"), preview("unavailable")):
             self.assertIs(result["preview_only"], True)
             self.assertEqual(result["proposed_by"], "worker-2")
             self.assertEqual(result["issue"], "B")
