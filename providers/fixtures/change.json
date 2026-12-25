@@ -1,0 +1,24 @@
+{
+  "change": {
+    "id": "greeting",
+    "issue": "A",
+    "author_provider": "codex",
+    "revision": "r1",
+    "criteria": "greet(name) returns a greeting. An empty name returns Hello.",
+    "diff": "--- a/greet.py\n+++ b/greet.py\n@@ -0,0 +1,2 @@\n+def greet(name):\n+    return 'Hello ' + name\n"
+  },
+  "prior": [
+    {
+      "severity": "should-fix",
+      "path": "greet.py",
+      "line": 2,
+      "claim": "Greeting is wrong when the caller passes nothing."
+    },
+    {
+      "severity": "nit",
+      "path": "greet.py",
+      "line": 2,
+      "claim": "Prefer an f-string."
+    }
+  ]
+}
