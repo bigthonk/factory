@@ -1,0 +1,123 @@
+{"id": "e001", "minute": 0, "issue": "case-01", "arm": "codex", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e002", "minute": 0, "issue": "case-01", "arm": "gemini", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e003", "minute": 1, "issue": "case-01", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e004", "minute": 1, "issue": "case-01", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e005", "minute": 1, "issue": "case-01", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e006", "minute": 1, "issue": "case-01", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e007", "minute": 9, "issue": "case-01", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 6, "cost": {"basis": "estimated", "cents": 11}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "Negative cents move money backwards", "evidence": {"command": "move({'a': 5, 'b': 0}, 'a', 'b', -3)", "observed": "b is -3"}}]}
+{"id": "e008", "minute": 10, "issue": "case-02", "arm": "gemini", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e009", "minute": 11, "issue": "case-02", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e010", "minute": 11, "issue": "case-02", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e011", "minute": 14, "issue": "case-01", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "negative-amount"}]}
+{"id": "e012", "minute": 14, "issue": "case-02", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 2, "cost": {"basis": "estimated", "cents": 4}, "findings": [{"id": "f1", "severity": "should-fix", "scope": "in", "claim": "Words ending in y get the wrong plural"}]}
+{"id": "e013", "minute": 15, "issue": "case-03", "arm": "gemini", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e014", "minute": 16, "issue": "case-03", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e015", "minute": 16, "issue": "case-03", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e016", "minute": 19, "issue": "case-01", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 14, "model": "codex-example", "cost": {"basis": "estimated", "cents": 42}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "A negative amount drains the target", "evidence": {"command": "move({'a': 5, 'b': 0}, 'a', 'b', -3)", "observed": "b is -3"}}, {"id": "f2", "severity": "blocker", "scope": "in", "claim": "A bad target loses the money already taken", "evidence": {"command": "move({'a': 5}, 'a', 'x', 3)", "observed": "KeyError, a is 2"}}]}
+{"id": "e017", "minute": 20, "issue": "case-02", "arm": "codex", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e018", "minute": 20, "issue": "case-02", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 3, "rulings": [{"finding": "f1", "ruling": "false"}]}
+{"id": "e019", "minute": 21, "issue": "case-02", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e020", "minute": 21, "issue": "case-02", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e021", "minute": 21, "issue": "case-03", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 4, "cost": {"basis": "estimated", "cents": 8}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "The role test only stops guests", "evidence": {"command": "DELETE as a member who is not the owner", "observed": "204, note deleted"}}, {"id": "f2", "severity": "nit", "scope": "in", "claim": "The role variable could be inlined"}]}
+{"id": "e022", "minute": 22, "issue": "case-04", "arm": "gemini", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e023", "minute": 23, "issue": "case-04", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e024", "minute": 23, "issue": "case-04", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e025", "minute": 25, "issue": "case-01", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 4, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "negative-amount"}, {"finding": "f2", "ruling": "defect", "defect": "unknown-target"}]}
+{"id": "e026", "minute": 26, "issue": "case-03", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "member-deletes"}]}
+{"id": "e027", "minute": 28, "issue": "case-04", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 4, "cost": {"basis": "estimated", "cents": 9}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "The loop has a hidden limit of 1000", "evidence": {"command": "all() over 11 pages of 100", "observed": "1000 items, expected 1100"}}]}
+{"id": "e028", "minute": 29, "issue": "case-02", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 6, "model": "codex-example", "cost": {"basis": "estimated", "cents": 15}, "findings": []}
+{"id": "e029", "minute": 30, "issue": "case-03", "arm": "codex", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e030", "minute": 31, "issue": "case-03", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e031", "minute": 31, "issue": "case-03", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e032", "minute": 32, "issue": "case-04", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "item-cap"}]}
+{"id": "e033", "minute": 40, "issue": "case-04", "arm": "gemini", "kind": "revised", "author": "author-2", "revision": "r2"}
+{"id": "e034", "minute": 41, "issue": "case-04", "arm": "gemini", "kind": "passed", "revision": "r2"}
+{"id": "e035", "minute": 41, "issue": "case-04", "arm": "gemini", "kind": "requested", "revision": "r2"}
+{"id": "e036", "minute": 43, "issue": "case-03", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 10, "model": "codex-example", "cost": {"basis": "estimated", "cents": 30}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "Any member can delete any note", "evidence": {"command": "DELETE as a member who is not the owner", "observed": "204, note deleted"}}]}
+{"id": "e037", "minute": 45, "issue": "case-04", "arm": "codex", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e038", "minute": 45, "issue": "case-04", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r2", "minutes": 3, "cost": {"basis": "estimated", "cents": 8}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "The loop has a hidden limit of 1000", "evidence": {"command": "all() over 11 pages of 100", "observed": "1000 items, expected 1100"}}]}
+{"id": "e039", "minute": 46, "issue": "case-04", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e040", "minute": 46, "issue": "case-04", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e041", "minute": 46, "issue": "case-05", "arm": "gemini", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e042", "minute": 47, "issue": "case-03", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "member-deletes"}]}
+{"id": "e043", "minute": 47, "issue": "case-05", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e044", "minute": 47, "issue": "case-05", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e045", "minute": 50, "issue": "case-05", "arm": "gemini", "kind": "revised", "author": "author-1", "revision": "r2"}
+{"id": "e046", "minute": 51, "issue": "case-05", "arm": "gemini", "kind": "passed", "revision": "r2"}
+{"id": "e047", "minute": 51, "issue": "case-05", "arm": "gemini", "kind": "requested", "revision": "r2"}
+{"id": "e048", "minute": 53, "issue": "case-05", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 5, "cost": {"basis": "estimated", "cents": 10}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "Two goroutines can store the same value", "evidence": {"command": "1000 goroutines calling Add", "observed": "fatal error: concurrent map writes"}}]}
+{"id": "e049", "minute": 57, "issue": "case-04", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 9, "model": "codex-example", "cost": {"basis": "estimated", "cents": 28}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "Lists over 1000 items are cut short", "evidence": {"command": "all() over 11 pages of 100", "observed": "1000 items, expected 1100"}}]}
+{"id": "e050", "minute": 58, "issue": "case-05", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r2", "minutes": 4, "cost": {"basis": "estimated", "cents": 9}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "Two goroutines can store the same value", "evidence": {"command": "1000 goroutines calling Add", "observed": "fatal error: concurrent map writes"}}]}
+{"id": "e050", "minute": 58, "issue": "case-05", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r2", "minutes": 4, "cost": {"basis": "estimated", "cents": 9}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "Two goroutines can store the same value", "evidence": {"command": "1000 goroutines calling Add", "observed": "fatal error: concurrent map writes"}}]}
+{"id": "e051", "minute": 60, "issue": "case-04", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "item-cap"}]}
+{"id": "e052", "minute": 60, "issue": "case-06", "arm": "gemini", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e053", "minute": 61, "issue": "case-06", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e054", "minute": 61, "issue": "case-06", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e055", "minute": 64, "issue": "case-05", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "unlocked-write"}]}
+{"id": "e056", "minute": 64, "issue": "case-06", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 2, "cost": {"basis": "estimated", "cents": 4}, "findings": []}
+{"id": "e057", "minute": 66, "issue": "case-04", "arm": "codex", "kind": "revised", "author": "author-2", "revision": "r2"}
+{"id": "e058", "minute": 66, "issue": "case-07", "arm": "gemini", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e059", "minute": 67, "issue": "case-04", "arm": "codex", "kind": "passed", "revision": "r2"}
+{"id": "e060", "minute": 67, "issue": "case-04", "arm": "codex", "kind": "requested", "revision": "r2"}
+{"id": "e061", "minute": 67, "issue": "case-07", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e062", "minute": 67, "issue": "case-07", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e063", "minute": 67, "issue": "case-07", "arm": "gemini", "kind": "unavailable", "reviewer": "reviewer-gemini", "revision": "r1", "cause": "quota_exhausted", "minutes": 0}
+{"id": "e064", "minute": 74, "issue": "case-07", "arm": "gemini", "kind": "review", "reviewer": "reviewer-claude", "revision": "r1", "minutes": 5, "model": "claude-example", "cost": {"basis": "estimated", "cents": 16}, "findings": []}
+{"id": "e065", "minute": 76, "issue": "case-08", "arm": "gemini", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e066", "minute": 77, "issue": "case-04", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r2", "minutes": 8, "model": "codex-example", "cost": {"basis": "estimated", "cents": 25}, "findings": [{"id": "f2", "severity": "blocker", "scope": "in", "claim": "A network error looks like a complete list", "evidence": {"command": "all() with page 2 failing", "observed": "100 items, no error"}}], "fixed": [{"id": "f1", "evidence": {"command": "all() over 11 pages of 100", "observed": "1100 items"}}]}
+{"id": "e067", "minute": 77, "issue": "case-08", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e068", "minute": 77, "issue": "case-08", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e069", "minute": 80, "issue": "case-04", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f2", "ruling": "defect", "defect": "partial-list"}]}
+{"id": "e070", "minute": 80, "issue": "case-05", "arm": "codex", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e071", "minute": 80, "issue": "case-08", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 2, "cost": {"basis": "estimated", "cents": 4}, "findings": [{"id": "f1", "severity": "nit", "scope": "in", "claim": "Cut titles can be one character over"}]}
+{"id": "e072", "minute": 81, "issue": "case-05", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e073", "minute": 81, "issue": "case-05", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e074", "minute": 84, "issue": "case-08", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 1, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "one-too-long"}]}
+{"id": "e075", "minute": 86, "issue": "case-09", "arm": "gemini", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e076", "minute": 87, "issue": "case-09", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e077", "minute": 87, "issue": "case-09", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e078", "minute": 92, "issue": "case-09", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 3, "model": "claude-example", "cost": {"basis": "estimated", "cents": 7}, "findings": []}
+{"id": "e079", "minute": 94, "issue": "case-05", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 11, "model": "codex-example", "cost": {"basis": "estimated", "cents": 34}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "The map is written without the lock", "evidence": {"command": "1000 goroutines calling Add", "observed": "fatal error: concurrent map writes"}}]}
+{"id": "e080", "minute": 94, "issue": "case-10", "arm": "gemini", "kind": "started", "author": "author-3", "revision": "r1"}
+{"id": "e081", "minute": 95, "issue": "case-10", "arm": "gemini", "kind": "passed", "revision": "r1"}
+{"id": "e082", "minute": 95, "issue": "case-10", "arm": "gemini", "kind": "requested", "revision": "r1"}
+{"id": "e083", "minute": 98, "issue": "case-05", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 3, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "unlocked-write"}]}
+{"id": "e084", "minute": 99, "issue": "case-10", "arm": "gemini", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 3, "findings": [{"id": "f1", "severity": "should-fix", "scope": "in", "claim": "1.9 is picked over 1.10", "evidence": {"command": "newest(['1.9', '1.10'])", "observed": "1.9"}}]}
+{"id": "e085", "minute": 100, "issue": "case-05", "arm": "codex", "kind": "revised", "author": "author-1", "revision": "r2"}
+{"id": "e086", "minute": 101, "issue": "case-05", "arm": "codex", "kind": "passed", "revision": "r2"}
+{"id": "e087", "minute": 101, "issue": "case-05", "arm": "codex", "kind": "requested", "revision": "r2"}
+{"id": "e088", "minute": 103, "issue": "case-10", "arm": "gemini", "kind": "graded", "adjudicator": "person-1", "minutes": 1, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "text-order"}]}
+{"id": "e089", "minute": 109, "issue": "case-05", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r2", "minutes": 6, "model": "codex-example", "cost": {"basis": "estimated", "cents": 18}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "The map is written without the lock", "evidence": {"command": "1000 goroutines calling Add", "observed": "fatal error: concurrent map writes"}}]}
+{"id": "e090", "minute": 110, "issue": "case-06", "arm": "codex", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e091", "minute": 111, "issue": "case-06", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e092", "minute": 111, "issue": "case-06", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e093", "minute": 116, "issue": "case-06", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 4, "model": "codex-example", "cost": {"basis": "estimated", "cents": 12}, "findings": [{"id": "f1", "severity": "should-fix", "scope": "in", "claim": "Reversed bounds give the wrong answer"}]}
+{"id": "e094", "minute": 118, "issue": "case-06", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e095", "minute": 123, "issue": "case-06", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 4, "model": "codex-example", "cost": {"basis": "estimated", "cents": 12}, "findings": [{"id": "f2", "severity": "should-fix", "scope": "in", "claim": "Clamp(5, 9, 1) returns 9"}]}
+{"id": "e096", "minute": 125, "issue": "case-06", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e097", "minute": 130, "issue": "case-06", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 4, "model": "codex-example", "cost": {"basis": "estimated", "cents": 12}, "findings": [{"id": "f3", "severity": "should-fix", "scope": "in", "claim": "Swap low and high when they are reversed"}]}
+{"id": "e098", "minute": 132, "issue": "case-06", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e099", "minute": 137, "issue": "case-06", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 4, "model": "codex-example", "cost": {"basis": "estimated", "cents": 12}, "findings": [{"id": "f4", "severity": "should-fix", "scope": "in", "claim": "Bounds are not checked"}]}
+{"id": "e100", "minute": 139, "issue": "case-06", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e101", "minute": 144, "issue": "case-06", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 4, "model": "codex-example", "cost": {"basis": "estimated", "cents": 12}, "findings": [{"id": "f5", "severity": "should-fix", "scope": "in", "claim": "A caller could pass low above high"}]}
+{"id": "e102", "minute": 150, "issue": "case-06", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 6, "rulings": [{"finding": "f1", "ruling": "false"}, {"finding": "f2", "ruling": "repeat", "of": "f1"}, {"finding": "f3", "ruling": "repeat", "of": "f1"}, {"finding": "f4", "ruling": "repeat", "of": "f1"}, {"finding": "f5", "ruling": "repeat", "of": "f1"}]}
+{"id": "e103", "minute": 158, "issue": "case-06", "arm": "codex", "kind": "adjudication", "adjudicator": "person-1", "revision": "r1", "minutes": 5, "decisions": [{"id": "f1", "decision": "dismiss", "reason": "The criteria say callers guarantee the order"}, {"id": "f2", "decision": "dismiss", "reason": "The criteria say callers guarantee the order"}, {"id": "f3", "decision": "dismiss", "reason": "The criteria say callers guarantee the order"}, {"id": "f4", "decision": "dismiss", "reason": "The criteria say callers guarantee the order"}, {"id": "f5", "decision": "dismiss", "reason": "The criteria say callers guarantee the order"}]}
+{"id": "e104", "minute": 160, "issue": "case-07", "arm": "codex", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e105", "minute": 161, "issue": "case-07", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e106", "minute": 161, "issue": "case-07", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e107", "minute": 170, "issue": "case-07", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 7, "model": "codex-example", "cost": {"basis": "estimated", "cents": 20}, "findings": [{"id": "f1", "severity": "blocker", "scope": "in", "claim": "The last date is missing", "evidence": {"command": "days(1 Jan, 1 Jan)", "observed": "[]"}}]}
+{"id": "e108", "minute": 173, "issue": "case-07", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 2, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "missing-last-day"}]}
+{"id": "e109", "minute": 175, "issue": "case-08", "arm": "codex", "kind": "started", "author": "author-2", "revision": "r1"}
+{"id": "e110", "minute": 176, "issue": "case-08", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e111", "minute": 176, "issue": "case-08", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e112", "minute": 183, "issue": "case-08", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 5, "model": "codex-example", "cost": {"basis": "estimated", "cents": 14}, "findings": [{"id": "f1", "severity": "should-fix", "scope": "in", "claim": "The ellipsis is added on top of 20 characters", "evidence": {"command": "shorten('x'.repeat(30)).length", "observed": "21"}}]}
+{"id": "e113", "minute": 186, "issue": "case-08", "arm": "codex", "kind": "graded", "adjudicator": "person-1", "minutes": 1, "rulings": [{"finding": "f1", "ruling": "defect", "defect": "one-too-long"}]}
+{"id": "e114", "minute": 190, "issue": "case-09", "arm": "codex", "kind": "started", "author": "author-1", "revision": "r1"}
+{"id": "e115", "minute": 191, "issue": "case-09", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e116", "minute": 191, "issue": "case-09", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e117", "minute": 206, "issue": "case-09", "arm": "codex", "kind": "unavailable", "reviewer": "reviewer-codex", "revision": "r1", "cause": "timeout", "minutes": 15}
+{"id": "e118", "minute": 211, "issue": "case-09", "arm": "codex", "kind": "review", "reviewer": "reviewer-gemini", "revision": "r1", "minutes": 3, "cost": {"basis": "estimated", "cents": 6}, "findings": [{"id": "f1", "severity": "should-fix", "scope": "in", "claim": "Letters outside ASCII are broken", "evidence": {"command": "Initials([]string{\"Éva\"})", "observed": "\"Ã\""}}]}
+{"id": "e119", "minute": 213, "issue": "case-10", "arm": "codex", "kind": "started", "author": "author-3", "revision": "r1"}
+{"id": "e120", "minute": 214, "issue": "case-10", "arm": "codex", "kind": "passed", "revision": "r1"}
+{"id": "e121", "minute": 214, "issue": "case-10", "arm": "codex", "kind": "requested", "revision": "r1"}
+{"id": "e122", "minute": 221, "issue": "case-10", "arm": "codex", "kind": "review", "reviewer": "reviewer-codex", "revision": "r1", "minutes": 5, "model": "codex-example", "cost": {"basis": "estimated", "cents": 13}, "findings": []}

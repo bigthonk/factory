@@ -1,0 +1,533 @@
+"""Score independent reviewers on blinded changes with known defects. Reads local files only."""
+import argparse
+import json
+import statistics
+import sys
+from pathlib import Path
+
+from review.route import choice, entries, holds, identity, route, text
+
+HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parents[1] / "providers"))  # its modules import each other by bare name
+
+from config import NAME  # noqa: E402
+from contract import FALLBACK_CAUSES, OPERATOR_CAUSES, Budget, is_count, strict_json  # noqa: E402
+from providers.review import BlindReview  # noqa: E402
+
+BUDGET = Budget(attempt_seconds=1200, total_seconds=1200, attempt_tokens=50000, total_tokens=50000)
+SEVERITIES = ("blocker", "should-fix")
+COMMON = {"id", "minute", "issue", "arm", "kind"}
+# Required and optional fields. The last three kinds are local and never reach the router.
+FIELDS = {
+    "started": ({"author", "revision"}, set()),
+    "revised": ({"author", "revision"}, set()),
+    "passed": ({"revision"}, set()),
+    "failed": ({"revision"}, set()),
+    "review": ({"reviewer", "revision", "findings"}, {"fixed", "minutes", "cost", "model"}),
+    "adjudication": ({"adjudicator", "revision", "decisions"}, {"minutes"}),
+    "landed": (set(), set()),
+    "requested": ({"revision"}, set()),
+    "unavailable": ({"reviewer", "revision", "cause"}, {"minutes"}),
+    "graded": ({"adjudicator", "rulings"}, {"minutes"}),
+}
+LOCAL = ("requested", "unavailable", "graded")
+
+
+def fields(row, where, required, optional=()):
+    if not isinstance(row, dict):
+        raise ValueError(f"{where} must be an object")
+    missing, extra = set(required) - set(row), set(row) - set(required) - set(optional)
+    if missing or extra:
+        raise ValueError(f"{where}: missing {sorted(missing)}, unknown {sorted(extra)}")
+
+
+def name(value, where):
+    if not isinstance(value, str) or not NAME.fullmatch(value):
+        raise ValueError(f"{where} must be a lowercase name")
+    return value
+
+
+def listed(value, where):
+    if not isinstance(value, list):
+        raise ValueError(f"{where} must be a list")
+    return value
+
+
+def count(row, key):
+    """A whole number, or None when it was not recorded."""
+    if key in row and not is_count(row[key]):
+        raise ValueError(f"{key!r} must be a nonnegative integer; leave it out if unknown")
+    return row.get(key)
+
+
+def added(revision):
+    return [line[1:] for line in revision["diff"] if line.startswith("+") and not line.startswith("+++")]
+
+
+class Study:
+    """The blinded cases, the answer key and who is allowed to count as a reviewer."""
+
+    def __init__(self, cases, key, roster):
+        fields(cases, "cases", ("data", "cases"))
+        fields(roster, "roster", ("arms", "models", "identities"))
+        self.data, self.cases, self.key = text(cases, "data"), {}, key
+        self.arms, self.models, self.people = roster["arms"], roster["models"], roster["identities"]
+        for part in (key, self.arms, self.models, self.people):
+            if not isinstance(part, dict):
+                raise ValueError("the key and each part of the roster must be objects")
+            for item in part:
+                name(item, "every ID")
+        for model, family in self.models.items():
+            name(family, f"family of {model}")
+        for who, row in self.people.items():
+            person = isinstance(row, dict) and row.get("person") is True
+            fields(row, who, ("person",) if person else ("provider", "model"))
+            if not person:
+                name(row["provider"], f"provider of {who}")
+                name(row["model"], f"model of {who}")
+        for arm, reviewer in self.arms.items():
+            if not isinstance(reviewer, str) or reviewer not in self.people:
+                raise ValueError(f"arm {arm}: its reviewer is not in the roster")
+        for case in listed(cases["cases"], "cases"):
+            self.add(case)
+        if set(key) != set(self.cases):
+            raise ValueError("the key must cover exactly the cases, with [] for a clean control")
+        for case in self.cases.values():
+            self.check_key(case)
+
+    def add(self, case):
+        fields(case, "case", ("id", "language", "risk", "criteria", "revisions"))
+        for field in ("id", "language", "risk"):
+            name(case[field], field)
+        if case["id"] in self.cases:
+            raise ValueError(f"repeated case {case['id']}")
+        text(case, "criteria")
+        for revision in listed(case["revisions"], "revisions"):
+            fields(revision, case["id"], ("id", "author", "diff"))
+            name(revision["id"], "revision")
+            self.person(revision["author"])
+            if not all(isinstance(line, str) for line in listed(revision["diff"], "diff")):
+                raise ValueError(f"{case['id']}: each diff line must be text")
+        ids = [revision["id"] for revision in case["revisions"]]
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError(f"{case['id']}: needs one or more distinct revisions")
+        self.cases[case["id"]] = case
+
+    def check_key(self, case):
+        defects = listed(self.key[case["id"]], "key")
+        for defect in defects:
+            fields(defect, case["id"], ("id", "severity", "revisions", "anchor", "claim"))
+            where = f"{case['id']}/{name(defect['id'], 'defect')}"
+            choice(defect, "severity", SEVERITIES)
+            text(defect, "claim")
+            anchor = text(defect, "anchor")
+            present = [r["id"] for r in case["revisions"] if any(anchor in line for line in added(r))]
+            if not present or defect["revisions"] != present:
+                raise ValueError(f"{where}: its anchor is in revisions {present}, not {defect['revisions']}")
+        if len({defect["id"] for defect in defects}) != len(defects):
+            raise ValueError(f"{case['id']}: repeated defect")
+
+    def person(self, who):
+        if not isinstance(who, str) or who not in self.people:
+            raise ValueError(f"{who!r} is not in the roster")
+        return self.people[who]
+
+    def family(self, who, served=None):
+        """Model family, 'person' for people, or None if it cannot be established."""
+        row = self.person(who)
+        return "person" if row.get("person") else self.models.get(served or row["model"])
+
+    def clash(self, who, others, served=None):
+        """Why `who` is not independent of `others`, or None."""
+        family, taken = self.family(who, served), {self.family(other) for other in others}
+        if who in others:
+            return "same identity"
+        if family is None or None in taken:
+            return "model family unknown"
+        return f"same model family ({family})" if family != "person" and family in taken else None
+
+    def packet(self, case_id, revision_id):
+        """What a reviewer may see. The answer key is the conclusion that BlindReview holds back."""
+        case = self.cases.get(case_id)
+        revision = next((r for r in case["revisions"] if r["id"] == revision_id), None) if case else None
+        if revision is None:
+            raise ValueError(f"unknown case or revision {case_id}@{revision_id}")
+        change = {
+            "id": case_id, "issue": case_id, "revision": revision_id, "criteria": case["criteria"],
+            "diff": "\n".join(revision["diff"]),
+            "author_provider": self.person(revision["author"]).get("provider"),
+        }
+        return BlindReview(change, self.key[case_id])
+
+
+class Trial:
+    """One case reviewed on one arm, as a separate change with its own history."""
+
+    def __init__(self, study, case, arm):
+        self.study, self.case, self.arm = study, case, arm
+        self.revisions, self.authors, self.reviewers = [], set(), set()
+        self.reviews, self.effort, self.flags = [], [], []
+        self.known, self.rulings = set(), {}  # finding IDs, and what each turned out to be
+        self.asked, self.waits, self.unanswered = None, [], 0
+        self.obstacles = []  # what kept the current revision from an ordinary review
+
+    @property
+    def head(self):
+        return self.revisions[-1] if self.revisions else None
+
+    def flag(self, event, kind, detail):
+        self.flags.append({"event": event["id"], "case": self.case["id"], "arm": self.arm,
+                           "kind": kind, "detail": detail})
+
+    def obstacle(self, event, kind, detail):
+        self.obstacles.append(kind)
+        self.flag(event, kind, detail)
+
+    def apply(self, event):
+        kind = event["kind"]
+        if kind in ("started", "revised"):
+            planned = self.case["revisions"][len(self.revisions):][:1]
+            if [(event["revision"], identity(event, "author"))] != [(r["id"], r["author"]) for r in planned]:
+                raise ValueError("revision and author must follow the case")
+            self.revisions.append(event["revision"])
+            self.authors.add(identity(event, "author"))
+            self.unanswered += self.asked is not None
+            self.asked, self.obstacles = None, []
+        elif not self.revisions:
+            raise ValueError("the change has not started")
+        elif kind == "requested":
+            if event["revision"] != self.head:
+                raise ValueError("a request must name the current revision")
+            self.asked = event["minute"] if self.asked is None else self.asked
+        elif kind == "unavailable":
+            choice(event, "cause", FALLBACK_CAUSES + OPERATOR_CAUSES)
+            who, lost = identity(event, "reviewer"), count(event, "minutes")
+            self.study.person(who)
+            if event["revision"] not in self.revisions:
+                raise ValueError("unknown revision")
+            self.obstacle(event, "unavailable", f"{who}: {event['cause']}, "
+                          f"{'unknown' if lost is None else lost} minutes lost")
+        elif kind == "review":
+            self.review(event)
+        elif kind == "graded":
+            self.grade(event)
+        elif kind == "adjudication":
+            minutes = count(event, "minutes")
+            problem = self.study.clash(identity(event, "adjudicator"), self.authors | self.reviewers)
+            if problem:
+                self.flag(event, "non-independent adjudicator", problem)
+            self.effort.append(({item["id"] for item in event["decisions"]}, minutes))
+
+    def review(self, event):
+        who, served = identity(event, "reviewer"), event.get("model")
+        person, assigned = self.study.person(who), who == self.study.arms[self.arm]
+        if served is not None:
+            name(served, "model")
+        cost = event.get("cost")
+        if cost is not None:
+            fields(cost, "cost", ("basis", "cents"))
+            choice(cost, "basis", ("estimated", "billed"))
+            count(cost, "cents")
+        problem = self.study.clash(who, self.authors, served)
+        if problem:
+            self.obstacle(event, "non-independent reviewer" if assigned else "non-independent fallback",
+                          f"{who}: {problem}" + (f", served by {served}" if served else ""))
+        elif served and served != person.get("model"):
+            problem = f"asked for {person.get('model', 'a person')}, got {served}"
+            self.obstacle(event, "model mismatch", f"{who}: {problem}")
+        elif not assigned:
+            self.obstacle(event, "independent fallback", f"{who} stood in for {self.study.arms[self.arm]}")
+        counts, stale = assigned and not problem, event["revision"] != self.head
+        if stale:
+            self.obstacle(event, "stale review", f"{who} reviewed {event['revision']}, current is {self.head}")
+        elif counts and self.asked is not None:
+            self.waits.append(event["minute"] - self.asked)
+            self.asked = None
+        self.reviewers.add(who)
+        self.known.update(item["id"] for item in event["findings"])
+        self.reviews.append({
+            "revision": event["revision"], "findings": event["findings"], "stale": stale,
+            "counts": counts, "independent": not problem, "minutes": count(event, "minutes"),
+            "cost": cost, "confirmed": bool(served)})
+
+    def grade(self, event):
+        who, minutes = identity(event, "adjudicator"), count(event, "minutes")
+        problem = self.study.clash(who, self.authors | self.reviewers)
+        defects = {defect["id"] for defect in self.study.key[self.case["id"]]}
+        rulings, ruled = dict(self.rulings), set()
+        for row in listed(event["rulings"], "rulings"):
+            kind = choice(row, "ruling", ("defect", "false", "extra", "repeat"))
+            detail = {"defect": ("defect",), "repeat": ("of",)}.get(kind, ())
+            fields(row, "ruling", ("finding", "ruling") + detail)
+            finding = text(row, "finding")
+            if finding not in self.known or finding in ruled:
+                raise ValueError(f"finding {finding!r} was not reported or is ruled on twice")
+            ruled.add(finding)
+            if kind == "repeat":
+                result = rulings.get(text(row, "of"))
+                if result is None or row["of"] == finding:
+                    raise ValueError(f"{finding!r} must repeat a finding that already has a ruling")
+            else:
+                result = (kind, text(row, "defect") if kind == "defect" else finding)
+                if kind == "defect" and row["defect"] not in defects:
+                    raise ValueError(f"unknown defect {row['defect']!r}")
+            if rulings.setdefault(finding, result) != result:
+                raise ValueError(f"conflicting rulings on {finding!r}")
+        if problem:
+            return self.flag(event, "non-independent adjudicator", f"{who}: {problem}; rulings ignored")
+        self.rulings = rulings
+        self.effort.append((ruled, minutes))
+
+    def finish(self, routed):
+        """Score the trial. It either counts as a whole or not at all."""
+        counted = [r for r in self.reviews if r["counts"]]
+        current = [r for r in counted if not r["stale"]]
+        defects = {d["id"]: d for d in self.study.key[self.case["id"]]}
+        in_play = {i for i, d in defects.items() if any(r["revision"] in d["revisions"] for r in current)}
+        caught, underrated, stale, false, extra, pending = (set() for _ in range(6))
+        raised, repeats = set(), 0
+        for review in counted:
+            for item in review["findings"]:
+                result = self.rulings.get(item["id"], ("unruled", item["id"]))
+                repeats += result in raised
+                raised.add(result)
+                kind, target = result
+                present = kind == "defect" and review["revision"] in defects[target]["revisions"]
+                if review["stale"]:
+                    if present and holds(item):
+                        stale.add(target)
+                elif not holds(item):  # the router lets the change through
+                    if present:
+                        underrated.add(target)
+                elif present:
+                    caught.add(target)
+                elif kind == "unruled":
+                    pending.add(target)
+                else:  # a defect that is not in this revision is a false alarm too
+                    (extra if kind == "extra" else false).add(result)
+        reported = {item["id"] for review in counted for item in review["findings"]}
+        self.effort = [minutes for ruled, minutes in self.effort if not ruled or ruled & reported]
+
+        if not self.revisions:
+            reason = "not run"
+        elif not any(r["revision"] == self.head for r in current):
+            reason = "; ".join(dict.fromkeys(self.obstacles)) or "current revision not reviewed"
+        else:
+            reason = f"awaiting a ruling: {', '.join(sorted(pending))}" if pending else None
+        step = routed["recommendation"] if routed else None
+        independent = any(r["independent"] and r["revision"] == self.head for r in self.reviews)
+        if step == "operator decision" and not independent:
+            self.flag({"id": None}, "no independent review",
+                      "the router recommends an operator decision, but no review of this revision was independent")
+        self.waiting = self.unanswered + (self.asked is not None)
+        self.scored, self.counted, self.in_play = reason is None, counted, in_play
+        self.caught, self.false, self.repeats = caught, false, repeats
+        self.row = {
+            "case": self.case["id"], "arm": self.arm, "language": self.case["language"],
+            "risk": self.case["risk"], "scored": self.scored, "reason": reason,
+            "revision": self.head, "router_recommendation": step,
+            "independent_review_of_revision": independent,
+            "in_play": sorted(in_play), "caught": sorted(caught), "missed": sorted(in_play - caught),
+            "underrated": sorted(underrated - caught), "only_in_stale_review": sorted((stale & in_play) - caught),
+            "false_positives": len(false), "extra": len(extra), "repeats": repeats}
+
+
+def total(values):
+    """A sum with its coverage. Unknown values are counted, not treated as zero."""
+    known = [value for value in values if value is not None]
+    return {"sum": sum(known), "known": len(known), "of": len(values)}
+
+
+def rate(found, *parts):
+    """None when any of the minutes are unknown, because a partial sum would flatter the reviewer."""
+    minutes = sum(part["sum"] for part in parts)
+    complete = all(part["known"] == part["of"] for part in parts)
+    return round(found / minutes, 3) if minutes and complete else None
+
+
+def measure(trials):
+    scored = [trial for trial in trials if trial.scored]
+    reviews = [review for trial in scored for review in trial.counted]
+    severity = {(t, d["id"]): d["severity"] for t in scored for d in t.study.key[t.case["id"]]}
+    found = {}
+    for level in SEVERITIES:
+        planted = [(t, i) for t in scored for i in t.in_play if severity[t, i] == level]
+        caught = sum(i in t.caught for t, i in planted)
+        found[level] = {"planted": len(planted), "caught": caught, "missed": len(planted) - caught}
+    controls = [t for t in scored if not t.study.key[t.case["id"]]]
+    minutes = total([review["minutes"] for review in reviews])
+    effort = total([spent for trial in scored for spent in trial.effort])
+    everything = sum(row["caught"] for row in found.values())
+    waits = [wait for trial in trials for wait in trial.waits]
+    costs = {basis: total([r["cost"]["cents"] if r["cost"] and r["cost"]["basis"] == basis else None
+                           for r in reviews]) for basis in ("estimated", "billed")}
+    return {
+        "cases": len(trials), "scored": len(scored), "defects": found, "caught": everything,
+        "false_positives": sum(len(trial.false) for trial in scored),
+        "clean_controls": len(controls), "controls_with_false_positive": sum(bool(t.false) for t in controls),
+        "repeats": sum(trial.repeats for trial in scored),
+        "review_minutes": minutes, "caught_per_review_minute": rate(everything, minutes),
+        "adjudication_minutes": effort, "caught_per_total_minute": rate(everything, minutes, effort),
+        "turnaround": {"median": statistics.median(waits) if waits else None, "max": max(waits, default=None),
+                       "answered": len(waits), "unanswered": sum(trial.waiting for trial in trials)},
+        "cost_cents": costs,
+        "model_confirmed": {"reviews": sum(review["confirmed"] for review in reviews), "of": len(reviews)}}
+
+
+def breakdown(trials, arms):
+    """Every measure for each arm, over all these trials and by language, risk and both."""
+    groups = {"all": lambda case: "all", "language": lambda case: case["language"],
+              "risk": lambda case: case["risk"],
+              "language_and_risk": lambda case: f"{case['language']}/{case['risk']}"}
+    result = {}
+    for label, group in groups.items():
+        names = sorted({group(trial.case) for trial in trials})
+        result[label] = {key: {arm: measure([t for t in trials if t.arm == arm and group(t.case) == key])
+                               for arm in arms} for key in names}
+    return result
+
+
+def evaluate(study, log, limit=5):
+    trials = {(case, arm): Trial(study, row, arm) for case, row in study.cases.items() for arm in study.arms}
+    events, seen, last = [], {}, 0
+    for event in log:
+        key = text(event, "id")
+        if key in seen:
+            if event != seen[key]:
+                raise ValueError(f"conflicting event ID {key!r}")
+            continue
+        seen[key] = event
+        try:
+            required, optional = FIELDS[choice(event, "kind", tuple(FIELDS))]
+            fields(event, "event", COMMON | required, optional)
+            if not is_count(event["minute"], last):
+                raise ValueError("expected ordered, nonnegative minutes")
+            if (event["issue"], event["arm"]) not in trials:
+                raise ValueError("unknown case or arm")
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"event {key!r}: {error}") from None
+        last = event["minute"]
+        events.append(event)
+    # The router sees each trial as its own change. Nothing here overrides what it recommends.
+    routed = route([dict(event, issue=f"{event['issue']}/{event['arm']}")
+                    for event in events if event["kind"] not in LOCAL], limit)["issues"]
+    for event in events:
+        try:
+            trials[event["issue"], event["arm"]].apply(event)
+        except ValueError as error:
+            raise ValueError(f"event {event['id']!r}: {error}") from None
+    for (case, arm), trial in trials.items():
+        trial.finish(routed.get(f"{case}/{arm}"))
+    shared = []
+    for case in study.cases:
+        arms = [trials[case, arm] for arm in study.arms]
+        if all(trial.scored and trial.in_play == arms[0].in_play for trial in arms):
+            shared.append(case)
+    return {
+        "mode": "evaluation only", "data": study.data, "limit": limit, "arms": study.arms,
+        "shared_cases": shared,
+        "shared": breakdown([t for t in trials.values() if t.case["id"] in shared], study.arms),
+        "every_scored_case": breakdown(list(trials.values()), study.arms),
+        "trials": [trial.row for trial in trials.values()],
+        "flags": [flag for trial in trials.values() for flag in trial.flags]}
+
+
+def table(header, rows):
+    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
+    return lines + ["| " + " | ".join(map(str, row)) + " |" for row in rows] + [""]
+
+
+def amount(row):
+    if not row["known"] and row["of"]:
+        return "unknown"
+    return f"{row['sum']}" if row["known"] == row["of"] else f"{row['sum']} ({row['known']} of {row['of']} known)"
+
+
+def shown(value, style=""):
+    return "-" if value is None else format(value, style)
+
+
+def tables(groups):
+    """`groups` holds (label, measures by arm)."""
+    rows = [(label, arm, m) for label, arms in groups for arm, m in arms.items()]
+    quality = table(
+        ("Group", "Arm", "Cases scored", "Blockers missed", "Should-fix missed", "False positives",
+         "Controls with a false positive", "Repeats"),
+        [(label, arm, f"{m['scored']} of {m['cases']}",
+          *(f"{m['defects'][level]['missed']} of {m['defects'][level]['planted']}" for level in SEVERITIES),
+          m["false_positives"], f"{m['controls_with_false_positive']} of {m['clean_controls']}", m["repeats"])
+         for label, arm, m in rows])
+    effort = table(
+        ("Group", "Arm", "Defects caught", "Review minutes", "Caught per review minute", "Adjudication minutes",
+         "Caught per minute of both", "Median turnaround", "Requests unanswered", "Estimated cents", "Billed cents"),
+        [(label, arm, m["caught"], amount(m["review_minutes"]), shown(m["caught_per_review_minute"], ".3f"),
+          amount(m["adjudication_minutes"]), shown(m["caught_per_total_minute"], ".3f"),
+          shown(m["turnaround"]["median"], "g"), m["turnaround"]["unanswered"],
+          amount(m["cost_cents"]["estimated"]), amount(m["cost_cents"]["billed"]))
+         for label, arm, m in rows])
+    return quality + effort
+
+
+def markdown(report):
+    def groups(part, *labels):
+        return [(key if label != "all" else "all", arms)
+                for label in labels for key, arms in report[part][label].items()]
+
+    lines = ["# Reviewer comparison", "",
+             f"Data: {report['data']}. This report does not choose a reviewer or approve a change.", "",
+             "## Same cases on every arm", ""]
+    if report["shared_cases"]:
+        lines += [f"Cases: {', '.join(report['shared_cases'])}", ""]
+        lines += tables(groups("shared", "all", "language", "risk"))
+    else:
+        lines += ["None, so the arms cannot be compared.", ""]
+    lines += ["## Every scored case", "", "The arms cover different cases here, so do not compare them.", ""]
+    lines += tables(groups("every_scored_case", "all"))
+    def missed(row):
+        notes = {i: f"{i} (underrated)" for i in row["underrated"]}
+        notes.update((i, f"{i} (stale review only)") for i in row["only_in_stale_review"])
+        return ", ".join(notes.get(i, i) for i in row["missed"])
+
+    lines += ["## Trials", ""] + table(
+        ("Case", "Arm", "Language", "Risk", "Caught", "Missed", "Router recommends", "Not scored because"),
+        [(t["case"], t["arm"], t["language"], t["risk"],
+          *((", ".join(t["caught"]) or "-", missed(t) or "-") if t["scored"] else ("-", "-")),
+          shown(t["router_recommendation"]), shown(t["reason"])) for t in report["trials"]])
+    lines += ["## Flags", ""] + table(
+        ("Case", "Arm", "Event", "Flag", "Detail"),
+        [(f["case"], f["arm"], shown(f["event"]), f["kind"], f["detail"]) for f in report["flags"]])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def load(folder):
+    folder = Path(folder)
+
+    def read(filename):
+        return (folder / filename).read_text(encoding="utf-8")
+
+    study = Study(*(strict_json(read(part)) for part in ("cases.json", "key.json", "roster.json")))
+    return study, [strict_json(line) for line in read("log.jsonl").splitlines() if line.strip()]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inputs", default=HERE / "fixtures",
+                        help="folder with cases.json, key.json, roster.json and log.jsonl")
+    parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--limit", type=int, default=5, help="review rounds before the router asks for adjudication")
+    parser.add_argument("--packet", metavar="CASE@REVISION", help="print only what a reviewer may see")
+    args = parser.parse_args(argv)
+    try:
+        study, log = load(args.inputs)
+        if args.packet:
+            output = study.packet(*args.packet.partition("@")[::2]).request(BUDGET).prompt() + "\n"
+        else:
+            report = evaluate(study, log, args.limit)
+            output = markdown(report) if args.format == "markdown" else json.dumps(report, indent=2) + "\n"
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    sys.stdout.write(output)
+
+
+if __name__ == "__main__":
+    main()
