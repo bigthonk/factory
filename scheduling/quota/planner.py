@@ -1,0 +1,231 @@
+"""Offline proposals for a single synthetic dispatcher. All times are fake minutes."""
+from collections import Counter
+from dataclasses import dataclass
+from threading import Lock
+from typing import Optional
+
+
+def natural(value):
+    return type(value) is int and value >= 0
+
+
+@dataclass(frozen=True)
+class Pool:
+    unit: str
+    workers: int
+    review_reserve: int
+    priority_reserve: int
+
+    def __post_init__(self):
+        if not self.unit or not all(map(natural, (
+            self.workers, self.review_reserve, self.priority_reserve
+        ))):
+            raise ValueError("invalid pool policy")
+
+
+@dataclass(frozen=True)
+class Signal:
+    pool: str
+    unit: str
+    remaining: Optional[int]
+    observed: Optional[int]
+    reset: Optional[int] = None
+
+    def valid_for(self, unit):
+        return (self.unit == unit and natural(self.remaining)
+                and (self.reset is None or
+                     (natural(self.reset) and self.reset > self.observed)))
+
+
+@dataclass(frozen=True)
+class Offer:
+    provider: str
+    unit: str
+    amount: int
+    billing: str = "included"
+    extra_cents: int = 0
+
+
+@dataclass(frozen=True)
+class Task:
+    key: str
+    repo: str
+    priority: int
+    offers: tuple[Offer, ...]
+    dependencies: tuple[str, ...] = ()
+    kind: str = "build"
+    backlog: bool = False
+    approved: bool = False
+
+
+@dataclass(frozen=True)
+class Decision:
+    key: str
+    reason: str
+    proposal: Optional[Offer] = None
+
+
+class Balance:
+    """A verified outside allowance, less this simulation's separate usage."""
+
+    def __init__(self):
+        self.last = None
+        self.disputed_through = -1
+        self.usage = Counter()
+        self.unknown = "missing signal"
+
+    def observe(self, now, signals, unit, max_age):
+        self.unknown = "missing signal"
+        if not signals:
+            return
+        self.unknown = "invalid or conflicting signals"
+        if any(not natural(s.observed) or s.observed > now for s in signals):
+            return
+        new = signals[0]
+        old = self.last
+        if any(not s.valid_for(unit) or s != new for s in signals):
+            self.disputed_through = max(self.disputed_through, *(s.observed for s in signals))
+            return
+
+        if new.observed <= self.disputed_through:
+            return
+        if old:
+            if new.observed < old.observed:
+                self.unknown = "out of order signal"
+                return
+            if old.reset is not None and new.observed >= old.reset:
+                # Keep completions during the wait for confirmation.
+                for minute in list(self.usage):
+                    if minute < old.reset:
+                        del self.usage[minute]
+            elif ((new.observed == old.observed and new != old)
+                  or new.remaining > old.remaining
+                  or (old.reset is not None and old.reset != new.reset)):
+                self.disputed_through = new.observed
+                return
+
+        self.last = new
+        self.unknown = ""
+        if now - new.observed > max_age:
+            self.unknown = "stale signal"
+        elif new.reset is not None and now >= new.reset:
+            self.unknown = "awaiting confirmed refill"
+
+
+class Planner:
+    def __init__(self, pools, permitted, repo_slots, *, max_age=5, near_reset=3,
+                 fixed=False):
+        """permitted maps each authorized included route to one shared pool."""
+        self.pools = dict(pools)
+        self.permitted = dict(permitted)
+        self.repo_slots = dict(repo_slots)
+        if (not all(map(natural, [max_age, near_reset, *repo_slots.values()]))
+                or not set(permitted.values()) <= self.pools.keys()):
+            raise ValueError("invalid limits or pool mapping")
+        self.max_age = max_age
+        self.near_reset = near_reset
+        self.fixed = fixed
+        self._lock = Lock()
+        self._now = 0
+        self._balances = {name: Balance() for name in pools}
+        self._held = {}
+        self._done = set()
+
+    def settle(self, key, *, cancelled=False):
+        """Simulate either a completion at the reserved amount or a pre-use cancel."""
+        with self._lock:
+            if key not in self._held:
+                return False
+            _, pool, amount = self._held.pop(key)
+            if not cancelled:
+                self._balances[pool].usage[self._now] += amount
+                self._done.add(key)
+            return True
+
+    def _free(self, pool):
+        balance = self._balances[pool]
+        if balance.unknown:
+            return None
+        reserved = sum(n for _, p, n in self._held.values() if p == pool)
+        return max(0, balance.last.remaining - sum(balance.usage.values()) - reserved)
+
+    def unused(self):
+        with self._lock:
+            return {p: self._free(p) for p in self.pools}
+
+    def poll(self, now, tasks, signals):
+        """Serialize observation, ranking and reservation for simultaneous offers."""
+        with self._lock:
+            if not natural(now) or now < self._now:
+                raise ValueError("expected ordered nonnegative minutes")
+            self._now = now
+            by_pool = {p: [] for p in self.pools}
+            for signal in signals:
+                if signal.pool in by_pool:
+                    by_pool[signal.pool].append(signal)
+            for pool, balance in self._balances.items():
+                balance.observe(now, by_pool[pool], self.pools[pool].unit, self.max_age)
+
+            order = sorted(tasks, key=lambda t: (t.backlog, t.priority, t.key))
+            return [self._decide(t) for t in order]
+
+    def _decide(self, task):
+        if task.key in self._done:
+            return Decision(task.key, "already completed")
+        if task.key in self._held:
+            return Decision(task.key, "already reserved")
+        if not self._done.issuperset(task.dependencies):
+            return Decision(task.key, "waiting for dependencies")
+        if task.backlog:
+            if self.fixed:
+                return Decision(task.key, "fixed assignment skips backlog")
+            if task.approved is not True or task.kind not in ("review", "regression"):
+                return Decision(task.key, "no approved backlog work")
+        active = sum(repo == task.repo for repo, _, _ in self._held.values())
+        if active >= self.repo_slots.get(task.repo, 0):
+            return Decision(task.key, "repository share full")
+
+        choices = []
+        reasons = []
+        for offer in task.offers[:1] if self.fixed else task.offers:
+            fits, reason = self._capacity(task, offer)
+            reasons.append(f"{offer.provider}: {reason}")
+            if fits:
+                choices.append((fits, offer))
+        detail = ", ".join(reasons) or "no offers"
+        if not choices:
+            return Decision(task.key, detail)
+
+        # Dimensionless whole task counts, with ties in authorized input order.
+        _, best = max(choices, key=lambda pair: pair[0])
+        self._held[task.key] = (task.repo, self.permitted[best.provider], best.amount)
+        return Decision(task.key, f"priority {task.priority}, chose {best.provider} ({detail})", best)
+
+    def _capacity(self, task, offer):
+        if offer.provider not in self.permitted:
+            return 0, "unauthorized provider"
+        if offer.billing != "included" or not natural(offer.extra_cents) or offer.extra_cents:
+            return 0, "included only, zero extra spend"
+        pool = self.permitted[offer.provider]
+        policy = self.pools[pool]
+        if offer.unit != policy.unit or not natural(offer.amount) or not offer.amount:
+            return 0, "invalid demand or unit"
+        balance = self._balances[pool]
+        if balance.unknown:
+            return 0, f"unknown ({balance.unknown})"
+        workers = sum(p == pool for _, p, _ in self._held.values())
+        if workers >= policy.workers:
+            return 0, "worker limit"
+        floor = 0 if task.kind == "review" else policy.review_reserve
+        if task.backlog:
+            reset = balance.last.reset
+            if reset is None or reset - self._now > self.near_reset:
+                return 0, "no imminent verified reset"
+            floor = policy.review_reserve + policy.priority_reserve
+        free = self._free(pool)
+        if free < offer.amount:
+            return 0, "insufficient allowance"
+        if free - offer.amount < floor:
+            return 0, "protected reserve"
+        fits = (free - floor) // offer.amount
+        return fits, f"{fits} task(s) fit above reserve"
