@@ -1,0 +1,103 @@
+# Accepted issues and seven-day regressions
+
+A merged pull request is not yet a delivered issue. This report extends the [scorecard](../scorecard/README.md) with [GitHub outcomes](../../integrations/github/README.md) to answer three questions. Which issues were accepted, with evidence? How does that compare with merge volume? What went wrong in the seven days after?
+
+All fixture data is **synthetic**. The tool runs offline, uses only the Python standard library (3.9 or newer) and takes no external actions.
+
+## Run it
+
+From the repository root:
+
+```sh
+python3 -m metrics.verified.report
+python3 -m metrics.verified.report --format json
+python3 -m metrics.verified.report --as-of 2026-01-19T08:00:00Z
+python3 -m unittest discover -s metrics/verified
+python3 -m unittest discover -s examples/replay
+```
+
+The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Expect 33 and 4 tests, both `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
+
+## Input
+
+**[Outcomes](fixtures/outcomes.jsonl)** hold one JSON object per line with a `repository`, a `read_at` time and the `outcomes` that `integrations/github/run.py` prints. `read_at` is when that read started. For each repository the report uses the latest read at or before `--as-of`.
+
+**[The log](fixtures/log.jsonl)** is a local proposal, and no shared file changes. It takes its kinds from the scorecard where they exist, but uses UTC times and GitHub numbers so that it can be joined with outcomes. Each record has `id`, `repository`, `kind`, `at` (when it happened) and `recorded_at` (when it was first written down).
+
+| Kind | Extra fields | Meaning |
+| --- | --- | --- |
+| `accepted` | `issue`, `pulls`, `evidence` | Someone verified the acceptance criteria against these pull requests. `evidence` names the record. Without it, nothing is accepted. |
+| `passed`, `failed` | `issue`, `pull` | The combined check result for one revision |
+| `intervention` | `issue`, optional `minutes` | A person stepped in. `0` minutes records that nobody had to. |
+| `reopened` | `issue` | GitHub outcomes count reopens but do not date them, so the log does |
+| `reverted` | `pull`, optional `by` | A landed pull request was reverted, `by` another one if known |
+| `follow_up` | `issue`, `pull` | `pull` fixes a problem left by the earlier `issue`, even if it closes another one |
+| `watched` | none | Someone looked for reopens, reverts and follow-up fixes up to `at` |
+
+```json
+{"id":"r29","repository":"example/gadgets","kind":"accepted","at":"2026-01-12T12:00:00Z","recorded_at":"2026-01-12T12:00:00Z","issue":1,"pulls":[11,12],"evidence":"acceptance/gadgets-1"}
+```
+
+Records can arrive in any order. Keep `id` and `recorded_at` on a redelivery. An exact repeat is ignored, and the same ID with other content stops the run. `evidence` is a short name. Links are refused, because they could be private.
+
+## Definitions
+
+The unit is one issue in one repository, however many pull requests, retries or acceptances it took.
+
+| Issue state | Meaning |
+| --- | --- |
+| Accepted | An `accepted` record with evidence, and every pull request it names has reached the default branch. The later of the two sets the time. |
+| Landed, not verified | Linked work landed, but no acceptance stands. The reason is given. |
+| Unclear | GitHub evidence does not show whether work landed, or an accepted change has no landing time |
+| Not landed | Everything else, including accepted work that is only on another branch |
+
+An acceptance does not stand if the issue is reopened before the named work lands, or if a named pull request was reverted before that point.
+
+**Merge volume.** Each merged pull request appears once, under the best evidence for it: named in a standing acceptance, a later fix or revert, linked to an issue without a standing acceptance, only an uncertain link, or no link. An acceptance record also counts as a link. Missing links are listed by number under "Gaps to resolve".
+
+**Cohort.** An issue belongs to the UTC week, starting on Monday, of its first standing acceptance. It stays there after a regression, a second acceptance or a repair. Landed pull requests are counted in the week they landed. "Late evidence" counts issues whose acceptance was recorded after their week had ended. Such evidence changes a past week, so quote the as-of time with any figure.
+
+**Seven-day window.** It starts at acceptance and ends 168 hours later. A regression at the exact end falls outside. Regressions are reopens, reverts of a linked pull request or of the one that carried it to the default branch, and follow-up fixes. A fix or revert takes its landing time from GitHub when that is known, otherwise from the log. One named in the first acceptance is part of the delivery and does not count.
+
+| Window | Meaning |
+| --- | --- |
+| Pending | The GitHub read or the `watched` record does not reach the end. A regression already seen is shown separately. |
+| Regressed | At least one regression in a complete window |
+| Clean | A complete window with none |
+| Unclear | A complete window with none known, but GitHub shows a reopen the log does not date, or another linked pull request that may have landed in the window. Record it as a `follow_up`, or name it in an `accepted` record if it was part of the delivery. |
+
+The regression rate is regressed out of regressed and clean. Pending and unclear windows stay out and are printed beside it. Later regressions are listed, but do not change it.
+
+**First-pass rate.** As in the scorecard, this is accepted issues whose first check passed, out of those whose first check is known. A replacement pull request does not reset it. The first check is missing if none was recorded, a linked pull request landed before it, results conflict at the same second, or an earlier linked pull request has checks on GitHub but none in the log.
+
+**Intervention minutes.** People's minutes add up for the whole issue, including work after acceptance. Coverage separates issues with all minutes, with some, and with no record. No record is not zero.
+
+## Fixture worked by hand
+
+The report is as of 19 January 2026, 09:00 UTC. Tests compare the output with these figures.
+
+| Issue | Story | Accepted | Window |
+| --- | --- | --- | --- |
+| `widgets#1` | Lands cleanly | 3 Jan | clean |
+| `widgets#3` | Accepted on 5 Jan, reaches the default branch through #12 on 6 Jan, fixed by #22 on 11 Jan | 6 Jan | regressed |
+| `widgets#5` | Reopened on 8 Jan and still open | 3 Jan | regressed |
+| `widgets#6` | Reopened on 8 Jan, delivered again by #17 and accepted twice | 3 Jan | regressed |
+| `widgets#7` | #19 replaces #18. Evidence from 6 Jan is recorded on 19 Jan. | 6 Jan | clean |
+| `gadgets#1` | Needs #11 and #12. #13 reverts #11 on 15 Jan. | 13 Jan | pending, already regressed |
+| `gadgets#2` | Follow-up fix on 16 Jan, after the window | 5 Jan | clean |
+| `gadgets#4` | GitHub shows a reopen, the log does not | 7 Jan | unclear |
+| `gadgets#5` | Accepted two days ago | 17 Jan | pending |
+
+- 9 of 15 issues are accepted, against 18 landed pull requests. `widgets#2` and `gadgets#3` landed without evidence. `widgets#10` is unclear. `widgets#4`, `#8` and `#9` have not landed.
+- Of 19 merged pull requests, 11 are named in an acceptance (widgets 11, 13, 15, 16, 17, 19 and gadgets 11, 12, 14, 17, 19) and 3 are later work (widgets 22, gadgets 13, 15). Another 3 have only an issue link (widgets 12, 14 and gadgets 16), 1 has an uncertain link (gadgets 20) and 1 has none (gadgets 18). All but widgets 14 are on the default branch.
+- Complete windows with a known result are 3 regressed and 3 clean, so 3 of 6. With 1 unclear and 2 pending, that makes 9.
+- First checks passed on 5 of 7. `widgets#5` and `#7` failed theirs. `gadgets#4` has none, and `gadgets#5` landed before its first one.
+- Intervention minutes are 0 + (20+10) + 15 + 25 + 12 = 82 over 2+2+1+1 = 6 interventions. One on `widgets#6` has no minutes. 4 issues have all minutes, 1 has some and 4 have no record.
+
+## Limits
+
+- The report trusts the log. It checks that evidence is named, not that the evidence is sound.
+- A `watched` record claims everything up to its time, without gaps.
+- Reverting a middle layer of a stack needs a `reverted` record for each pull request it took out.
+- A log record about an issue or pull request missing from the outcomes is listed and otherwise has little effect. Read GitHub again to resolve it.
+- An issue opened for a follow-up fix counts as its own delivery if it is accepted.
