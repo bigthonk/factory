@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "allow_metered_api": false,
+  "allow_paid_overages": false,
+  "routes": {
+    "claude-plan": {
+      "provider": "claude",
+      "model": "claude-example",
+      "access": "subscription",
+      "permission": "workspace-write"
+    },
+    "claude-api": {
+      "provider": "claude",
+      "model": "claude-example",
+      "access": "metered_api",
+      "permission": "workspace-write",
+      "reserve_cents": 50
+    },
+    "codex-plan": {
+      "provider": "codex",
+      "model": "codex-example",
+      "access": "subscription",
+      "permission": "workspace-write"
+    },
+    "grok-plan": {
+      "provider": "grok",
+      "model": "grok-example",
+      "access": "subscription",
+      "permission": "workspace-write"
+    },
+    "gemini-plan": {
+      "provider": "gemini",
+      "model": "gemini-example",
+      "access": "subscription",
+      "permission": "read-only"
+    }
+  },
+  "policies": {
+    "implement": {
+      "primary": "claude-plan",
+      "alternatives": [
+        "claude-api",
+        "codex-plan",
+        "grok-plan"
+      ],
+      "fallback_on": [
+        "quota_exhausted",
+        "quota_unavailable",
+        "timeout"
+      ]
+    },
+    "review": {
+      "primary": "gemini-plan",
+      "alternatives": [],
+      "fallback_on": []
+    }
+  }
+}

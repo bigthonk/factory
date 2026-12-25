@@ -1,0 +1,52 @@
+{
+  "gemini_review": {
+    "exit_code": 0,
+    "seconds": 30,
+    "stderr": "",
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"SUCCESS\", \"response\": \"{\\\"findings\\\": [{\\\"severity\\\": \\\"should-fix\\\", \\\"path\\\": \\\"greet.py\\\", \\\"line\\\": 2, \\\"claim\\\": \\\"An empty name produces a greeting with a trailing space.\\\"}, {\\\"severity\\\": \\\"nit\\\", \\\"path\\\": \\\"greet.py\\\", \\\"line\\\": 1, \\\"claim\\\": \\\"The function has no docstring.\\\"}]}\", \"duration_seconds\": 30, \"num_turns\": 1, \"structured_output\": {\"findings\": [{\"severity\": \"should-fix\", \"path\": \"greet.py\", \"line\": 2, \"claim\": \"An empty name produces a greeting with a trailing space.\"}, {\"severity\": \"nit\", \"path\": \"greet.py\", \"line\": 1, \"claim\": \"The function has no docstring.\"}]}, \"usage\": {\"input_tokens\": 900, \"output_tokens\": 120, \"thinking_tokens\": 40, \"cache_read_tokens\": 300, \"total_tokens\": 1020}}"
+  },
+  "gemini_auth_required": {
+    "exit_code": 1,
+    "seconds": 1,
+    "stderr": "authentication required: sign in with an interactive session",
+    "stdout": ""
+  },
+  "gemini_approval_required": {
+    "exit_code": 0,
+    "seconds": 12,
+    "stderr": "permission notice (synthetic): write_file was denied because it needs approval",
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"SUCCESS\", \"response\": \"{\\\"findings\\\": []}\", \"duration_seconds\": 12, \"num_turns\": 1, \"structured_output\": {\"findings\": []}, \"usage\": {\"input_tokens\": 900, \"output_tokens\": 120, \"thinking_tokens\": 40, \"cache_read_tokens\": 300, \"total_tokens\": 1020}}"
+  },
+  "gemini_quota_unavailable": {
+    "exit_code": 1,
+    "seconds": 1,
+    "stderr": "",
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"ERROR\", \"response\": \"\", \"duration_seconds\": 1, \"num_turns\": 1, \"error\": \"quota unavailable: no allowance reported for this model\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0, \"thinking_tokens\": 0, \"cache_read_tokens\": 0, \"total_tokens\": 0}}"
+  },
+  "gemini_quota_exhausted": {
+    "exit_code": 1,
+    "seconds": 1,
+    "stderr": "",
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"ERROR\", \"response\": \"\", \"duration_seconds\": 1, \"num_turns\": 1, \"error\": \"quota exhausted: included allowance used\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0, \"thinking_tokens\": 0, \"cache_read_tokens\": 0, \"total_tokens\": 0}}"
+  },
+  "claude_done": {
+    "exit_code": 0,
+    "seconds": 40,
+    "stdout": "{\"status\": \"ok\", \"model\": \"claude-example\", \"output\": \"Synthetic change prepared by the fake Claude client.\", \"usage\": {\"input_tokens\": 500, \"cached_tokens\": 100, \"output_tokens\": 80, \"total_tokens\": 580}}"
+  },
+  "claude_quota_exhausted": {
+    "exit_code": 1,
+    "seconds": 1,
+    "stdout": "{\"status\": \"error\", \"code\": \"quota_exhausted\"}"
+  },
+  "codex_done": {
+    "exit_code": 0,
+    "seconds": 50,
+    "stdout": "{\"status\": \"ok\", \"model\": \"codex-example\", \"output\": \"Synthetic change prepared by the fake Codex client.\", \"usage\": {\"input_tokens\": 500, \"cached_tokens\": 100, \"output_tokens\": 80, \"total_tokens\": 580}}"
+  },
+  "grok_done": {
+    "exit_code": 0,
+    "seconds": 20,
+    "stdout": "{\"status\": \"ok\", \"model\": \"grok-example\", \"output\": \"Synthetic change prepared by the fake Grok client.\", \"usage\": {\"input_tokens\": 500, \"cached_tokens\": 100, \"output_tokens\": 80, \"total_tokens\": 580}}"
+  }
+}
