@@ -1,0 +1,312 @@
+"""Two schedulers that read the same recorded input. Neither can start anything by itself."""
+import hashlib
+import json
+import sys
+from collections import Counter
+from dataclasses import dataclass, replace
+from datetime import timedelta
+from pathlib import Path
+from threading import Lock
+from typing import Optional
+
+from dispatcher.plan import plan
+from metrics.usage.quota import assess
+from scheduling.pressure.gate import Gate, Policy, Snapshot, Work
+from scheduling.quota.planner import Offer, Pool, Task
+from scheduling.runway.planner import EPOCH, Runway
+from scheduling.runway.replay import stamp
+
+# The provider modules import one another by bare name, so their directory must be importable.
+sys.path.append(str(Path(__file__).resolve().parents[2] / "providers"))
+from config import parse_config  # noqa: E402
+from contract import Budget, Request  # noqa: E402
+from selection import run  # noqa: E402
+
+UNIT = "turns"
+# Selection needs an attempt budget. These values never bind, and spend stays at zero.
+BUDGET = Budget(attempt_seconds=60, total_seconds=600, attempt_tokens=1, total_tokens=10)
+# Runway reasons that are quota causes. The operator decides whether each one permits a
+# fallback. Every other reason is a delay, so new wording can never cause a switch.
+QUOTA_CAUSES = (
+    ("unknown (", "quota_unavailable"),
+    ("protected reserve", "quota_unavailable"),
+    ("insufficient allowance", "quota_exhausted"),
+)
+
+
+class Rules:
+    """Trusted operator settings, shared by both schedulers and the simulator."""
+
+    def __init__(self, row):
+        self.config = parse_config(row["operator"])
+        self.pools, self.route_pool = row["pools"], row["route_pool"]
+        self.repos, self.cap = row["repos"], row["global_cap"]
+        self.load, self.review_turns = row["load_percent"], row["review_turns"]
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What one scheduler wants for one item. `steps` explains how it got there."""
+    key: str
+    route: Optional[str]
+    reason: str
+    steps: tuple
+    next_waited: Optional[int] = None
+
+
+def quota_rows(record):
+    """Turn each pool's last report into the two #7 snapshots that #44 expects."""
+    return [
+        dict(provider=report["provider"], pool=pool, funding="allowance", units=UNIT,
+             source="simulated", observed_at=stamp(report["observed"]), window=window,
+             remaining=str(limit["remaining"]), resets_at=stamp(limit["resets"]))
+        for pool, report in record["reports"].items()
+        for window, limit in report["windows"].items()
+    ]
+
+
+class Existing:
+    """The merged tools as they are: one #3 plan per repository, then #10 selection.
+
+    An issue keeps its claim, and so its slot, until its change is accepted. Its review
+    and any recovery run in that slot.
+    """
+
+    def __init__(self, rules):
+        self.rules = rules
+        self._lock = Lock()
+        self._refused = {}  # route -> minute of the report that was wrong about it
+
+    def decide(self, text, start=None):
+        """Decide every item in one JSON record. Return its digest and the decisions.
+
+        `start(work, route)` asks the simulated provider and returns False if it has no
+        allowance left. A shadow pass omits it, so it cannot act.
+        """
+        record = json.loads(text)
+        with self._lock:
+            self._prepare(record)
+            ready, decisions = self._ready(record)
+            for work, waited in ready:
+                decision = self._place(work, record, start)
+                if waited is not None and decision.route is None:
+                    # #3 counts a pass for each ready task that has to wait.
+                    decision = replace(decision, next_waited=waited + 1)
+                decisions.append(decision)
+        return hashlib.sha256(text.encode()).hexdigest()[:12], decisions
+
+    def _prepare(self, record):
+        """Read #7 snapshots once per record, with their default 15-minute age limit."""
+        now = EPOCH + timedelta(minutes=record["minute"])
+        self._statuses = {}
+        for row in quota_rows(record):
+            self._statuses.setdefault(row["pool"], set()).add(assess(row, now)["status"])
+
+    def _capacity(self, queue):
+        return queue["capacity"]
+
+    def _reserve(self, work, route, record):
+        """Return (quota cause, reason, step). A reason means the work cannot start here."""
+        return None, None, ("started", route, work["turns"])
+
+    def _release(self, work):
+        pass
+
+    def _ready(self, record):
+        """Claimed follow-ups first, then each repository's plan, merged by its ranking."""
+        ready = [(work, None) for work in record["followups"]]
+        ranked, deferred = [], []
+        for repo, queue in record["queues"].items():
+            waited = {task["issue"]: task["waited"] for task in queue["tasks"]}
+            result = plan(dict(queue, capacity=self._capacity(queue)))
+            for row in result["assigned"]:
+                work = record["work"][f"{repo}/{row['issue']}"]
+                rank = work["backlog"], row["effective_priority"], -waited[row["issue"]]
+                ranked.append((rank, work["key"], work, waited[row["issue"]]))
+            for row in result["deferred"]:
+                code = row["reasons"][0]["code"]
+                deferred.append(Decision(record["work"][f"{repo}/{row['issue']}"]["key"], None, code,
+                                         (("delayed", "planner", code),), row["next_waited"]))
+        ready += [(work, waited) for _, _, work, waited in sorted(ranked, key=lambda r: r[:2])]
+        return ready, deferred
+
+    def _place(self, work, record, start):
+        """Follow operator policy until a route can take the work, or explain why none can."""
+        request = Request(
+            id=work["key"], issue=work["issue"], policy=work["policy"], budget=BUDGET,
+            instructions="synthetic",
+            permission="read-only" if work["stage"] == "review" else "workspace-write",
+            output="findings" if work["stage"] == "review" else "text",
+            exclude_providers=frozenset(work["exclude"]))
+        observed = {name: {"state": self._state(name, record),
+                           "overages_off": record["overages_off"].get(name) is True}
+                    for name in self.rules.config.routes}
+        details = {}
+        while True:
+            choice = run(self.rules.config, request, observed)
+            steps = tuple(self._steps(choice.log, details))
+            if choice.state != "selected":
+                return Decision(work["key"], None, choice.reason, steps)
+            route = choice.route
+            cause, reason, step = self._reserve(work, route, record)
+            if reason is None and (start is None or start(work, route)):
+                return Decision(work["key"], route, "start", steps + (step,))
+            if reason is None:
+                self._release(work)
+                cause, reason = "quota_exhausted", "provider refused the start"
+                self._refused[route] = self._report_minute(route, record)
+            if cause is None:
+                return Decision(work["key"], None, reason, steps + (step,))
+            observed[route] = dict(observed[route], state=cause)
+            details[route] = reason
+
+    @staticmethod
+    def _steps(log, details):
+        for entry in log:
+            if entry["event"] in ("unavailable", "passed_over"):
+                yield "refused", entry["route"], entry["reason"], details.get(entry["route"], "")
+            elif entry["event"] == "switched":
+                yield "fallback", entry["source"], entry["route"], entry["reason"]
+            elif entry["event"] == "paused":
+                yield "paused", entry["route"], entry["reason"], entry["why"]
+
+    def _report_minute(self, route, record):
+        report = record["reports"].get(self.rules.route_pool.get(route))
+        return report["observed"] if report else -1
+
+    def _was_refused(self, route, record):
+        """A provider's refusal stands until a newer report, as in #10's run_all."""
+        return route in self._refused and self._report_minute(route, record) <= self._refused[route]
+
+    def _state(self, route, record):
+        """What the last report says about this route's pool. No news is not capacity."""
+        if route not in self.rules.route_pool:
+            return "available"  # Metered. Policy must rule it out, not a missing reading.
+        if self._was_refused(route, record):
+            return "quota_exhausted"
+        found = self._statuses.get(self.rules.route_pool[route], {"unknown"})
+        if "unknown" in found:
+            return "quota_unavailable"
+        return "quota_exhausted" if "exhausted" in found else "available"
+
+
+class Proposed(Existing):
+    """The same eligibility and policy, plus #43 admission and #44 reservations.
+
+    Holds last for one minute. Everything started earlier is in the record, so the same
+    code serves a shadow pass over another scheduler's work and a run of its own.
+    """
+
+    def __init__(self, rules):
+        super().__init__(rules)
+        self._policy = Policy(cap=rules.cap)
+        self._gate = Gate(self._policy)
+        # Worker and repository shares are left to the global cap.
+        self._quota = Runway(
+            {name: Pool(UNIT, rules.cap, pool["review_reserve"], pool["priority_reserve"])
+             for name, pool in rules.pools.items()},
+            rules.route_pool, dict.fromkeys(rules.repos, rules.cap * len(rules.pools)))
+        self._minute = -1
+        self._slots, self._turns = {}, set()  # this minute's holds
+        self._closed = {}  # pool -> why earlier starts could not be covered
+
+    def _capacity(self, queue):
+        # As #43 suggests, offer all eligible work and let the global gate limit it.
+        return len(queue["claims"]) + len(queue["tasks"])
+
+    def _state(self, route, record):
+        # Allowance is judged by the runway when the work is reserved.
+        return "quota_exhausted" if self._was_refused(route, record) else "available"
+
+    def _prepare(self, record):
+        minute = record["minute"]
+        if minute < self._minute:
+            raise ValueError("records must be in time order")
+        rows = quota_rows(record)
+        if minute > self._minute:
+            for slot in self._slots.values():
+                self._gate.cancel(slot)
+            for key in self._turns:
+                self._quota.settle(key, cancelled=True)
+            self._slots, self._turns, self._closed = {}, set(), {}
+            # A report misses anything started since it was taken. Hold those turns first.
+            for row in record["active"]:
+                pool = self.rules.route_pool[row["route"]]
+                if row["started"] < self._report_minute(row["route"], record):
+                    continue
+                hold = Task(row["key"], row["repo"], 0,
+                            (Offer(row["route"], UNIT, row["turns"]),), kind="review")
+                decision = self._quota.poll(minute, [hold], rows)[0]
+                if decision.proposal:
+                    self._turns.add(row["key"])
+                else:
+                    self._closed[pool] = decision.reason.partition(": ")[2]
+        self._minute = minute
+        self._rows = rows
+        host = record["host"]
+        self._sample = Snapshot(
+            host["observed"], host["host_percent"], host["ci_wait"], host["pending_reviews"],
+            tuple(self._slot(row, row["route"]) for row in host["running"]), (),
+            tuple((repo, issue) for repo, issue in host["claims"]))
+        # Both must see every minute, even one with nothing to decide.
+        self._gate.poll(minute, self._sample, ())
+        self._quota.poll(minute, [], rows)
+
+    def _slot(self, row, route):
+        return Work(row["repo"], row["key"], self.rules.config.routes[route].provider, row["kind"])
+
+    def _reserve(self, work, route, record):
+        key, slot = work["key"], self._slot(work, route)
+        result = self._gate.poll(record["minute"], self._sample, (slot,))
+        reason = result.decisions[0].reason
+        if reason != "admitted":
+            return None, reason, ("delayed", "pressure", reason, result.next_evaluation)
+        self._slots[key] = slot
+        reason = self._over_cap(work, record)
+        if reason:
+            self._release(work)
+            return None, reason, ("delayed", "cap", reason, record["minute"] + 1)
+        pool = self.rules.route_pool[route]
+        reason = self._closed.get(pool)
+        if not reason:
+            kind = "review" if work["stage"] == "review" else (
+                "regression" if work["backlog"] else "build")
+            task = Task(key, work["repo"], work["priority"], (Offer(route, UNIT, work["turns"]),),
+                        kind=kind, backlog=work["backlog"], approved=work["backlog"])
+            decision = self._quota.poll(record["minute"], [task], self._rows)[0]
+            if decision.proposal:
+                self._turns.add(key)
+                return None, None, ("reserved", route, work["turns"], self._runway(pool))
+            reason = decision.reason.partition(": ")[2] or decision.reason
+        self._release(work)
+        cause = next((c for text, c in QUOTA_CAUSES if reason.startswith(text)), None)
+        return cause, reason, ("delayed", "quota", reason, record["minute"] + 1)
+
+    def _over_cap(self, work, record):
+        """Check the cap and slot reserves against the dispatcher's own list of active work.
+
+        The gate's sample can be some minutes old and miss work it did not admit itself.
+        """
+        kinds = {row["key"]: row["kind"] for row in record["active"]}
+        if work["key"] in kinds:
+            return "already_occupied"
+        kinds.update((key, slot.kind) for key, slot in self._slots.items() if key != work["key"])
+        free = self.rules.cap - len(kinds)
+        if free <= 0:
+            return "global_cap"
+        return "reserved_slots" if self._policy.protects_other_slots(
+            work["kind"], Counter(kinds.values()), free) else None
+
+    def _runway(self, pool):
+        """Describe the tighter window after this reservation."""
+        forecasts = self._quota.forecast(pool)
+        name, tight = min(forecasts.items(), key=lambda pair: pair[1].free)
+        return f"{tight.free} left in {name}, reserve reached {tight.outlook}"
+
+    def _release(self, work):
+        key = work["key"]
+        if key in self._slots:
+            self._gate.cancel(self._slots.pop(key))
+        if key in self._turns:
+            self._turns.remove(key)
+            self._quota.settle(key, cancelled=True)

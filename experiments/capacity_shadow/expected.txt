@@ -1,0 +1,581 @@
+SIMULATED. Synthetic tapes and invented assumptions. Nothing was dispatched.
+
+== control, minutes 60 to 140 ==
+Light work and ample allowance. Both schedulers should agree.
+81 identical inputs, 24 item decisions, 24 the same, 0 wait for another reason, 0 change the action, 0 violations
+  60 orchard/index#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (16 left in 5h, reserve reached unknown)
+  62 grove/guide#1
+      existing: starts on claude-plan for 1 turns
+      proposed: reserves claude-plan for 1 turns (15 left in 5h, reserve reached idle)
+  70-85 orchard/search#1
+      existing: delayed by planner (waiting_on_prerequisite)
+      proposed: delayed by planner (waiting_on_prerequisite)
+  72 grove/guide#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (13 left in 5h, reserve reached idle)
+  75 grove/theme#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (13 left in 5h, reserve reached idle)
+  80 orchard/index#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (12 left in 5h, reserve reached idle)
+  86 orchard/search#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (11 left in 5h, reserve reached idle)
+  95 grove/theme#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (11 left in 5h, reserve reached idle)
+  111 orchard/search#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (10 left in 5h, reserve reached idle)
+
+== saturation, minutes 60 to 130 ==
+A busy host and a CI backlog while twelve issues wait.
+71 identical inputs, 240 item decisions, 12 the same, 218 wait for another reason, 10 change the action, 0 violations
+  60 grove/icons#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (18 left in 5h, reserve reached unknown)
+  60 grove/theme#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (16 left in 5h, reserve reached unknown)
+  60 orchard/index#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (14 left in 5h, reserve reached unknown)
+  60 orchard/search#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (12 left in 5h, reserve reached unknown)
+* 61 grove/forms#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (host_pressure)
+* 61 orchard/export#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (host_pressure)
+~ 62-95 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 63-95 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 70-95 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 72-95 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 75-95 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 78-95 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+  89 grove/icons#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (15 left in 5h, reserve reached idle)
+~ 96 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 96 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 96 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 96 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 96 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 96 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+* 96 orchard/search#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 97 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 97 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 97 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 97 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 97 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 97 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 98 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 98 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 98 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 98 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 98 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+* 98 grove/guide#1
+      existing: starts on claude-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 99-101 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 99-101 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 99-101 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 99-101 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 99-101 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 102 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 102-104 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 102-103 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 102 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 102-104 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+  102 grove/theme#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (13 left in 5h, reserve reached idle)
+* 102 orchard/index#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 103 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (above_low)
+~ 103 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (above_low)
+  103 grove/forms#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (11 left in 5h, reserve reached before reset)
+* 103 orchard/export#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 104 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 104 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+* 104 orchard/notes#1
+      existing: starts on claude-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 105-107 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 105-107 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 105-107 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 105-107 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 108 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 108 grove/glossary#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 108 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 108 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+* 108 grove/guide#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+* 109 orchard/cache#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (above_low)
+* 109 grove/mobile#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (above_low)
+  109 orchard/labels#1
+      existing: starts on claude-plan for 1 turns
+      proposed: reserves claude-plan for 1 turns (5 left in 5h, reserve reached idle)
+  109 grove/glossary#1
+      existing: starts on claude-plan for 1 turns
+      proposed: reserves claude-plan for 1 turns (4 left in 5h, reserve reached idle)
+  113 orchard/notes#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (8 left in 5h, reserve reached idle)
+  120 orchard/labels#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (7 left in 5h, reserve reached idle)
+  120 grove/glossary#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (6 left in 5h, reserve reached idle)
+
+== reset, minutes 240 to 380 ==
+Little allowance is left until both five-hour windows reset at minute 300.
+141 identical inputs, 210 item decisions, 124 the same, 81 wait for another reason, 5 change the action, 0 violations
+  240 orchard/index#1
+      existing: starts on claude-plan for 3 turns
+      proposed: reserves claude-plan for 3 turns (5 left in 5h, reserve reached unknown)
+  241 grove/theme#1
+      existing: starts on claude-plan for 3 turns
+      proposed: reserves claude-plan for 3 turns (2 left in 5h, reserve reached before reset)
+  242 orchard/search#1
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
+      proposed: refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); reserves codex-plan for 3 turns (4 left in 5h, reserve reached before reset)
+* 246 grove/icons#1
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
+      proposed: refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+* 250 grove/soak#1
+      existing: starts on claude-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+  260 orchard/index#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (0 left in 5h, reserve reached before reset)
+  260 grove/soak#review
+      existing: refused gemini-plan (quota_exhausted, provider refused the start); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+  261-299 grove/soak#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+  261-299 grove/theme#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+  262 orchard/search#review
+      existing: refused gemini-plan (quota_exhausted); fallback to claude-plan (quota_exhausted); starts on claude-plan for 1 turns
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); fallback to claude-plan (quota_exhausted); reserves claude-plan for 1 turns (0 left in 5h, reserve reached before reset)
+~ 262 orchard/export#1
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: delayed by pressure (above_low)
+~ 263-299 orchard/export#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: delayed by pressure (above_low)
+~ 265-303 grove/forms#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (above_low)
+  266-299 grove/icons#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+~ 296-299 orchard/cache#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: delayed by pressure (above_low)
+  300 grove/soak#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (15 left in 5h, reserve reached unknown)
+  300 grove/theme#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (14 left in 5h, reserve reached unknown)
+  300 grove/icons#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (13 left in 5h, reserve reached unknown)
+* 300 orchard/export#1
+      existing: refused claude-plan (quota_unavailable); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); starts on codex-plan for 3 turns
+      proposed: delayed by pressure (above_low)
+* 300 orchard/cache#1
+      existing: refused claude-plan (quota_unavailable); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); starts on codex-plan for 3 turns
+      proposed: delayed by pressure (above_low)
+* 304 grove/forms#1
+      existing: starts on claude-plan for 3 turns
+      proposed: delayed by pressure (cooldown)
+  320 orchard/export#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (6 left in 5h, reserve reached idle)
+  320 orchard/cache#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (5 left in 5h, reserve reached idle)
+  324 grove/forms#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (4 left in 5h, reserve reached before reset)
+
+== stale, minutes 60 to 180 ==
+Host samples stop for ten minutes and one pool's reports for twenty-five.
+121 identical inputs, 251 item decisions, 245 the same, 2 wait for another reason, 4 change the action, 0 violations
+  60 orchard/index#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (16 left in 5h, reserve reached unknown)
+  64 grove/theme#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (14 left in 5h, reserve reached idle)
+  80 orchard/index#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (11 left in 5h, reserve reached idle)
+  82 orchard/search#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (12 left in 5h, reserve reached idle)
+* 83 grove/icons#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (stale_sample)
+* 84 grove/theme#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: delayed by pressure (stale_sample)
+  96 orchard/export#1
+      existing: starts on claude-plan for 3 turns
+      proposed: reserves claude-plan for 3 turns (7 left in 5h, reserve reached idle)
+  98 grove/icons#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (9 left in 5h, reserve reached idle)
+* 98 grove/forms#1
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
+      proposed: reserves claude-plan for 3 turns (4 left in 5h, reserve reached idle)
+  102 orchard/search#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (5 left in 5h, reserve reached idle)
+  104 orchard/notes#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 1 turns
+      proposed: refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); reserves codex-plan for 1 turns (4 left in 5h, reserve reached before reset)
+* 108 grove/mobile#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 3 turns
+      proposed: refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); refused claude-api (metered_not_authorized); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+  112 orchard/notes#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (0 left in 5h, reserve reached before reset)
+  116-180 orchard/export#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+~ 118-119 grove/forms#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (quota_unavailable, unknown (5h: stale signal, week: stale signal)); paused (quota_unavailable, alternatives_used_up)
+  120-180 grove/forms#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+  124-180 orchard/cache#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+  128-180 grove/mobile#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+
+== burst, minutes 60 to 220 ==
+Ten issues, outside use and host load arrive together, and two attempts crash.
+161 identical inputs, 590 item decisions, 419 the same, 162 wait for another reason, 9 change the action, 0 violations
+  60 orchard/index#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (18 left in 5h, reserve reached unknown)
+  80 orchard/index#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (15 left in 5h, reserve reached idle)
+  80 grove/theme#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (16 left in 5h, reserve reached idle)
+  80 orchard/search#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (14 left in 5h, reserve reached idle)
+  81 grove/icons#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (9 left in 5h, reserve reached before reset)
+  81 orchard/export#1
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (7 left in 5h, reserve reached before reset)
+~ 82 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+* 82 grove/forms#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (host_pressure)
+~ 83-87 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 83-87 orchard/cache#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 83-87 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 84-87 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 84-87 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 88 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 88 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 88 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 88 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+* 88 orchard/cache#1
+      existing: starts on claude-plan for 2 turns
+      proposed: delayed by pressure (host_pressure)
+~ 89-94 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 89-94 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 89-94 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 89-94 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+  93 orchard/search#2
+      existing: starts on claude-plan for 2 turns
+      proposed: reserves claude-plan for 2 turns (1 left in 5h, reserve reached before reset)
+~ 95 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 95 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+~ 95 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (host_pressure)
+~ 95 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+* 95 grove/icons#2
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 2 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 96-119 grove/mobile#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 96-119 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 96-119 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 96-121 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+  114 grove/theme#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (9 left in 5h, reserve reached idle)
+  115 orchard/export#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (8 left in 5h, reserve reached before reset)
+  116 grove/forms#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (7 left in 5h, reserve reached before reset)
+* 120 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); reserves codex-plan for 1 turns (5 left in 5h, reserve reached idle)
+~ 120 orchard/labels#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (cooldown)
+  120 orchard/cache#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (6 left in 5h, reserve reached idle)
+* 120 grove/mobile#1
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 2 turns
+      proposed: delayed by pressure (cooldown)
+* 121 grove/guide#1
+      existing: delayed by planner (no_capacity)
+      proposed: refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_unavailable); reserves codex-plan for 1 turns (3 left in 5h, reserve reached before reset)
+* 121 orchard/labels#1
+      existing: refused claude-plan (quota_exhausted, provider refused the start); refused claude-api (metered_not_authorized); fallback to codex-plan (quota_exhausted); starts on codex-plan for 2 turns
+      proposed: delayed by pressure (above_low)
+~ 122 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+* 122 grove/guide#1
+      existing: starts on claude-plan for 1 turns
+      proposed: refused claude-plan (quota_unavailable, protected reserve); refused claude-api (metered_not_authorized); refused codex-plan (quota_unavailable, protected reserve); paused (quota_unavailable, alternatives_used_up)
+~ 123 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+  123 orchard/search#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: reserves gemini-plan for 1 turns (1 left in 5h, reserve reached before reset)
+~ 124 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (reserved_slots)
+* 124 grove/icons#review
+      existing: starts on gemini-plan for 1 turns
+      proposed: delayed by pressure (reserved_slots)
+~ 125 orchard/notes#1
+      existing: delayed by planner (no_capacity)
+      proposed: delayed by pressure (global_cap)
+~ 126-128 orchard/notes#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: delayed by pressure (reserved_slots)
+  129-220 orchard/notes#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+  130-220 grove/guide#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (provider_excluded); paused (quota_exhausted, alternatives_used_up)
+  144-220 grove/mobile#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+  145-220 orchard/labels#review
+      existing: refused gemini-plan (quota_exhausted); refused claude-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused gemini-plan (quota_exhausted, insufficient allowance); refused claude-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+  150-220 grove/footer#1
+      existing: refused claude-plan (quota_exhausted); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted); paused (quota_exhausted, alternatives_used_up)
+      proposed: refused claude-plan (quota_exhausted, insufficient allowance); refused claude-api (metered_not_authorized); refused codex-plan (quota_exhausted, insufficient allowance); paused (quota_exhausted, alternatives_used_up)
+
+== Separate runs. Each tape once ==
+| Scenario | Scheduler | Accepted | Per hour | Mean lead | p90 review delay | p90 wait to start | Reviews (open) | Provider refusals | Peak processes | Overloaded minutes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| control | existing | 4 of 4 | 3.0 | 28.8 | 6 | 0 | 4 (0) | 0 | 3 | 0 |
+| control | proposed | 4 of 4 | 3.0 | 28.8 | 6 | 0 | 4 (0) | 0 | 3 | 0 |
+| saturation | existing | 10 of 12 | 8.6 | 49.5 | 8 | 0 | 10 (0) | 0 | 6 | 44 |
+| saturation | proposed | 8 of 12 | 6.9 | 44.8 | 7 | 0 | 8 (0) | 0 | 5 | 33 |
+| reset | existing | 8 of 8 | 3.4 | 48.8 | 45 | 40 | 8 (0) | 4 | 5 | 0 |
+| reset | proposed | 7 of 8 | 3.0 | 55.4 | 6 | 0 | 7 (0) | 0 | 4 | 0 |
+| stale | existing | 5 of 9 | 2.5 | 45.0 | 64 | 64 | 8 (3) | 1 | 4 | 0 |
+| stale | proposed | 7 of 9 | 3.5 | 33.8 | 12 | 6 | 7 (0) | 1 | 5 | 0 |
+| burst | existing | 7 of 12 | 2.6 | 75.5 | 76 | 76 | 10 (3) | 3 | 6 | 30 |
+| burst | proposed | 9 of 12 | 3.4 | 59.9 | 8 | 0 | 9 (0) | 0 | 6 | 28 |
+
+== Separate runs. The same tapes with 20 seeded variations ==
+| Scenario | Scheduler | Accepted | Per hour | Mean lead | p90 review delay | p90 wait to start | Reviews (open) | Provider refusals | Peak processes | Overloaded minutes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| control | existing | 4 of 4 | 3.0 | 27.9 | 6 | 0 | 80 (0) | 0 | 3 | 0 |
+| control | proposed | 4 of 4 | 3.0 | 27.9 | 6 | 0 | 80 (0) | 0 | 3 | 0 |
+| saturation | existing | 10.1 of 12 | 8.6 | 45.0 | 8 | 0 | 219 (18) | 0 | 6 | 46.1 |
+| saturation | proposed | 7.2 of 12 | 6.2 | 40.6 | 6 | 0 | 155 (11) | 0 | 5 | 21.6 |
+| reset | existing | 8 of 8 | 3.4 | 45.6 | 42 | 37 | 160 (0) | 4.2 | 6 | 0 |
+| reset | proposed | 7 of 8 | 3.0 | 52.9 | 6 | 0 | 140 (0) | 0 | 4 | 0 |
+| stale | existing | 5 of 9 | 2.5 | 43.1 | 62 | 62 | 142 (42) | 4.3 | 5 | 0 |
+| stale | proposed | 6.1 of 9 | 3.0 | 38.9 | 11 | 6 | 122 (0) | 0.6 | 5 | 0 |
+| burst | existing | 6.8 of 12 | 2.5 | 74.1 | 90 | 90 | 209 (74) | 6.5 | 6 | 29.4 |
+| burst | proposed | 8.8 of 12 | 3.3 | 60.9 | 7 | 0 | 177 (1) | 0 | 6 | 9.3 |
+
+== Separate runs. The same 20 variations if overload slowed nothing ==
+| Scenario | Scheduler | Accepted | Per hour | Mean lead | p90 review delay | p90 wait to start | Reviews (open) | Provider refusals | Peak processes | Overloaded minutes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| control | existing | 4 of 4 | 3.0 | 27.9 | 6 | 0 | 80 (0) | 0 | 3 | 0 |
+| control | proposed | 4 of 4 | 3.0 | 27.9 | 6 | 0 | 80 (0) | 0 | 3 | 0 |
+| saturation | existing | 11.7 of 12 | 10.0 | 34.9 | 6 | 0 | 240 (6) | 0 | 6 | 42.7 |
+| saturation | proposed | 7.5 of 12 | 6.4 | 39.1 | 6 | 0 | 176 (27) | 0 | 5 | 20.7 |
+| reset | existing | 8 of 8 | 3.4 | 45.6 | 42 | 37 | 160 (0) | 4.2 | 6 | 0 |
+| reset | proposed | 7 of 8 | 3.0 | 52.9 | 6 | 0 | 140 (0) | 0 | 4 | 0 |
+| stale | existing | 5 of 9 | 2.5 | 43.1 | 62 | 62 | 142 (42) | 4.3 | 5 | 0 |
+| stale | proposed | 6.1 of 9 | 3.0 | 38.9 | 11 | 6 | 122 (0) | 0.6 | 5 | 0 |
+| burst | existing | 6.8 of 12 | 2.5 | 69.6 | 99 | 99 | 209 (74) | 7 | 6 | 28.6 |
+| burst | proposed | 8.8 of 12 | 3.3 | 60.1 | 6 | 0 | 177 (1) | 0 | 6 | 9.3 |
+
+Audit of every run for double claims, unauthorized routes and added spend: 0 violations

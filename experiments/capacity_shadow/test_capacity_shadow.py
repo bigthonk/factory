@@ -1,0 +1,363 @@
+import copy
+import json
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+
+from experiments.capacity_shadow.replay import (
+    SCENARIOS, SCHEDULERS, compare_tick, evaluate, load, render, shadow, trace)
+from experiments.capacity_shadow.schedulers import Existing, Proposed, Rules
+from experiments.capacity_shadow.world import World, audit, jitter
+
+EXPECTED = Path(__file__).with_name("expected.txt")
+
+
+def rules(edit=lambda row: None):
+    row = load("rules")
+    edit(row)
+    return Rules(row)
+
+
+def task(issue, arrives=60, repo="orchard", **changes):
+    return dict(dict(repo=repo, issue=issue, arrives=arrives, priority=1, kind="build",
+                     requires=[], reads=[], writes=[f"src/{issue}"], turns=2, work=10, review=4),
+                **changes)
+
+
+def tape(*tasks, **changes):
+    return dict(load("control"), tasks=list(tasks), **changes)
+
+
+def play(scheduler, tape, settings=None, **options):
+    settings = settings or rules()
+    return World(settings, tape, scheduler(settings), **options).run()
+
+
+def events(world, kind, key=None):
+    return [e for e in world.log if e["event"] == kind and key in (None, e["key"])]
+
+
+def decisions(world, key):
+    """One scheduler's decisions about one item, by minute."""
+    return {tick["minute"]: d for tick in world.ticks for d in tick["actual"][1] if d.key == key}
+
+
+def first_record(*tasks, **changes):
+    """The input a scheduler would get at minute 60 for these tasks."""
+    return json.loads(play(Existing, tape(*tasks, end=60, **changes)).ticks[0]["input"])
+
+
+def decide(scheduler, record):
+    return {d.key: d for d in scheduler.decide(json.dumps(record))[1]}
+
+
+def active(key, **changes):
+    return dict(dict(key=key, repo="grove", kind="build", route="claude-plan", turns=1, started=60),
+                **changes)
+
+
+class ReportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.results = evaluate()
+
+    def test_report_matches_the_committed_output(self):
+        self.assertEqual(render(self.results) + "\n", EXPECTED.read_text(encoding="utf-8"))
+
+    def test_no_run_breaks_a_rule(self):
+        for result in self.results:
+            self.assertEqual(result["shadow"]["problems"], [])
+            for view in ("with_slowdown", "without_slowdown"):
+                for name in SCHEDULERS:
+                    self.assertEqual(result[view][name]["problems"], [])
+
+    def test_control_has_no_differences_and_equal_metrics(self):
+        control = self.results[0]
+        self.assertEqual(control["shadow"]["same"], control["shadow"]["decided"])
+        for view in ("with_slowdown", "without_slowdown"):
+            self.assertEqual(control[view]["existing"], control[view]["proposed"])
+
+
+class ShadowTests(unittest.TestCase):
+    def test_the_shadow_changes_nothing_and_reads_the_same_bytes(self):
+        settings = rules()
+        for name in SCENARIOS:
+            with self.subTest(name):
+                alone = World(settings, load(name), Existing(settings)).run()
+                watched = World(settings, load(name), Existing(settings), Proposed(settings)).run()
+                self.assertEqual(alone.log, watched.log)
+                self.assertEqual([t["input"] for t in alone.ticks],
+                                 [t["input"] for t in watched.ticks])
+                for tick in watched.ticks:
+                    self.assertEqual(tick["actual"][0], tick["shadow"][0])
+                    self.assertEqual({d.key for d in tick["actual"][1]},
+                                     {d.key for d in tick["shadow"][1]})
+
+    def test_shadow_reservations_fit_beside_work_the_existing_scheduler_started(self):
+        settings = rules()
+        for name in SCENARIOS:
+            world = World(settings, load(name), Existing(settings), Proposed(settings)).run()
+            for tick in world.ticks:
+                record = json.loads(tick["input"])
+                work = {w["key"]: w for w in
+                        record["followups"] + list(record["work"].values())}
+                starts = [(work[d.key], d.route) for d in tick["shadow"][1] if d.route]
+                if starts:
+                    self.assertLessEqual(len(record["active"]) + len(starts), settings.cap)
+                for pool, report in record["reports"].items():
+                    pending = [r["turns"] for r in record["active"]
+                               if r["started"] >= report["observed"]
+                               and settings.route_pool[r["route"]] == pool]
+                    wanted = [w["turns"] for w, route in starts
+                              if settings.route_pool[route] == pool]
+                    if wanted:
+                        self.assertLessEqual(tick["minute"] - report["observed"], 5)
+                        left = min(w["remaining"] for w in report["windows"].values())
+                        self.assertLessEqual(sum(pending + wanted), left)
+
+    def test_comparison_flags_a_duplicate_claim_and_a_different_input(self):
+        settings = rules()
+        world = World(settings, tape(task("a")), Existing(settings), Proposed(settings)).run()
+        tick = copy.deepcopy(world.ticks[0])
+        self.assertEqual(compare_tick(tick)[1]["flags"], [])
+        record = json.loads(tick["input"])
+        record["active"] = [active("orchard/a#1")]
+        planted = dict(tick, input=json.dumps(record), shadow=("other", tick["shadow"][1]))
+        self.assertEqual({(f["stream"], f["flag"]) for f in compare_tick(planted)[1]["flags"]},
+                         {("existing", "duplicate claim"), ("proposed", "duplicate claim"),
+                          ("proposed", "absent evidence")})
+
+
+class SaturationTests(unittest.TestCase):
+    def test_global_cap_and_pressure_hold_back_builds(self):
+        settings = rules()
+        existing, proposed = (play(s, load("saturation"), settings) for s in (Existing, Proposed))
+        for world, reason in ((existing, "start"), (proposed, "host_pressure")):
+            self.assertEqual(decisions(world, "orchard/export#1")[61].reason, reason)
+        reasons = {d.reason for t in proposed.ticks for d in t["actual"][1]}
+        self.assertLessEqual({"reserved_slots", "ci_pressure", "cooldown"}, reasons)
+
+    def test_active_work_missing_from_an_old_sample_still_counts(self):
+        record = first_record(task("a", kind="light"))
+        record["active"] = [active(f"grove/{n}#1") for n in range(4)]
+        self.assertEqual(decide(Proposed(rules()), record)["orchard/a#1"].reason, "reserved_slots")
+        record["active"] += [active(f"grove/{n}#1") for n in range(4, 6)]
+        self.assertEqual(decide(Proposed(rules()), record)["orchard/a#1"].reason, "global_cap")
+
+    def test_overload_slows_work_only_when_assumed(self):
+        busy = tape(task("a"), background=[[60, 185]])
+        for slowdown, finish in ((True, 80), (False, 70)):
+            world = play(Existing, busy, slowdown=slowdown)
+            self.assertEqual(events(world, "finish", "orchard/a#1")[0]["minute"], finish)
+
+
+class QuotaTests(unittest.TestCase):
+    def test_reset_needs_a_fresh_report(self):
+        # Pool alpha has no report from minute 300 to 303, although its window reset at 300.
+        late = dict(load("reset"), tasks=[task("a", 301), task("b", 304)])
+        for scheduler in SCHEDULERS.values():
+            world = play(scheduler, late)
+            first = decisions(world, "orchard/a#1")[301]
+            self.assertEqual(first.steps[0][:3], ("refused", "claude-plan", "quota_unavailable"))
+            self.assertIn(("fallback", "claude-plan", "codex-plan", "quota_unavailable"),
+                          first.steps)
+            self.assertEqual(decisions(world, "orchard/b#1")[304].route, "claude-plan")
+            report = json.loads(world.ticks[304 - 240]["input"])["reports"]["alpha"]
+            self.assertEqual((report["observed"], report["windows"]["5h"]),
+                             (304, {"remaining": 20, "resets": 600}))
+
+    def test_builds_leave_turns_for_reviews(self):
+        existing, proposed = (play(s, load("reset")) for s in (Existing, Proposed))
+        self.assertTrue(any(d.reason == "quota_exhausted" for t in existing.ticks
+                            for d in t["actual"][1] if d.key.endswith("#review")))
+        for request in events(proposed, "review_requested"):
+            self.assertEqual(events(proposed, "start", request["key"])[0]["minute"],
+                             request["minute"])
+
+    def test_backlog_waits_for_allowance_that_is_about_to_expire(self):
+        row = dict(load("reset"), quota_gaps={}, used_before=load("control")["used_before"],
+                   tasks=[task("soak", 280, kind="light", turns=1, backlog=True)])
+        self.assertEqual(events(play(Existing, row), "start")[0]["minute"], 280)
+        world = play(Proposed, row)
+        self.assertEqual(decisions(world, "orchard/soak#1")[280].reason,
+                         "no imminent verified reset")
+        self.assertEqual(events(world, "start")[0]["minute"], 297)
+        # Earlier minutes with nothing to decide still supply the usage rate this needs.
+        late = dict(row, tasks=[dict(row["tasks"][0], arrives=298)])
+        self.assertEqual(events(play(Proposed, late), "start")[0]["minute"], 298)
+
+    def test_starts_missing_from_a_report_are_covered_first(self):
+        record = first_record(task("a"))
+        for limit in record["reports"]["alpha"]["windows"].values():
+            limit["remaining"] = 6
+        self.assertEqual(decide(Proposed(rules()), record)["orchard/a#1"].route, "claude-plan")
+        for turns, detail in ((4, "protected reserve"), (5, "insufficient allowance"),
+                              (7, "insufficient allowance")):
+            record["active"] = [active("grove/x#1", turns=turns)]
+            decision = decide(Proposed(rules()), record)["orchard/a#1"]
+            self.assertEqual(decision.route, "codex-plan")
+            self.assertEqual(decision.steps[0][3], detail)
+        record["active"][0]["started"] = 59  # The report at minute 60 already includes it.
+        self.assertEqual(decide(Proposed(rules()), record)["orchard/a#1"].route, "claude-plan")
+
+
+class StaleTests(unittest.TestCase):
+    def test_old_host_samples_stop_every_kind_until_a_new_one(self):
+        world = play(Proposed, load("stale"))
+        icons = decisions(world, "grove/icons#1")
+        self.assertEqual({icons[m].reason for m in range(83, 90)}, {"stale_sample"})
+        self.assertEqual(icons[90].route, "claude-plan")
+        self.assertEqual(decisions(world, "grove/theme#review")[84].reason, "stale_sample")
+        self.assertEqual(decisions(world, "grove/theme#review")[90].route, "gemini-plan")
+
+    def test_old_quota_reports_are_not_capacity(self):
+        world = play(Proposed, load("stale"))
+        for event in events(world, "start"):
+            if event["route"] == "claude-plan":
+                self.assertFalse(100 <= event["minute"] <= 119, event)
+
+    def test_provider_refusal_is_remembered_until_a_newer_report(self):
+        row = tape(task("a", 63), task("b", 64), quota_gaps={"alpha": [[61, 66]]},
+                   outside={"alpha": [[62, 17]]})
+        for scheduler in SCHEDULERS.values():
+            world = play(scheduler, row)
+            self.assertEqual([e["key"] for e in events(world, "provider_refused")], ["orchard/a#1"])
+            # The refused attempt moves on in the same minute, with nothing left on hold.
+            self.assertEqual([(e["key"], e["minute"], e["route"]) for e in events(world, "start")
+                              if e["stage"] == "build"],
+                             [("orchard/a#1", 63, "codex-plan"), ("orchard/b#1", 64, "codex-plan")])
+
+    def test_missing_reports_pause_everything(self):
+        record = first_record(task("a"))
+        record["reports"] = {}
+        for scheduler in SCHEDULERS.values():
+            decision = decide(scheduler(rules()), record)["orchard/a#1"]
+            self.assertEqual((decision.route, decision.reason), (None, "quota_unavailable"))
+
+
+class BurstTests(unittest.TestCase):
+    def test_builds_resume_after_the_cooldown_and_recovery_keeps_its_slot(self):
+        world = play(Proposed, load("burst"))
+        first = {}
+        for tick in world.ticks:
+            for d in tick["actual"][1]:
+                first.setdefault(d.reason, tick["minute"])
+        self.assertEqual(first["host_pressure"], 82)
+        builds = [e["minute"] for e in events(world, "start") if e["stage"] == "build"
+                  and world.tasks[e["item"]]["kind"] == "build" and e["key"].endswith("#1")]
+        resumed = min(m for m in builds if m > 82)
+        self.assertGreaterEqual(resumed, first["cooldown"] + 4)
+        for item in ("orchard/search", "grove/icons"):
+            ended = events(world, "finish", f"{item}#1")[0]["minute"]
+            self.assertLess(ended, resumed)
+            self.assertLess(events(world, "start", f"{item}#2")[0]["minute"], resumed)
+
+
+    def test_trace_shows_the_burst_close_and_reopen_admission(self):
+        lines = trace(rules(), load("burst"), "proposed")
+        cache = [line.partition(": ")[::2] for line in lines if " orchard/cache#1: " in line]
+        self.assertEqual(cache[0],
+                         ("82-103 orchard/cache#1", "delayed by pressure (host_pressure)"))
+        self.assertEqual(cache[-2],
+                         ("112-115 orchard/cache#1", "delayed by pressure (cooldown)"))
+        self.assertTrue(cache[-1][0].startswith("116 "))
+        self.assertIn("fallback to codex-plan (quota_exhausted); reserves codex-plan", cache[-1][1])
+
+
+class AuthorityTests(unittest.TestCase):
+    def test_repeated_and_concurrent_deliveries_reserve_once(self):
+        text = json.dumps(first_record(task("a")))
+        proposed, barrier = Proposed(rules()), Barrier(4)
+
+        def deliver(_):
+            barrier.wait(timeout=5)
+            return proposed.decide(text)[1][0]
+
+        with ThreadPoolExecutor(4) as pool:
+            answers = list(pool.map(deliver, range(4)))
+        self.assertEqual(sorted(a.reason for a in answers), ["already_occupied"] * 3 + ["start"])
+
+    def test_a_claimed_issue_offered_again_is_refused(self):
+        record = first_record(task("a"))
+        record["queues"]["orchard"]["claims"] = [dict(issue="a", reads=[], writes=["src/a"])]
+        for scheduler in SCHEDULERS.values():
+            self.assertEqual(decide(scheduler(rules()), record)["orchard/a#1"].reason,
+                             "already_claimed")
+        # The attempt itself is also refused if the claim is missing.
+        record["queues"]["orchard"]["claims"] = []
+        record["active"] = [active("orchard/a#1", repo="orchard")]
+        self.assertEqual(decide(Proposed(rules()), record)["orchard/a#1"].reason,
+                         "already_occupied")
+
+    def test_no_fallback_without_operator_permission(self):
+        def pin(row):
+            row["operator"]["policies"]["implement"]["fallback_on"] = []
+        full = {"alpha": {"5h": 20, "week": 20}, "beta": {"5h": 0, "week": 0}}
+        for scheduler in SCHEDULERS.values():
+            world = play(scheduler, tape(task("a"), used_before=full), rules(pin))
+            self.assertEqual(events(world, "start"), [])
+            self.assertEqual({d.reason for d in decisions(world, "orchard/a#1").values()},
+                             {"quota_exhausted"})
+
+    def test_metered_access_never_starts_even_if_the_operator_enables_it(self):
+        def enable(row):
+            row["operator"]["allow_metered_api"] = True
+        full = dict.fromkeys(("alpha", "beta"), {"5h": 20, "week": 20})
+        for scheduler in SCHEDULERS.values():
+            world = play(scheduler, tape(task("a"), used_before=full), rules(enable))
+            self.assertEqual(events(world, "start"), [])
+            self.assertIn(("refused", "claude-api", "spend_not_authorized", ""),
+                          decisions(world, "orchard/a#1")[60].steps)
+
+    def test_overages_that_are_not_ruled_out_block_the_route(self):
+        for scheduler in SCHEDULERS.values():
+            world = play(scheduler, tape(task("a"), overages_off={"codex-plan": True}))
+            self.assertEqual(events(world, "start"), [])
+            self.assertEqual(decisions(world, "orchard/a#1")[60].reason, "overages_not_ruled_out")
+
+    def test_records_cannot_go_back_in_time(self):
+        proposed, record = Proposed(rules()), first_record(task("a"))
+        decide(proposed, record)
+        with self.assertRaises(ValueError):
+            decide(proposed, dict(record, minute=59))
+
+    def test_audit_finds_each_planted_violation(self):
+        settings, row = rules(), tape(task("a"))
+        log = play(Proposed, row, settings).log
+        self.assertEqual(audit(settings, row, log), [])
+        build = next(i for i, e in enumerate(log) if e["event"] == "start")
+        review = next(i for i, e in enumerate(log) if e.get("stage") == "review")
+        for at, change, expected in (
+                (build, {"route": "gemini-plan"}, "unauthorized route"),
+                (build, {"route": "claude-api"}, "added spend"),
+                (build, {"turns": 19}, "added spend, over the 5h allowance"),
+                (review, {"route": "claude-plan"}, "review by the author's provider"),
+                (review, {"minute": 60, "again": build}, "double claim")):
+            planted = [dict(e) for e in log]
+            if "again" in change:
+                planted.insert(build + 1, dict(log[build], key="orchard/a#2"))
+            else:
+                planted[at].update(change)
+            self.assertTrue(any(expected in p for p in audit(settings, row, planted)), expected)
+
+    def test_a_repeated_issue_on_a_tape_is_an_error(self):
+        with self.assertRaises(ValueError):
+            play(Existing, tape(task("a"), task("a")))
+
+
+class FairnessTests(unittest.TestCase):
+    def test_variations_are_repeatable_and_do_not_depend_on_the_scheduler(self):
+        row = load("burst")
+        self.assertEqual(jitter(row, 0), row)
+        self.assertEqual(jitter(row, 3), jitter(row, 3))
+        self.assertNotEqual(jitter(row, 3), jitter(row, 4))
+
+    def test_differences_are_split_into_actions_and_reasons(self):
+        found = shadow(rules(), load("saturation"))
+        self.assertEqual(found["decided"], found["same"] + found["reason_only"] + found["action"])
+        self.assertTrue(found["action"] and found["reason_only"])
+
+
+if __name__ == "__main__":
+    unittest.main()

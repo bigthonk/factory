@@ -1,0 +1,24 @@
+{
+  "name": "stale",
+  "about": "Host samples stop for ten minutes and one pool's reports for twenty-five.",
+  "start": 60,
+  "end": 180,
+  "background": [[60, 20]],
+  "ci_wait": [[60, 0]],
+  "host_gaps": [[80, 89]],
+  "quota_gaps": {"alpha": [[95, 119]]},
+  "used_before": {"alpha": {"5h": 2, "week": 20}, "beta": {"5h": 4, "week": 20}},
+  "outside": {"alpha": [[97, 8], [99, 4]]},
+  "overages_off": {"claude-plan": true, "codex-plan": true, "gemini-plan": true},
+  "tasks": [
+    {"repo": "orchard", "issue": "index", "arrives": 60, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/index"], "turns": 2, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "theme", "arrives": 64, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/theme"], "turns": 2, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "search", "arrives": 82, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/search"], "turns": 2, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "icons", "arrives": 83, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/icons"], "turns": 2, "work": 15, "review": 6},
+    {"repo": "orchard", "issue": "export", "arrives": 96, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/export"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "grove", "issue": "forms", "arrives": 98, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/forms"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "notes", "arrives": 104, "priority": 1, "kind": "light", "requires": [], "reads": [], "writes": ["src/notes"], "turns": 1, "work": 8, "review": 4},
+    {"repo": "grove", "issue": "mobile", "arrives": 108, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/mobile"], "turns": 3, "work": 20, "review": 6},
+    {"repo": "orchard", "issue": "cache", "arrives": 124, "priority": 1, "kind": "build", "requires": [], "reads": [], "writes": ["src/cache"], "turns": 2, "work": 20, "review": 6}
+  ]
+}
