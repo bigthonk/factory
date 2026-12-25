@@ -16,7 +16,7 @@ python3 -m unittest discover -s metrics/verified
 python3 -m unittest discover -s examples/replay
 ```
 
-The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Expect 33 and 4 tests, both `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
+The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Expect 35 and 4 tests, both `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
 
 ## Input
 
@@ -38,7 +38,7 @@ The first two commands print the published [Markdown](fixtures/report.md) and [J
 {"id":"r29","repository":"example/gadgets","kind":"accepted","at":"2026-01-12T12:00:00Z","recorded_at":"2026-01-12T12:00:00Z","issue":1,"pulls":[11,12],"evidence":"acceptance/gadgets-1"}
 ```
 
-Records can arrive in any order. Keep `id` and `recorded_at` on a redelivery. An exact repeat is ignored, and the same ID with other content stops the run. `evidence` is a short name. Links are refused, because they could be private.
+Records can arrive in any order. Keep `id` and `recorded_at` on a redelivery. An exact repeat is ignored, and the same ID with other content stops the run. The same regression recorded under two IDs counts once. `evidence` is a short name. Links are refused, because they could be private.
 
 ## Definitions
 
@@ -64,7 +64,7 @@ An acceptance does not stand if the issue is reopened before the named work land
 | Pending | The GitHub read or the `watched` record does not reach the end. A regression already seen is shown separately. |
 | Regressed | At least one regression in a complete window |
 | Clean | A complete window with none |
-| Unclear | A complete window with none known, but GitHub shows a reopen the log does not date, or another linked pull request that may have landed in the window. Record it as a `follow_up`, or name it in an `accepted` record if it was part of the delivery. |
+| Unclear | A complete window with none known, but GitHub shows a reopen the log does not date, or another linked pull request that may have landed after the acceptance and within the window. Record it as a `follow_up`, or name it in an `accepted` record if it was part of the delivery. |
 
 The regression rate is regressed out of regressed and clean. Pending and unclear windows stay out and are printed beside it. Later regressions are listed, but do not change it.
 

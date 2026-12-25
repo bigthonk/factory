@@ -20,12 +20,12 @@ def day(number, clock="00:00:00"):
     return "2026-03-%02dT%sZ" % (number, clock)
 
 
-def pull(landed=None, state=None, via=None, checks="missing", not_before=None):
+def pull(landed=None, state=None, via=None, checks="missing", not_before=None, older=()):
     state = state or ("landed" if landed else "not_merged")
     return dict(
         state="closed" if state == "not_merged" else "merged",
         landing=dict(state=state, at=landed, not_before=not_before or landed, via=via),
-        checks=dict(verdict=checks), unresolved_references=[])
+        checks=dict(verdict=checks, other_green_revisions=list(older)), unresolved_references=[])
 
 
 def issue(firm=(), loose=(), status="landed", reopens=0, links=0):
@@ -222,6 +222,11 @@ class AcceptanceTests(unittest.TestCase):
         result = build([ONE], records(("reverted", day(4), dict(pull=10)), accepted(day(5), 10)))
         self.assertEqual(first(result)["reason"], "acceptance names a reverted pull request")
 
+    def test_an_acceptance_that_does_not_stand_is_still_a_link(self):
+        snapshot = outcomes({1: issue(status="open")}, {10: pull(day(3))})
+        result = build([snapshot], records(("reverted", day(4), dict(pull=10)), accepted(day(5), 10)))
+        self.assertEqual((first(result)["state"], result["merged_pulls"][0]["link"]), ("unverified", "unverified"))
+
     def test_unknown_landing_time_gives_no_cohort(self):
         snapshot = outcomes({1: issue([10])}, {10: pull(state="landed", not_before=day(2))})
         result = build([snapshot], records(accepted(day(3), 10)))
@@ -229,6 +234,9 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual([(c["week"], c["landed_pulls"], c["accepted_issues"]) for c in result["cohorts"]],
                          [(None, 1, 0)])
         self.assertIn("| undated |", to_markdown(result))
+        # A weaker record that follows does not hide the acceptance.
+        again = build([snapshot], records(accepted(day(3), 10), ("accepted", day(4), dict(issue=1, pulls=[10]))))
+        self.assertEqual(first(again)["reason"], "accepted, but the landing time is unknown")
 
 
 class WindowTests(unittest.TestCase):
@@ -299,6 +307,13 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(window(build([snapshot], records(log, fix))), "regressed")
         self.assertEqual(window(build([snapshot], records(log, accepted(day(5), 10, 11)))), "clean")
 
+    def test_a_logged_revert_and_a_landing_in_the_same_stack_are_explained(self):
+        snapshot = outcomes({1: issue([10, 11])}, {10: pull(day(3)), 11: pull(state="landed", not_before=day(5))})
+        result = build([snapshot], records(accepted(day(3), 10), ("reverted", day(20), dict(pull=10, by=11))))
+        self.assertEqual((window(result), first(result)["window"]["loose_ends"]), ("clean", []))
+        snapshot = outcomes({1: issue([10, 11])}, {10: pull(day(3), via=11), 11: pull(day(3))})
+        self.assertEqual(window(build([snapshot], records(accepted(day(2), 10)))), "clean")
+
 
 class CoverageTests(unittest.TestCase):
     def check(self, *checks, pulls=None):
@@ -317,6 +332,8 @@ class CoverageTests(unittest.TestCase):
             pulls = {9: pull(checks=verdict), 10: pull(day(3))}
             self.assertEqual(self.check(("passed", day(2), 10), pulls=pulls), expected)
         self.assertEqual(self.check(("failed", day(1), 9), ("passed", day(2), 10), pulls=pulls), "failed")
+        pulls[9] = pull(older=["old-head"])
+        self.assertEqual(self.check(("passed", day(2), 10), pulls=pulls), "missing")
 
     def test_intervention_minutes_keep_zero_unknown_and_missing_apart(self):
         for minutes, expected in (((), ("missing", 0, 0, 0)), ((0,), ("observed", 0, 0, 0)),
@@ -358,7 +375,7 @@ class InputTests(unittest.TestCase):
         for field, value in changes:
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 build([ONE], [dict(good, **{field: value})])
-        for minutes in (-1, 1.5, True, "5", None):
+        for minutes in (-1, 1.5, 0.0, True, False, "5", None):
             with self.assertRaises(ValueError):
                 build([ONE], records(("intervention", day(3), dict(issue=1, minutes=minutes))))
         for record in (None, {}, dict(ONE, read_at="today"), dict(ONE, outcomes={}),

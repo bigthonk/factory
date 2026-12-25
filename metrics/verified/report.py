@@ -26,6 +26,7 @@ KINDS = {
 REGRESSIONS = ("reopened", "reverted", "follow_up")
 WINDOWS = ("pending", "regressed", "clean", "unclear")
 LANDINGS = ("landed", "unknown", "not_on_default", "not_merged")
+UNDATED = "accepted, but the landing time is unknown"
 LINKS = ("accepted", "rework", "unverified", "uncertain_link", "no_link")
 
 
@@ -71,7 +72,7 @@ def validate(event):
     required, optional = KINDS[kind]
     if not COMMON | required <= set(event) <= COMMON | required | optional:
         raise ValueError(where + "missing or unexpected fields")
-    pulls = event.get("pulls", [1])
+    pulls, minutes = event.get("pulls", [1]), event.get("minutes", 0)
     checks = {
         "repository": is_plain(event["repository"]),
         "at": is_time(event["at"]),
@@ -80,7 +81,7 @@ def validate(event):
         "pull": is_number(event.get("pull", 1)),
         "by": is_number(event.get("by", 1)),
         "pulls": isinstance(pulls, list) and bool(pulls) and all(map(is_number, pulls)),
-        "minutes": is_number(event.get("minutes", 1)) or event["minutes"] == 0,
+        "minutes": type(minutes) is int and minutes >= 0,
         "evidence": is_plain(event.get("evidence", "none")),
     }
     for field, good in checks.items():
@@ -112,7 +113,8 @@ def read_snapshot(record):
                 raise ValueError
             pulls[int(number)] = dict(
                 merged=row["state"] == "merged", landing=landing["state"], at=landing["at"],
-                not_before=landing["not_before"], via=landing["via"], checks=row["checks"]["verdict"],
+                not_before=landing["not_before"], via=landing["via"],
+                has_checks=row["checks"]["verdict"] != "missing" or bool(row["checks"]["other_green_revisions"]),
                 unresolved=row["unresolved_references"])
         for number, row in outcomes["issues"].items():
             ties = {tie["pull"]: tie["strength"] for tie in row["associations"]}
@@ -173,7 +175,7 @@ class Repository:
             return None, "acceptance names a pull request not shown on the default branch"
         dates = [self.landed_at(p) for p in event["pulls"]]
         if None in dates:
-            return None, "accepted, but the landing time is unknown"
+            return None, UNDATED
         at = max(event["at"], *dates)
         if any(event["at"] <= reopen < at for reopen in reopens):
             return None, "reopened before the accepted change landed"
@@ -189,7 +191,7 @@ class Repository:
             raise ValueError("%s#%d: the log has more reopens than GitHub" % (self.name, number))
         claims = sorted(self.of("accepted", issue=number), key=lambda e: (e["at"], e["recorded_at"], e["id"]))
         linked = set(issue["firm"])
-        standing, reason = [], "no acceptance record"
+        standing, problems = [], []
         for event in claims:
             at, problem = self.judge(event, reopens)
             if "evidence" in event:
@@ -197,7 +199,7 @@ class Repository:
             if at:
                 standing.append((at, event["recorded_at"], event["id"], event))
             else:
-                reason = problem
+                problems.append(problem)
         row = dict(
             repository=self.name, issue=number, github_status=issue["status"], state="accepted",
             reason=None, accepted_at=None, week=None, evidence=None, evidence_recorded_at=None,
@@ -205,9 +207,9 @@ class Repository:
             interventions=self.interventions(number), first_check=None)
         if not standing:
             landings = {self.pulls[p]["landing"] for p in linked if p in self.pulls}
-            row["reason"] = reason
-            if reason.startswith("accepted, but"):
-                row["state"] = "unclear"
+            row["reason"] = problems[-1] if problems else "no acceptance record"
+            if UNDATED in problems:
+                row["state"], row["reason"] = "unclear", UNDATED
             elif "landed" in landings:
                 row["state"] = "unverified"
             elif "unknown" in landings or issue["status"] == "unknown":
@@ -245,9 +247,11 @@ class Repository:
         start, end = row["accepted_at"], add_days(row["accepted_at"], WINDOW_DAYS)
         regressed = any(r["in_window"] for r in row["regressions"])
         explained = named | {e["pull"] for e in self.of("follow_up", issue=row["issue"])}
+        explained |= {by for p in linked for _, _, by in self.reverts.get(p, ())}
         loose_ends = []
         if undated_reopens:
             loose_ends.append("GitHub shows a reopen that the log does not date")
+        # A pull request that landed together with the accepted work came from the same stack.
         for number in sorted(linked - explained):
             pull = self.pulls.get(number, {})
             if pull.get("landing") in ("landed", "unknown") and (
@@ -273,7 +277,7 @@ class Repository:
             landed_first = pull["landing"] in ("landed", "unknown") and (
                 (pull["at"] or pull["not_before"] or "") < first)
             # Numbers follow creation order, so a lower one may hide an earlier check.
-            if landed_first or (p < opened and p not in logged and pull["checks"] != "missing"):
+            if landed_first or (p < opened and p not in logged and pull["has_checks"]):
                 return "missing"
         return results.pop()
 
@@ -290,6 +294,8 @@ class Repository:
         accepted = {p for row in rows for p in row["pulls"]}
         rework = {e["pull"] for e in self.of("follow_up")} | {e.get("by") for e in self.of("reverted")}
         firm = set().union(*(issue["firm"] for issue in self.issues.values()))
+        firm |= {p for e in self.of("accepted") if "evidence" in e and e["issue"] in self.issues
+                 for p in e["pulls"]}
         loose = set().union(*(issue["loose"] for issue in self.issues.values()))
         result = []
         for number, pull in sorted(self.pulls.items()):
