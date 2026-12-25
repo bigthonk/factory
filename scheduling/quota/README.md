@@ -57,8 +57,9 @@ non-included billing or extra spend. These are examples on one workload.
   agreeing observations no more than five minutes old. Reports may differ
   in time. The newest agreeing report sets the observation time. Missing,
   future, expired, invalid or conflicting data prevents new proposals and
-  cannot establish a reset. A dispute between dated observations needs a
-  newer consistent reading, even if another report lacks a date. A known reset
+  cannot establish a reset. Each reading must agree with its applicable
+  window. After a rejected batch, all readings must be newer than its latest
+  usable timestamp, even if another report lacked a date. A known reset
   cannot move within a window. Allowance cannot increase until a fresh
   observation at or after that boundary. With no known reset, ordinary work
   can use verified remaining capacity but no refill is assumed.

@@ -40,6 +40,16 @@ class Signal:
         return (self.unit == other.unit and self.remaining == other.remaining
                 and self.reset == other.reset)
 
+    def consistent_with(self, previous):
+        if previous is None:
+            return True
+        if self.observed <= previous.observed:
+            return self.agrees_with(previous)
+        if previous.reset is not None and self.observed >= previous.reset:
+            return True
+        return (self.remaining <= previous.remaining and
+                (previous.reset is None or self.reset == previous.reset))
+
 
 @dataclass(frozen=True)
 class Offer:
@@ -74,7 +84,7 @@ class Balance:
 
     def __init__(self):
         self.last = None
-        self.disputed_through = -1
+        self.rejected_through = -1
         self.usage = Counter()
         self.unknown = "missing signal"
 
@@ -83,46 +93,37 @@ class Balance:
         if not signals:
             return
         self.unknown = "invalid or conflicting signals"
-        # A bad timestamp invalidates the poll but cannot erase a dated dispute.
+        # Keep a separate cutoff even if only part of the batch was dated.
         dated = [s for s in signals if natural(s.observed) and s.observed <= now]
         if not dated:
             return
         new = max(dated, key=lambda s: s.observed)
         old = self.last
-        if new.observed <= self.disputed_through:
-            return
-        if any(not s.valid_for(unit) or not s.agrees_with(new) for s in dated):
-            self.disputed_through = new.observed
-            return
-
-        if old and new.observed < old.observed:
-            self.unknown = "out of order signal"
-            return
-        rollover = old and old.reset is not None and new.observed >= old.reset
-        if old and not rollover and (
-            (new.observed == old.observed and new != old)
-            or new.remaining > old.remaining
-            or (old.reset is not None and old.reset != new.reset)
-        ):
-            self.disputed_through = new.observed
-            return
-
         if len(dated) != len(signals):
-            return
-        if any(now - s.observed > max_age for s in dated):
+            self.unknown = "invalid timestamp"
+        elif old and new.observed < old.observed:
+            self.unknown = "out of order signal"
+        elif any(now - s.observed > max_age for s in dated):
             self.unknown = "stale signal"
-            return
-        if new.reset is not None and now >= new.reset:
+        elif any(s.observed <= self.rejected_through or not s.valid_for(unit)
+                 or not s.agrees_with(new) or not s.consistent_with(old)
+                 for s in dated):
+            self.unknown = "invalid or conflicting signals"
+        elif new.reset is not None and now >= new.reset:
             self.unknown = "awaiting confirmed refill"
+        else:
+            self.unknown = ""
+
+        if self.unknown:
+            self.rejected_through = max(self.rejected_through, new.observed)
             return
 
-        if rollover:
+        if old and old.reset is not None and new.observed >= old.reset:
             # Keep completions during the wait for confirmation.
             for minute in list(self.usage):
                 if minute < old.reset:
                     del self.usage[minute]
         self.last = new
-        self.unknown = ""
 
 
 class Planner:

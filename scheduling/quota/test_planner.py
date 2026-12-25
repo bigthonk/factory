@@ -130,6 +130,31 @@ class SchedulingTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_pre_reset_contradiction_cannot_hide_behind_a_refill(self):
+        early = Signal("joint", "turns", 4, 2, 6)
+        refill = replace(early, observed=3)
+        for reports in ([early, refill], [refill, early]):
+            p = planner()
+            p.poll(0, [], [replace(SIGNAL, remaining=0)])
+            self.assertIsNone(p.poll(3, [EXTRA], reports)[0].proposal)
+            self.assertIsNone(p.poll(3, [EXTRA], [refill])[0].proposal)
+            fresh = replace(refill, observed=4)
+            self.assertTrue(p.poll(4, [EXTRA], [fresh])[0].proposal)
+
+    def test_rejected_batches_require_newer_evidence(self):
+        for bad in (None, 1):
+            p = planner()
+            p.poll(0, [], [replace(SIGNAL, remaining=0), replace(SIGNAL, observed=bad)])
+            self.assertIsNone(p.poll(0, [EXTRA], [SIGNAL])[0].proposal)
+            fresh = replace(SIGNAL, observed=1)
+            self.assertTrue(p.poll(1, [EXTRA], [fresh])[0].proposal)
+
+    def test_expired_signal_cannot_be_replaced_at_same_timestamp(self):
+        p = planner()
+        p.poll(3, [], [SIGNAL])
+        changed = replace(SIGNAL, reset=6)
+        self.assertIsNone(p.poll(3, [EXTRA], [changed])[0].proposal)
+
     def test_unusable_observation_cannot_establish_a_reset(self):
         for observed, reset in [(1, 3), (2, 6), (1, 9)]:
             with self.subTest(observed=observed, reset=reset):
