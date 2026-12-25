@@ -2,7 +2,8 @@
 import hashlib
 import ipaddress
 import re
-from dataclasses import asdict, dataclass
+import threading
+from dataclasses import asdict, dataclass, fields
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -100,15 +101,6 @@ class Secret:
 
 
 @dataclass(frozen=True)
-class MemoryConfig:
-    mode: str = "disabled"
-    endpoint: Optional[str] = None
-    vault: Optional[str] = None
-    identity: Optional[str] = None
-    secret_ref: Optional[str] = None
-
-
-@dataclass(frozen=True)
 class Attempt:
     """What Factory says about a run. None of it is evidence of identity."""
 
@@ -139,7 +131,7 @@ def _is_loopback(host):
     return address.is_loopback
 
 
-def _endpoint(value, loopback_fixture):
+def _check_endpoint(value, loopback_fixture):
     shaped = isinstance(value, str) and _ENDPOINT.fullmatch(value)
     parts = loopback = None
     if shaped:
@@ -155,42 +147,50 @@ def _endpoint(value, loopback_fixture):
         raise ValueError(
             "endpoint must be hosted https, or loopback with allow_loopback_fixture: true"
         )
-    return value
 
 
-def _match(row, name, pattern, shape):
-    # Errors name the field and never the value, in case a token was pasted there.
-    if not isinstance(row[name], str) or not pattern.fullmatch(row[name]):
-        raise ValueError("%s must look like %s" % (name, shape))
-    return row[name]
+@dataclass(frozen=True)
+class MemoryConfig:
+    """Operator settings. Checked however they are built, including by `replace`."""
+
+    mode: str = "disabled"
+    endpoint: Optional[str] = None
+    vault: Optional[str] = None
+    identity: Optional[str] = None
+    secret_ref: Optional[str] = None
+    allow_loopback_fixture: bool = False
+
+    def __post_init__(self):
+        if not isinstance(self.mode, str) or self.mode not in MODES:
+            raise ValueError("mode must be one of " + ", ".join(MODES))
+        if type(self.allow_loopback_fixture) is not bool:
+            raise ValueError("allow_loopback_fixture must be true or false")
+        target = (self.endpoint, self.vault, self.identity, self.secret_ref)
+        if self.mode == "disabled" and target == (None,) * 4 and not self.allow_loopback_fixture:
+            return
+        _check_endpoint(self.endpoint, self.allow_loopback_fixture)
+        for name, pattern, shape in (
+            ("vault", _VAULT, "team/example"),
+            ("identity", _IDENTITY, "agent:example"),
+            ("secret_ref", _SECRET_REF, "secret://example"),
+        ):
+            # Errors name the field and never the value, in case a token was pasted there.
+            value = getattr(self, name)
+            if not isinstance(value, str) or not pattern.fullmatch(value):
+                raise ValueError("%s must look like %s" % (name, shape))
 
 
 def parse_config(row=None):
-    """Validate operator settings. No settings means disabled, never a default server."""
+    """Read operator settings. No settings means disabled, never a default server."""
     if row is None:
         return MemoryConfig()
-    fields = {"endpoint", "vault", "identity", "secret_ref"}
-    known = fields | {"version", "mode", "allow_loopback_fixture"}
-    if not isinstance(row, dict) or not set(row) <= known:
+    if not isinstance(row, dict) or not set(row) <= {"version"} | {f.name for f in fields(MemoryConfig)}:
         raise ValueError("memory settings must be an object with known fields only")
     if type(row.get("version")) is not int or row["version"] != 1:
         raise ValueError("unsupported memory settings version")
-    if not isinstance(row.get("mode"), str) or row["mode"] not in MODES:
-        raise ValueError("mode must be one of " + ", ".join(MODES))
-    fixture = row.get("allow_loopback_fixture", False)
-    if type(fixture) is not bool:
-        raise ValueError("allow_loopback_fixture must be true or false")
-    if row["mode"] == "disabled" and not fields & set(row):
-        return MemoryConfig()
-    if not fields <= set(row):
-        raise ValueError("memory needs endpoint, vault, identity and secret_ref")
-    return MemoryConfig(
-        row["mode"],
-        _endpoint(row["endpoint"], fixture),
-        _match(row, "vault", _VAULT, "team/example"),
-        _match(row, "identity", _IDENTITY, "agent:example"),
-        _match(row, "secret_ref", _SECRET_REF, "secret://example"),
-    )
+    if "mode" not in row:
+        raise ValueError("memory settings must name a mode")
+    return MemoryConfig(**{name: value for name, value in row.items() if name != "version"})
 
 
 def load_config(path):
@@ -206,31 +206,47 @@ def check_lifetime(secret, now):
 
 
 class Fingerprints:
-    """Recognizes credentials issued earlier, without keeping them."""
+    """Recognizes every credential a broker returned, without keeping any of them.
+
+    Finds exact copies. An encoded or split credential is not recognized.
+    """
 
     def __init__(self):
-        self._known = {}  # digest: (length, expiry)
+        self._digests, self._lengths, self._lock = set(), set(), threading.Lock()
 
-    def add(self, secret, now):
+    def add(self, secret):
         value = secret.reveal()
-        known = {key: item for key, item in self._known.items() if item[1] > now}
-        known[self._digest(value)] = (len(value), secret.expires_at)
-        self._known = known  # replaced, so a reader in another thread sees one or the other
+        with self._lock:
+            self._digests.add(self._digest(value))
+            self._lengths.add(len(value))
 
-    def found_in(self, text):
-        known = self._known
-        return any(
-            self._digest(text[start:start + length]) in known
-            for length in {length for length, _ in known.values()}
-            for start in range(len(text) - length + 1)
-        )
+    def _spans(self, text):
+        with self._lock:
+            lengths = sorted(self._lengths)
+        # A credential has no spaces, so only long unbroken runs can hold one.
+        for run in re.finditer(r"[!-~]{16,}", text):
+            for length in lengths:
+                for start in range(run.start(), run.end() - length + 1):
+                    if self._digest(text[start:start + length]) in self._digests:
+                        yield start, start + length
+
+    def found_in(self, *texts):
+        return any(True for text in texts for _ in self._spans(text))
+
+    def redact(self, text):
+        parts, end = [], 0
+        for start, stop in sorted(self._spans(text)):
+            if start >= end:
+                parts += [text[end:start], "[redacted]"]
+            end = max(end, stop)
+        return "".join(parts) + text[end:]
 
     @staticmethod
     def _digest(text):
-        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+        return hashlib.sha256(text.encode("ascii")).digest()
 
 
-def resolve_secret(config, broker, clock):
+def resolve_secret(config, broker, clock, issued):
     """Ask the operator's broker for the one configured reference. Nothing else is tried."""
     secret, problem = None, None
     try:
@@ -242,6 +258,7 @@ def resolve_secret(config, broker, clock):
         problem = "credential_missing" if secret is None else "credential_invalid"
     if problem:
         raise Problem(problem)
+    issued.add(secret)  # even if refused below, because a server may still accept it
     try:
         check_lifetime(secret, clock())  # after the broker, which may have been slow
     except Problem:

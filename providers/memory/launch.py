@@ -1,5 +1,6 @@
 """Client arguments and environment that admit one named memory server or none."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -41,7 +42,7 @@ SYSTEM_FILES = {
 
 
 def base_environment(ambient, pass_names=()):
-    """Copy named variables only. This is also the environment for builds and tests."""
+    """Copy named variables only. Use the adapter's methods, which also check the values."""
     return {name: ambient[name] for name in BASE_NAMES + tuple(pass_names) if name in ambient}
 
 
@@ -62,13 +63,23 @@ def _defines_servers(path):
     return any(re.search(r"mcp_servers|plugins|\\", line) for line in lines)
 
 
+def _up_to_git_root(checkout):
+    """The folders a client may search. Only the checkout itself outside a repository."""
+    folders = [checkout] + list(checkout.parents)
+    for count, folder in enumerate(folders, 1):
+        if (folder / ".git").exists():
+            return folders[:count]
+    return folders[:1]
+
+
 def personal_servers(provider, checkout, home, system="/"):
     """List files that could add a server. Paths are relative, for a log or an operator."""
-    checkout, home, system = Path(checkout), Path(home), Path(system)
+    checkout, home, system = Path(checkout).resolve(), Path(home), Path(system)
     found = [
-        "checkout:" + name
+        "checkout:" + os.path.relpath(str(folder / name), str(checkout))
+        for folder in _up_to_git_root(checkout)
         for name in CHECKOUT_FILES[provider]
-        if (checkout / name).exists() or (checkout / name).is_symlink()
+        if (folder / name).exists() or (folder / name).is_symlink()
     ]
     found += ["home:" + name for name in HOME_FILES[provider] if _defines_servers(home / name)]
     found += ["system:" + name for name in SYSTEM_FILES[provider] if _defines_servers(system / name)]

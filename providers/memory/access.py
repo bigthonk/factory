@@ -19,6 +19,7 @@ from providers.memory.matrix import Host, choose_path
 from providers.memory.settings import (
     Attempt,
     Fingerprints,
+    MemoryConfig,
     Problem,
     Rejected,
     check_lifetime,
@@ -66,6 +67,11 @@ class Proposal:
             raise ValueError("the proposal is too large")
 
     @property
+    def texts(self):
+        """Everything a server would store, for the credential check."""
+        return (self.note,) + self.lines + tuple(asdict(self.attempt).values())
+
+    @property
     def digest(self):
         text = json.dumps(asdict(self), sort_keys=True, ensure_ascii=True)
         return hashlib.sha256(text.encode("ascii")).hexdigest()
@@ -109,6 +115,8 @@ class MemoryAdapter:
     """
 
     def __init__(self, config, broker, connect, retrieve, approve=None, clock=time.time, system="/"):
+        if type(config) is not MemoryConfig:
+            raise TypeError("config must be a MemoryConfig")
         self.config, self.broker, self.connect = config, broker, connect
         self.retrieve, self.approve, self.clock = retrieve, approve, clock
         self.system = system
@@ -117,6 +125,8 @@ class MemoryAdapter:
         self._issued = Fingerprints()  # shared, so one attempt cannot leak into another
 
     def open(self, attempt, checkout, home, host=Host()):
+        if type(attempt) is not Attempt or self._issued.found_in(*asdict(attempt).values()):
+            raise ValueError("attempt must be an Attempt that holds no memory credential")
         access = Access(self, attempt)
         with self._lock:
             if self._closed:
@@ -142,6 +152,17 @@ class MemoryAdapter:
             self._closed, live = True, list(self._live.values())
         for access in live:
             access._stop("cancelled")
+
+    def build_environment(self, ambient, pass_names=()):
+        """For builds and tests that Factory starts. Never holds a memory credential."""
+        if launch.TOKEN_VARIABLE in pass_names:
+            raise ValueError("a build cannot have the memory credential")
+        return self._without_credentials(launch.base_environment(ambient, pass_names))
+
+    def _without_credentials(self, environment):
+        if self._issued.found_in(*environment.values()):
+            raise ValueError("a variable already holds a memory credential")
+        return environment
 
     def _forget(self, access):
         with self._lock:
@@ -268,9 +289,7 @@ class Access:
             if self._closed:  # possibly while waiting for the turn
                 raise Problem("cancelled")
             config, adapter = self._adapter.config, self._adapter
-            secret = resolve_secret(config, adapter.broker, adapter.clock)
-            with adapter._lock:
-                adapter._issued.add(secret, adapter.clock())
+            secret = resolve_secret(config, adapter.broker, adapter.clock, adapter._issued)
             session, shared = None, False
             try:
                 session = self._connect(secret)
@@ -318,8 +337,7 @@ class Access:
             raise ValueError("pass_names cannot replace a memory setting or move the client's home")
         result = launch.base_environment(ambient, pass_names)
         result.update(self._settings, HOME=self._home)
-        if any(self._adapter._issued.found_in(text) for text in result.values()):
-            raise ValueError("a variable already holds a memory credential")
+        self._adapter._without_credentials(result)
         # Last, and under the lock, so a cancelled attempt never gets a credential.
         with self._lock:
             if self._closed:
@@ -332,17 +350,11 @@ class Access:
         return result
 
     def redact(self, text):
-        """Remove the credential from client output before Factory stores it.
+        """Remove every credential this adapter handled from client output.
 
-        Drain a direct client before closing. Later output cannot be checked, so
-        it is an error here and has to be discarded.
+        Works after closing too, so late output can still be cleaned.
         """
-        with self._lock:
-            if self._secret:
-                return text.replace(self._secret.reveal(), "[redacted]")
-            if self._closed and (self.path == "direct" or self.state == "cancelled"):
-                raise RuntimeError("the credential is gone; discard this output")
-            return text
+        return self._adapter._issued.redact(text)
 
     def untrusted(self):
         """The brief as an entry for `providers.contract.Request.untrusted`."""
@@ -375,6 +387,8 @@ class Access:
         config = self._adapter.config
         if config.mode != "approved_write":
             raise PermissionError("this memory mode does not write")
+        if type(proposal) is not Proposal:
+            raise TypeError("commit takes a Proposal")
         if (proposal.identity, proposal.vault, proposal.attempt) != (config.identity, config.vault, self.attempt):
             raise ValueError("the proposal belongs to another attempt")
         digest = proposal.digest
@@ -399,6 +413,8 @@ class Access:
 
     def _send(self, proposal, digest):
         adapter = self._adapter
+        if adapter._issued.found_in(*proposal.texts):  # before anyone is asked to look at it
+            raise Problem("credential_in_payload")
         approval = self._call(adapter.approve, proposal, otherwise="approval_missing") if adapter.approve else None
         if approval is None:
             raise Problem("approval_missing")
@@ -414,7 +430,7 @@ class Access:
         with self._connected() as (session, info, secret):
             if proposal.vault not in info.write_vaults:
                 raise Problem("vault_not_granted")
-            if any(adapter._issued.found_in(text) for text in (proposal.note,) + proposal.lines):
+            if adapter._issued.found_in(*proposal.texts):  # now including this session's
                 raise Problem("credential_in_payload")
             if not approval.expires_at > adapter.clock():
                 raise Problem("approval_expired")

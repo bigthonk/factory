@@ -14,22 +14,23 @@ import unittest
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from providers.contract import PROVIDERS, Budget, Request, strict_json
 from providers.memory import demo, launch, matrix
-from providers.memory.access import Approval, MemoryAdapter, SessionInfo
+from providers.memory.access import Approval, MemoryAdapter, Proposal, SessionInfo
 from providers.memory.demo import HOST, attempt
 from providers.memory.matrix import REQUIREMENTS, RUNNERS, Fact, Host, choose_path
-from providers.memory.settings import Attempt, MemoryConfig, Problem, Rejected, Secret, load_config, parse_config
+from providers.memory.settings import Attempt, Fingerprints, MemoryConfig, Problem, Rejected, Secret, load_config, parse_config
 from providers.memory.synthetic import NOW, SyntheticMemory, SyntheticSession, retrieve
 
 OPERATOR = strict_json(demo.CONFIG.read_text(encoding="utf-8"))
 TOKEN = launch.TOKEN_VARIABLE
 # Built from numbers, because this repository holds no literal addresses.
-LOCAL4 = str(ipaddress.IPv4Address(0x7F000001))
+LOCAL4 = str(ipaddress.IPv4Address(127 << 24 | 1))
 LOCAL6 = str(ipaddress.IPv6Address(1))
-MAPPED = str(ipaddress.IPv6Address(0xFFFF7F000001))
+MAPPED = str(ipaddress.IPv6Address(0xFFFF << 32 | 127 << 24 | 1))
 AMBIENT = {
     "PATH": os.environ.get("PATH", ""),
     "HOME": "/synthetic",
@@ -91,7 +92,7 @@ class SettingsTests(unittest.TestCase):
                 "http://memory.example.org/mcp", "https://localhost/mcp", "https://LOCALHOST/mcp",
                 "https://a.localhost/mcp", "https://localhost./mcp", "https://%s/mcp" % LOCAL4,
                 "https://[%s]/mcp" % LOCAL6, "https://[%s]/mcp" % MAPPED, "https://0/mcp",
-                "https://%d/mcp" % 0x7F000001, "https://%d.1/mcp" % 127, "https://%#x.1/mcp" % 127,
+                "https://%d/mcp" % (127 << 24 | 1), "https://%d.1/mcp" % 127, "https://%#x.1/mcp" % 127,
                 "https://memory.example.org:pasted-secret/mcp", "https://-a.example.org/mcp",
                 "https://memory.example.org:0/mcp", "https://[pasted-secret]/mcp", "https://user:pasted-secret@memory.example.org/mcp",
                 "https://memory.example.org/mcp?token=pasted-secret", "https://memory.example.org/${HOME}",
@@ -108,6 +109,17 @@ class SettingsTests(unittest.TestCase):
                 with self.subTest(field=field, value=value), self.assertRaises(ValueError) as caught:
                     settings(**{field: value})
                 self.assertNotIn("pasted-secret", str(caught.exception))
+
+    def test_settings_are_checked_however_they_are_built(self):
+        for changes in ({"mode": "disabled "}, {"mode": None}, {"endpoint": "http://memory.example.org/mcp"},
+                        {"endpoint": None}, {"vault": "*"}, {"allow_loopback_fixture": True}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(settings(), **changes)
+        with self.assertRaises(ValueError):
+            parse_config({"version": 1})
+        memory = SyntheticMemory()
+        with self.assertRaises(TypeError):
+            MemoryAdapter(SimpleNamespace(mode="on"), memory.broker, memory.connect, retrieve)
 
     def test_loopback_needs_the_fixture_switch_and_the_switch_needs_loopback(self):
         for host in ("localhost", LOCAL4, "[%s]" % LOCAL6):
@@ -458,6 +470,17 @@ class PersonalServerTests(Case):
         access = self.adapter(SyntheticMemory(), "disabled").open(attempt("grok"), ".", "home", HOST)
         self.assertEqual(access.state, "refused")
 
+    def test_folders_up_to_the_git_root_are_checked(self):
+        self.write("repo/.mcp.json", "{}")
+        self.checkout = self.root / "repo" / "tools" / "app"
+        self.checkout.mkdir(parents=True)
+        self.assertEqual(self.open(self.adapter(SyntheticMemory()), "grok").state, "ready")  # no repository
+        self.write("repo/.git", "gitdir: elsewhere")  # a file, as in a linked worktree
+        access = self.open(self.adapter(SyntheticMemory(), "disabled"), "grok", 2)
+        self.assertEqual((access.state, access.found), ("refused", ("checkout:" + os.path.join("..", "..", ".mcp.json"),)))
+        self.write("repo/tools/.git", "gitdir: elsewhere")  # a nearer root ends the search
+        self.assertEqual(self.open(self.adapter(SyntheticMemory()), "grok", 3).state, "ready")
+
     def test_dangling_checkout_link_counts(self):
         (self.checkout / ".mcp.json").symlink_to(self.root / "nowhere")
         self.assertEqual(self.open(self.adapter(SyntheticMemory()), "grok").found, ("checkout:.mcp.json",))
@@ -477,7 +500,7 @@ class CredentialTests(Case):
 
             # A real child process: the worker client, then a build Factory starts.
             show = "import json, os, sys; print(json.dumps([dict(os.environ), sys.argv]))"
-            environments = (access.environment(AMBIENT), launch.base_environment(AMBIENT))
+            environments = (access.environment(AMBIENT), access._adapter.build_environment(AMBIENT))
             seen = []
             for environment in environments:
                 done = subprocess.run(
@@ -530,12 +553,51 @@ class CredentialTests(Case):
         memory = SyntheticMemory()
         access = self.open(self.adapter(memory), "claude")
         self.assertEqual(access.redact("a %s b" % memory.secrets[0][1]), "a [redacted] b")
+        other = self.open(access._adapter, "codex", 2)  # output can hold another attempt's
         access.close()
-        with self.assertRaises(RuntimeError):  # late output is discarded, not passed through
-            access.redact("a %s b" % memory.secrets[0][1])
-        handoff = self.open(self.adapter(memory))
-        handoff.close()
-        self.assertEqual(handoff.redact("a"), "a")
+        first, second = (value for _, value in memory.secrets)
+        for source in (access, other):
+            self.assertEqual(source.redact("%s,%s%s\n" % (first, second, second)),
+                             "[redacted],[redacted][redacted]\n")
+            self.assertEqual(source.redact("nothing to hide " + "x" * 40), "nothing to hide " + "x" * 40)
+
+    def test_redaction_covers_overlapping_credentials(self):
+        issued = Fingerprints()
+        for value in ("synthetic-credential-long", "synthetic-credential"):
+            issued.add(Secret(value, NOW))
+        self.assertEqual(issued.redact("<synthetic-credential-long> \u00e9"), "<[redacted]> \u00e9")
+
+    def test_a_refused_credential_is_still_recognized(self):
+        for seconds, reason in ((3601, "credential_not_short_lived"), (59, "credential_expired")):
+            memory = SyntheticMemory()
+            memory.seconds = seconds
+            access = self.open(self.adapter(memory), "claude")
+            self.assertEqual(access.reason, reason)
+            with self.assertRaises(ValueError):
+                access.environment(dict(AMBIENT, COPY=memory.secrets[0][1]), ["COPY"])
+
+    def test_a_build_cannot_be_given_a_credential(self):
+        memory = SyntheticMemory()
+        adapter = self.adapter(memory)
+        environment = self.open(adapter, "claude").environment(AMBIENT)
+        self.assertNotIn(TOKEN, adapter.build_environment(environment))
+        self.assertEqual(adapter.build_environment(dict(AMBIENT, CI="1"), ["CI"])["CI"], "1")
+        value = memory.secrets[0][1]
+        for ambient, names in ((environment, [TOKEN]), (dict(AMBIENT, CI=value), ["CI"]),
+                               (dict(AMBIENT, PATH="/bin:" + value), ())):
+            with self.assertRaises(ValueError) as caught:
+                adapter.build_environment(ambient, names)
+            self.assertNotIn(value, str(caught.exception))
+
+    def test_attempt_metadata_cannot_carry_a_credential(self):
+        memory = SyntheticMemory()
+        adapter = self.adapter(memory)
+        self.open(adapter, "claude")
+        for field in ("id", "issue", "revision", "model"):
+            with self.assertRaises(ValueError):
+                adapter.open(replace(attempt("codex", 2), **{field: memory.secrets[0][1]}),
+                             self.checkout, self.home, HOST)
+        self.assertEqual(len(memory.secrets), 1)
 
     @unittest.skipUnless(sys.platform == "linux" and os.getuid() != 0, "needs /proc and an ordinary user")
     def test_direct_follows_what_a_command_could_read(self):
@@ -813,6 +875,12 @@ class WriteTests(Case):
         for other in changed[2:]:
             with self.assertRaises(ValueError):
                 access.commit(other)
+        # An object that only claims the approved digest is not a proposal.
+        forged = SimpleNamespace(**dict(vars(proposal), lines=("other",)), digest=proposal.digest)
+        subclass = type("Forged", (Proposal,), {"digest": proposal.digest})
+        for other in (forged, subclass(**dict(vars(proposal), lines=("other",)))):
+            with self.assertRaises(TypeError):
+                access.commit(other)
 
     def test_an_unclear_write_is_not_repeated(self):
         for error in (TimeoutError("synthetic"), Problem("timeout"), Problem("denied"), Problem("auth_failed")):
@@ -863,6 +931,11 @@ class WriteTests(Case):
         # The broker numbers its credentials, so the next one is known here.
         result = access.commit(access.propose(self.NOTE, ["synthetic-credential-0002"]))
         self.assertEqual((result.status, result.reason), ("not_written", "credential_in_payload"))
+        # A credential that is already known never reaches the approver.
+        asked = []
+        access._adapter.approve = lambda proposal: asked.append(proposal)
+        result = access.commit(access.propose(self.NOTE, ["synthetic-credential-0001"]))
+        self.assertEqual((result.reason, asked), ("credential_in_payload", []))
         for note, lines in (("", ["x"]), (self.NOTE, []), (self.NOTE, [" "]), (self.NOTE, "text"),
                             (self.NOTE, [None]), (self.NOTE, ["x" * 16384])):
             with self.assertRaises(ValueError):
@@ -871,7 +944,7 @@ class WriteTests(Case):
                 replace(access.propose(self.NOTE, self.LINES), note=note, lines=tuple(lines) if isinstance(lines, list) else lines)
 
     def test_cancelling_a_queued_write_asks_for_no_credential(self):
-        entered, release, results = threading.Event(), threading.Event(), []
+        entered, release, queued, results = threading.Event(), threading.Event(), threading.Event(), []
         memory = SyntheticMemory(write_vaults=("team/example",))
 
         def connect(endpoint, secret):
@@ -882,6 +955,18 @@ class WriteTests(Case):
             return session
 
         access = self.open(self.adapter(memory, "approved_write", self.yes, connect=connect))
+        turn = access._turn
+
+        class Turn:  # reports a write that is about to wait
+            def __enter__(self):
+                if turn.locked():
+                    queued.set()
+                turn.acquire()
+
+            def __exit__(self, *exc):
+                turn.release()
+
+        access._turn = Turn()
         threads = [
             threading.Thread(target=lambda text=text: results.append(access.commit(access.propose(self.NOTE, [text]))))
             for text in ("first", "second")
@@ -889,7 +974,7 @@ class WriteTests(Case):
         threads[0].start()
         self.assertTrue(entered.wait(10))
         threads[1].start()
-        threads[1].join(0.2)  # let it reach the queue
+        self.assertTrue(queued.wait(10))
         access._adapter.cancel("run-1")
         release.set()
         for thread in threads:

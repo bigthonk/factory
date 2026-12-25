@@ -87,7 +87,8 @@ RUNNERS = {
                 CODEX + "config-file/config-advanced",
             ),
             "hidden_from_children": Fact(
-                True, "`shell_environment_policy` and a PID namespace on Linux", CODEX_SANDBOX
+                None, "variables can be filtered, but commands may keep a view of the parent's `/proc`",
+                CODEX_SANDBOX,
             ),
             "limits_tools": Fact(True, "`enabled_tools`", CODEX + "extend/mcp"),
         },

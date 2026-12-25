@@ -12,7 +12,7 @@ python3 -m providers.memory.demo
 python3 -m providers.memory.matrix
 ```
 
-Expect 4, 53 and 58 passing tests respectively. The demo prints
+Expect 4, 53 and 64 passing tests respectively. The demo prints
 
 ```text
 worker                   state     path     why
@@ -21,11 +21,11 @@ disabled codex           disabled  none     -
 disabled gemini          disabled  none     -
 disabled grok            disabled  none     -
 retrieval_only claude    ready     direct   -
-retrieval_only codex     ready     handoff  only_named_servers_unmet
+retrieval_only codex     ready     handoff  only_named_servers_unmet, hidden_from_children_unmet
 retrieval_only gemini    ready     handoff  secret_by_reference_unmet, only_named_servers_unmet, hidden_from_children_unmet
 retrieval_only grok      ready     handoff  only_named_servers_unmet, hidden_from_children_unmet
 approved_write claude    ready     handoff  writes_stay_with_factory
-approved_write codex     ready     handoff  only_named_servers_unmet, writes_stay_with_factory
+approved_write codex     ready     handoff  only_named_servers_unmet, hidden_from_children_unmet, writes_stay_with_factory
 approved_write gemini    ready     handoff  secret_by_reference_unmet, only_named_servers_unmet, hidden_from_children_unmet, writes_stay_with_factory
 approved_write grok      ready     handoff  only_named_servers_unmet, hidden_from_children_unmet, writes_stay_with_factory
 outage codex             degraded  none     memory_unavailable
@@ -57,7 +57,7 @@ A direct connection means the client holds the credential and talks to the serve
 | Hosted HTTP servers | [Yes](https://code.claude.com/docs/en/mcp): `type: http` with `url` and `headers` | [Yes](https://learn.chatgpt.com/docs/extend/mcp): `mcp_servers.<id>.url` | [Yes](https://antigravity.google/docs/mcp): `serverUrl` with `headers` | [Yes](https://docs.x.ai/build/features/mcp-servers): `mcp_servers.<name>.url` |
 | Credential by reference | [Yes](https://code.claude.com/docs/en/mcp): `${VAR}` expands in `headers` | [Yes](https://learn.chatgpt.com/docs/extend/mcp): `bearer_token_env_var` | [Not documented](https://antigravity.google/docs/mcp): examples put the token itself in the file | [Yes](https://docs.x.ai/build/settings/reference): `bearer_token_env_var` |
 | Loads only named servers | [Yes](https://code.claude.com/docs/en/cli-reference): `--strict-mcp-config`, with account connectors and artifacts turned off | [No](https://learn.chatgpt.com/docs/config-file/config-advanced): `--ignore-user-config` skips the user's file, but system settings still load | [Not documented](https://antigravity.google/docs/mcp): global, workspace and plugin files load, with no switch described | [No](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/07-mcp-servers.md): project `.grok/config.toml` and `.mcp.json` are merged in |
-| Hides it from child commands | [Yes](https://code.claude.com/docs/en/env-vars): `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, with a separate process view on Linux | [Yes](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md): `shell_environment_policy` and a PID namespace on Linux | [Not documented](https://antigravity.google/docs/mcp): nothing about hiding a header value from commands | [Not documented](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/18-sandbox.md): variables can be filtered, but reading the parent process is not covered |
+| Hides it from child commands | [Yes](https://code.claude.com/docs/en/env-vars): `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, with a separate process view on Linux | [Not documented](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md): variables can be filtered, but commands may keep a view of the parent's `/proc` | [Not documented](https://antigravity.google/docs/mcp): nothing about hiding a header value from commands | [Not documented](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/18-sandbox.md): variables can be filtered, but reading the parent process is not covered |
 | Limits tools per server | [Yes](https://code.claude.com/docs/en/permissions): `mcp__<server>__<tool>` permission rules | [Yes](https://learn.chatgpt.com/docs/extend/mcp): `enabled_tools` | [Yes](https://antigravity.google/docs/mcp): `enabledTools` | [Yes](https://docs.x.ai/build/settings/reference): `MCPTool(server__tool)` rules |
 | **Path** | **Direct, if the checks below pass** | **Handoff** | **Handoff** | **Handoff** |
 | Other servers kept out by | client setting | client setting and file check | file check | client setting and file check |
@@ -114,12 +114,12 @@ Factory compares the identity the server reports with the configured one before 
 | Prompts, arguments, files and records | No | No, arguments name a variable |
 | Client process | No | One environment variable, until `close()` |
 | Commands the client starts | No | No, if the launcher's observation holds |
-| Builds and tests Factory starts with `launch.base_environment` | No | No |
+| Builds and tests Factory starts with `adapter.build_environment` | No | No |
 
-Workers get a short list of ordinary variables, with `HOME` set to the directory that was checked. Anything else has to be named in `pass_names`, and that is the launcher's responsibility. The adapter remembers a hash of each credential it handled until it expires, and refuses a brief, a write or a variable that contains one, even from another attempt. Use `access.redact(text)` on output from a direct client before storing it. It finds exact copies only. Read all output before closing: afterwards `redact` raises an error, and output that arrives late has to be discarded. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
+Workers get a short list of ordinary variables, with `HOME` set to the directory that was checked. Anything else has to be named in `pass_names`, and that is the launcher's responsibility. The adapter keeps a hash of each credential it received. It refuses a brief, a write, an attempt or a variable that contains one, even from another attempt. Pass client output through `access.redact(text)` before storing it. Both find exact copies only. After `close()` the adapter cannot produce the environment again, but it cannot take a variable back from a running process, so stop the client first.
 
 ## Personal servers
 
 Turning memory off must not leave a worker connected to someone's own server, so isolation applies in every mode. Claude Code has a flag for it. For the others the adapter also looks at the documented settings files and refuses the attempt if one could add a server. In a checkout, the file existing is enough. This will refuse Grok in any repository with an `.mcp.json`.
 
-The file check has limits. It covers the checkout root, so start the client there. It cannot see settings delivered by a vendor's cloud administration, or a file added after the check. Run workers under an account that has no personal servers.
+The file check has limits. It covers the checkout and, inside a Git repository, each folder up to its root. Start the client in the checkout. It cannot see settings delivered by a vendor's cloud administration, or a file added after the check. Run workers under an account that has no personal servers.
