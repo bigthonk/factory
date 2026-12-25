@@ -100,6 +100,11 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.replay([json.dumps(stale)] + self.lines[1:]),
                          preview("unavailable"))
 
+        cross_topic = json.loads(self.lines[4])
+        cross_topic["result"]["structuredContent"]["replaces"] = 3
+        self.assertEqual(self.replay(self.lines[:4] + [json.dumps(cross_topic)]),
+                         preview("unavailable"))
+
         for field in ("author", "value"):
             for invalid in (None, " ", 42):
                 with self.subTest(field=field, invalid=invalid):
