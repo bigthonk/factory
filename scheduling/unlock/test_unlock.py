@@ -77,6 +77,13 @@ class ScoreTests(unittest.TestCase):
             with self.subTest(duration=duration), self.assertRaises(ValueError):
                 plan(queue, {"a": duration})
 
+    def test_rejects_unknown_duration_ids_and_non_mapping_inputs(self):
+        queue = snapshot(task("demo/lib#1"))
+        with self.assertRaisesRegex(ValueError, "unknown issue"):
+            plan(queue, {"demo/lib1": 30})
+        with self.assertRaisesRegex(ValueError, "must map"):
+            plan(queue, [30])
+
 
 class FairnessTests(unittest.TestCase):
     def test_priority_promotion_and_longer_wait_beat_unlock(self):

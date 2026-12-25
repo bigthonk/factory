@@ -1,6 +1,7 @@
 """Preview downstream-aware tie breaks using the unmodified dry-run dispatcher."""
 
 from collections import defaultdict, deque
+from collections.abc import Mapping
 
 from dispatcher import plan as dispatcher
 
@@ -58,7 +59,11 @@ def plan(snapshot, minutes=None):
     patience = snapshot.get("patience", dispatcher.PATIENCE)
     if minutes is None:
         minutes = {}
+    if not isinstance(minutes, Mapping):
+        raise ValueError("minutes must map issue IDs to durations")
     for issue, duration in minutes.items():
+        if issue not in tasks and issue not in claims and issue not in completed:
+            raise ValueError(f"minutes: unknown issue {issue!r}")
         dispatcher.integer(duration, f"{issue} minutes", 1)
     scores = _scores(tasks, claims, completed, minutes)
 
