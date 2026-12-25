@@ -1,0 +1,33 @@
+{
+  "rates": {
+    "builds": {
+      "feature/Python/large/high": {"claude": 45, "codex": 85},
+      "fix/Go/large/high": {"claude": 75, "codex": 75},
+      "fix/Python/small/low": {"claude": 90, "codex": 90},
+      "docs/Markdown/small/low": {"claude": 95, "codex": 95}
+    },
+    "rework": 75,
+    "reviews": {
+      "high": {"claude": [80, 90], "codex": [90, 90], "gemini": [50, 90]},
+      "low": {"claude": [85, 95], "codex": [85, 95], "gemini": [85, 95]}
+    }
+  },
+  "sizes": {"builds": 60, "reviews": 60},
+  "scenarios": [
+    {"name": "release", "tape": "release",
+     "about": "One model is clearly better at large Python features, and the recorded samples agree."},
+    {"name": "drift", "tape": "release",
+     "about": "The same calibration sample, but the better model has got worse since.",
+     "holdout": {"builds": {"feature/Python/large/high": {"claude": 45, "codex": 25}}}},
+    {"name": "scarce", "tape": "release",
+     "about": "The same samples, but the better model's allowance is 30% of the usual.",
+     "limits": {"codex": 12}},
+    {"name": "thin", "tape": "release",
+     "about": "The same factory with only 8 calibration records for each model and class.",
+     "sizes": {"calibration": {"builds": 8, "reviews": 8}}},
+    {"name": "control", "tape": "flat",
+     "about": "No prerequisites and equal models. All four policies should agree.",
+     "both": {"builds": {"feature/Python/large/high": {"claude": 85, "codex": 85}},
+              "reviews": {"high": {"claude": [85, 90], "codex": [85, 90], "gemini": [85, 90]}}}}
+  ]
+}
