@@ -127,10 +127,11 @@ class Gate:
         self._last: Optional[Snapshot] = None
         self._rejected_through = -1
         self._blocked = False
+        self._recovery_from = 0
         self._low_since = None
 
     def cancel(self, work: Work):
-        """Release an unstarted local proposal before the snapshot takes it over."""
+        """Release a local hold that ended before any snapshot reported it."""
         with self._lock:
             if self._holds.get(work.identity) != work:
                 raise ValueError("no matching local proposal")
@@ -152,6 +153,8 @@ class Gate:
         if any(value > limit.low for _, value, limit in signals):
             self._low_since = None
             return "above_low"
+        if sample.observed < self._recovery_from:
+            return "cooldown"
         if self._low_since is None:
             self._low_since = sample.observed
         if sample.observed - self._low_since < p.cooldown:
@@ -194,6 +197,8 @@ class Gate:
             error = self._sample_error(now, sample, occupied)
             if error:
                 self._low_since = None
+                # Replaying an earlier low sample must not undo this reset.
+                self._recovery_from = now
                 return Result(tuple(Decision(w, error) for w in proposals), now + 1)
 
             p = self._policy

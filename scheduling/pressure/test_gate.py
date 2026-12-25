@@ -127,6 +127,17 @@ class PressureTests(unittest.TestCase):
             self.assertGreater(result.next_evaluation, now)
         self.assertEqual(reasons(gate.poll(7, replace(low, observed=7), (BUILD,))), ["admitted"])
 
+    def test_invalid_sample_restarts_cooldown_even_if_prior_low_is_replayed(self):
+        gate = Gate(Policy(cap=3))
+        gate.poll(0, replace(EMPTY, host_percent=90), ())
+        low = replace(EMPTY, observed=2)
+        gate.poll(2, low, ())
+        gate.poll(3, replace(EMPTY, observed=4), ())
+        gate.poll(3, low, ())
+        gate.poll(4, replace(EMPTY, observed=4), ())
+        self.assertEqual(reasons(gate.poll(6, replace(EMPTY, observed=6), (BUILD,))), ["cooldown"])
+        self.assertEqual(reasons(gate.poll(8, replace(EMPTY, observed=8), (BUILD,))), ["admitted"])
+
     def test_bad_samples_stop_all_admissions_without_releasing_holds(self):
         gate = Gate(Policy(cap=3))
         gate.poll(0, EMPTY, (BUILD,))
