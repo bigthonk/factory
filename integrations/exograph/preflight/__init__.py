@@ -156,12 +156,13 @@ def _lookup(query, source, catalog, limits, deadline):
         record = source.read(query.repository, hit.record_id, timeout=remaining())
         if _hit(record, query) != hit:
             raise PermissionError
+        locator = f"handoff:{hit.record_id}"
         key = record.get("claim")
         claim = catalog.get(key) if type(key) is str and len(key) <= 128 else None
         if not claim:
-            warnings.add("unknown_claim")
+            warnings.add(f"unknown_claim:{locator}")
             continue
-        row = dict(untrusted=True, source=f"handoff:{hit.record_id}",
+        row = dict(untrusted=True, source=locator,
                    revision="current" if hit.revision == query.revision else "drift",
                    kind=claim.kind, topic=claim.topic, value=claim.value)
         if claim.kind == "anchor":
@@ -169,6 +170,7 @@ def _lookup(query, source, catalog, limits, deadline):
             if type(line) is not int or not 1 <= line <= 2**31 - 1:
                 raise ValueError
             if hit.path not in query.paths:
+                warnings.add(f"off_path_anchor:{locator}")
                 continue
             row["anchor"] = f"{hit.path}:{line}"
         rows.append(row)

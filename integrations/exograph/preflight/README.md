@@ -16,6 +16,11 @@ Handoff 2 reports JSON Lines. Handoffs 3–5 describe a failed attempt, rejected
 buffering and the writer at `src/export.py:23`. Handoffs 6 and 7 disagree about
 order. Handoff 8 comes from another issue on the same file. The last citation
 is handoff 1, a CSV decision from another revision marked `drift`.
+The first evidence line looks like this.
+
+```json
+{"untrusted":true,"source":"handoff:2","revision":"current","kind":"decision","topic":"format","value":"JSON Lines"}
+```
 
 The first attempt prints only
 `{"status": "no_hits", "warnings": [], "approval": "required", "permissions": []}`.
@@ -54,6 +59,12 @@ Inject a read-only adapter returning plain decoded JSON data.
   (up to 128 characters). Anchors also need a positive 32-bit signed `line`
   in that handoff's revision and an exact target path. The adapter must
   enforce access control independently and raise `PermissionError` on denial.
+  Both operations must translate timeouts to the built-in `TimeoutError`.
+
+Malformed IDs, issues, paths or revisions on visible same-repository hits
+invalidate the entire lookup, even before relevance filtering. Unknown claims
+and anchors outside the target paths are skipped with a warning containing
+only the reason and validated locator, such as `unknown_claim:handoff:2`.
 
 Visible same-repository hits qualify by exact issue or exact target file.
 Current revision comes first, then issue match, then path match, then lowest
@@ -65,8 +76,8 @@ A limited lookup can miss evidence. A drift-only brief has status `stale`.
 (maximum one hour). Charge one token per ASCII byte of the serialized JSON
 lines including newlines, a conservative bound for byte-based tokenizers.
 Stop before the first line that would exceed the budget. CLI metadata is
-separate. Truncation and unknown claims produce warnings and degrade an
-otherwise successful lookup. Zero budgets and `enabled=False` skip I/O.
+separate. Warnings, including truncation, degrade an otherwise successful
+lookup. Zero budgets and `enabled=False` skip I/O.
 
 Each call gets the remaining time in seconds. The caller stops waiting at
 the shared deadline. A blocked adapter call in the daemon thread may finish

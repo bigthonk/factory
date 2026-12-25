@@ -3,7 +3,7 @@ import json
 import subprocess
 import sys
 import unittest
-from threading import Event
+from threading import Event, current_thread
 from unittest.mock import Mock
 
 from integrations.exograph.preflight import Claim, Limits, Status, retrieve
@@ -62,9 +62,20 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.permissions, ())
         unknown = self.lookup([handoff(2, marker)])
         self.assertEqual(unknown.status, Status.DEGRADED)
-        self.assertIn("unknown_claim", unknown.warnings)
+        self.assertEqual(unknown.warnings, ("unknown_claim:handoff:2",))
         self.assertNotIn(marker, repr(unknown))
         self.assertEqual(unknown.text, "")
+
+    def test_skipped_anchor_and_invalid_hit_have_distinct_outcomes(self):
+        off_path = handoff(5, "writer", line=23, path="src/reader.py")
+        result = self.lookup([off_path])
+        self.assertEqual(result.status, Status.DEGRADED)
+        self.assertEqual(result.warnings, ("off_path_anchor:handoff:5",))
+        self.assertEqual(result.text, "")
+        malformed = handoff(12, "stream", path="", issue="A")
+        result = self.lookup([HISTORY[1], malformed])
+        self.assertEqual(result.status, Status.UNAVAILABLE)
+        self.assertEqual(result.text, "")
 
     def test_invalid_citations_never_render(self):
         for record in [handoff(True, "jsonl"), handoff("merge", "jsonl"),
@@ -146,23 +157,25 @@ class PreflightTests(unittest.TestCase):
 
     def test_blocking_search_cannot_hold_up_worker_or_start_late_reads(self):
         released = Event()
-        finished = Event()
+        thread = None
         source = Mock()
 
         def blocked(*args, **kwargs):
+            nonlocal thread
+            thread = current_thread()
             released.wait(2)
-            finished.set()
             return HISTORY
 
         source.search.side_effect = blocked
         try:
-            result = retrieve(QUERY, source, CATALOG, limits=Limits(milliseconds=50))
+            result = retrieve(QUERY, source, CATALOG, limits=Limits(milliseconds=200))
             self.assertEqual(result.status, Status.TIMEOUT)
-            self.assertFalse(finished.is_set())
+            self.assertIsNotNone(thread)
+            self.assertTrue(thread.is_alive())
         finally:
             released.set()
-        if source.search.called:
-            self.assertTrue(finished.wait(1))
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
         source.read.assert_not_called()
 
     def test_cli_first_attempt_and_fixture(self):
