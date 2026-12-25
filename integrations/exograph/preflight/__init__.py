@@ -204,13 +204,17 @@ def retrieve(query: Query, source: Source, catalog: Mapping[str, Claim], *,
             brief = Brief(Status.DENIED)
         except TimeoutError:
             brief = Brief(Status.TIMEOUT)
-        except Exception:
-            # Adapter errors can contain private data. Drop partial evidence too.
+        except BaseException:
+            # Contain even cancellation inside this dedicated thread. Otherwise
+            # the thread exception hook can print private adapter errors.
             brief = Brief(Status.UNAVAILABLE)
         results.put(brief)
 
     # Bound the caller's wait even if an adapter ignores its timeout.
-    Thread(target=run, daemon=True).start()
+    try:
+        Thread(target=run, daemon=True).start()
+    except RuntimeError:
+        return Brief(Status.UNAVAILABLE)
     try:
         result = results.get(timeout=max(0, deadline - monotonic()))
     except Empty:

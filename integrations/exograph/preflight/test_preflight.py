@@ -1,10 +1,11 @@
 """Synthetic, offline checks for worker preflight."""
+import asyncio
 import json
 import subprocess
 import sys
 import unittest
 from threading import Event, current_thread
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from integrations.exograph.preflight import Claim, Limits, Query, Status, retrieve
 from integrations.exograph.preflight.__main__ import (
@@ -163,6 +164,20 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(result.status, status)
                 self.assertEqual(result.text, "")
                 self.assertNotIn("canary", repr(result))
+
+    def test_adapter_cancellation_and_thread_start_failure_stay_private(self):
+        source = Mock()
+        source.search.side_effect = asyncio.CancelledError("synthetic-private-canary")
+        with patch("threading.excepthook") as hook:
+            result = retrieve(QUERY, source, CATALOG)
+            self.assertEqual(result.status, Status.UNAVAILABLE)
+            self.assertNotIn("canary", repr(result))
+            hook.assert_not_called()
+        with patch("threading.Thread.start", side_effect=RuntimeError("synthetic-private-canary")):
+            result = self.lookup()
+            self.assertEqual(result.status, Status.UNAVAILABLE)
+            self.assertNotIn("canary", repr(result))
+            self.source.search.assert_not_called()
 
     def test_blocking_search_cannot_hold_up_worker_or_start_late_reads(self):
         released = Event()
