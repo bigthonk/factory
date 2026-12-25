@@ -44,7 +44,7 @@ class WorksheetTests(unittest.TestCase):
 
     def test_readme_counts_transitions(self):
         readme = (HERE / "README.md").read_text(encoding="utf-8")
-        self.assertIn(f"{len(inventory.template()[1])} transitions", readme)
+        self.assertIn(f"{len(inventory.template()[2])} transitions", readme)
 
 
 class ExampleTests(unittest.TestCase):
@@ -106,6 +106,9 @@ class ExampleTests(unittest.TestCase):
         readme = (HERE / "README.md").read_text(encoding="utf-8")
         shown = [json.loads(line) for line in readme.splitlines() if line.startswith("{")]
         self.assertEqual(shown, [self.one("L-3", "merged")])
+        extra = {key for event in EVENTS for key in event} - {"id", "issue", "minute", "kind"}
+        listed = readme.split("then adds ")[1].split(" where they apply")[0]
+        self.assertEqual(set(re.findall(r"`(\w+)`", listed)), extra)
 
     def test_stalled_worker_was_released_by_hand(self):
         last = max(event["minute"] for event in EVENTS
@@ -165,7 +168,7 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(inventory.export(text), inventory.export(EXAMPLE))
 
     def test_export_uses_only_published_words(self):
-        vocabulary, transitions = inventory.template()
+        vocabulary, _, transitions = inventory.template()
         kinds = set(vocabulary["Records"] + vocabulary["Statements"])
         for row, (name, _, choices) in zip(inventory.export(EXAMPLE)["transitions"], transitions):
             self.assertEqual(row["id"], name)
@@ -245,10 +248,26 @@ class ValidationTests(unittest.TestCase):
         self.rejected("needs 4 cells", self.ROW, "| Observed | worker | heartbeat |")
         self.rejected("cite listed", self.ROW, "| Observed | worker | heartbeat | E99 |")
         self.rejected("unique ID", "| E7 | event log |", "| E6 | event log |")
-        for lost in (self.ROW + "\nObserved | person | heartbeat | E6 |", self.ROW + "\nObserved",
-                     "\n" + self.ROW, "Observed | worker | heartbeat | E6"):
-            self.rejected("start every table row", self.ROW, lost)
         self.rejected("comments", self.ROW, f"<!-- {self.ROW} -->")
+
+    def test_a_displayed_row_is_never_skipped(self):
+        bare = self.ROW.strip("| ")
+        for lost in (bare, bare + " |", "| " + bare, "  " + self.ROW, "> " + self.ROW):
+            for new in (lost, self.ROW + "\n" + lost, self.ROW + "\n\n" + lost):
+                with self.subTest(new=new):
+                    self.rejected(r"use \| only", self.ROW, new)
+        table = "| View | Owner | Action | Evidence |\n| --- | --- | --- | --- |\n" + self.ROW
+        for new in ("#### More\n\n" + table, "## Claims\n\n" + table):
+            self.rejected("between transitions", "### claim.release", new + "\n\n### claim.release")
+        for new in (self.ROW + "\nObserved", "\n" + self.ROW):
+            self.rejected("keep table rows together", self.ROW, new)
+
+    def test_shifted_or_broken_columns_are_rejected(self):
+        for new in ("|" + self.ROW, self.ROW + "|"):
+            self.rejected("needs 4 cells", self.ROW, new)
+        header = "| ID | Kind | What it shows | Kept at |\n"
+        for rule in ("| --- | --- | | --- |", "| --- | --- | --- |", "| --- | --- | x | --- |"):
+            self.rejected("original table header", header + "| --- | --- | --- | --- |", header + rule)
 
 
 if __name__ == "__main__":

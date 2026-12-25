@@ -17,6 +17,8 @@ Use this checklist after filling in a [worksheet](worksheet.md). The operator do
 - [ ] Run `check` and read every finding other than `matches`.
 - [ ] For each `differs` or `mixed`, decide whether the policy or the behavior is wrong. Record the decision in Notes. Leave the Observed rows as they are.
 - [ ] For each `unwritten`, decide whether people rely on the behavior.
+- [ ] For each `policy unknown`, look for the policy and ask whoever would own it. Change the Intended row to the answer, or to `no policy` once you have looked.
+- [ ] For each `compare by hand`, read the two explanations in Notes and record whether they describe the same behavior.
 - [ ] For each `unknown`, `not observed` or `partly observed`, write a way to settle it with fictional inputs in a disposable project. Never provoke a failure in production to fill in a cell.
 
 ## Compare with a replacement

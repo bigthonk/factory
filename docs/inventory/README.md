@@ -30,11 +30,13 @@ The right component did the job, but it did not do what the policy says.
 
 ## Record your own
 
-The repository ignores `.local/`, so a copy there stays out of ordinary commits.
+The repository ignores `.local/`, so a copy there stays out of ordinary commits. These commands also keep other accounts on the computer from reading it, and they leave an existing copy as it is.
 
 ```sh
 mkdir -p .local
+chmod 700 .local
 test -e .local/inventory.md || cp docs/inventory/worksheet.md .local/inventory.md
+chmod 600 .local/inventory.md
 python3 docs/inventory/inventory.py check .local/inventory.md
 ```
 
@@ -78,7 +80,7 @@ These are local proposals. Nothing outside this directory depends on them.
 
 **Export format.** `factory-inventory-draft-1` is the JSON shown in `example-export.json`. The name should change if the transitions or allowed answers change.
 
-**Events.** The example needs more than the starter replay records. It keeps `id`, `issue`, `minute` and `kind`, then adds `actor`, `attempt`, `expires`, `worktree`, `client`, `client_rule`, `change`, `revision`, `approval`, `base`, `into`, `result`, `by` and `needs` where they apply. It also adds event kinds, so `examples/replay/replay.py` does not accept this file. For example, this event shows a stacked change merging into its prerequisite instead of the default branch.
+**Events.** The example needs more than the starter replay records. It keeps `id`, `issue`, `minute` and `kind`, then adds `actor`, `by`, `attempt`, `client`, `expires`, `model`, `choice_rule`, `worktree`, `base`, `change`, `revision`, `into`, `needs`, `override`, `fixes`, `result`, `claim`, `inherits` and `approval` where they apply. It also adds event kinds, so `examples/replay/replay.py` does not accept this file. For example, this event shows a stacked change merging into its prerequisite instead of the default branch.
 
 ```json
 {"id":"e25","minute":58,"issue":"L-3","kind":"merged","actor":"person","change":"C-3","revision":"c3r1","into":"C-2","result":"c2r3"}

@@ -31,21 +31,21 @@ Tasks traced: L-1, L-2 and L-3
 | ID | Kind | What it shows | Kept at |
 | --- | --- | --- | --- |
 | E1 | written policy | Lantern's fictional team guide. It covers intake, dependent issues, review, landing and what counts as done. | This row. The guide is invented. |
-| E2 | configuration | Lantern's fictional scheduler settings. A claim expires after 15 minutes without a heartbeat, unless its change is open. A finished worktree is removed within 10 minutes of landing. They also cover the default client, attempts and restarts. | This row. The settings are invented. |
+| E2 | configuration | Lantern's fictional scheduler settings. A claim expires after 15 minutes without a heartbeat, unless its change is open. A finished worktree is removed within 10 minutes of landing. They also cover the default client and model, attempts and restarts. | This row. The settings are invented. |
 | E3 | event log | L-1 and L-2 were selected by label. | e01, e04 |
-| E4 | event log | A person selected L-3 while its prerequisite was still in review. | e14, e20 |
-| E5 | event log | The scheduler made every claim and logged its fixed default rule as the reason for the client. | e02, e05, e15, e30 |
+| E4 | event log | A person selected L-3 and overrode the rule that L-2 must land first. | e14, e20 |
+| E5 | event log | The scheduler made every claim and logged its fixed default rule as the reason for both client and model. | e02, e05, e15, e30 |
 | E6 | event log | Each heartbeat moved the claim's expiry to 15 minutes later. | e02, e05, e07, e08, e09, e15, e18, e30, e35, e36 |
 | E7 | event log | L-1 and L-2 started from the default branch. | e03, e06, e31 |
 | E8 | event log | L-3 started from C-2. | e16 |
 | E9 | file state | At minute 95 all four worktrees remained. The first L-1 worktree held unpushed edits. | This row. The listing is invented. |
 | E10 | event log | The scheduler requested each review and logged passing checks as the reason. | e11, e12, e22, e23 |
-| E11 | event log | The same attempt fixed the finding on C-2 in its original worktree. | e06, e13, e17 |
+| E11 | event log | The same attempt pushed a revision from its original worktree, marked as the fix for the finding on C-2. | e06, e13, e17 |
 | E12 | code host record | C-2 was approved at c2r2. Merging C-3 produced c2r3, and the code host accepted the older approval for it. | e20, e25, e32 |
 | E13 | code host record | A person merged C-3 into C-2, then merged C-2 into the default branch. | e25, e33 |
 | E14 | event log | The scheduler closed L-3 and logged the merge of C-3 as the reason, 12 minutes before its work reached the default branch. | e26, e33 |
-| E15 | event log | A person reported the stall 51 minutes after the last heartbeat, then released the claim. | e09, e28, e29 |
-| E16 | event log | The scheduler claimed L-1 again as an automatic retry, and the new attempt used a fresh worktree. | e29, e30, e31 |
+| E15 | event log | A person checking by hand reported the stall 51 minutes after the last heartbeat. The claim was still held, and they released it. | e09, e28, e29 |
+| E16 | event log | The scheduler claimed L-1 again as an automatic retry, and the new attempt used a fresh worktree that inherited nothing from the first. | e03, e29, e30, e31 |
 
 ## Intake
 
@@ -80,7 +80,7 @@ Look for the start time of a dependent issue against the landing time of its pre
 | Intended | scheduler | held until landed | E1 |
 | Observed | person | started on top | E4, E8 |
 
-Notes: Only one dependent issue appeared in the window.
+Notes: The person made the decision. The scheduler and worker then carried it out as usual.
 
 Open question: Would the scheduler have held L-3 if nobody had stepped in?
 

@@ -22,8 +22,8 @@ def sections(text):
     """Split into (heading, line number, [(line number, line), ...]), keyed by any heading."""
     found = [("", 1, [])]
     for number, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
-        if "<!--" in line or line.startswith(("```", "~~~")):
+        line = line.rstrip()
+        if "<!--" in line or line.lstrip().startswith(("```", "~~~")):
             raise WorksheetError(number, "comments and code fences are not supported")
         if re.match(r"#+ ", line):
             found.append((line, number, []))
@@ -34,13 +34,18 @@ def sections(text):
 
 def table(lines, number, header):
     """Return the rows of the one table allowed in a section as (line number, cells)."""
-    rows = [(n, [cell.strip() for cell in line.strip("|").split("|")])
-            for n, line in lines if line.startswith("|")]
-    if len(rows) < 2 or rows[0][1] != header or set("".join(rows[1][1])) != {"-"}:
+    rows = []
+    for n, line in lines:
+        if "|" in line:
+            if len(line) < 2 or line[0] != "|" or line[-1] != "|":
+                raise WorksheetError(n, "use | only in table rows, as the first and last character")
+            rows.append((n, [cell.strip() for cell in line[1:-1].split("|")]))
+    if (len(rows) < 2 or rows[0][1] != header or len(rows[1][1]) != len(header)
+            or not all(re.fullmatch(r"-+", cell) for cell in rows[1][1])):
         raise WorksheetError(number, "section needs its original table header")
     first, last = rows[0][0], rows[-1][0]
     if last - first != len(rows) - 1 or any(n == last + 1 for n, _ in lines):
-        raise WorksheetError(number, "start every table row with | and leave a blank line after the table")
+        raise WorksheetError(number, "keep table rows together and leave a blank line after them")
     for n, cells in rows:
         if len(cells) != len(header):
             raise WorksheetError(n, f"table row needs {len(header)} cells")
@@ -70,7 +75,7 @@ def fixed(lines):
 
 def template():
     """Read every allowed answer from the published worksheet, never from an operator's copy."""
-    vocabulary, transitions = {}, []
+    vocabulary, stages, transitions = {}, [], []
     for heading, number, lines in sections(WORKSHEET.read_text(encoding="utf-8")):
         if heading == "## Answers":
             for label in ("Owners", "Records", "Statements"):
@@ -78,7 +83,9 @@ def template():
         elif heading.startswith("### "):
             choices = codes(labelled(lines, number, "Choices")) + ["other"]
             transitions.append((heading[4:], fixed(lines), choices))
-    return vocabulary, transitions
+        elif not lines:
+            stages.append(heading)
+    return vocabulary, stages, transitions
 
 
 def read_evidence(lines, number, vocabulary):
@@ -140,7 +147,7 @@ def merge(rows):
 
 def export(text):
     """Validate a worksheet and return only listed answers. Free text is never copied."""
-    vocabulary, expected = template()
+    vocabulary, stages, expected = template()
     found = sections(text)
     singles = {}
     for name in ("## Scope", "## Evidence"):
@@ -161,6 +168,10 @@ def export(text):
             raise WorksheetError(number, f"expected transition {name} here")
     if len(filled) != len(expected):
         raise WorksheetError(1, f"expected {len(expected)} transitions, found {len(filled)}")
+
+    for heading, number, lines in found[found.index(filled[0]):]:
+        if not heading.startswith("### ") and (heading not in stages or lines):
+            raise WorksheetError(number, "add nothing between transitions but the stage headings")
 
     transitions = []
     for (name, wording, choices), (_, number, lines) in zip(expected, filled):
