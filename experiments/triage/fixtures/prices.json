@@ -1,0 +1,8 @@
+{
+  "note": "Invented prices for invented models. None of these is a real rate.",
+  "currency": "USD",
+  "per_million": {
+    "small-example": {"input": "0.10", "output": "0.40"},
+    "medium-example": {"input": "1", "output": "4"}
+  }
+}
