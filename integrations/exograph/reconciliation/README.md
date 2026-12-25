@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 63 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+The suites run 64 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -93,7 +93,7 @@ python3 -m integrations.exograph.reconciliation.save commit --settings settings.
   --task task.json --result result.json --current-revision COMMIT
 ```
 
-`save` is `worker_write` with one more check. The task names its `destination`, which is the service and the vault that the settings gave the worker when `correct` ran. If the settings lead anywhere else at `preview` or `commit`, the answer is `rejected` with `wrong_target`, and nothing is sent. That holds after an approval too. `worker_write` itself refuses a task with a `destination` as invalid, so nobody saves a correction without this check by mistake. If a worker moves to another vault, run `correct` again.
+`save` is `worker_write` with one more check. The task names its `destination`, which is the service and the vault that the settings gave the worker when `correct` ran. If the settings lead anywhere else at `preview` or `commit`, the answer is `rejected` with `wrong_target`, and nothing is sent. That holds after an approval too. `worker_write` itself refuses a task with a `destination` as invalid, so nobody saves a correction without this check by mistake. If a worker moves to another vault or service, look the record up there and run `correct` with that copy.
 
 Use the commit that a fresh reconciliation names as `--current-revision`. An approved correction is then refused as `stale_revision` once a reversal is known.
 
@@ -104,7 +104,7 @@ Use the commit that a fresh reconciliation names as `--current-revision`. An app
 | `unsettled` | No landing is certain. This includes open or closed pull requests, green checks and a GitHub outage |
 | `ambiguous` | Several pull requests claim to reverse the landing. A person has to look |
 
-- The correction cites the earlier record with its author, the merge and, if you pass one, a line of the settled commit as `anchor`. For a stacked merge, that commit is the one of the pull request that carried it to the default branch. Without an anchor it is saved as a hypothesis. The earlier record counts as shared only if it is in the same vault, and the line only if `anchor["shared"]` is `True`. The policy answers `private_source` to anything else.
+- The correction cites the earlier record with its author, the merge and, if you pass one, a line of the settled commit as `anchor`. For a stacked merge, that commit is the one of the pull request that carried it to the default branch. Without an anchor it is saved as a hypothesis. The earlier record counts as shared only if it was read from the same service and vault that the correction goes to, and the line only if `anchor["shared"]` is `True`. The policy answers `private_source` to anything else. The reader notes the service, because two services can have vaults of the same name. The event `handoff` in the task names both. A service is known by its `endpoint`, so another address of the same service counts as another one.
 - The texts are fixed sentences with pull request numbers. No comment or worker text is copied.
 - The author of a record cannot correct it. The policy answers `self_endorsement`.
 - Its attempt ID comes from the facts, not from the snapshot. The same facts find the same record, and a second identity with the same facts gets `duplicate`. Another review, attestation or anchor gives a new proposal, which the policy compares with the saved one. The text gives only the number of reviews. The event `landing` in the task names all reviews and attestations, and the approved record holds its digest. Keep the task file.

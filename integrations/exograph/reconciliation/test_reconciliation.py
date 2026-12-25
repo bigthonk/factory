@@ -18,7 +18,7 @@ from integrations.exograph.reconciliation import __main__ as demo
 from integrations.exograph.reconciliation import reader, report, save, worker
 from integrations.exograph.reconciliation.corrections import (
     VERDICTS, correct, link, verified_landing)
-from integrations.exograph.reconciliation.reader import locator, preflight, record_id
+from integrations.exograph.reconciliation.reader import located, locator, preflight, record_id
 from integrations.exograph.worker_write import Writer, service
 from integrations.exograph.worker_write.demo import example
 from integrations.exograph.worker_write.record import build, note_path, parse, sha256
@@ -138,8 +138,8 @@ class Case(unittest.TestCase):
 
     def stored(self, issue=7):
         place = note_path("sample/export", issue)
-        return [saved for saved in (parse(line, VAULT, place) for line in self.notes.get(place, []))
-                if saved]
+        return [located(saved, self.given["endpoint"]) for saved in (
+            parse(line, VAULT, place) for line in self.notes.get(place, [])) if saved]
 
     def look(self, identity=B, supervisor=None, owns=lambda attempt: True, **changes):
         task = dict(dict(repository="sample/export", issue="7", revision=R1, attempt="7:2",
@@ -682,6 +682,36 @@ class CorrectionTests(Case):
         self.assertEqual(self.relay.appends, 1)
         self.configure()
         self.assertEqual(run("commit")[1]["status"], "saved")
+
+    def test_the_same_vault_name_at_another_service_is_another_vault(self):
+        saved = self.shortcut()
+        [record] = self.look(identity=A).records
+        self.assertEqual(locator(record), locator(saved))
+        with TeamService() as second, Relay(second.url) as relay:
+            for number, identity in enumerate(self.given["workers"]):
+                (self.folder / ("token-%d" % number)).write_text(
+                    second.tokens[identity], encoding="utf-8")
+            self.configure(endpoint=relay.url)  # The vault keeps its name.
+            outcome = self.outcome(record, self.landed)
+            proposal = correct(record, outcome, self.landed, A, self.settings, ANCHOR)
+            self.assertEqual(proposal.task["destination"], dict(server=relay.url, vault=VAULT))
+            self.assertFalse(proposal.task["sources"]["event:handoff"]["shared"])
+            self.assertEqual([proposal.task["events"][0][name] for name in ("x_server", "x_vault")],
+                             [self.given["endpoint"], VAULT])
+            answer = self.offer(proposal.task, proposal.result)
+            self.assertEqual((relay.appends, second.memory.notes), (0, {}))
+            self.assertEqual((answer.status, answer.reasons), ("rejected", ("private_source",)))
+            self.assertEqual((relay.requests, len(self.previews), self.relay.appends), (0, 1, 1))
+
+            # If the second service holds the record itself, its own copy can be corrected there.
+            second.memory.notes.update(copy.deepcopy(self.notes))
+            [record] = self.look(identity=A).records
+            proposal = correct(record, outcome, self.landed, A, self.settings, ANCHOR)
+            self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+            self.assertEqual((relay.appends, self.relay.appends), (1, 1))
+        with self.assertRaises(ValueError):  # A record that does not say where it is.
+            correct(parse(self.notes[note_path("sample/export", 7)][-1], VAULT, note_path(
+                "sample/export", 7)), outcome, self.landed, A, self.settings)
 
     def test_a_reversal_keeps_its_attestation(self):
         saved = self.shortcut()

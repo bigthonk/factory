@@ -157,7 +157,9 @@ def _handoffs(trace, stored, log, workers, labels):
     for entry in trace.handoffs:
         want, source = entry["saved"], locator(entry["saved"])
         copies = found.pop(record_id(want), [])
-        kept = copies == [want]
+        # The approved record also knows its service, which is no part of the content.
+        kept = [(copy.key, copy.candidate, copy.record) for copy in copies] == [
+            (want.key, want.candidate, want.record)]
         have = copies[0] if kept else None
         # What the launcher vouched for, against what a reader finds in memory now.
         task = load_task(entry["task"]) if entry["corrects"] is None else unbound(entry["task"])[1]

@@ -12,7 +12,7 @@ from pathlib import Path
 from integrations.exograph import worker_read
 from integrations.exograph.client.hosted import HostedClient
 from integrations.exograph.preflight import Claim, Limits, Query, Status, retrieve
-from integrations.exograph.worker_write.record import build, sha256
+from integrations.exograph.worker_write.record import Saved, build, sha256
 from integrations.exograph.worker_write.remote import Remote, WrongWorker
 from integrations.exograph.worker_write.settings import latest_decision, load_settings
 from integrations.exograph.worker_write.task import ISSUE, decode, load_json
@@ -21,6 +21,21 @@ from workers.memory import State, Supervisor
 LIMITS = Limits(tokens=4096)
 RUN = "outcomes"  # Corrections are no attempt of a worker, so they have a run of their own.
 OBSERVER = "service:github-outcomes"
+
+
+@dataclass(frozen=True, repr=False)
+class Located(Saved):
+    """A record and the service that holds it. The record itself names only its vault, and
+    two services can have vaults of the same name."""
+    server: str
+
+    @property
+    def source(self):
+        return dict(server=self.server, vault=self.candidate["vault"])
+
+
+def located(saved, server):
+    return Located(saved.key, saved.candidate, saved.record, server)
 
 
 def record_id(saved):
@@ -82,7 +97,7 @@ def approved(settings, previews, vault):
         if (decision is not None and decision["decision"] == "approve"
                 and decision["digest"] == shown["digest"]
                 and decision["approver"] in settings.approvers):
-            saved = build(preview["content"], shown["digest"])
+            saved = located(build(preview["content"], shown["digest"]), place["server"])
             found[saved.key] = saved
     return found
 
@@ -194,7 +209,8 @@ def preflight(task, identity, settings, previews, *, supervisor=None,
         try:
             remote.open()
             _, here = remote.saved()
-            records = (*here, *remote.elsewhere())
+            records = [located(saved, settings.client.endpoint)
+                       for saved in (*here, *remote.elsewhere())]
         except WrongWorker:
             raise PermissionError from None
         finally:
