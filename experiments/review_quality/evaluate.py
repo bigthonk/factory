@@ -68,7 +68,7 @@ def added(revision):
 
 def words(value):
     """Lowercase words with single spaces, so punctuation cannot hide a name."""
-    return f" {' '.join(re.findall('[a-z0-9]+', value.lower()))} "
+    return f" {' '.join(re.findall(r'[^\W_]+', value.lower()))} "
 
 
 class Study:
@@ -178,7 +178,8 @@ class Study:
             "author_provider": self.person(revision["author"]).get("provider"),
         }
         visible = words(" ".join((change["criteria"], change["revision"], change["diff"])))
-        for hidden in [revision["author"], *(defect["id"] for defect in self.key[case_id])]:
+        authors = [r["author"] for r in case["revisions"]]
+        for hidden in authors + [defect[part] for defect in self.key[case_id] for part in ("id", "claim")]:
             if words(hidden) in visible:
                 raise ValueError(f"the packet would show {hidden!r}")
         return BlindReview(change, self.key[case_id])
@@ -194,6 +195,7 @@ class Trial:
         self.revisions, self.authors = [], set()
         self.reviews, self.effort, self.flags = [], [], []
         self.known, self.rulings = set(), {}  # finding IDs, and what each turned out to be
+        self.credited = set()  # finding IDs that a counted review has raised so far
         self.asked, self.answered, self.waits, self.unanswered = None, False, [], 0
         self.obstacles = []  # what kept the current revision from an ordinary review
         self.stop = None  # an outcome that only an operator may move past
@@ -249,7 +251,9 @@ class Trial:
             problem = self.study.clash(identity(event, "adjudicator"), self.involved)
             if problem:
                 self.flag(event, "non-independent adjudicator", problem)
-            self.effort.append((event, {item["id"] for item in event["decisions"]}, minutes))
+            decided = {item["id"] for item in event["decisions"]}
+            if not decided or decided & self.credited:
+                self.effort.append(minutes)
 
     def review(self, event):
         who, served = identity(event, "reviewer"), event.get("model")
@@ -284,8 +288,11 @@ class Trial:
         elif counts:
             if self.asked is not None:
                 self.waits.append(event["minute"] - self.asked)
-            self.asked, self.answered = None, True
-        self.known.update(item["id"] for item in event["findings"])
+                self.asked, self.answered = None, True
+        found = {item["id"] for item in event["findings"]}
+        self.known |= found
+        if counts:
+            self.credited |= found
         self.reviews.append({
             "revision": event["revision"], "findings": event["findings"], "stale": stale,
             "counts": counts, "independent": not problem, "minutes": count(event, "minutes"),
@@ -306,6 +313,10 @@ class Trial:
                 raise ValueError(f"finding {row['finding']!r} was not reported")
             if detail and text(row, *detail) not in (defects if kind == "defect" else self.known):
                 raise ValueError(f"unknown {detail[0]} {row[detail[0]]!r}")
+        ruled = {row["finding"] for row in rows}
+        if ruled & self.credited and ruled - self.credited:
+            raise ValueError("grade findings from counted reviews and from other reviews separately, "
+                             "so their minutes can be told apart")
         self.graders.add(who)
         if problem:
             return self.flag(event, "non-independent adjudicator", f"{who}: {problem}; rulings ignored")
@@ -319,7 +330,8 @@ class Trial:
                 result = (kind, row["defect"] if kind == "defect" else finding)
             if self.rulings.setdefault(finding, result) != result:
                 raise ValueError(f"conflicting rulings on {finding!r}")
-        self.effort.append((event, {row["finding"] for row in rows}, minutes))
+        if ruled & self.credited:
+            self.effort.append(minutes)
 
     def finish(self, routed):
         """Score the trial. It either counts as a whole or not at all."""
@@ -348,13 +360,6 @@ class Trial:
                     pending.add(target)
                 else:  # a defect that is not in this revision is a false alarm too
                     (extra if kind == "extra" else false).add(result)
-        reported = {item["id"] for review in counted for item in review["findings"]}
-        for event, ruled, _ in self.effort:
-            if event["kind"] == "graded" and ruled & reported and ruled - reported:
-                raise ValueError(f"event {event['id']!r}: grade findings from counted reviews and "
-                                 "from other reviews separately, so their minutes can be told apart")
-        self.effort = [minutes for _, ruled, minutes in self.effort if not ruled or ruled & reported]
-
         if not self.revisions:
             reason = "not run"
         elif not any(r["revision"] == self.head for r in current):
@@ -440,12 +445,12 @@ def evaluate(study, log, limit=5):
               for case, row in study.cases.items() for arm in study.arms}
     events, seen, last = [], {}, 0
     for event in log:
-        key = text(event, "id")
+        key, content = text(event, "id"), json.dumps(event, sort_keys=True)
         if key in seen:
-            if event != seen[key]:
+            if content != seen[key]:
                 raise ValueError(f"conflicting event ID {key!r}")
             continue
-        seen[key] = event
+        seen[key] = content
         try:
             required, optional = FIELDS[choice(event, "kind", tuple(FIELDS))]
             fields(event, "event", COMMON | required, optional)

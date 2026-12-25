@@ -13,7 +13,6 @@ from review.route import route
 # These load from providers/, which evaluate.py puts on the path.
 from clients import fake_clients
 from config import load_config
-from contract import strict_json
 from selection import run
 
 FIXTURES = ev.HERE / "fixtures"
@@ -182,25 +181,40 @@ class BlindingTests(unittest.TestCase):
 
     def test_a_quoted_answer_is_refused(self):
         # Loading fails, so a contaminated case can be neither handed out nor scored.
-        with self.assertRaisesRegex(ValueError, "c@r1: the change already quotes"):
-            small([("r1", "author", "bad()  # it calls the wrong thing")])
+        for quote in ("it calls the wrong thing", "_It calls the wrong thing_", "it_calls-the WRONG thing."):
+            with self.subTest(quote), self.assertRaisesRegex(ValueError, "c@r1: the packet would show"):
+                small([("r1", "author", "bad()  # " + quote)])
 
     def test_other_hidden_names_are_refused(self):
         for line in ("bad()  # by Author", "bad()  # BUG"):
             with self.subTest(line), self.assertRaisesRegex(ValueError, "the packet would show"):
                 small([("r1", "author", line)])
+        with self.assertRaisesRegex(ValueError, "c@r2: the packet would show 'gem'"):
+            small([("r1", "gem", "bad()"), ("r2", "author", "fine()  # first written by gem")])
         small([("r1", "author", "bad()  # debugger")])
 
     def test_gemini_route_reviews_blind_and_the_authors_provider_cannot(self):
         config = load_config(PROVIDERS / "operator.json")
         capacity = {name: {"state": "available", "overages_off": True} for name in config.routes}
-        response = strict_json((PROVIDERS / "responses.json").read_text(encoding="utf-8"))["gemini_review"]
+        found = [{"severity": "blocker", "path": "ledger.py", "line": 2, "claim": "Negative cents move money back"}]
+        envelope = {"status": "SUCCESS", "structured_output": {"findings": found}, "usage": None}
+        response = {"exit_code": 0, "seconds": 360, "stderr": "", "stdout": json.dumps(envelope)}
         packet = self.study.packet("case-01", "r1")
         result = run(config, packet.request(ev.BUDGET), capacity, fake_clients(config, {"gemini-plan": [response]}))
         self.assertEqual((result.state, result.route), ("succeeded", "gemini-plan"))
         self.assertRaises(PermissionError, packet.prior_conclusions)
         packet.record(result)
         self.assertEqual(packet.prior_conclusions(), self.study.key["case-01"])
+
+        # The recorded outcome becomes a review in the log and is scored.
+        findings = [dict(id=f"f{n}", scope="in", severity=f["severity"], claim=f["claim"])
+                    for n, f in enumerate(result.outcome.output["findings"], 1)]
+        events = [dict(START, author="author-1"),
+                  review(*findings, reviewer="reviewer-gemini", minutes=result.outcome.seconds // 60),
+                  graded(("f1", "defect", "negative-amount"), adjudicator="person-1")]
+        report = ev.evaluate(self.study, [dict(e, issue="case-01", arm="gemini") for e in log(*events)])
+        row = next(r for r in report["trials"] if (r["case"], r["arm"]) == ("case-01", "gemini"))
+        self.assertEqual((row["caught"], row["missed"]), (["negative-amount"], ["unknown-target"]))
 
         self.study.cases["case-01"]["revisions"][0]["author"] = "reviewer-gemini"
         result = run(config, self.study.packet("case-01", "r1").request(ev.BUDGET), capacity)
@@ -356,6 +370,9 @@ class ScoringTests(unittest.TestCase):
         others = review(finding("f2"), reviewer="other")
         row, totals, _ = score(review(finding()), others, HIT, graded(("f2", "false"), minutes=50), study=study)
         self.assertEqual((totals["adjudication_minutes"]["sum"], row["false_positives"]), (2, 0))
+        # Work on a stand-in's finding is not charged to a reviewer who raises it later.
+        totals = score(review(finding(), reviewer="other"), dict(HIT, minutes=50), review(finding()), study=study)[1]
+        self.assertEqual((totals["caught"], totals["adjudication_minutes"]["of"]), (1, 0))
         with self.assertRaisesRegex(ValueError, "'e3': grade findings"):
             score(review(finding()), others, graded(("f1", "defect", "bug"), ("f2", "false")), study=study)
 
@@ -382,6 +399,12 @@ class ScoringTests(unittest.TestCase):
         again = (dict(ask, minute=10), review(minute=12))
         totals = score(ask, dict(ask, minute=2), review(minute=9), *again)[1]
         self.assertEqual(totals["turnaround"], {"median": 8, "max": 8, "answered": 1, "unanswered": 0})
+
+    def test_a_review_nobody_asked_for_does_not_hide_a_later_request(self):
+        ask = dict(kind="requested", revision="r1")
+        totals = score(review(), ask, review())[1]
+        self.assertEqual(totals["turnaround"], {"median": 1, "max": 1, "answered": 1, "unanswered": 0})
+        self.assertEqual(score(review(), ask)[1]["turnaround"]["unanswered"], 1)
 
     def test_only_cases_with_the_same_defects_are_shared(self):
         study, events = ev.load(FIXTURES)
@@ -438,6 +461,8 @@ class InputTests(unittest.TestCase):
     def test_exact_repeat_is_ignored(self):
         events = log(START, review(finding()), HIT)
         self.assertEqual(ev.evaluate(small(), events), ev.evaluate(small(), events + events[1:2]))
+        with self.assertRaisesRegex(ValueError, "conflicting event ID"):
+            ev.evaluate(small(), events + [dict(events[1], minute=True)])
 
     def test_bad_cases_and_keys(self):
         with self.assertRaisesRegex(ValueError, "anchor"):

@@ -16,7 +16,7 @@ python3 -m unittest discover -s experiments/review_quality
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 45 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
+The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 46 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report.
 
 ## Sample result
 
@@ -73,7 +73,7 @@ The last flag points at a gap in the review path. The router compares names, not
 | False positives | Distinct blocker or should-fix findings ruled false, or that describe a defect the reviewed revision does not have |
 | Repeats | Findings that match one the same arm already raised in that trial |
 | Review minutes | All counted reviews in scored trials, including stale ones and repeats |
-| Adjudication minutes | Time spent ruling on findings from counted reviews, plus formal adjudications. Record grading of other reviews in a separate event. An adjudication counts in full unless all its decisions are about other reviews. |
+| Adjudication minutes | Time spent ruling on findings from counted reviews, plus formal adjudications. Only findings that a counted review had already raised at that point count. Record grading of other findings in a separate event. An adjudication counts in full unless all its decisions are about other findings. |
 | Turnaround | From the first request for a revision to the first counted review of it while it is current. This is elapsed time, over all trials. Later rounds on the same revision are not measured again. A revision that was requested but got no such review is counted as unanswered. |
 | Cost | Cents, with estimated and billed kept apart |
 
@@ -96,7 +96,7 @@ Unknown minutes and costs are shown with their coverage. A rate is left blank if
 | [roster.json](fixtures/roster.json) | The reviewer for each arm, the model behind each identity and the family of each model. A person has `"person": true`. |
 | [log.jsonl](fixtures/log.jsonl) | What happened, ordered by minute. Exact repeats of an event are ignored. |
 
-`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. It is also refused if it would show the author's name or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
+`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. The reviewer sees only the criteria, revision and diff. It is also refused if it would show the name of anyone who authored the case or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
 
 ## Proposed event extension
 
