@@ -6,8 +6,8 @@ fixed words and labels. Names, text, commits and locators stay in the trace.
 """
 import json
 
-from integrations.exograph.reconciliation.corrections import RUN, VERDICTS
-from integrations.exograph.reconciliation.reader import locator, record_id
+from integrations.exograph.reconciliation.corrections import VERDICTS
+from integrations.exograph.reconciliation.reader import disputes, locator, record_id
 from integrations.exograph.policy import KINDS
 from integrations.exograph.worker_write.task import load_task
 from metrics.memory import report as reuse
@@ -21,6 +21,7 @@ LOOKUPS = {"ok": "ok", "no_hits": "no_hits", "stale": "stale", "partial": "degra
 UNSAVED = ("denied", "unavailable", "unresolved")  # Of `worker_write`. Memory was in the way.
 SAVES = (*UNSAVED, "saved", "no_record", "needs_approval", "approved", "rejected", "duplicate",
          "not_attempted", "disabled")
+CHECKS = ("passed", "failed")
 LANDINGS = ("landed", "replaced, landed", "landed, reversed", "replaced, landed, reversed")
 STAGES = ("retrieved", "read", "cited", "verified")
 
@@ -32,6 +33,7 @@ class Trace:
         self.job, self.memory, self.runs = [], [], []
         self.minute = 0
         self.checks = []    # (attempt, revision, result) of each check, in order
+        self.heads = {}     # attempt -> last revision that an event or a check was about
         self.saves = {}     # attempt -> last status of its handoff
         self.handoffs = []  # one entry for each saved record, in order
         self.routine = 0    # results and outcomes that held nothing new for memory
@@ -47,6 +49,8 @@ class Trace:
         self.runs.append(event)
         self.minute = max(self.minute, event["event_ms"] // 60000)
         kind, issue = event["kind"], event["issue"]
+        if "revision" in event:
+            self.heads[event["attempt"]] = event["revision"]
         if kind == "started":
             self.add("job", kind, issue, attempt=event["attempt"])
         else:
@@ -58,6 +62,7 @@ class Trace:
 
     def failed(self, issue, attempt, revision):
         """Record a failed check. V1 events have no kind for it."""
+        self.heads[attempt] = revision
         self.checks.append((attempt, revision, "failed"))
         self.add("job", "failed", issue, change="pull-" + self.pulls()[attempt])
 
@@ -124,22 +129,24 @@ def _handoffs(trace, stored, workers, labels):
                  for row in have.candidate["citations"]} if have else set()
         author = entry["task"]["attempt"]["actor"]
         decision, landing = entry["outcome"] or (None, None)
-        origin, assigned = "reconciliation", author
-        if want.candidate["run"] != RUN:
-            attempt = want.candidate["attempt"]
-            origin, assigned = labels["attempt"][attempt], workers[attempt]
         old = entry["corrects"]
+        origin, assigned = "reconciliation", author
+        if old is None:
+            attempt = want.candidate["attempt"]
+            origin, assigned = labels["attempt"].get(attempt), workers.get(attempt)
+        same = bool(have) and have.record.author == author
         yield dict(
             handoff=labels["evidence"][source], issue=labels["issue"][want.candidate["issue"]],
             kind=_word(want.candidate["kind"], KINDS), recorded_by=labels["worker"][author],
             made_in=origin, stored_as_approved=kept,
-            author_kept=bool(have) and have.record.author == author == assigned,
+            # None means that nobody recorded who was assigned.
+            author_kept=None if same and assigned is None else same and author == assigned,
             citations=len(cited), citations_kept=len(cited & vouched & still),
             other_workers=_used(attempts, source),
             review=_word(decision, VERDICTS), landing=_word(landing, LANDINGS),
             corrects=None if old is None else labels["evidence"]["handoff:%d" % old],
             link_kept=None if old is None else bool(have) and (
-                old in have.candidate["disagrees_with"]
+                old in disputes(have.candidate)
                 and any(origin == "handoff:%d" % old for origin, _, _ in still)))
     if found:
         raise ValueError("memory holds a record that nobody approved here")
@@ -162,8 +169,9 @@ def _attempts(trace, workers, labels):
             continue
         name = start["attempt"]
         events = [event for event in trace.runs if event["attempt"] == name]
-        head = ([event["revision"] for event in events if "revision" in event] or [None])[-1]
-        checks = [(revision, result) for attempt, revision, result in trace.checks if attempt == name]
+        head = trace.heads.get(name)
+        checks = [(revision, _word(result, CHECKS))
+                  for attempt, revision, result in trace.checks if attempt == name]
         last = next((result for revision, result in reversed(checks) if revision == head), None)
         looks = [row["status"] for row in trace.memory
                  if row["kind"] == "lookup" and row["attempt"] == name]
@@ -177,7 +185,7 @@ def _attempts(trace, workers, labels):
                       else False if last else None)
         yield dict(
             attempt=labels["attempt"][name], issue=labels["issue"][start["issue"]],
-            worker=labels["worker"][workers[name]], lookup=looks[-1] if looks else None, save=save,
+            worker=labels["worker"].get(workers.get(name)), lookup=looks[-1] if looks else None, save=save,
             checks=[result for _, result in checks], last_check=last, review=review, landed=landed,
             memory_failed=memory_failed, job_failed=job_failed)
 
@@ -186,17 +194,23 @@ def build(trace, stored):
     """Join a trace with the records that a separate client read back from memory."""
     workers = {row["attempt"]: row["worker"] for row in trace.memory if row["kind"] == "assigned"}
     labels = dict(
-        issue=_labels((row["issue"] for row in trace.job), "issue"),
+        issue=_labels((*(row["issue"] for row in (*trace.job, *trace.runs)),
+                       *(entry["saved"].candidate["issue"] for entry in trace.handoffs)), "issue"),
         attempt=_labels((e["attempt"] for e in trace.runs if e["kind"] == "started"), "attempt"),
         # An author who was never assigned still gets a label, and is reported as a mismatch.
         worker=_labels((*workers.values(), *(entry["task"]["attempt"]["actor"]
                                              for entry in trace.handoffs)), "worker"),
-        # The same order of first mention as in the memory report.
-        evidence=_labels((name for row in trace.memory for name in (
-            [row["evidence"]] if row["kind"] == "wrote" else row.get("evidence", ()))), "evidence"))
+        # The same order of first mention as in the memory report, then what it did not log.
+        evidence=_labels((
+            *(name for row in trace.memory for name in (
+                [row["evidence"]] if row["kind"] == "wrote" else row.get("evidence", ()))),
+            *(name for entry in trace.handoffs for name in (locator(entry["saved"]), *(
+                [] if entry["corrects"] is None else ["handoff:%d" % entry["corrects"]])))),
+            "evidence"))
     memory = reuse.build(list(enumerate(trace.job, 1)), list(enumerate(trace.memory, 1)))
     card = scorecard.build(trace.job)
     attempts = list(_attempts(trace, workers, labels))
+    handoffs = list(_handoffs(trace, stored, workers, labels))
     quadrants = {name: sum((row["memory_failed"], row["job_failed"]) == pair for row in attempts)
                  for name, pair in dict(neither=(False, False), memory_only=(True, False),
                                         job_only=(False, True), both=(True, True)).items()}
@@ -204,6 +218,8 @@ def build(trace, stored):
     tokens = {row["attempt"]: row["tokens"] for row in trace.memory if row["kind"] == "usage"}
     costs = []
     for name, label in labels["issue"].items():
+        if name not in card["issues"]:
+            continue
         own = [e["attempt"] for e in trace.runs if e["kind"] == "started" and e["issue"] == name]
         known = [tokens[a] for a in own if a in tokens]
         actual = card["issues"][name]["cost"]["actual"]
@@ -212,6 +228,7 @@ def build(trace, stored):
                           usd_covered=actual["attempts_covered"]))
     ran = len(attempts)
     gaps = [
+        ("worker assignments", sum(row["worker"] is None for row in attempts), ran, "attempts"),
         ("lookups", sum(row["lookup"] is None for row in attempts), ran, "attempts"),
         ("handoff results", sum(row["save"] is None for row in attempts), ran, "attempts"),
         ("check of the last revision", sum(row["last_check"] is None for row in attempts), ran,
@@ -229,14 +246,16 @@ def build(trace, stored):
     ]
     return dict(
         schema=SCHEMA, simulated=True, as_of_minute=memory["as_of_minute"],
-        handoffs=list(_handoffs(trace, stored, workers, labels)), attempts=attempts,
+        handoffs=handoffs, attempts=attempts,
         failures=quadrants, costs=costs,
         unavailable=[dict(measure=name, missing=missing, of=of, unit=unit)
                      for name, missing, of, unit in gaps if missing],
         outcomes=dict(landed=card["summary"]["outcomes"]["landed"],
                       accepted=card["summary"]["outcomes"]["accepted"],
                       reopened=card["summary"]["outcomes"]["reopened"], issues=len(costs)),
-        writes=dict(records=len(stored), routine_not_saved=trace.routine,
+        writes=dict(approved=len(handoffs), found=len(stored),
+                    as_approved=sum(row["stored_as_approved"] for row in handoffs),
+                    routine_not_saved=trace.routine,
                     telemetry_events_kept_local=len(trace.job) + len(trace.memory) + len(trace.runs)),
         memory=memory)
 
@@ -271,9 +290,9 @@ def to_markdown(report):
     ]
     lines += table(["Handoff", "Issue", "Made in", "Kind", "Recorded by", "Stored as approved", "Author kept",
                     "Evidence kept", "Corrects", "Link kept"], [
-        [row["handoff"], row["issue"], row["made_in"], row["kind"], row["recorded_by"],
+        [row["handoff"], row["issue"], _say(_known(row["made_in"])), row["kind"], row["recorded_by"],
          _say(row["stored_as_approved"]),
-         _say(row["author_kept"]), "%d of %d" % (row["citations_kept"], row["citations"]),
+         _say(_known(row["author_kept"])), "%d of %d" % (row["citations_kept"], row["citations"]),
          _say(row["corrects"]), _say(row["link_kept"])] for row in report["handoffs"]])
     lines += [
         "## Handoffs actually used", "",
@@ -295,7 +314,8 @@ def to_markdown(report):
     ]
     lines += table(["Attempt", "Issue", "Worker", "Lookup", "Save", "Memory failed", "Checks", "Review",
                     "Landed", "Job failed"], [
-        [row["attempt"], row["issue"], row["worker"], _say(row["lookup"]), _say(row["save"]),
+        [row["attempt"], row["issue"], _say(_known(row["worker"])), _say(row["lookup"]),
+         _say(row["save"]),
          _say(_known(row["memory_failed"])), ", ".join(row["checks"]) or "-", _say(row["review"]),
          _say(row["landed"]), _say(_known(row["job_failed"]))] for row in report["attempts"]])
     lines += [
@@ -323,9 +343,10 @@ def to_markdown(report):
         for row in report["unavailable"]])
     lines += [
         "## Writes to memory", "",
-        "%d approved records. %d results and outcomes held nothing new and were not saved. All %d "
+        "%d approved records were written. A reader found %d, and %d of the approved ones unchanged "
+        "and once. %d results and outcomes held nothing new and were not saved. All %d "
         "telemetry events stayed in local files." % (
-            writes["records"], writes["routine_not_saved"], writes["telemetry_events_kept_local"]), "",
+            writes["approved"], writes["found"], writes["as_approved"], writes["routine_not_saved"], writes["telemetry_events_kept_local"]), "",
         "Evidence available on %d of %d issues with memory. This is one invented story. It shows that the "
         "measures work and says nothing about how much memory helps." % (
             stages["available"]["observed"], stages["available"]["issues"]), "",

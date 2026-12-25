@@ -186,6 +186,15 @@ class Story:
         self.trace.add("job", "accepted", saved.candidate["issue"], changes=["pull-%d" % pull])
         return pull
 
+    def reopen(self, saved, github, reverts):
+        """Log a reversal and the reopened issue if GitHub shows both."""
+        found = self.outcome(saved, github, reverts=reverts)["github"]
+        expect(found["issue_status"] == "reopened" and found["pulls"][-1]["outcome"] == "reverted",
+               "find the reversal and the reopened issue")
+        for number in sorted({row["by_pull"] for row in found["pulls"][-1]["reverts"]}):
+            self.trace.add("job", "landed", saved.candidate["issue"], change="pull-%d" % number)
+        self.trace.add("job", "reopened", saved.candidate["issue"])
+
     def outcome(self, saved, github, lines=None, reverts=()):
         """What became of one handoff, from the review adapter."""
         pull, finding = {"output-format": (11, "output-format"), "empty-export": (12, "empty-export"),
@@ -351,9 +360,8 @@ def steps(story):
     github = read_github(story.folder, reordered(data), "snapshot-4")
     trace.reads.append(True)
     trace.minute = 60
-    trace.add("job", "landed", "7", change="pull-14")
-    trace.add("job", "reopened", "7")
     reverts = story.reversal["reverts"]
+    story.reopen(first, github, reverts)
     for saved, name, line in ((first, "ruling-reversed", 31), (second, "shortcut-reversed", 44)):
         status, outcome, made = story.reconcile(saved, github, name, line, reverts)
         expect(status == "saved" and outcome["github"]["pulls"][-1]["outcome"] == "reverted",

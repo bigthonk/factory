@@ -123,7 +123,7 @@ class Case(unittest.TestCase):
     def look(self, identity=B, supervisor=None, owns=lambda attempt: True, **changes):
         task = dict(dict(repository="sample/export", issue="7", revision=R1, attempt="7:2",
                          paths=["src/export.py"], provider="codex", model="sample"), **changes)
-        return preflight(task, identity, self.settings, self.previews, supervisor=supervisor, owns=owns)
+        return preflight(task, identity, self.settings, lambda: list(self.previews), supervisor=supervisor, owns=owns)
 
     def outcome(self, saved, github, lines=None, reverts=(), pull=12, finding="empty-export"):
         return reconcile(link(saved, pull, finding), self.lines if lines is None else lines,
@@ -242,6 +242,38 @@ class ReaderTests(Case):
             self.assertEqual(worker.work({}, found.brief)["asks"], [locator(saved)])
             del self.notes[place][-1]
 
+    def test_a_correction_keeps_its_target_if_the_note_had_lost_it(self):
+        saved = self.ruling()
+        outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
+        proposal = correct(saved, outcome, self.reversed, B, ANCHOR)
+        place = note_path("sample/export", 7)
+        lost = self.notes[place][:]
+        self.notes[place].clear()
+        self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+        made = self.stored()[-1]
+        self.assertEqual(made.candidate["disagrees_with"], [])
+        self.notes[place][:0] = lost
+        found = self.look()
+        self.assertEqual({row["source"]: (row.get("disagrees_with"), row.get("disputed_by"))
+                          for row in self.rows(found)},
+                         {locator(saved): (None, [locator(made)]), locator(made): ([locator(saved)], None)})
+        self.assertEqual(worker.work({}, found.brief)["asks"], [locator(saved)])
+
+    def test_a_correction_that_arrives_during_the_lookup_counts(self):
+        saved = self.ruling()
+        outcome = self.outcome(saved, self.reversed, None, self.reverts, 11, "output-format")
+        proposal = correct(saved, outcome, self.reversed, B, ANCHOR)
+        elsewhere = reader.Reader.elsewhere
+
+        def slow(remote):
+            self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
+            return elsewhere(remote)
+
+        with patch.object(reader.Reader, "elsewhere", slow):
+            found = self.look()
+        self.assertEqual(len(self.stored()), 2)
+        self.assertEqual(worker.work({}, found.brief)["asks"], [locator(saved)])
+
     def test_an_approval_holds_for_one_service(self):
         self.ruling()
         with Relay(self.service.url) as other:  # The same notes at another address.
@@ -334,7 +366,7 @@ class CorrectionTests(Case):
         self.assertEqual([(row["origin"], row["author"]) for row in made.candidate["citations"]], [
             (locator(saved), B), ("merge:" + LANDED, "service:github-outcomes"),
             ("line-check", "agent:checkout")])
-        self.assertIn("1 review decision (e5)", made.candidate["rationale"])
+        self.assertIn("1 review decision and the merges", made.candidate["rationale"])
         self.assertEqual(self.stored()[0], saved)
         shown = [json.loads(line) for line in self.look(revision=LANDED).brief.splitlines()]
         self.assertEqual([(row["value"], row.get("disagrees_with"), row.get("disputed_by"))
@@ -481,7 +513,7 @@ class CorrectionTests(Case):
                         self.assertEqual(shown.status, "needs_approval", shown.reasons)
                         content = shown.preview["content"]
                         self.assertEqual(content["kind"], "observation" if anchor else "hypothesis")
-                        self.assertIn("5 review decisions (e20, e21, e22 and 2 more)" if verdict == "rejected"
+                        self.assertIn("5 review decisions and" if verdict == "rejected"
                                       else "merges", content["rationale"])
 
     def test_long_names_stay_out_of_the_text_and_in_the_evidence(self):
@@ -492,6 +524,16 @@ class CorrectionTests(Case):
         proposal = correct(saved, self.outcome(saved, self.landed, lines), self.landed, A, ANCHOR)
         self.assertEqual(self.offer(proposal.task, proposal.result).status, "saved")
         self.assertEqual(proposal.task["events"][1]["x_reviews"], " ".join(names))
+
+    def test_a_name_that_reads_like_a_permission_is_no_obstacle(self):
+        saved = self.ruling()
+        for number, name in enumerate(("lgtm", "approved", "ship-it")):
+            lines = encode([json.loads(self.lines[0]), dict(json.loads(self.lines[1]), id=name)])
+            outcome = self.outcome(saved, self.reversed, lines, self.reverts, 11, "output-format")
+            proposal = correct(saved, outcome, self.reversed, B, dict(ANCHOR, line=50 + number))
+            self.assertEqual(proposal.task["events"][1]["x_reviews"], name)
+            self.assertEqual(self.offer(proposal.task, proposal.result).status,
+                             "duplicate" if number else "saved")
 
     def test_a_reversal_keeps_its_attestation(self):
         saved = self.shortcut()
@@ -569,6 +611,21 @@ class AcceptanceTests(Case):
         self.assertEqual(len(story.trace.job), 1)
 
 
+    def test_a_reopened_issue_comes_from_github(self):
+        saved = self.ruling()
+        story = demo.Story(self.folder, self.service, self.relay)
+        story.reopen(saved, self.reversed, self.reverts)
+        self.assertEqual([(row["kind"], row.get("change")) for row in story.trace.job],
+                         [("landed", "pull-14"), ("reopened", None)])
+        closed = copy.deepcopy(self.reversed)
+        closed.snapshot["issues"] = self.landed.snapshot["issues"]
+        closed.snapshot["issues/events"] = self.landed.snapshot["issues/events"]
+        for github, reverts in ((closed, self.reverts), (self.landed, ()), (self.reversed, ()), (None, ())):
+            with self.assertRaises(demo.Surprise):
+                story.reopen(saved, github, reverts)
+        self.assertEqual(len(story.trace.job), 2)
+
+
 class StoryTests(unittest.TestCase):
     """One run of the whole command, and what the report makes of a damaged one."""
 
@@ -635,11 +692,26 @@ class StoryTests(unittest.TestCase):
         def kind_words(trace, stored):
             trace.handoffs[0]["saved"].candidate["kind"] = "private-canary"
 
-        for change in (save_words, outcome_words, landing_words, kind_words):
+        def check_words(trace, stored):
+            trace.checks[-1] = (*trace.checks[-1][:2], "private-canary")
+
+        for change in (save_words, outcome_words, landing_words, kind_words, check_words):
             with self.assertRaises(ValueError) as caught:
                 self.build(change)
             self.assertNotIn("canary", str(caught.exception))
         self.assertNotIn("canary", report.to_json(self.build(review_words)))
+        # Every other word from outside is either refused or replaced by a label.
+        for log in ("runs", "job", "memory"):
+            for number, field in {row["kind"] + field: (number, field) for number, row in enumerate(
+                    getattr(self.trace, log)) for field in row if isinstance(row[field], str)}.values():
+                with self.subTest(log=log, field=field):
+                    try:
+                        result = self.build(lambda trace, stored: getattr(trace, log)[number].update(
+                            {field: "private-canary"}))
+                    except ValueError as error:
+                        self.assertNotIn("canary", str(error))
+                    else:
+                        self.assertNotIn("canary", report.to_json(result) + report.to_markdown(result))
 
     def test_a_dependent_check_is_no_verified_use(self):
         def dependent(trace, stored):
@@ -773,6 +845,39 @@ class StoryTests(unittest.TestCase):
             self.assertEqual(result["failures"]["unknown"], 1, measure)
             self.assertIn(dict(measure=measure, missing=1, of=4, unit="attempts"), result["unavailable"])
             self.assertIn("| unknown |", report.to_markdown(result))
+
+    def test_a_failed_check_without_a_review_is_known(self):
+        trace = report.Trace()
+        trace.observe(dict(self.trace.runs[0]))
+        trace.failed("7", "7:1", R1)
+        row = list(report._attempts(trace, {}, dict(attempt={"7:1": "a"}, issue={"7": "i"}, worker={})))
+        self.assertEqual([(one["last_check"], one["job_failed"]) for one in row], [("failed", True)])
+
+    def test_a_missing_assignment_is_unknown(self):
+        def unassigned(trace, stored):
+            trace.memory[:] = [row for row in trace.memory if row["attempt"] != "8:1"]
+
+        result = self.build(unassigned)
+        self.assertEqual((result["attempts"][3]["worker"], result["attempts"][3]["lookup"]), (None, None))
+        self.assertEqual([row["author_kept"] for row in result["handoffs"]],
+                         [True, True, True, None, True, True])
+        self.assertIn(dict(measure="worker assignments", missing=1, of=4, unit="attempts"),
+                      result["unavailable"])
+        self.assertIn("| unknown |", report.to_markdown(result))
+
+    def test_the_name_of_a_run_does_not_make_a_correction(self):
+        def renamed(trace, stored):
+            trace.handoffs[0]["saved"].candidate["run"] = "outcomes"
+            for row in trace.memory:
+                if row["kind"] == "assigned" and row["attempt"] == "7:1":
+                    row["worker"] = B
+
+        row = self.build(renamed)["handoffs"][0]
+        self.assertEqual((row["made_in"], row["author_kept"]), ("attempt-1", False))
+
+    def test_a_second_copy_is_no_approved_write(self):
+        writes = self.build(lambda trace, stored: stored.append(stored[0]))["writes"]
+        self.assertEqual((writes["approved"], writes["found"], writes["as_approved"]), (6, 7, 5))
 
     def test_missing_measurements_are_counted_and_never_filled_in(self):
         def lose(trace, stored):

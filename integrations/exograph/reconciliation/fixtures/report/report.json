@@ -446,7 +446,9 @@
     }
   ],
   "writes": {
-    "records": 6,
+    "approved": 6,
+    "as_approved": 6,
+    "found": 6,
     "routine_not_saved": 3,
     "telemetry_events_kept_local": 83
   }

@@ -19,6 +19,8 @@ from integrations.exograph.worker_write.task import ISSUE, decode, load_json
 from workers.memory import State, Supervisor
 
 LIMITS = Limits(tokens=4096)
+RUN = "outcomes"  # Corrections are no attempt of a worker, so they have a run of their own.
+OBSERVER = "service:github-outcomes"
 
 
 def record_id(saved):
@@ -84,6 +86,19 @@ def approved(settings, previews):
     return found
 
 
+def disputes(candidate):
+    """The records that an approved record contradicts. The writer lists those it found in the
+    note at that moment. A correction also names its target, even if the note had lost it."""
+    found = set(candidate["disagrees_with"])
+    cited = {row["source"]: row for row in candidate["citations"]}
+    if (candidate["run"] == RUN and {"event:handoff", "event:landing"} <= set(cited)
+            and cited["event:landing"]["author"] == OBSERVER):
+        kind, _, number = cited["event:handoff"]["origin"].partition(":")
+        if kind == "handoff" and number.isdecimal():
+            found.add(int(number))
+    return found
+
+
 def claim(saved):
     """What the brief says about one approved record."""
     candidate = saved.candidate
@@ -103,7 +118,7 @@ class Notes:
         self.disagreements = [
             (record_id(saved), old) for saved in allowed.values()
             if saved.candidate["repository"] == query.repository
-            for old in saved.candidate["disagrees_with"]]
+            for old in disputes(saved.candidate)]
         for saved in records:
             if saved.candidate["repository"] != query.repository:
                 raise ValueError("a record of another repository")
@@ -157,6 +172,7 @@ def preflight(task, identity, settings, previews, *, supervisor=None,
     """Look up the approved handoffs for one attempt. An outage never stops the task.
 
     `task` is the envelope of `worker_read`. Everything else comes from the operator.
+    `previews` is a function that returns what is in the operator's folder when it is called.
     """
     worker_read.preflight(task)  # Memory is off here. This only checks the envelope.
     if not settings.enabled:
@@ -180,7 +196,8 @@ def preflight(task, identity, settings, previews, *, supervisor=None,
             raise PermissionError from None
         finally:
             remote.close()
-        allowed = approved(settings, previews)  # Last, because the reads may have taken long.
+        # Last, because a correction may have been approved and saved during the reads.
+        allowed = approved(settings, previews())
         notes = Notes(records, allowed, query)
         brief = notes.mark(retrieve(
             query, notes, {key: claim(saved) for key, saved in allowed.items()}, limits=LIMITS))
@@ -204,8 +221,12 @@ def main(arguments=None):
     try:
         task = decode(sys.stdin.read())
         settings = load_settings(options.settings)
-        previews = [load_json(path) for path in sorted(Path(options.previews).glob("*.preview.json"))
-                    ] if settings.enabled else []
+
+        def previews():
+            return [load_json(path) for path in sorted(Path(options.previews).glob("*.preview.json"))]
+
+        if settings.enabled:
+            previews()  # An unusable folder is the operator's mistake, not an outage.
         result = preflight(task, options.identity, settings, previews)
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         print(json.dumps(dict(state="unusable", reason="invalid task, settings or previews")))

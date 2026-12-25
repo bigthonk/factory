@@ -6,12 +6,10 @@ approval and duplicate checks as every other handoff, and nothing here can skip 
 from dataclasses import dataclass, field
 from typing import Optional
 
-from integrations.exograph.reconciliation.reader import locator, record_id
+from integrations.exograph.reconciliation.reader import OBSERVER, RUN, locator, record_id
 from integrations.exograph.worker_write.record import sha256
 from integrations.github.outcomes import reconstruct
 
-RUN = "outcomes"  # Corrections are no attempt of a worker, so they have a run of their own.
-OBSERVER = "service:github-outcomes"
 VERDICTS = {
     "rejected": "Review rejected the finding behind pull request %d.",
     "disputed": "Reviewers disagreed about the finding behind pull request %d.",
@@ -108,11 +106,8 @@ def correct(saved, outcome, github, actor, anchor=None):
     sources = sorted(row["source"] for row in outcome["github"]["pulls"][-1].get("reverts", ()))
     basis = "the merges on the default branch"
     if events:
-        # Short names help a reader. The landing event below holds all of them in full.
-        more = " and %d more" % (len(events) - 3) if len(events) > 3 else ""
-        named = " (%s%s)" % (", ".join(events[:3]), more) if max(map(len, events)) <= 16 else ""
-        basis = "%d review decision%s%s and %s" % (
-            len(events), "s" if len(events) > 1 else "", named, basis)
+        # The names stay in the landing event below. As text they might read like a permission.
+        basis = "%d review decision%s and %s" % (len(events), "s" if len(events) > 1 else "", basis)
     result = dict(
         outcome="succeeded", basis="reported_observation" if anchor else "agent_hypothesis",
         finding=" ".join(finding), rationale="Taken from %s." % basis,

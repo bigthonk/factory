@@ -70,6 +70,6 @@ The brackets show how many attempts have a figure. The 3 lookups with a figure r
 
 ## Writes to memory
 
-6 approved records. 3 results and outcomes held nothing new and were not saved. All 83 telemetry events stayed in local files.
+6 approved records were written. A reader found 6, and 6 of the approved ones unchanged and once. 3 results and outcomes held nothing new and were not saved. All 83 telemetry events stayed in local files.
 
 Evidence available on 2 of 2 issues with memory. This is one invented story. It shows that the measures work and says nothing about how much memory helps.
