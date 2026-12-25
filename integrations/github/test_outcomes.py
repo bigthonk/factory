@@ -156,6 +156,19 @@ class StackTests(Case):
             self.assertEqual((landing["state"], landing["at"], landing["not_before"]), ("landed", None, at(4)))
         self.assertEqual(result["issues"][1]["status"], "unknown")
 
+    def test_missing_merge_commit_is_unknown(self):
+        s = self.s
+        s.issue(1)
+        s.pull(101, "Closes #1", base="a", merged=3)
+        s.pull(100, merged=5, commits=["head-100", "merge-101"])
+        self.assertEqual(s.outcome()["issues"][1]["status"], "landed")
+        s.pulls[0]["merge_commit_sha"] = None
+        nulled = s.outcome()
+        del s.pulls[0]["merge_commit_sha"]
+        for result in (nulled, s.outcome()):
+            self.assertEqual(result["pulls"][101]["landing"]["state"], "unknown")
+            self.assertEqual(result["issues"][1]["status"], "unknown")
+
     def test_test_merge_commit_is_not_evidence(self):
         self.s.issue(1)
         self.s.pull(100, "Closes #1")
@@ -209,6 +222,18 @@ class IssueTests(Case):
         self.assertIn("no certain time", row["reason"])
 
         s.event("reopened", 1, 5)  # The unclear merge is now too early to matter.
+        self.assertEqual(s.outcome()["issues"][1]["landed_at"], at(7))
+
+    def test_unnamed_link_removes_the_landing_time(self):
+        s = self.s
+        s.issue(1, "closed", "completed")
+        s.event("connected", 1, 1)
+        s.event("closed", 1, 3)
+        s.pull(100, "Closes #1", created=4, merged=7)
+        row = s.outcome()["issues"][1]
+        self.assertEqual((row["status"], row["landed_at"]), ("landed", None))
+        self.assertIn("no certain time", row["reason"])
+        s.event("disconnected", 1, 8)
         self.assertEqual(s.outcome()["issues"][1]["landed_at"], at(7))
 
     def test_undated_landing_merged_after_a_reopen_counts(self):

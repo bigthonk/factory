@@ -54,7 +54,9 @@ def _landings(pulls, snapshot):
     present, carriers, suspects = {}, {}, {}
     for pull in merged:
         number, commit = pull["number"], pull["merge_commit"]
-        present[number] = True if commit in history["items"] else False if history["complete"] else None
+        # Without a recorded merge commit there is nothing to look for, so absence proves nothing.
+        present[number] = (True if commit in history["items"]
+                           else False if commit and history["complete"] else None)
         later = [other["number"] for other in merged
                  if other is not pull and other["merged_at"] >= pull["merged_at"]]
         carriers[number] = [other for other in later if commit in commits[other]["items"]]
@@ -177,7 +179,8 @@ def _issue(issue, ties, orphans, unresolved, events, pulls, landings, default):
                    if landings[pull]["state"] in ("landed", "unknown") and not landings[pull]["at"]
                    and (pulls[pull]["base"] != default or landings[pull]["not_before"] > last_reopen)]
         earlier += [at for at in unresolved if at > last_reopen]
-        if first and not any(at < first for at in earlier):
+        # A link to an unnamed pull request could hide a landing at any time.
+        if first and not unidentified and not any(at < first for at in earlier):
             landed_at = first
         else:
             reason = "the first landing has no certain time"
