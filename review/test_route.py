@@ -117,6 +117,16 @@ class FindingTests(unittest.TestCase):
         row = Stream().review(finding(severity="nit", scope="out")).review(finding()).row()
         self.assertEqual(row["reviews"][1]["newly_reproduced_blockers"], ["F"])
 
+    def test_harmless_reports_do_not_combine_into_a_blocker(self):
+        nit, outside = finding(severity="nit", evidence=None), finding(scope="out")
+        for first, second in ((nit, outside), (outside, nit)):
+            row = Stream().review(first).review(second).row()
+            self.assertEqual((row["unresolved"], row["recommendation"]), ([], "check"))
+            self.assertEqual([c["severity"] for c in row["nits"][0]["claims"]],
+                             [first["severity"], second["severity"]])
+        row = Stream().review(nit).review(outside).row()
+        self.assertEqual(row["reviews"][1]["out_of_scope"], ["F"])
+
     def test_unproven_blocker_stays_visible_until_reproduced(self):
         stream = Stream().review(finding(evidence=None))
         row = stream.row()
@@ -231,6 +241,18 @@ class AdjudicationTests(unittest.TestCase):
         row = stream.review(finding(evidence=dict(RAN, command="tool --other"))).row(1)
         self.assertEqual(row["recommendation"], "adjudicate")
         self.assertEqual(ids(row["unresolved"]), ["F"])
+
+    def test_known_reports_never_reopen_a_decided_finding(self):
+        stream = Stream().review(finding()).decide(decision("F", "fixed", evidence=FIXED))
+        row = stream.add("passed", revision="r1").review(finding()).row(1)
+        self.assertEqual(row["recommendation"], "operator decision")
+        self.assertEqual(row["reviews"][-1]["already_closed"], ["F"])
+        self.assertEqual(ids(stream.revise().review(finding(), revision="r2").row(1)["unresolved"]), ["F"])
+
+        claim, lesser = finding(evidence=None), finding(severity="should-fix")
+        stream = Stream().review(claim).decide(decision("F", "dismiss"))
+        stream.review(lesser).decide(decision("F", "dismiss"))
+        self.assertEqual(stream.review(claim).row(1)["unresolved"], [])
 
     def test_minor_advice_does_not_reopen_a_dismissed_blocker(self):
         other = dict(RAN, observed="label slightly off")

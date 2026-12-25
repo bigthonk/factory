@@ -51,6 +51,15 @@ def entries(event, key):
     return items
 
 
+def rank(rating):
+    """Any in-scope rating outranks every out-of-scope one."""
+    return rating["scope"] == "in", SEVERITIES.index(rating["severity"])
+
+
+def holds(rating):
+    return rating["scope"] == "in" and rating["severity"] != "nit"
+
+
 class Change:
     """Everything observed about one issue, across revisions and workers."""
 
@@ -78,8 +87,7 @@ class Change:
         self.rejected.append({"event": event["id"], "reason": reason})
 
     def unresolved(self):
-        rows = [f for f in self.findings.values()
-                if f["status"] == "open" and f["scope"] == "in" and f["severity"] != "nit"]
+        rows = [f for f in self.findings.values() if f["status"] == "open" and holds(f)]
         return sorted(rows, key=lambda f: -SEVERITIES.index(f["severity"]))
 
     def undecided(self):
@@ -155,67 +163,55 @@ class Change:
 
     def report(self, item, revision):
         """Merge one reported finding and return how it differs from what was known."""
-        severity = choice(item, "severity", SEVERITIES)
-        scope = choice(item, "scope", ("in", "out"))
-        claim, evidence = text(item, "claim"), proof(item)
+        rating = {"severity": choice(item, "severity", SEVERITIES),
+                  "scope": choice(item, "scope", ("in", "out"))}
+        claim, evidence = dict(rating, claim=text(item, "claim")), proof(item)
         if evidence:
             evidence = dict(revision=revision, **evidence)
+        reproduced = rating == {"severity": "blocker", "scope": "in"} and bool(evidence)
         known = self.findings.get(item["id"])
         if known is None:
             known = self.findings[item["id"]] = {
-                "id": item["id"], "severity": severity, "scope": scope, "status": "open",
-                "claims": [claim], "evidence": [evidence] if evidence else [],
+                "id": item["id"], **rating, "status": "open", "claims": [], "evidence": [],
                 "first_seen": revision, "last_seen": revision, "repeats": 0,
                 "reproduced": False, "upheld": None, "closed": None, "weighed": 0}
             changed = True
+        elif known["status"] == "open":
+            raised = rank(rating) > rank(known)
+            if raised:
+                known.update(rating, upheld=None)
+            changed = (raised or (reproduced and not known["reproduced"])
+                       or (bool(evidence) and not known["evidence"]))
         else:
-            if known["status"] == "open":
-                changed = self.repeat(known, severity, scope, evidence)
-            else:
-                changed = self.reopens(known, severity, scope, evidence, revision)
-                if changed:
-                    self.reopen(known)
-                    known.update(severity=severity, scope=scope)
-            if not changed:
-                known["repeats"] += 1
-            if claim not in known["claims"]:
-                known["claims"].append(claim)
-            if evidence and evidence not in known["evidence"]:
-                known["evidence"].append(evidence)
-            known["last_seen"] = max(revision, known["last_seen"], key=self.revisions.index)
-        # Judge the report by what it says, not by how the finding was rated before.
-        if (severity, scope) == ("blocker", "in") and evidence:
-            known["reproduced"] = known["reproduced"] or known["status"] == "open"
+            changed = self.reopens(known, rating, evidence, revision)
             if changed:
-                return "newly_reproduced_blockers"
+                self.reopen(known)
+                known.update(rating)
+        if not changed:
+            known["repeats"] += 1
+        if claim not in known["claims"]:
+            known["claims"].append(claim)
+        if evidence and evidence not in known["evidence"]:
+            known["evidence"].append(evidence)
+        known["last_seen"] = max(revision, known["last_seen"], key=self.revisions.index)
         if not changed:
             return "duplicates" if known["status"] == "open" else "already_closed"
-        return "out_of_scope" if known["scope"] == "out" else "other_new"
+        # Sort the report by its own rating, not by how the finding was rated before.
+        if reproduced:
+            known["reproduced"] = True
+            return "newly_reproduced_blockers"
+        return "out_of_scope" if rating["scope"] == "out" else "other_new"
 
-    @staticmethod
-    def repeat(known, severity, scope, evidence):
-        """Merge a repeat of an open finding, which can raise it but never lower it."""
-        raised = (SEVERITIES.index(severity) > SEVERITIES.index(known["severity"])
-                  or (known["scope"], scope) == ("out", "in"))
-        if raised:
-            known["severity"] = max(severity, known["severity"], key=SEVERITIES.index)
-            known["scope"] = "in" if "in" in (scope, known["scope"]) else "out"
-            known["upheld"] = None
-        reproduced = bool(evidence) and (severity, scope) == ("blocker", "in") and not known["reproduced"]
-        return raised or reproduced or (bool(evidence) and not known["evidence"])
-
-    def reopens(self, known, severity, scope, evidence, revision):
-        """Only a report that would itself hold up the change can reopen a closed finding."""
-        if severity == "nit" or scope == "out":
+    def reopens(self, known, rating, evidence, revision):
+        """Only new information that would itself hold up the change reopens a closed finding."""
+        if not holds(rating):
             return False
-        if SEVERITIES.index(severity) > SEVERITIES.index(known["severity"]) or known["scope"] == "out":
+        if rank(rating) > max(map(rank, known["claims"])):
             return True
-        if not evidence:
+        if not evidence or evidence in known["evidence"][:known["weighed"]]:
             return False
-        if known["status"] == "fixed":
-            position = self.revisions.index
-            return position(revision) >= position(known["closed"]["revision"])
-        return evidence not in known["evidence"][:known["weighed"]]
+        position = self.revisions.index
+        return known["status"] == "dismissed" or position(revision) >= position(known["closed"]["revision"])
 
     def adjudicate(self, event):
         adjudicator, revision = identity(event, "adjudicator"), self.known_revision(event)

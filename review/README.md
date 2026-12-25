@@ -45,9 +45,9 @@ When several apply, the order is landed, a missing decision at the limit, failed
 **Findings.** `unresolved` holds open, in-scope blockers and should-fix findings. Nits and out-of-scope suggestions have their own lists and hold nothing up. Each review also sorts its findings into newly reproduced blockers, other new findings, duplicates, repeats of closed findings and new out-of-scope suggestions.
 
 - A blocker counts as reproduced when a report rates it an in-scope blocker and gives a command and the observed result. Without them it stays unresolved but is not listed as reproduced.
-- A repeat can raise an open finding's severity or bring it into scope, never the reverse. A review that omits a finding does not close it.
+- A repeat can raise an open finding's rating but never lower it. Any in-scope rating outranks an out-of-scope one, and severity decides between ratings of the same scope. Every distinct claim is kept with its own rating. A review that omits a finding does not close it.
 - Closing a finding as fixed takes evidence on the current revision from someone who has not authored any revision of the change. The current revision must be newer than the last one the finding was reported on. If reviewers disagree about the same revision, the adjudicator decides.
-- A closed finding reopens only for a report that would itself be unresolved, and takes that report's severity. The report must raise the finding's severity, bring it into scope or give evidence. For a fixed finding, the evidence must come from the revision that fixed it or a later one. For a dismissed finding, it must be new to the adjudicator.
+- A closed finding reopens only for a report that would itself be unresolved, and takes that report's rating. The report must either rate the finding above every earlier claim or bring evidence that was not known when it was closed. For a fixed finding, that evidence must come from the revision that fixed it or a later one.
 - Other repeats of a closed finding leave it closed and appear under `already_closed`.
 
 **The limit.** Every review counts, including reviews of older revisions, and a new revision or author does not reset the count. At the limit an adjudicator must decide even if only nits remain. After it, new findings are still recorded, but only an adjudicator can close them.
