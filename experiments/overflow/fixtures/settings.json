@@ -1,0 +1,30 @@
+{
+  "paid_overflow": false,
+  "funding": "trial-credit",
+  "tasks": {
+    "overlap": {
+      "reviewer": "lead-reviewer",
+      "max_cents": 3
+    },
+    "acceptance": {
+      "reviewer": "lead-reviewer",
+      "max_cents": 3
+    },
+    "classify": {
+      "reviewer": "docs-reviewer",
+      "max_cents": 3
+    },
+    "ci": {
+      "reviewer": "lead-reviewer",
+      "max_cents": 3
+    },
+    "coverage": {
+      "reviewer": "lead-reviewer",
+      "max_cents": 3
+    }
+  },
+  "attempt_minutes": 15,
+  "max_attempts": 2,
+  "max_failures": 3,
+  "max_cents_per_saved_hour": 30
+}
