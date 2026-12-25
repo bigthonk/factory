@@ -286,13 +286,19 @@ class BindingTests(ServiceTest):
         worker = self.data["workers"]["agent:writer-a"]
         for change in (dict(version=2), dict(endpoint=None), dict(approvers=[]),
                        dict(approvers=["agent:writer-a"]), dict(owners=["olive"]), dict(extra=1),
-                       dict(workers={}), dict(workers={"person:oscar": worker}),
+                       dict(allow_loopback_http="true"), dict(ca_file=1), dict(workers={}), dict(workers={"person:oscar": worker}),
                        dict(workers={"agent:writer-a": dict(worker, vault="org")}),
                        dict(workers={"agent:writer-a": dict(worker, vault="person/oscar")}),
                        dict(workers={"agent:writer-a": dict(worker, token="x")}),
                        dict(workers={"agent:writer-a": dict(worker, repositories=["Sample/x"])})):
             with self.subTest(change), self.assertRaises(SettingsError):
                 self.load(**change)
+        self.assertEqual(self.load(ca_file="ca.pem").client.ca_file, str(self.folder / "ca.pem"))
+        self.assertIsNone(self.load(ca_file=None).client.ca_file)
+        for nested in ("[" * 100000, '{"enabled": ' * 100000):
+            (self.folder / "settings.json").write_text(nested)
+            with self.assertRaises(SettingsError):
+                load_settings(self.folder / "settings.json")
         if os.name == "posix":
             (self.folder / "settings.json").write_text(json.dumps(self.data))
             (self.folder / "settings.json").chmod(0o620)
@@ -301,14 +307,19 @@ class BindingTests(ServiceTest):
 
     def test_task_files_must_pin_a_commit(self):
         for change in (dict(revision="main"), dict(revision="7a7a7a7"), dict(issue="seven"),
-                       dict(issue="0")):
+                       dict(issue="0"), dict(run=".run"), dict(attempt="-1")):
             broken = dict(self.task, attempt=dict(self.task["attempt"], **change))
             with self.subTest(change), self.assertRaisesRegex(ValueError, "^invalid task$"):
                 load_task(broken)
         for broken in (None, [], {}, dict(self.task, extra=1), dict(self.task, version=True),
-                       dict(self.task, sources={"event:e9": {}}), dict(self.task, events=[{}])):
+                       dict(self.task, sources={"event:e9": {}}), dict(self.task, events=[{}]),
+                       dict(self.task, decisions=[dict(self.task["decisions"][0], rejected="CSV")])):
             with self.assertRaisesRegex(ValueError, "^invalid task$"):
                 load_task(broken)
+        # Another issue's record with the same ID says nothing about this one.
+        foreign = dict(self.task["decisions"][0], issue="8", chosen="Export rows as CSV")
+        task = dict(self.task, decisions=[*self.task["decisions"], foreign])
+        self.assertEqual(load_task(task).sources, load_task(self.task).sources)
 
 
 class DeliveryTests(ServiceTest):
@@ -493,6 +504,14 @@ class HookTests(ServiceTest):
         self.supervisor = Supervisor(Limits(postflight_seconds=5, cooldown_seconds=0.001))
         self.told = []
 
+    def hand_off(self, issue="7"):
+        """The hook for one attempt, to be called as often as the launcher likes."""
+        attempt = self.leases.claim(issue).attempt_id
+        task = json.loads(json.dumps(self.task).replace('"7:1"', json.dumps(attempt)))
+        session = self.supervisor.session(attempt, self.leases.heartbeat)
+        return lambda: postflight(session, self.writer(), load_task(task), self.result,
+                                  self.told.append), task
+
     def launch(self, checks="pass", approve=True, settings=None, meanwhile=lambda: None,
                notify=None, issue="7"):
         attempt = self.leases.claim(issue)
@@ -507,16 +526,49 @@ class HookTests(ServiceTest):
         return report, landed
 
     def test_first_run_prepares_the_preview_and_a_later_one_saves(self):
-        report, landed = self.launch(approve=False)
-        self.assertEqual((report.state.value, report.reason, report.written, landed),
-                         ("denied", "no_approval", False, True))
+        hand_off, task = self.hand_off()
+        report = hand_off()
+        self.assertEqual((report.state.value, report.reason, report.written),
+                         ("denied", "no_approval", False))
         [outcome] = self.told
         self.check(outcome, "needs_approval", "approval_required")
         self.assertEqual(self.relay.appends, 0)
         self.decide(outcome)
-        report, landed = self.launch(issue="again")
-        self.assertEqual((report.state.value, report.written, landed), ("ready", True, True))
+        self.assertEqual((hand_off().state.value, self.relay.appends), ("ready", 1))
         self.check(self.told[-1], "saved", written=True)
+
+    def test_a_stopped_handoff_reaches_the_operator_and_blocks_no_later_one(self):
+        hand_off, task = self.hand_off()
+        self.approve(task)
+        self.result = dict(self.result, next_action="Use sorted keys.")
+        self.assertEqual((hand_off().state.value, self.told[-1].status), ("denied", "needs_approval"))
+        self.decide(self.told[-1])  # The operator prefers the new content after all.
+        self.assertEqual((hand_off().state.value, self.told[-1].status), ("ready", "saved"))
+
+        hand_off, task = self.hand_off("8")
+        self.service.memory.notes.clear()
+        self.approve(task)
+        other = json.loads(json.dumps(self.task).replace('"issue": "7"', '"issue": "9"'))
+        self.approve(other)
+        self.commit(other)
+        self.assertEqual((hand_off().state.value, self.told[-1].status), ("degraded", "duplicate"))
+        self.settings.approvals.write_text("{")
+        report = hand_off()
+        self.assertEqual((report.state.value, report.written), ("denied", False))
+        self.check(self.told[-1], "unavailable", "unreadable_state")
+        self.assertEqual(self.relay.appends, 2)
+
+    def test_a_preview_stops_with_the_phase(self):
+        self.supervisor = Supervisor(Limits(postflight_seconds=0.5))
+        self.relay.hold = Event()
+        self.addCleanup(self.relay.hold.set)
+        hand_off, _ = self.hand_off()
+        self.assertEqual(hand_off().reason, "timeout")
+        self.check(self.told[-1], "not_attempted", "timeout")
+        # The request is dropped at once, long before its own ten seconds are over.
+        thread = self.supervisor._after.call._thread
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
 
     def test_checks_decide_whatever_memory_does(self):
         def broken(outcome):
@@ -650,10 +702,12 @@ class CommandTests(ServiceTest):
 
     def test_switched_off_reads_nothing_else(self):
         (self.folder / "settings.json").write_text('{"enabled": false}')
-        code, answer = self.run_cli("commit", "--settings", self.folder / "settings.json",
-                                    "--task", "missing", "--result", "missing",
-                                    "--current-revision", REVISION)
-        self.assertEqual((code, answer), (0, dict(status="disabled")))
+        settings = ("--settings", self.folder / "settings.json")
+        for arguments in (("--task", "missing", "--result", "missing", "--current-revision", REVISION),
+                          ("--preview", "missing", "--approver", "person:oscar", "--approve")):
+            command = "commit" if "--task" in arguments else "decide"
+            self.assertEqual(self.run_cli(command, *settings, *arguments),
+                             (0, dict(status="disabled")))
 
 
 class DemoTests(unittest.TestCase):

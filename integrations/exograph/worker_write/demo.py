@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 
 from integrations.exograph.client.hosted import ClientConfig, HostedClient
 from integrations.exograph.client.model import NotFound
@@ -96,8 +97,16 @@ class Desk:
 
     def crash(self, name):
         """Kill the process when its append has landed and before it learns that."""
-        process = self.start("commit", *self.inputs(name))
-        self.relay.after = process.kill
+        started, processes = Event(), []
+
+        def kill():
+            started.wait(60)
+            processes[0].kill()
+
+        self.relay.after = kill
+        processes.append(self.start("commit", *self.inputs(name)))
+        started.set()
+        [process] = processes
         process.communicate(timeout=60)
         return process.returncode
 

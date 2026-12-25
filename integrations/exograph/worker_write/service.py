@@ -141,14 +141,15 @@ class Relay:
     """Passes requests on to a loopback service and counts the appends.
 
     `before` and `after` are each called once, around the next append. `after` runs when the
-    service has acted, and the caller then gets no answer. `down` refuses everything.
+    service has acted, and the caller then gets no answer. `down` refuses everything, and
+    searches wait for the event in `hold`.
     """
 
     def __init__(self, url):
         self.target = urlsplit(url)
         self.appends, self.requests = 0, 0
         self.before = self.after = None
-        self.down = False
+        self.down, self.hold = False, None
         relay = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -189,6 +190,8 @@ class Relay:
         if self.down:
             handler.send_error(503)
             return
+        if self.hold is not None and b'"search"' in body:
+            self.hold.wait(10)
         appending = b'"note_append"' in body
         if appending:
             before = self._once("before")

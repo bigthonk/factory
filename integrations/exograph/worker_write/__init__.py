@@ -10,7 +10,8 @@ from typing import Callable, Optional
 
 from integrations.exograph.append import Approval, Coordinator, Record
 from integrations.exograph.client.hosted import HostedClient
-from integrations.exograph.client.model import ClientError, Denied, Unavailable
+from integrations.exograph.client.model import ClientError, Conflict, Denied, Unavailable
+from integrations.exograph.client.wire import Cancellation
 from integrations.exograph.drafts import Status, draft
 from integrations.exograph.policy import Context, Disposition, evaluate
 from integrations.exograph.worker_write.record import (
@@ -119,7 +120,7 @@ class Writer:
             return Outcome("denied", ("worker_not_configured",), key)
         try:
             proposal = draft(result, attempt, task.events, task.records)
-        except ValueError:
+        except ValueError:  # `load_task` leaves only what needs the whole event history.
             return Outcome("rejected", ("invalid_task",), key)
         if proposal.status is Status.NO_RECORD:
             return Outcome("no_record", proposal.reasons, key)
@@ -253,16 +254,21 @@ def postflight(session, writer: Writer, task: Task, result, notify: Callable[[Ou
     operator. The returned `Report` says whether the attempt itself is still current, and is
     no reason to pass or fail it. The worker gets neither, and no way to try again.
     """
-    seen = []
+    seen, over = [], Cancellation()
 
     def approved(attempt_id):
         if attempt_id != task.attempt.attempt:
             seen.append(Outcome("denied", ("other_attempt",)))
             return False
-        decision = writer.decision(task)
+        try:
+            decision = writer.decision(task)
+        except (OSError, ValueError):
+            seen.append(Outcome("unavailable", ("unreadable_state",),
+                                handoff_key(asdict(task.attempt))))
+            return False
         if decision is not None and decision["decision"] == "approve":
             return True
-        seen.append(writer.preview(task, result))
+        seen.append(writer.preview(task, result, cancel=over))
         return False
 
     def handoff(call):
@@ -276,11 +282,17 @@ def postflight(session, writer: Writer, task: Task, result, notify: Callable[[Ou
         error = outcome.error
         if error is not None:
             raise type(error)(error.reason, "open", error.http_status, error.retry_after)
-        raise (Unavailable("timeout", "open") if outcome.status == "unavailable"
-               else Denied("refused", "open"))
+        if outcome.status == "unavailable":
+            raise Unavailable("timeout", "open")
+        if outcome.status in ("needs_approval", "rejected", "denied"):
+            raise Denied("refused", "open")  # Not permitted. The credential itself is fine.
+        raise Conflict("stale_checksum", "open")  # The vault already has it.
 
     if writer.settings.enabled:
-        report = session.postflight(handoff, approved)
+        try:
+            report = session.postflight(handoff, approved)
+        finally:
+            over.cancel()  # Nobody waits for a preview that is still being prepared.
         outcome = seen[-1] if seen else Outcome(
             "unresolved" if report.written is None else "not_attempted", (report.reason,),
             handoff_key(asdict(task.attempt)), written=report.written)

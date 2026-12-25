@@ -1,5 +1,4 @@
 """The operator's settings and decisions. A worker must not be able to write either file."""
-import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -8,7 +7,7 @@ from typing import Callable, Mapping, Optional
 
 from integrations.exograph.client.hosted import ClientConfig, secret_from_env, secret_from_file
 from integrations.exograph.worker_write.record import canonical, sha256
-from integrations.exograph.worker_write.task import load_json, unique
+from integrations.exograph.worker_write.task import decode, load_json
 
 NAME = r"[a-z0-9][a-z0-9-]{0,62}"
 SLUG = r"[a-z0-9][a-z0-9_-]{0,62}"
@@ -70,14 +69,16 @@ def load_settings(path):
                 "workers"}
     _need(required <= data.keys() <= required | {"allow_loopback_http", "ca_file"}, "fields")
     _need(type(data["version"]) is int and data["version"] == 1, "version")
-    for name in ("endpoint", "journal", "approvals"):
-        _need(type(data[name]) is str and data[name], name)
+    for name in ("endpoint", "journal", "approvals", "ca_file"):
+        _need(type(data.get(name)) is str and data[name]
+              or name == "ca_file" and data.get(name) is None, name)
+    _need(type(data.get("allow_loopback_http", False)) is bool, "allow_loopback_http")
     workers = data["workers"]
     _need(type(workers) is dict and workers, "workers")
     return Settings(
         True, ClientConfig(enabled=True, endpoint=data["endpoint"],
                            allow_loopback_http=data.get("allow_loopback_http", False),
-                           ca_file=data.get("ca_file")),
+                           ca_file=data.get("ca_file") and str(path.parent / data["ca_file"])),
         path.parent / data["journal"], path.parent / data["approvals"],
         _names(data["owners"], "person:" + NAME, "owners"),
         _names(data["approvers"], "person:" + NAME, "approvers"),
@@ -111,7 +112,7 @@ def latest_decision(settings, handoff):
         raise ValueError("unfinished decision")
     found = None
     for line in lines:
-        entry = json.loads(line, object_pairs_hook=unique)
+        entry = decode(line)
         if (type(entry) is not dict or entry.keys() != DECISION
                 or type(entry["version"]) is not int or entry["version"] != 1
                 or entry["decision"] not in ("approve", "reject")

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, fields
 
 from integrations.exograph.drafts import Anchor, Attempt, Basis, Decision, Reproduction
-from integrations.exograph.policy import Source
+from integrations.exograph.policy import ID, Source
 from integrations.exograph.worker_write.record import canonical, sha256
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # A branch name can move, a commit cannot.
@@ -20,9 +20,16 @@ def unique(pairs):
     return dict(pairs)
 
 
+def decode(text):
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+
+
 def load_json(path):
     with open(path, encoding="utf-8") as file:
-        return json.load(file, object_pairs_hook=unique)
+        return decode(file.read())
 
 
 @dataclass(frozen=True, repr=False)
@@ -49,6 +56,11 @@ def load_task(data):
         attempt = Attempt(**data["attempt"])
         if not COMMIT.fullmatch(attempt.revision) or not ISSUE.fullmatch(attempt.issue):
             raise ValueError
+        # The policy is stricter about IDs than the draft.
+        if not all(re.fullmatch(ID, name) for name in (attempt.run, attempt.attempt)):
+            raise ValueError
+        if any(type(row.get("rejected", [])) is not list for row in data["decisions"]):
+            raise ValueError
         records = [
             *(Decision(**dict(row, rejected=tuple(row.get("rejected", ()))))
               for row in data["decisions"]),
@@ -57,6 +69,8 @@ def load_task(data):
         found = {"event:%s" % event["id"]: (event, event.get("revision"), None)
                  for event in data["events"]}
         for record in records:
+            if record.issue != attempt.issue:  # The draft ignores these too.
+                continue
             row = {item.name: getattr(record, item.name) for item in fields(record)}
             found[_locator(record)] = row, record.revision, getattr(record, "chosen", None)
         sources = {}

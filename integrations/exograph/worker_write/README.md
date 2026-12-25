@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/worker_write
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 39 and 4 tests and each prints `OK`. The demonstration takes two invented tasks through real processes and a disposable HTTP service on loopback. It prints exactly this:
+The suites run 41 and 4 tests and each prints `OK`. The demonstration takes two invented tasks through real processes and a disposable HTTP service on loopback. It prints exactly this:
 
 ```text
 {"step": "preview the first handoff", "status": "needs_approval", "reasons": ["approval_required"], "records": [], "appends": 0}
@@ -84,7 +84,7 @@ if checks_passed and report.continue_task:
     leases.complete(attempt_id)
 ```
 
-Without an approval the hook prepares the preview and stops. `notify_operator(outcome)` then gets it in `outcome.preview`. Send neither the outcome nor the report to the worker. `continue_task` is false only if the attempt itself was cancelled or replaced.
+Without an approval the hook prepares the preview and stops. `notify_operator(outcome)` then gets it in `outcome.preview`. The report is coarser: `denied` covers every handoff that is not approved in its current form, and `degraded` a duplicate or an outage. Send neither the outcome nor the report to the worker. `continue_task` is false only if the attempt itself was cancelled or replaced.
 
 ### Switch it off
 

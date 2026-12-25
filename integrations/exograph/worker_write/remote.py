@@ -47,7 +47,9 @@ class Remote:
     def _ask(self, method, *arguments, **options):
         try:
             with self._io():
-                return getattr(self._client, method)(*arguments, cancel=self._cancel, **options)
+                answer = getattr(self._client, method)(*arguments, cancel=self._cancel, **options)
+            self.error = None
+            return answer
         except ClientError as error:
             self.error = error
             self.in_doubt |= error.kind == "uncertain_write"

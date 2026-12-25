@@ -17,18 +17,18 @@ SETTLED = ("disabled", "no_record", "needs_approval", "approved", "rejected", "d
 def read(path, name):
     try:
         return load_json(path)
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError):
         raise ValueError("cannot read the %s" % name) from None
 
 
 def run(options):
     settings = load_settings(options.settings)
+    if not settings.enabled:
+        return dict(status="disabled")
     if options.command == "decide":
         entry = decide(settings, read(options.preview, "preview"), options.approver, options.approve)
         return dict(status="recorded", decision=entry["decision"], handoff=entry["handoff"],
                     digest=entry["digest"])
-    if not settings.enabled:
-        return dict(status="disabled")
     writer = Writer(settings, lambda: options.current_revision)
     task, result = load_task(read(options.task, "task")), read(options.result, "result")
     if options.command == "commit":
