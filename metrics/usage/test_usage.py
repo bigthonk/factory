@@ -175,6 +175,13 @@ class StreamTests(unittest.TestCase):
         record = one(end, self.start)
         self.assertEqual((record["tokens"]["input"], record["tokens"]["output"]), (7, 9))
 
+    def test_final_zero_replaces_placeholder_output(self):
+        end = dict(self.start, sequence=1, state="complete", usage=dict(output_tokens=0))
+        record = one(self.start, end)
+        self.assertEqual((record["tokens"]["input"], record["tokens"]["output"]), (7, 0))
+        self.assertEqual(summarize([record])[0]["tokens"]["output"],
+                         {"known": 0, "reports_without": 0})
+
     def test_placeholder_output_is_not_promoted(self):
         end = dict(self.start, sequence=1, state="complete", usage={})
         self.assertEqual(set(one(self.start, end)["tokens"].values()), {None})

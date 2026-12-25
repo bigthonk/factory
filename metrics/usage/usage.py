@@ -253,6 +253,10 @@ def fold(snapshots, charge, prices):
             if ticks is not None and raw[TICKS] < ticks:
                 raise ValueError(f"{TICKS} decreases within a report")
             ticks = raw[TICKS]
+    if last["client"] == "claude-messages":
+        # A partial output count may be a placeholder, so it does not limit later ones.
+        history[:-1] = [dict(raw, output_tokens=None) if row["state"] == "partial" else raw
+                        for raw, row in zip(history[:-1], snapshots)]
     client = CLIENTS[last["client"]]
     tokens = count_tokens(client, history)
     # A counter that ran under two models or two kinds of funding cannot be split.
