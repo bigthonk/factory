@@ -1,5 +1,6 @@
 """Read-only review by another provider, blind to earlier conclusions."""
 import copy
+import re
 
 from contract import PROVIDERS, Request
 
@@ -10,7 +11,8 @@ INSTRUCTIONS = (
 
 
 def _flat(text):
-    return " ".join(text.lower().split())
+    """Words only, so diff markers, comments and wrapping do not hide a quote."""
+    return " ".join(re.findall(r"\w+", text.lower()))
 
 
 class BlindReview:

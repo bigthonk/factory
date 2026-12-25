@@ -51,41 +51,48 @@ class FakeClient:
         elif seconds > limit:
             result, seconds = {"status": "timeout"}, limit
         else:
+            # `parse` fills in facts as it reads them, so a malformed response
+            # still reports a charge or token count that was already readable.
+            result = {}
             try:
-                result = self.parse(raw, route, request)
+                result["status"] = self.parse(raw, route, request, result)
             except ValueError:
-                result = {"status": "malformed"}
+                result["status"] = "malformed"
         return Outcome(
             request=request.id, attempt=attempt, route=route.name, provider=route.provider,
             access=route.access, model=route.model, seconds=seconds, **result
         )
 
-    def parse(self, raw, route, request):
+    def parse(self, raw, route, request, result):
+        """Return a status and record what was reported in `result`."""
         row = strict_json(raw["stdout"])
-        if not isinstance(row, dict) or not set(row) <= {
-            "status", "code", "model", "output", "usage", "cost_cents"
-        }:
+        if not isinstance(row, dict):
             raise ValueError("unexpected envelope")
         cost = row.get("cost_cents")
         if cost is not None and not is_count(cost):
             raise ValueError("invalid cost")
-        result = {"usage": _usage(row.get("usage")), "cost_cents": cost}
+        # Read the charge first. No other defect may hide it.
+        result["cost_cents"] = cost
         if route.access == "subscription" and cost:
-            return dict(result, status="unexpected_billing")
+            return "unexpected_billing"
+        result["usage"] = _usage(row.get("usage"))
+        if not set(row) <= {"status", "code", "model", "output", "usage", "cost_cents"}:
+            raise ValueError("unexpected field")
         if row.get("status") == "error" and raw["exit_code"] != 0:
             code = row.get("code")
             known = FALLBACK_CAUSES + ("approval_required",)
-            return dict(result, status=code if code in known else "failed")
+            return code if code in known else "failed"
         if row.get("status") != "ok" or raw["exit_code"] != 0:
             raise ValueError("status and exit code disagree")
         if not isinstance(row.get("model"), str):
             raise ValueError("missing model")
         result["reported_model"] = row["model"]
         if row["model"] != route.model:
-            return dict(result, status="model_mismatch")
+            return "model_mismatch"
         if not valid_output(request.output, row.get("output")):
             raise ValueError("output does not match the request")
-        return dict(result, status="succeeded", output=row["output"])
+        result["output"] = row["output"]
+        return "succeeded"
 
 
 class FakeClaude(FakeClient):
@@ -109,14 +116,17 @@ class FakeAntigravity(FakeClient):
     """Gemini through the documented `agy -p ... --output-format json` envelope.
 
     The envelope, status values and exit codes follow the published headless
-    guide. The guide does not list error strings for quota or a fixed wording
-    for permission notices, so the prefixes below are synthetic.
+    guide. The guide does not list error strings for quota or timeouts, or a
+    fixed wording for permission notices, so those prefixes are synthetic.
     """
+
+    NOTICE = "permission notice"
 
     ERRORS = (
         ("authentication required", "auth_required"),
         ("quota exhausted", "quota_exhausted"),
         ("quota unavailable", "quota_unavailable"),
+        ("timed out", "timeout"),
     )
 
     def invocation(self, route, request):
@@ -135,46 +145,47 @@ class FakeAntigravity(FakeClient):
             argv += ["--json-schema", json.dumps(FINDINGS_SCHEMA, sort_keys=True)]
         return dict(super().invocation(route, request), client="fake-antigravity", argv=argv)
 
-    def _error(self, *messages):
+    def _error(self, stderr, error=""):
+        # A denied action stops for a person even if the run also failed.
+        if any(line.strip().lower().startswith(self.NOTICE) for line in stderr.splitlines()):
+            return "approval_required"
         # Match the start of a diagnostic only. Model output is never searched.
-        for message in messages:
+        for message in (error, stderr):
             for prefix, status in self.ERRORS:
                 if message.strip().lower().startswith(prefix):
                     return status
         return "failed"
 
-    def parse(self, raw, route, request):
+    def parse(self, raw, route, request, result):
         stdout, stderr, code = raw["stdout"], raw.get("stderr", ""), raw["exit_code"]
         if not stdout.strip() and code != 0:
-            return {"status": self._error(stderr)}
+            return self._error(stderr)
         row = strict_json(stdout)
         if not isinstance(row, dict) or not isinstance(row.get("status"), str):
             raise ValueError("unexpected envelope")
-        result = {
-            "usage": _usage(
-                row.get("usage"),
-                ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens"),
-            )
-        }
+        result["usage"] = _usage(
+            row.get("usage"),
+            ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens"),
+        )
         status = row["status"]
         if status in ("CANCELED", "INTERRUPTED"):
-            return dict(result, status="cancelled")
+            return "cancelled"
         if status == "WAITING":
-            return dict(result, status="approval_required")
+            return "approval_required"
         if status in ("INVALID", "RUNNING"):
-            return dict(result, status="failed")
+            return "failed"
         if status == "ERROR" and code != 0:
             error = row.get("error", "")
             if not isinstance(error, str):
                 raise ValueError("error must be a string")
-            return dict(result, status=self._error(error, stderr))
+            return self._error(stderr, error)
         if status != "SUCCESS" or code != 0:
             raise ValueError("status and exit code disagree")
         # A tool that needed approval is denied softly: the run still exits 0
         # with SUCCESS and only stderr says so. Any diagnostic we do not
         # recognize therefore stops the run instead of counting as success.
         if stderr.strip():
-            return dict(result, status="approval_required")
+            return "approval_required"
         if request.output == "findings":
             if row.get("json_schema", FINDINGS_SCHEMA) != FINDINGS_SCHEMA:
                 raise ValueError("a different schema was enforced")
@@ -183,7 +194,8 @@ class FakeAntigravity(FakeClient):
             output = row.get("response")
         if not valid_output(request.output, output):
             raise ValueError("output does not match the request")
-        return dict(result, status="succeeded", output=output)
+        result["output"] = output
+        return "succeeded"
 
 
 CLIENTS = {

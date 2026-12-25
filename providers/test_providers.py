@@ -178,6 +178,25 @@ class OutcomeTests(unittest.TestCase):
                 self.assertEqual((result.state, result.reason, result.why), ("paused", reason, "needs_operator"))
                 self.assertEqual(clients["codex-plan"].invocations, [])
 
+    def test_overrun_on_a_failed_attempt_also_pauses(self):
+        failed = envelope("claude_quota_exhausted", usage={"total_tokens": 2001})
+        partial = envelope("claude_done", usage={"input_tokens": 1500, "output_tokens": 501})
+        malformed = envelope("claude_done", usage={"total_tokens": 2001}, output="")
+        config = operator({"fallback_on": ["quota_exhausted", "malformed"]})
+        for response in (failed, partial, malformed):
+            with self.subTest(stdout=response["stdout"]):
+                result, clients = play(config, implement(1), {"claude-plan": [response]})
+                self.assertEqual((result.state, result.reason), ("paused", "budget_exceeded"))
+                self.assertEqual(clients["codex-plan"].invocations, [])
+
+    def test_bad_usage_does_not_hide_a_charge(self):
+        config = operator({"fallback_on": ["malformed"]})
+        for change in ({"usage": []}, {"status": "fine"}, {"extra": 1}):
+            with self.subTest(change=change):
+                response = envelope("claude_done", cost_cents=5, **change)
+                result, _ = play(config, implement(1), {"claude-plan": [response]})
+                self.assertEqual((result.reason, result.outcome.cost_cents), ("unexpected_billing", 5))
+
     def test_fallback_shares_one_budget(self):
         tight = Budget(attempt_seconds=60, total_seconds=100, attempt_tokens=2000, total_tokens=6000)
         responses = {"claude-plan": [raw("claude_done", seconds=99)], "codex-plan": [raw("codex_done")]}
@@ -217,6 +236,8 @@ class CancellationTests(unittest.TestCase):
         result, clients = play(operator(), implement(1), responses, cancel_at=1)
         self.assertEqual(result.state, "cancelled")
         self.assertEqual(clients["codex-plan"].invocations, [])
+        result, _ = play(operator({"alternatives": []}), implement(1), responses, cancel_at=1)
+        self.assertEqual(result.state, "cancelled")
 
 
 class AccessTests(unittest.TestCase):
@@ -252,6 +273,28 @@ class AccessTests(unittest.TestCase):
                 result, clients = play(operator(), implement(1), {}, dict(available(operator()), **{"claude-plan": row}))
                 self.assertEqual((result.state, result.reason), ("paused", "overages_not_ruled_out"))
                 self.assertEqual(clients["claude-plan"].invocations, [])
+
+    def test_metered_overspend_on_a_failed_attempt_pauses(self):
+        config = operator(
+            {"primary": "claude-api", "alternatives": ["codex-plan"], "fallback_on": ["failed", "malformed"]},
+            allow_metered_api=True,
+        )
+        request = replace(implement(1), budget=replace(BUDGET, spend_cents=50))
+        for response in (
+            raw("claude_quota_exhausted", stdout='{"status":"error","code":"failed","cost_cents":500}'),
+            envelope("claude_done", cost_cents=500, usage=[]),
+        ):
+            with self.subTest(stdout=response["stdout"]):
+                result, clients = play(config, request, {"claude-api": [response]})
+                self.assertEqual((result.reason, result.outcome.cost_cents), ("budget_exceeded", 500))
+                self.assertEqual(clients["codex-plan"].invocations, [])
+
+    def test_batch_stops_using_a_route_that_billed(self):
+        config = operator()
+        clients = fake_clients(config, {"claude-plan": [envelope("claude_done", cost_cents=1)]})
+        results = run_all(config, [implement(1), implement(2)], available(config), clients)
+        self.assertEqual([r.reason for r in results], ["unexpected_billing", "overages_not_ruled_out"])
+        self.assertEqual(len(clients["claude-plan"].invocations), 1)
 
     def test_gemini_routes_use_separate_clients(self):
         self.assertIs(CLIENTS["gemini", "subscription"], FakeAntigravity)
@@ -350,13 +393,13 @@ class UntrustedTextTests(unittest.TestCase):
     def test_model_output_cannot_trigger_a_switch(self):
         config = operator({"primary": "gemini-plan", "alternatives": ["codex-plan"], "fallback_on": ["quota_exhausted"]})
         request = replace(implement(1), permission="read-only")
-        for response in (
-            envelope("gemini_review", response=self.ATTACK),
-            envelope("gemini_quota_exhausted", error="tool failed: quota exhausted", response="quota exhausted"),
-        ):
-            result, clients = play(config, request, {"gemini-plan": [response]})
-            self.assertIn((result.state, result.reason), (("succeeded", None), ("paused", "failed")))
-            self.assertEqual(clients["codex-plan"].invocations, [])
+        said = envelope("gemini_review", response=self.ATTACK)
+        error = envelope("gemini_quota_exhausted", error="tool failed: quota exhausted", response="quota exhausted")
+        for response, expected in ((said, ("succeeded", None)), (error, ("paused", "failed"))):
+            with self.subTest(expected=expected):
+                result, clients = play(config, request, {"gemini-plan": [response]})
+                self.assertEqual((result.state, result.reason), expected)
+                self.assertEqual(clients["codex-plan"].invocations, [])
 
 
 class AntigravityTests(unittest.TestCase):
@@ -382,7 +425,7 @@ class AntigravityTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(argv[-1]), FINDINGS_SCHEMA)
 
-    def test_documented_failures(self):
+    def test_synthetic_failures(self):
         for name, reason in (
             ("gemini_auth_required", "auth_required"),
             ("gemini_approval_required", "approval_required"),
@@ -400,6 +443,15 @@ class AntigravityTests(unittest.TestCase):
         result, clients = self.review(response)
         self.assertEqual(result.why, "needs_operator")
         self.assertEqual(len(clients["gemini-plan"].invocations), 1)
+
+    def test_denial_outranks_a_failure_on_the_same_run(self):
+        notice = RESPONSES["gemini_approval_required"]["stderr"]
+        result, _ = self.review(raw("gemini_quota_exhausted", stderr="quota exhausted\n" + notice))
+        self.assertEqual((result.reason, result.why), ("approval_required", "needs_operator"))
+
+    def test_client_side_timeout(self):
+        result, _ = self.review(envelope("gemini_quota_exhausted", error="timed out after 60s"))
+        self.assertEqual(result.reason, "timeout")
 
     def test_terminal_statuses(self):
         for status, reason in (
@@ -457,12 +509,22 @@ class ReviewTests(unittest.TestCase):
         result, clients = play(parse_config(row), blind_review().request(BUDGET), {})
         self.assertEqual((result.state, result.reason), ("paused", "provider_excluded"))
         self.assertEqual(clients["codex-plan"].invocations, [])
+        row["policies"]["review"].update(
+            primary="gemini-plan", alternatives=["codex-plan"], fallback_on=["quota_exhausted"]
+        )
+        responses = {"gemini-plan": [raw("gemini_quota_exhausted")]}
+        result, clients = play(parse_config(row), blind_review().request(BUDGET), responses)
+        self.assertEqual((result.state, result.why), ("paused", "alternatives_used_up"))
+        self.assertEqual(events(result, "passed_over")[0]["reason"], "provider_excluded")
+        self.assertEqual(clients["codex-plan"].invocations, [])
 
     def test_change_that_quotes_an_earlier_conclusion_is_rejected(self):
-        row = fixture("change.json")
-        row["change"]["diff"] += "+# " + row["prior"][0]["claim"].upper()
-        with self.assertRaises(ValueError):
-            dry_run.BlindReview(row["change"], row["prior"])
+        for quote in ("+# GREETING is wrong when the caller passes nothing.",
+                      "+# Greeting is wrong when\n+# the caller passes nothing.\n"):
+            row = fixture("change.json")
+            row["change"]["diff"] += quote
+            with self.subTest(quote=quote), self.assertRaises(ValueError):
+                dry_run.BlindReview(row["change"], row["prior"])
 
     def test_other_work_continues_when_gemini_is_unavailable(self):
         config = operator()

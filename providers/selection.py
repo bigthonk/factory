@@ -44,6 +44,14 @@ def _observe(observations, route):
     return row["state"], row.get("overages_off") is True
 
 
+def _tokens(usage):
+    """Return (count, exact). Without a total, known parts give a lower bound."""
+    usage = usage or {}
+    parts = (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+    total = usage.get("total_tokens")
+    return max(parts, total or 0), total is not None
+
+
 def run(config, request, observations, clients=None, cancel_at=None):
     """Follow the operator's policy for one request.
 
@@ -104,17 +112,17 @@ def run(config, request, observations, clients=None, cancel_at=None):
             )
             elapsed += outcome.seconds
             seconds -= outcome.seconds
-            # Unknown usage is charged at the full reservation.
-            used = (outcome.usage or {}).get("total_tokens")
-            tokens -= budget.attempt_tokens if used is None else used
+            used, exact = _tokens(outcome.usage)
+            # Unknown usage is charged at the full reservation or more.
+            tokens -= used if exact else max(used, budget.attempt_tokens)
             cost = outcome.cost_cents
             spend -= route.reserve_cents if cost is None else cost
-            over = (used or 0) > budget.attempt_tokens or (cost or 0) > route.reserve_cents
-            if outcome.status == "succeeded" and over:
-                # The output is kept for the operator, but it is not a success.
+            note("attempted", route=name, attempt=attempt, status=outcome.status)
+            over = used > budget.attempt_tokens or (cost or 0) > route.reserve_cents
+            if over and outcome.status in ("succeeded",) + FALLBACK_CAUSES:
+                # Any output is kept for the operator, but it is not a success.
                 outcome = replace(outcome, status="budget_exceeded")
             result.outcome, state = outcome, outcome.status
-            note("attempted", route=name, attempt=attempt, status=state)
             if state == "succeeded":
                 result.state = "succeeded"
                 return result
@@ -123,6 +131,8 @@ def run(config, request, observations, clients=None, cancel_at=None):
             result.route = None
             if state not in FALLBACK_CAUSES:
                 return pause(route, state, "needs_operator")
+            if cancel_at is not None and cancel_at <= elapsed:
+                return cancelled(route)
         else:
             note("unavailable", route=name, reason=state)
 
@@ -162,14 +172,19 @@ def run_all(config, requests, observations, clients):
     """Run independent requests in order. One pause does not hold up the rest.
 
     A route that reports missing authentication or quota is not called again in
-    this batch. Only a new observation from the caller makes it available.
+    this batch, and neither is a subscription route that reported a charge.
+    Only a new observation from the caller makes it available.
     """
     observations = copy.deepcopy(observations)
     results = []
     for request in requests:
         result = run(config, request, observations, clients)
         for entry in result.log:
-            if entry["event"] == "attempted" and entry["status"] in OBSERVED:
+            if entry["event"] != "attempted":
+                continue
+            if entry["status"] in OBSERVED:
                 observations[entry["route"]] = {"state": entry["status"]}
+            elif entry["status"] == "unexpected_billing":
+                observations[entry["route"]] = {"state": "available", "overages_off": False}
         results.append(result)
     return results

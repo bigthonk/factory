@@ -46,7 +46,7 @@ Load the operator file from a location that issue authors and agents cannot chan
 
 A `Request` ([contract.py](contract.py)) carries trusted instructions, untrusted text, a permission, an output shape and a budget. The capabilities a client needs follow from the permission and output. Issue text and diffs are passed as one quoted JSON value and are never read during selection. That protects routing and permissions. It does not stop a model from being misled by what it reads.
 
-A budget covers all attempts together. An attempt starts only when its full share of time and tokens is left, and unknown usage is charged at the full share. Token use is known only afterwards, so an attempt can overrun its share. That pauses the request with `budget_exceeded`.
+A budget covers all attempts together. An attempt starts only when its full share of time and tokens is left, and unknown usage is charged at the full share. Token use is known only afterwards, so an attempt can overrun its share. That pauses the request with `budget_exceeded`, whether the attempt succeeded or failed.
 
 Every client returns the same `Outcome`. Unknown usage, cost or model is `null`, never zero. `cancel_at` simulates a cancellation at a given second. A live adapter would have to stop the client process.
 
@@ -64,7 +64,7 @@ The fake Gemini subscription client builds the command and reads the envelope de
 - Headless runs use `auto` mode where it is available, which approves workspace edits. The adapter always sets `--mode`, using `plan` for read-only work. It never adds `--dangerously-skip-permissions`.
 - The JSON envelope does not name the model, so `reported_model` stays `null`.
 
-The guide does not list error texts for quota or the wording of approval notices. Those strings in [responses.json](fixtures/responses.json) are invented. Check them against real output before building a live adapter. Also confirm there that `plan` mode blocks writes, since allow rules in the user's settings take precedence over it. A read-only checkout is a stronger guarantee.
+The guide does not list error texts for quota or timeouts, or the wording of approval notices. Those strings in [clients.py](clients.py) and [responses.json](fixtures/responses.json) are invented. Check them against real output before building a live adapter. Also confirm there that `plan` mode blocks writes, since allow rules in the user's settings take precedence over it. A read-only checkout is a stronger guarantee.
 
 The Claude, Codex, Grok and metered Gemini clients share an invented envelope. Their capabilities are invented too and say nothing about the real products.
 

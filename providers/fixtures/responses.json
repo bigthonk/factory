@@ -15,19 +15,19 @@
     "exit_code": 0,
     "seconds": 12,
     "stderr": "permission notice (synthetic): write_file was denied because it needs approval",
-    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"SUCCESS\", \"response\": \"{\\\"findings\\\": []}\", \"duration_seconds\": 30, \"num_turns\": 1, \"structured_output\": {\"findings\": []}, \"usage\": {\"input_tokens\": 900, \"output_tokens\": 120, \"thinking_tokens\": 40, \"cache_read_tokens\": 300, \"total_tokens\": 1020}}"
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"SUCCESS\", \"response\": \"{\\\"findings\\\": []}\", \"duration_seconds\": 12, \"num_turns\": 1, \"structured_output\": {\"findings\": []}, \"usage\": {\"input_tokens\": 900, \"output_tokens\": 120, \"thinking_tokens\": 40, \"cache_read_tokens\": 300, \"total_tokens\": 1020}}"
   },
   "gemini_quota_unavailable": {
     "exit_code": 1,
     "seconds": 1,
     "stderr": "",
-    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"ERROR\", \"response\": \"\", \"duration_seconds\": 30, \"num_turns\": 1, \"error\": \"quota unavailable: no allowance reported for this model\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0, \"thinking_tokens\": 0, \"cache_read_tokens\": 0, \"total_tokens\": 0}}"
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"ERROR\", \"response\": \"\", \"duration_seconds\": 1, \"num_turns\": 1, \"error\": \"quota unavailable: no allowance reported for this model\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0, \"thinking_tokens\": 0, \"cache_read_tokens\": 0, \"total_tokens\": 0}}"
   },
   "gemini_quota_exhausted": {
     "exit_code": 1,
     "seconds": 1,
     "stderr": "",
-    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"ERROR\", \"response\": \"\", \"duration_seconds\": 30, \"num_turns\": 1, \"error\": \"quota exhausted: included allowance used\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0, \"thinking_tokens\": 0, \"cache_read_tokens\": 0, \"total_tokens\": 0}}"
+    "stdout": "{\"conversation_id\": \"synthetic\", \"status\": \"ERROR\", \"response\": \"\", \"duration_seconds\": 1, \"num_turns\": 1, \"error\": \"quota exhausted: included allowance used\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0, \"thinking_tokens\": 0, \"cache_read_tokens\": 0, \"total_tokens\": 0}}"
   },
   "claude_done": {
     "exit_code": 0,
