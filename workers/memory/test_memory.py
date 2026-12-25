@@ -5,9 +5,10 @@ import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread, active_count
+from threading import Event, Thread, enumerate as threads
 from unittest.mock import Mock, patch
 
+from integrations.exograph.append import Approval, Coordinator, Record
 from integrations.exograph.client import model
 from integrations.exograph.client.fixture_server import VAULT, FixtureServer
 from integrations.exograph.client.hosted import ClientConfig, HostedClient
@@ -17,7 +18,7 @@ from integrations.exograph.preflight import Brief, Status, retrieve
 from integrations.exograph.preflight.__main__ import CATALOG, HISTORY, QUERY, Fixture
 from workers.leases import LEASE_MINUTES, Leases
 from workers.memory import _KINDS, Limits, State, Supervisor
-from workers.memory.__main__ import Reads, main
+from workers.memory.__main__ import ISSUE, NOTE, Reads, Writes, main
 
 GOOD = Brief(Status.OK, "evidence\n")
 PRIVATE = "private-detail"
@@ -35,12 +36,21 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.now = 0
         self.release = Event()
-        self.addCleanup(self.release.set)
+        self.built = []
+        self.addCleanup(self.finish)
         self.supervisor = self.build()
 
     def build(self, **limits):
         settings = dict(preflight_seconds=5, postflight_seconds=5, backoff_seconds=0.001)
-        return Supervisor(Limits(**{**settings, **limits}), clock=lambda: self.now)
+        self.built.append(Supervisor(Limits(**{**settings, **limits}), clock=lambda: self.now))
+        return self.built[-1]
+
+    def finish(self):
+        self.release.set()
+        for supervisor in self.built:
+            for phase in (supervisor._before, supervisor._after):
+                if phase.call is not None:
+                    self.drained(phase)
 
     def session(self, owns=current):
         return self.supervisor.session("attempt-1", owns)
@@ -209,6 +219,15 @@ class RecoveryTests(Case):
         self.check(self.before(limited_once), "ready", "ok", 2)
         self.assertGreaterEqual(times[1] - times[0], 0.05)
 
+    def test_the_cap_on_a_requested_wait_also_holds_before_a_retry(self):
+        self.supervisor = self.build(cooldown_seconds=0.01, max_cooldown_seconds=0.02)
+        limited = Busy("rate_limited", retry_after=3600)
+        self.check(self.before(raising([limited, GOOD])), "ready", "ok", 2)
+
+    def test_a_clock_may_start_anywhere(self):
+        self.now = -10
+        self.check(self.before(lambda call: GOOD), "ready", "ok", 1)
+
     def test_a_revoked_credential_stops_both_phases_until_it_is_replaced(self):
         self.check(self.before(raising(AuthenticationError("credential_refused"))),
                    "denied", "credentials", 1)
@@ -264,6 +283,7 @@ class PostflightTests(Case):
                     UncertainWrite("timeout", "note_append"),
                     # A read may be the check that follows an append.
                     Unavailable("connection_lost", "read"), Denied("refused", "read"),
+                    Unavailable("connection_lost"), Unavailable("connection_lost", "close"),
                     PermissionError(), ClientError("internal", "note_append"))
         for failure in failures + ("review", "denied", None, True, "VERIFIED"):
             self.supervisor = self.build()
@@ -291,6 +311,7 @@ class PostflightTests(Case):
                 (model.Conflict("stale_checksum", "note_append"), "degraded", "conflict"),
                 (Denied("refused", "note_append"), "denied", "denied"),
                 (AuthenticationError("credential_refused", "open"), "denied", "credentials"),
+                (model.ConfigurationError("bad_setting"), "degraded", "configuration"),
                 (model.Disabled("disabled", "read"), "disabled", "disabled")):
             self.supervisor = self.build()
             handoff, approved = raising(error), Mock(return_value=True)
@@ -313,6 +334,36 @@ class PostflightTests(Case):
                 raise Unavailable("connection_failed", "open")
 
         self.check(self.after(confused), "uncertain", "unavailable", 1, None)
+
+    def test_an_outage_behind_the_coordinator_starts_a_cooldown(self):
+        for error in (ConnectionError(PRIVATE), TimeoutError(PRIVATE)):
+            self.supervisor = self.build()
+            tool = Mock()
+            tool.snapshot.side_effect = error
+            with TemporaryDirectory() as root:
+                record = Record("attempt-1", "proof-1", "worker-a", "Tests pass")
+                approvals = {"attempt-1": Approval(NOTE, record, True)}
+
+                def handoff(call):
+                    return Coordinator(Path(root) / "journal.sqlite", "sample/export", approvals.get,
+                                       Writes(call, tool)).commit("team", ISSUE, record)
+
+                self.assertEqual(self.after(handoff).state, State.UNCERTAIN)
+                requests = tool.snapshot.call_count
+                self.check(self.after(handoff), "degraded", "cooldown", 0)
+                self.assertEqual(tool.snapshot.call_count, requests)
+
+    def test_a_failure_that_the_callback_recovered_from_is_forgotten(self):
+        def recovers(call):
+            try:
+                with call.io():
+                    raise AuthenticationError("credential_refused", "open")
+            except ClientError:
+                with call.io():
+                    return "review"
+
+        self.check(self.after(recovers), "uncertain", "review", 1, None)
+        self.check(self.before(lambda call: GOOD), "ready", "ok", 1)
 
     def test_review_with_a_refused_credential_also_blocks_later_calls(self):
         def hides_the_cause(call):
@@ -413,6 +464,14 @@ class AttemptTests(Case):
         self.check(session.postflight(handoff, current), "uncertain", "interrupted", 1, None)
         self.assertEqual(handoff.call_count, 1)
 
+    def test_a_worker_interrupted_while_a_phase_starts_can_use_it_again(self):
+        with patch("workers.memory.Thread.start", side_effect=KeyboardInterrupt):
+            for run in (self.before, self.after):
+                with self.assertRaises(KeyboardInterrupt):
+                    run(Mock())
+        self.check(self.before(lambda call: GOOD), "ready", "ok", 1)
+        self.check(self.after(lambda call: "verified"), "ready", "verified", 1, True)
+
     def test_a_superseded_attempt_writes_nothing_and_its_replacement_can(self):
         with TemporaryDirectory() as root:
             leases = Leases(Path(root))
@@ -473,15 +532,12 @@ class AttemptTests(Case):
 class ResourceTests(Case):
     def test_stuck_callbacks_leave_at_most_one_thread_per_phase(self):
         self.supervisor = self.build(preflight_seconds=0.02, postflight_seconds=0.02)
-        before = active_count()
+        before = set(threads())
         for _ in range(20):
             self.before(lambda call: self.release.wait())
             self.after(lambda call: self.release.wait())
             self.now += 10_000
-        self.assertLessEqual(active_count(), before + 2)
-        self.release.set()
-        self.drained(self.supervisor._before)
-        self.drained(self.supervisor._after)
+        self.assertLessEqual(len(set(threads()) - before), 2)
 
     def test_a_thread_that_cannot_start_is_an_outage_of_memory_only(self):
         with patch("workers.memory.Thread.start", side_effect=RuntimeError):

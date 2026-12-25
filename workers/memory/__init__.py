@@ -134,12 +134,13 @@ class Call:
         self._generation = generation  # Which credential this call uses.
         self.cancellation = Cancellation()  # Pass it to the hosted client as `cancel`.
         self.calls = 0
-        self._running = True   # The supervisor's thread for this call is alive.
+        self._thread = None    # Runs the callback. It clears `_running` when it is through.
+        self._running = True
         self._transfers = 0    # Open `io` blocks, in any thread.
         self._over = False     # Nobody waits any more. Nothing new may start.
         self._done = False
         self._outcome = None
-        self._heard = None     # The last hosted client error seen by `io`.
+        self._heard = None     # How the last request in `io` failed, if it did.
         self._unconfirmed = False
 
     @property
@@ -150,19 +151,22 @@ class Call:
     @contextmanager
     def io(self):
         """Put this around each request to memory. It raises `TimeoutError` instead of starting
-        one after the phase has ended, remembers a hosted client error that other layers would
-        hide, and counts the request until it really ends."""
+        one after the phase has ended, remembers a failure that other layers would hide, and counts the request until it really ends."""
         with self._changed:
             if self._over or not self.remaining:
                 raise TimeoutError("the memory phase is over")
             self._transfers += 1
         try:
             yield
-        except ClientError as error:
+        except BaseException as error:
+            known = (ClientError, TimeoutError, ConnectionError, PermissionError)
             with self._changed:
-                self._heard = error
-                self._unconfirmed |= error.kind == "uncertain_write"
+                self._heard = error if isinstance(error, known) else None
+                self._unconfirmed |= getattr(error, "kind", None) == "uncertain_write"
             raise
+        else:
+            with self._changed:
+                self._heard = None  # Memory answers again, so an earlier failure is history.
         finally:
             with self._changed:
                 self._transfers -= 1
@@ -183,7 +187,8 @@ class Call:
                 self._changed.notify_all()
 
     def _active(self):
-        return self._running or self._transfers > 0
+        alive = self._thread is not None and self._thread.is_alive()
+        return self._transfers > 0 or (self._running and alive)
 
 
 class _Phase:
@@ -191,7 +196,7 @@ class _Phase:
         self.name = name
         self.call = None   # The latest call, which may still be stuck.
         self.failures = 0  # Failed phases in a row.
-        self.until = 0.0   # No calls before this time.
+        self.until = -math.inf  # No calls before this time.
 
 
 class Supervisor:
@@ -237,6 +242,16 @@ class Supervisor:
 
     def _run(self, phase, session, seconds, work):
         writing = phase is self._after
+
+        def run():
+            try:
+                call._settle(work(call))
+            finally:
+                with self._changed:
+                    call._running = False
+                    self._changed.notify_all()
+
+        # Held until the wait, so nothing can come between the checks and the start.
         with self._changed:
             if writing and session._handoff is not None:
                 return session._handoff
@@ -247,21 +262,11 @@ class Supervisor:
                 in_doubt = call is not None and call._session is session and not call._over
                 return _report(phase, replace(refused, written=None if in_doubt else False), 0)
             call = phase.call = Call(self._changed, session, seconds, self._generation)
-
-        def run():
             try:
-                call._settle(work(call))
-            finally:
-                with self._changed:
-                    call._running = False
-                    self._changed.notify_all()
-
-        with self._changed:
-            try:
-                Thread(target=run, name="memory-" + phase.name, daemon=True).start()
+                call._thread = Thread(target=run, name="memory-" + phase.name, daemon=True)
+                call._thread.start()
                 self._changed.wait_for(lambda: call._done or session._cancelled, call.remaining)
             except RuntimeError:  # No thread could be started, so nothing was called.
-                call._running = False
                 call._outcome = _Outcome(State.DEGRADED, "unavailable")
             finally:  # Also when the worker itself is interrupted here.
                 report = self._close(phase, session, call, writing)
@@ -293,18 +298,18 @@ class Supervisor:
         return report
 
     def _learn(self, call, error):
-        """Remember what holds for later calls, even if this one was already abandoned."""
+        """Remember what holds for later calls, even if this one was already abandoned.
+        Returns how long to wait before the next try."""
         if not isinstance(error, ClientError):
             return 0
         pause = error.retry_after
-        if type(pause) not in (int, float) or not pause > 0:
-            pause = 0
+        known = type(pause) in (int, float) and pause > 0
+        pause = min(pause, self.limits.max_cooldown_seconds) if known else 0
         with self._changed:
             if error.kind == "authentication" and call._generation == self._generation:
                 self._revoked = True
             if pause:
-                wait = min(pause, self.limits.max_cooldown_seconds)
-                self._not_before = max(self._not_before, self._clock() + wait)
+                self._not_before = max(self._not_before, self._clock() + pause)
         return pause
 
     def _retrieve(self, session, call, retrieve):
@@ -446,9 +451,8 @@ def _explain(error):
 
 def _nothing_written(error):
     """Only the hosted client proves this. It turns an append it cannot settle into
-    `uncertain_write`. A failed read proves nothing, as it may have followed an append."""
+    `uncertain_write`. Any other operation proves nothing, as it may have followed an append."""
     if not isinstance(error, ClientError) or error.kind not in _KINDS:
         return False
-    return error.kind == "disabled" or (
-        error.kind != "uncertain_write"
-        and error.operation not in ("read", "search", "links", "status"))
+    return error.kind in ("disabled", "configuration") or (
+        error.kind != "uncertain_write" and error.operation in ("open", "note_append"))

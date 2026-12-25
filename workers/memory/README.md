@@ -17,7 +17,7 @@ python3 -m unittest discover -s workers
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 37, 44 and 4 tests and each prints `OK`. The first command runs
+The suites run 42, 49 and 4 tests and each prints `OK`. The first command runs
 fictional tasks and prints exactly this.
 
 ```text

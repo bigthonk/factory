@@ -3,7 +3,7 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, active_count
+from threading import Event, enumerate as threads
 from time import sleep
 
 from integrations.exograph.append import (
@@ -186,13 +186,13 @@ def superseded(factory):
 def stuck(factory):
     release = Event()
     factory.memory.fault = release.wait
-    before = active_count()
+    before = set(threads())
     for number in range(3):
         yield factory.task("stuck-%d" % number)
         factory.now += 3600
-    yield dict(extra_threads=active_count() - before, requests=factory.memory.requests)
+    yield dict(extra_threads=len(set(threads()) - before), requests=factory.memory.requests)
     release.set()
-    while active_count() > before:  # They still use the temporary directory.
+    while set(threads()) - before:  # They still use the temporary directory.
         sleep(0.001)
 
 
