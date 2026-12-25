@@ -200,7 +200,8 @@ class PlanTests(unittest.TestCase):
     def test_invalid_input(self):
         good = task("a")
         bad = [
-            [], snapshot(good, good), snapshot(good, completed=["a"]), snapshot(good, capacity=-1),
+            [], snapshot(good, good), snapshot(good, completed=["a"]),
+            snapshot(task("b", requires=["a"]), completed=["a"], claims=[claim("a")]), snapshot(good, capacity=-1),
             snapshot(good, capacity=True), snapshot(good, budget=1.5), snapshot(good, patience=0),
             snapshot(good, typo=1), snapshot(claims=[claim("x"), claim("x")]),
             snapshot(dict(good, priority=-1)), snapshot(dict(good, estimate="1")),
@@ -208,7 +209,7 @@ class PlanTests(unittest.TestCase):
             snapshot(dict(good, requires="b")), snapshot(dict(good, waitd=3)),
             snapshot({k: v for k, v in good.items() if k != "reads"}),
         ] + [snapshot(dict(good, writes=[path]))
-             for path in ("/etc", "../x", "a/../b", "a\\b", "src/*.py", "", " a", 3)]
+             for path in ("/etc", "../x", "a/../b", "a\\b", "src/*.py", "src/[ab].py", "src/{a,b}.py", "", " a", 3)]
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 plan(value)
@@ -216,33 +217,39 @@ class PlanTests(unittest.TestCase):
 
 class CommandTests(unittest.TestCase):
     def test_launches_nothing(self):
-        # Audit events cover sockets, processes and file writes made while planning.
+        # The hook sees sockets, processes and file writes from imports through output.
         script = """
-import sys
+import os, runpy, sys
 sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv[1])
-import plan
 def guard(event, args):
     forbidden = ("socket.", "subprocess.", "os.exec", "os.fork", "os.posix_spawn", "os.spawn",
                  "os.system", "os.startfile", "os.remove", "os.rename", "os.mkdir")
-    writes = event == "open" and (isinstance(args[1], str) and set(args[1]) & set("wax+"))
+    writes = event == "open" and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)
     if event.startswith(forbidden) or writes:
         raise RuntimeError("side effect: " + event)
 sys.addaudithook(guard)
-plan.main([])
+sys.argv = [sys.argv[1]]
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
-        done = subprocess.run([sys.executable, "-c", script, str(HERE)], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, "-c", script, str(HERE / "plan.py")], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(json.loads(done.stdout)["dry_run"])
 
     def test_bad_file_fails_without_a_plan(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "bad.json")
-            path.write_text('{"capacity": 1}', encoding="utf-8")
-            done = subprocess.run([sys.executable, "-B", str(HERE / "plan.py"), str(path)],
-                                  capture_output=True, text=True)
-        self.assertEqual((done.returncode, done.stdout), (2, ""))
-        self.assertIn("missing fields", done.stderr)
+            limits = '"capacity": 1, "completed": [], "claims": [], "budget_remaining": 0'
+            for text, error in (
+                ('{"capacity": 1}', "missing fields"),
+                ("{%s, \"budget_remaining\": null, \"tasks\": []}" % limits, "repeated key"),
+                ('{%s, "tasks": [{"writes": ["a"], "writes": []}]}' % limits, "repeated key"),
+            ):
+                path.write_text(text, encoding="utf-8")
+                done = subprocess.run([sys.executable, "-B", str(HERE / "plan.py"), str(path)],
+                                      capture_output=True, text=True)
+                with self.subTest(text=text):
+                    self.assertEqual((done.returncode, done.stdout), (2, ""))
+                    self.assertIn(error, done.stderr)
 
 
 if __name__ == "__main__":

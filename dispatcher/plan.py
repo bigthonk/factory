@@ -8,6 +8,14 @@ SAMPLE = Path(__file__).with_name("queue.json")
 PATIENCE = 4
 
 
+def unique(pairs):
+    """Refuse repeated JSON keys, which would otherwise silently replace a limit or scope."""
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError(f"repeated key among {sorted(key for key, _ in pairs)}")
+    return row
+
+
 def fields(row, where, required, optional=()):
     """Reject misspelled or missing fields rather than guess at a safety limit."""
     if not isinstance(row, dict):
@@ -35,7 +43,7 @@ def scope(value, where):
     paths = set()
     for path in names(value, where):
         parts = path.split("/")
-        if path != path.strip() or path[0] == "/" or ".." in parts or set(path) & set("\\*?"):
+        if path != path.strip() or path[0] == "/" or ".." in parts or set(path) & set("\\*?[]{}"):
             raise ValueError(f"{where}: expected a plain path inside the repository, got {path!r}")
         paths.add(tuple(part for part in parts if part not in ("", ".")))
     return sorted(paths)
@@ -70,6 +78,9 @@ def load(snapshot):
     claims = by_issue(snapshot["claims"], "claims", ("issue", "reads", "writes"))
     tasks = by_issue(snapshot["tasks"], "tasks",
                      ("issue", "priority", "requires", "reads", "writes", "estimate"), ("waited",))
+    for issue in claims:
+        if issue in completed:
+            raise ValueError(f"claims: {issue!r} is both claimed and completed")
     for issue, task in tasks.items():
         if issue in completed:
             raise ValueError(f"tasks: {issue!r} is both queued and completed")
@@ -115,7 +126,10 @@ def reason(code, message, *issues):
 
 
 def plan(snapshot):
-    """Return assignments plus every reason each remaining task was deferred."""
+    """Return assignments and the reasons each remaining task was deferred.
+
+    Scope, capacity and budget reasons appear only once a task is ready.
+    """
     tasks, claims, completed = load(snapshot)
     patience = snapshot.get("patience", PATIENCE)
     budget = budget_left = snapshot["budget_remaining"]
@@ -189,7 +203,7 @@ def main(argv=None):
     parser.add_argument("snapshot", nargs="?", type=Path, default=SAMPLE)
     args = parser.parse_args(argv)
     try:
-        result = plan(json.loads(args.snapshot.read_text(encoding="utf-8")))
+        result = plan(json.loads(args.snapshot.read_text(encoding="utf-8"), object_pairs_hook=unique))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

@@ -1,6 +1,6 @@
 # Plan assignments in a dry run
 
-`plan.py` reads one snapshot of the queue and prints which issues could start now, plus every reason the others wait. It launches nothing. All data here is synthetic.
+`plan.py` reads one snapshot of the queue and prints which issues could start now, and why each of the others waits. It launches nothing. All data here is synthetic.
 
 With Python 3.9 or newer, run from the repository root
 
@@ -35,16 +35,16 @@ In [queue.json](queue.json), four slots and 20 budget units are available. `paym
 | --- | --- |
 | `capacity` | Total worker slots. Each active claim uses one |
 | `budget_remaining` | Units free for new work, after subtracting spend and the cost of active claims. `null` means no limit |
-| `completed` | Issues whose work is verified. Only these satisfy a prerequisite |
+| `completed` | Issues whose work is verified. Only these satisfy a prerequisite. They cannot also be queued or claimed |
 | `claims` | Active work, each with `issue`, `reads` and `writes` |
 | `tasks` | Queued work, described below |
 | `patience` | Optional, default 4. See fairness |
 
 Each task has `issue`, `priority` (0 is most urgent), `requires`, `reads`, `writes`, `estimate` (an integer in the budget's unit, or `null` if unknown) and an optional `waited` count, default 0. A limited budget defers a task with an unknown estimate.
 
-Scopes are plain paths relative to one repository. A path covers itself and everything beneath it, and `.` covers the whole repository. Two issues collide when either writes something the other reads or writes. Matching is by path component and case-sensitive, so `src/a` and `src/ab` are separate. Symbolic links are not resolved. Wildcards, absolute paths and `..` are rejected.
+Scopes are plain paths relative to one repository. A path covers itself and everything beneath it, and `.` covers the whole repository. Two issues collide when either writes something the other reads or writes. Matching is by path component and case-sensitive, so `src/a` and `src/ab` are separate. Symbolic links are not resolved. Absolute paths, `..`, backslashes and the pattern characters `*?[]{}` are rejected. For a file whose real name contains one, declare its parent directory.
 
-Malformed input fails with exit code 2 and no plan. Missing or misspelled fields are errors, because guessing could hide a collision or remove a limit.
+Malformed input fails with exit code 2 and no plan. Missing, misspelled or repeated fields are errors, because guessing could hide a collision or remove a limit.
 
 ## Plan
 
