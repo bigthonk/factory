@@ -4,6 +4,7 @@ import json
 import re
 import statistics
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from review.route import choice, entries, holds, identity, route, text
@@ -92,6 +93,22 @@ def words(value):
     return " " + " ".join(re.findall(r"[^\W_]+", value.lower())) + " "
 
 
+class CaseReview(BlindReview):
+    """A blind review that keeps out the provider of every author of the case, not only of this revision's."""
+
+    def __init__(self, change, prior, providers):
+        super().__init__(change, prior)
+        self._excluded = frozenset(providers)
+
+    def request(self, *args, **options):
+        return replace(super().request(*args, **options), exclude_providers=self._excluded)
+
+    def record(self, result):
+        if result.outcome is not None and result.outcome.provider in self._excluded:
+            raise ValueError("an author's provider cannot review the case")
+        super().record(result)
+
+
 class Study:
     """The blinded cases, the answer key and who is allowed to count as a reviewer."""
 
@@ -146,6 +163,8 @@ class Study:
             self.person(revision["author"])
             if not all(isinstance(line, str) for line in listed(revision["diff"], "diff")):
                 raise ValueError(f"{case['id']}: each diff line must be text")
+            if any(line.splitlines() not in ([], [line]) for line in revision["diff"]):
+                raise ValueError(f"{case['id']}: a diff entry must be one line, without a line break")
         ids = [revision["id"] for revision in case["revisions"]]
         if not ids or len(set(ids)) != len(ids):
             raise ValueError(f"{case['id']}: needs one or more distinct revisions")
@@ -214,7 +233,8 @@ class Study:
         for label, value in hidden:  # the message must not repeat what it is hiding
             if words(value) in visible:
                 raise ValueError(f"the packet would show {label}")
-        return BlindReview(change, self.key[case_id])
+        return CaseReview(change, self.key[case_id],
+                          {self.person(r["author"]).get("provider") for r in case["revisions"]})
 
 
 class Trial:
@@ -359,6 +379,8 @@ class Trial:
             raise ValueError("grade findings from counted reviews and from other reviews separately, "
                              "so their minutes can be told apart")
         self.exposed.setdefault(who, []).append((None, "graded it"))
+        if ruled & self.credited:  # the time was spent even if the rulings are ignored
+            self.effort.append(minutes)
         if problem:
             return self.flag(event, "non-independent adjudicator", f"{who}: {problem}; rulings ignored")
         for row in rows:
@@ -371,8 +393,6 @@ class Trial:
                 result = (kind, row["defect"] if kind == "defect" else finding)
             if self.rulings.setdefault(finding, result) != result:
                 raise ValueError(f"conflicting rulings on {finding!r}")
-        if ruled & self.credited:
-            self.effort.append(minutes)
 
     def finish(self, routed):
         """Score the trial. It either counts as a whole or not at all."""
@@ -382,6 +402,7 @@ class Trial:
         in_play = {i for i, d in defects.items() if any(r["revision"] in d["revisions"] for r in current)}
         caught, underrated, stale, false, extra, pending = (set() for _ in range(6))
         cleared, raised, repeats = set(), set(), 0
+        standing = {i: set() for i in defects}  # finding IDs that still hold each defect open
         for review in counted:
             for item in review["findings"]:
                 result = self.rulings.get(item["id"], ("unruled", item["id"]))
@@ -397,6 +418,7 @@ class Trial:
                         underrated.add(target)
                 elif present:
                     caught.add(target)
+                    standing[target].add(item["id"])
                 elif kind == "unruled":
                     pending.add(target)
                 else:  # a defect that is not in this revision is a false alarm too
@@ -404,8 +426,10 @@ class Trial:
             for item in review["cleared"] if not review["stale"] else ():
                 kind, target = self.rulings.get(item, ("unruled", item))
                 if kind == "defect" and review["revision"] in defects[target]["revisions"]:
-                    caught.discard(target)  # until a later review reports it again
-                    cleared.add(target)
+                    standing[target].discard(item)
+                    if not standing[target]:
+                        caught.discard(target)  # until a later review reports it again
+                        cleared.add(target)
         if not self.revisions:
             reason = "not run"
         elif not any(r["revision"] == self.head for r in current):

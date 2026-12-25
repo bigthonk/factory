@@ -16,7 +16,7 @@ python3 -m unittest discover -s experiments/review_quality
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 52 and 4 tests, both `OK`. They pass on Python 3.9 and 3.12. Invalid input exits with status 2 and prints no report.
+The first command prints the published [report](fixtures/report.md), and the second prints the same results in more detail. The third prints what a reviewer may see. Expect 56 and 4 tests, both `OK`. They pass on Python 3.9 and 3.12. Invalid input exits with status 2 and prints no report.
 
 ## Sample result
 
@@ -69,11 +69,11 @@ The last flag points at a gap in the review path. The router compares names, not
 | Measure | Definition |
 | --- | --- |
 | Caught | Planted defects reported in scope as a blocker or should-fix, in a counted review of a revision that contains them. Each counts once per trial. |
-| Missed | Planted defects in a revision that got a counted, current review, and not caught. One reported only as a nit or out of scope is missed and marked underrated, because the router would let it through. One that a later review marks as fixed while it is still there is missed too, unless it is reported again. |
+| Missed | Planted defects in a revision that got a counted, current review, and not caught. One reported only as a nit or out of scope is missed and marked underrated, because the router would let it through. One that a review marks as fixed while it is still there is missed too, unless another finding for it is still open or it is reported again. |
 | False positives | Distinct blocker or should-fix findings ruled false, or that describe a defect the reviewed revision does not have |
 | Repeats | Findings that match one the same arm already raised in that trial |
 | Review minutes | All counted reviews in scored trials, including stale ones and repeats |
-| Adjudication minutes | Time spent ruling on findings from counted reviews, plus formal adjudications. Only findings that a counted review had already raised at that point count. Record grading of other findings in a separate event. An adjudication counts in full unless all its decisions are about other findings. |
+| Adjudication minutes | Time spent ruling on findings from counted reviews, plus formal adjudications. It counts even if the rulings are ignored. Only findings that a counted review had already raised at that point count. Record grading of other findings in a separate event. An adjudication counts in full unless all its decisions are about other findings. |
 | Turnaround | From the first request for a revision to the first counted review of it while it is current. This is elapsed time, over all trials. Later rounds on the same revision are not measured again. A revision that was requested but got no such review is counted as unanswered. |
 | Cost | Cents, with estimated and billed kept apart |
 
@@ -92,11 +92,11 @@ Unknown minutes and costs are shown with their coverage. A rate is left blank if
 | File | Content |
 | --- | --- |
 | [cases.json](fixtures/cases.json) | Criteria, language, risk class and the diff and author of each revision |
-| [key.json](fixtures/key.json) | Planted defects for each case, or `[]` for a clean control. `anchor` is text on an added line of exactly the revisions that have the defect. Loading fails if it is not, or if a diff's hunk sizes are wrong. |
+| [key.json](fixtures/key.json) | Planted defects for each case, or `[]` for a clean control. `anchor` is text on an added line of exactly the revisions that have the defect. Loading fails if it is not, if a diff's hunk sizes are wrong, or if a diff entry contains a line break. |
 | [roster.json](fixtures/roster.json) | The reviewer for each arm, the model behind each identity and the family of each model. A person has `"person": true`. |
 | [log.jsonl](fixtures/log.jsonl) | What happened, ordered by minute. Exact repeats of an event are ignored. |
 
-`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. It needs no log. The reviewer sees only the criteria, revision and diff, and its error messages do not quote the inputs. It is also refused if it would show the name or model of anyone who authored the case, or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
+`--packet` builds the request with [BlindReview](../../providers/review.py), treating the answer key as the conclusion to hold back. It needs no log. The request excludes the provider of every author of the case, and a result from any of them cannot be recorded. The reviewer sees only the criteria, revision and diff, and its error messages do not quote the inputs. It is also refused if it would show the name or model of anyone who authored the case, or a defect ID. Every revision is checked on loading, so such a case cannot be scored either. A paraphrase or a telling comment is not caught, so read each packet before using it. Authors must be models from a known provider, because that is what BlindReview excludes.
 
 ## Proposed event extension
 

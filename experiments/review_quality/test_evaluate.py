@@ -16,7 +16,8 @@ from review.route import route
 # These load from providers/, which evaluate.py puts on the path.
 from clients import fake_clients
 from config import load_config
-from selection import run
+from contract import Outcome
+from selection import Result, run
 
 FIXTURES = ev.HERE / "fixtures"
 PROVIDERS = ev.HERE.parents[1] / "providers" / "fixtures"
@@ -251,6 +252,30 @@ class BlindingTests(unittest.TestCase):
         result = run(config, self.study.packet("case-01", "r1").request(ev.BUDGET), capacity)
         self.assertEqual((result.state, result.reason), ("paused", "provider_excluded"))
 
+    def test_every_authors_provider_is_excluded_from_every_revision(self):
+        config = load_config(PROVIDERS / "operator.json")
+        capacity = {name: {"state": "available", "overages_off": True} for name in config.routes}
+        plans = {"claude": "claude-plan", "gemini": "gemini-plan", "codex": "codex-plan"}
+        study = small([("r1", "author", "bad()"), ("r2", "gem", "fine()")])
+        for revision in ("r1", "r2"):
+            packet = study.packet("c", revision)
+            request = packet.request(ev.BUDGET)
+            self.assertEqual(request.exclude_providers, {"claude", "gemini"})
+            result = run(config, request, capacity, fake_clients(config, {}))
+            self.assertNotIn(result.route, ("claude-plan", "gemini-plan"))
+            done = {provider: Result(request.id, "succeeded", route, outcome=Outcome(
+                request=request.id, attempt=1, route=route, provider=provider, access="subscription", model="m",
+                status="succeeded", seconds=1, output={"findings": []})) for provider, route in plans.items()}
+            for provider in ("claude", "gemini"):
+                with self.subTest(revision, provider=provider):
+                    with self.assertRaisesRegex(ValueError, "author's provider"):
+                        packet.record(done[provider])
+                    self.assertRaises(PermissionError, packet.prior_conclusions)
+            with self.assertRaisesRegex(ValueError, "no completed review"):
+                packet.record(Result(request.id, reason="provider_excluded"))
+            packet.record(done["codex"])
+            self.assertEqual(packet.prior_conclusions(), [DEFECT])
+
 
 class IndependenceTests(unittest.TestCase):
     def assert_not_scored(self, kind, event, study=None):
@@ -418,6 +443,26 @@ class ScoringTests(unittest.TestCase):
         self.assertIn("bug (wrongly cleared)", ev.markdown(report))
         self.assertEqual(score(*events, review(finding(), revision="r2"), study=study)[0]["caught"], ["bug"])
 
+    def test_clearing_one_finding_keeps_the_credit_for_its_repeat(self):
+        study = small([("r1", "author", "bad()"), ("r2", "author", "bad() ")],
+                      [dict(DEFECT, revisions=["r1", "r2"])])
+        done = [dict(id="f1", evidence=dict(command="run", observed="fine"))]
+        revised = dict(kind="revised", author="author", revision="r2")
+        repeat = graded(("f2", "repeat", "f1"))
+        for events in (
+                # The review that clears f1 reports the same defect as f2.
+                (review(finding()), HIT, revised, review(finding("f2"), revision="r2", fixed=done), repeat),
+                # An earlier review reported both, and only f1 is cleared.
+                (review(finding(), finding("f2")), HIT, repeat, revised, review(revision="r2", fixed=done))):
+            row, totals, _ = score(*events, study=study)
+            self.assertEqual(row["router_recommendation"], "fix")
+            self.assertEqual((row["caught"], row["repeats"], row["missed"], row["wrongly_cleared"]),
+                             (["bug"], 1, [], []))
+            self.assertEqual(totals["defects"]["blocker"], {"planted": 1, "caught": 1, "missed": 0})
+            # Clearing the repeat as well leaves nothing open, so the defect is missed.
+            row = score(*events, review(revision="r2", fixed=[dict(done[0], id="f2")]), study=study)[0]
+            self.assertEqual((row["missed"], row["wrongly_cleared"]), (["bug"], ["bug"]))
+
     def test_repeating_a_fixed_defect_is_a_false_positive(self):
         study = small([("r1", "author", "bad()"), ("r2", "author", "fine()")])
         row, totals, _ = score(review(finding()), HIT, dict(kind="revised", author="author", revision="r2"),
@@ -440,6 +485,23 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual((totals["caught"], totals["adjudication_minutes"]["of"]), (1, 0))
         with self.assertRaisesRegex(ValueError, "'e3': grade findings"):
             score(review(finding()), others, graded(("f1", "defect", "bug"), ("f2", "false")), study=study)
+
+    def test_time_spent_on_ignored_rulings_counts(self):
+        ignored = graded(("f1", "false"), adjudicator="gem", minutes=50)
+        row, totals, report = score(review(finding()), ignored, HIT)
+        self.assertEqual((row["caught"], row["false_positives"]), (["bug"], 0))
+        self.assertEqual(kinds(report), ["non-independent adjudicator"])
+        self.assertEqual(totals["adjudication_minutes"], {"sum": 52, "known": 2, "of": 2})
+        self.assertEqual(totals["caught_per_total_minute"], 0.018)
+        del ignored["minutes"]
+        totals = score(review(finding()), ignored, HIT)[1]
+        self.assertEqual(totals["adjudication_minutes"], {"sum": 2, "known": 1, "of": 2})
+        self.assertEqual((totals["caught_per_review_minute"], totals["caught_per_total_minute"]), (0.2, None))
+        # Time on another reviewer's finding still goes to nobody on this arm.
+        study = small(other={"provider": "codex", "model": "codex-example"})
+        totals = score(review(finding()), review(finding("f2"), reviewer="other"), HIT,
+                       graded(("f2", "false"), adjudicator="gem", minutes=50), study=study)[1]
+        self.assertEqual(totals["adjudication_minutes"]["sum"], 2)
 
     def test_real_problem_outside_the_key_is_neither(self):
         row = score(review(finding()), graded(("f1", "extra")))[0]
@@ -565,6 +627,15 @@ class InputTests(unittest.TestCase):
         broken["arms"]["codex"] = "stranger"
         with self.assertRaisesRegex(ValueError, "not in the roster"):
             ev.Study(cases, study.key, broken)
+
+    def test_a_diff_entry_holds_one_line(self):
+        # Each case would otherwise load, and the first would count a removed line as an added one.
+        hidden = "fine()\n@@ -3 +2,0 @@\n-bad()"
+        for defects in ([DEFECT], []):
+            for line in (hidden, "bad()\n", "bad()\r", "bad()\r\n+more()", "bad()\u2028+more()"):
+                with self.subTest(line, keyed=bool(defects)), self.assertRaisesRegex(ValueError, "line break"):
+                    small([("r1", "author", line)], defects)
+        small([("r1", "author", "")], [])
 
     def test_command_line_errors_print_no_report(self):
         for args in (["--packet", ""], ["--packet", "case-99@r1"], ["--packet", "case-01"], ["--limit", "0"],
