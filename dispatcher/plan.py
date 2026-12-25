@@ -1,6 +1,7 @@
 """Plan issue assignments from a snapshot. Dry run: prints a plan, launches nothing."""
 import argparse
 import json
+import re
 from collections import deque
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def scope(value, where):
     paths = set()
     for path in names(value, where):
         parts = tuple(part for part in path.split("/") if part not in ("", "."))
-        absolute = path[0] == "/" or (parts and parts[0][1:2] == ":")
+        absolute = path[0] == "/" or (parts and re.match("[A-Za-z]:", parts[0]))
         if path != path.strip() or absolute or ".." in parts or set(path) & set("\\*?[]{}\0"):
             raise ValueError(f"{where}: expected a plain path inside the repository, got {path!r}")
         paths.add(parts)

@@ -92,6 +92,7 @@ class PlanTests(unittest.TestCase):
             (["."], [], ["any/where"], [], True),
             (["./src//a/"], [], ["src/a"], [], True),
             ([], ["."], ["any"], [], True),
+            (["1:notes"], [], ["1:notes/a"], [], True),
         ]
         for writes, reads, other_writes, other_reads, collide in cases:
             with self.subTest(writes=writes, reads=reads, other=(other_writes, other_reads)):
@@ -100,6 +101,12 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(assigned(plan(snapshot(first, second))), ["a"] if collide else ["a", "b"])
                 held = plan(snapshot(second, claims=[claim("a", reads, writes)]))
                 self.assertEqual(codes(held), {"b": ["conflicts_with_claim"]} if collide else {})
+
+    def test_claim_scopes_replace_queued_scopes(self):
+        result = plan(snapshot(task("a", writes=["src"]), task("b", writes=["src/file.py"]),
+                               task("c", writes=["docs/x"]), claims=[claim("a", writes=["docs"])]))
+        self.assertEqual(assigned(result), ["b"])
+        self.assertEqual(codes(result), {"a": ["already_claimed"], "c": ["conflicts_with_claim"]})
 
     def test_capacity_counts_active_claims(self):
         tasks = [task(name) for name in "abc"]
