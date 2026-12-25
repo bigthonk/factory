@@ -109,7 +109,7 @@ class Trial:
         self.minute, self.waiting, self.running = 0, [], None
         self.log, self.results, self.stopped = [], {}, {}
         self.keys, self.started = {}, []  # every hold by case, and the holds that became calls
-        self.answers = {}  # what the route itself answered, before any review
+        self.answers = {}  # the route's latest completed call for each case, before any review and even if discarded
         self.failed, self.streak = set(), {}
         self.events = [(row["minute"], ARRIVE, number, key) for number, (key, row) in enumerate(self.work.items())]
         if stop is not None:
@@ -205,17 +205,16 @@ class Trial:
         """The client has stopped. Book its bill first, then decide what its answer is worth."""
         task, saved = self.work[case]["task"], self.tape[case]["attempts"][len(self.keys[case]) - 1]
         self.book(self.keys[case][-1], saved["cents"])
+        late = saved["minutes"] > self.settings["attempt_minutes"]
+        self.answers[case] = None if late else saved["response"]
         if case in self.results:
             self.note(case, "answer discarded")
         else:
-            late = saved["minutes"] > self.settings["attempt_minutes"]
-            response = None if late else saved["response"]
-            facts, reason = judge(self.work[case], response, self.floors)
+            _, reason = judge(self.work[case], self.answers[case], self.floors)
             if reason == UNREADABLE:
                 self.failure(case, task, "timed out" if late else reason)
             else:
                 self.streak[task] = 0
-                self.answers[case] = response
                 if reason:
                     self.escalate(case, reason)
                 else:
@@ -244,7 +243,6 @@ class Trial:
             self.escalate(case, "attempts used up")
 
     def escalate(self, case, reason):
-        self.answers.setdefault(case, None)
         self.review(case, f"escalated ({reason})")
 
     def review(self, case, why):

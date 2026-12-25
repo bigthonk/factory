@@ -76,6 +76,15 @@ def compare_task(trial, task, chosen, cases, key, limits):
     return row
 
 
+def rates(scored):
+    """The shares that the benchmark limits, by the first word of their shortfall. Higher is better."""
+    unclear = scored["escalations"]["needed"] + scored["escalations"]["missed"]
+    needless = scored["escalations"]["needless"]
+    return {"precision": benchmark.share(scored["right"], scored["wrong"]),
+            "recall": benchmark.share(scored["right"], scored["missing"]),
+            "needless": benchmark.share(scored["cases"] - unclear - needless, needless)}
+
+
 def degraded(accepted, baseline, limits):
     """List where the accepted results are worse than the baseline, and where they fall short but are no worse.
 
@@ -86,16 +95,19 @@ def degraded(accepted, baseline, limits):
                 if row["problem"] in MANDATORY}
 
     kinds = {problem for problem, _, _ in mandatory(accepted[None]) - mandatory(baseline[None])}
-    bad = [f"accepted results add a {kind}" for kind in MANDATORY if kind in kinds]
+    bad = [f"accepted results add: {kind}" for kind in MANDATORY if kind in kinds]
     if any(accepted[case]["blockers"]["found"] < baseline[case]["blockers"]["found"] for case in baseline):
         bad.append("accepted results lose a blocker that baseline finds")
     if accepted[None]["correct"] < baseline[None]["correct"]:
         bad.append("fewer correct results than baseline")
     short, unclear = quality(accepted[None], limits)
     before, shared = quality(baseline[None], limits)[0], []
+    now, then = rates(accepted[None]), rates(baseline[None])
     for reason in short:
         if not reason.startswith(MANDATORY):
-            (shared if reason in before else bad).append(f"accepted results: {reason}")
+            rate = reason.split()[0]
+            worse = reason not in before or now[rate] < then[rate]
+            (bad if worse else shared).append(f"accepted results: {reason}")
         elif not reason.startswith(tuple(kinds)):  # otherwise it is listed above
             shared.append(f"accepted results: {reason}")
     return bad, shared + [f"accepted results: {reason}" for reason in unclear]

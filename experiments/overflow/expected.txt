@@ -62,9 +62,9 @@
   minute 38: rolled back overlap (repeated failures)
   kept on the frontier model: elevated risk 1, no model qualifies 1, rolled back 5, rules suffice 1, task not in the trial 1
   overlap on small-example: calls 9, frontier minutes saved 19, cents 9
-    correct: baseline 9/9, accepted 9/9, route alone 4/5
+    correct: baseline 9/9, accepted 9/9, route alone 4/8
     missed blockers: baseline 0, accepted 0, route alone 0
-    reject: precision below 80%, rolled back: repeated failures, too few cases, too few blockers found
+    reject: precision below 80%, needless escalations above 20%, rolled back: repeated failures, too few blockers found
   classify on medium-example: calls 7, frontier minutes saved 1, cents 14
     correct: baseline 7/7, accepted 7/7, route alone 6/7
     missed blockers: baseline 0, accepted 0, route alone 0
@@ -79,7 +79,7 @@
   minute 9: rolled back overlap, acceptance, classify (operator stop)
   kept on the frontier model: elevated risk 1, no model qualifies 1, rolled back 17, rules suffice 1, task not in the trial 1
   overlap on small-example: calls 3, frontier minutes saved 14, cents 3
-    correct: baseline 9/9, accepted 9/9, route alone 2/2
+    correct: baseline 9/9, accepted 9/9, route alone 3/3
     missed blockers: baseline 0, accepted 0, route alone 0
     inconclusive: too few cases, too few blockers found, rolled back: operator stop
   classify on medium-example: calls 1, frontier minutes saved 1, cents 2

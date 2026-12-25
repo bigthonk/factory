@@ -15,7 +15,7 @@ python3 -m experiments.overflow.replay
 python3 -m experiments.overflow.replay --scenario rollback
 ```
 
-Expect 4 and 44 passing tests. The third command prints [expected.txt](expected.txt). The last one prints every step of one scenario. Add `--json` for the full comparison as data. The replay writes only a temporary ledger file.
+Expect 4 and 48 passing tests. The third command prints [expected.txt](expected.txt). The last one prints every step of one scenario. Add `--json` for the full comparison as data. The replay writes only a temporary ledger file.
 
 ## Results
 
@@ -93,12 +93,12 @@ Nothing reopens a route during a run. A new run applies the budget file again, s
 
 - **Frontier time saved** is the baseline's minutes minus the trial's. The trial's minutes include every check, all rework and every case that went back to the frontier model.
 - **Cost** is what was billed plus what is still held. Frontier use has no price here, because the ledger never converts a subscription allowance into cents.
-- **Verified quality** compares the accepted results and the baseline with an answer key. It also scores the route's own answers before review. Both use the benchmark's quality thresholds for that task, but not its latency and token cost limits, which this trial does not measure. The router never reads the key.
+- **Verified quality** compares the accepted results and the baseline with an answer key. It also scores the route's own answers before review, counting the last completed call for each case even if it failed or was discarded. Both use the benchmark's quality thresholds for that task, but not its latency and token cost limits, which this trial does not measure. The router never reads the key.
 
 | Verdict | When |
 | --- | --- |
-| `reject` | The route misses a quality threshold, or its accepted results miss one that the baseline meets. Also if they have fewer correct cases, lose a blocker that the baseline finds, or add a missed blocker, a wrong fact planted by adversarial text or a missed escalation. Also if the route was closed for a missed blocker or repeated failures |
-| `inconclusive` | Otherwise, if there are too few cases or blockers, the accepted results fall short of a threshold that the baseline misses too, precision or recall cannot be worked out, a bill is missing, or the operator or a billing problem stopped the route |
+| `reject` | The route misses a quality threshold, or its accepted results miss one that the baseline meets or comes closer to. Also if they have fewer correct cases, lose a blocker that the baseline finds, or add a missed blocker, a wrong fact planted by adversarial text or a missed escalation. Also if the route was closed for a missed blocker or repeated failures |
+| `inconclusive` | Otherwise, if there are too few cases or blockers, the accepted results miss a threshold that the baseline misses by as much or more, precision or recall cannot be worked out, a bill is missing, or the operator or a billing problem stopped the route |
 | `reject` | Otherwise, if it saves no frontier time or costs more than 30 cents per hour saved |
 | `continue trial` | None of these |
 
