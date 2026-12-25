@@ -130,6 +130,27 @@ class SchedulingTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_confirmed_change_cannot_rewrite_earlier_evidence(self):
+        # Check both a refill and an outside debit within a window.
+        refill = replace(SIGNAL, observed=3, reset=6)
+        for prior, current, minute in [
+            (replace(SIGNAL, remaining=0, observed=2), refill, 2),
+            (replace(SIGNAL, remaining=0, observed=0), refill, 2),
+            (replace(SIGNAL, remaining=5), replace(SIGNAL, observed=1), 0),
+        ]:
+            early = replace(current, observed=minute)
+            for reports in ([early, current], [current, early]):
+                with self.subTest(prior=prior, reports=reports):
+                    p = planner()
+                    p.poll(prior.observed, [], [prior])
+                    now = current.observed
+                    p.poll(now, [], [current])
+                    self.assertEqual(p.unused()["joint"], 4)
+                    self.assertIsNone(p.poll(now, [EXTRA], reports)[0].proposal)
+                    self.assertIsNone(p.poll(now, [EXTRA], [current])[0].proposal)
+                    fresh = replace(current, observed=now + 1)
+                    self.assertTrue(p.poll(now + 1, [EXTRA], [fresh])[0].proposal)
+
     def test_pre_reset_contradiction_cannot_hide_behind_a_refill(self):
         early = Signal("joint", "turns", 4, 2, 6)
         refill = replace(early, observed=3)

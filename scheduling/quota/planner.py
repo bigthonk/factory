@@ -84,6 +84,7 @@ class Balance:
 
     def __init__(self):
         self.last = None
+        self.valid_from = 0
         self.rejected_through = -1
         self.usage = Counter()
         self.unknown = "missing signal"
@@ -105,7 +106,8 @@ class Balance:
             self.unknown = "out of order signal"
         elif any(now - s.observed > max_age for s in dated):
             self.unknown = "stale signal"
-        elif any(s.observed <= self.rejected_through or not s.valid_for(unit)
+        elif any(s.observed < self.valid_from or s.observed <= self.rejected_through
+                 or not s.valid_for(unit)
                  or not s.agrees_with(new) or not s.consistent_with(old)
                  for s in dated):
             self.unknown = "invalid or conflicting signals"
@@ -118,11 +120,16 @@ class Balance:
             self.rejected_through = max(self.rejected_through, new.observed)
             return
 
+        # All reports must agree, so a single lower bound rules out backdating
+        # the new values across any earlier window or different verified balance.
         if old and old.reset is not None and new.observed >= old.reset:
+            self.valid_from = old.reset
             # Keep completions during the wait for confirmation.
             for minute in list(self.usage):
                 if minute < old.reset:
                     del self.usage[minute]
+        elif old and not new.agrees_with(old):
+            self.valid_from = old.observed + 1
         self.last = new
 
 
