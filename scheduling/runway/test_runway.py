@@ -98,6 +98,8 @@ class AccountingTests(unittest.TestCase):
         short, week = samples(6, 5, 5)
         for override in (None, {"remaining": None}, {"observed_at": stamp(0)},
                          {"observed_at": stamp(7)}, {"source": None}, {"funding": None},
+                         {"observed_at": "2026-01-01T00:05:30Z"},
+                         {"resets_at": "2026-01-01T05:00:30Z"},
                          {"units": "jobs"}, {"remaining": "0.5"}, {"window": "other"},
                          {"resets_at": None}, {"resets_at": stamp(307)}):
             with self.subTest(override=override):
@@ -106,6 +108,31 @@ class AccountingTests(unittest.TestCase):
                 decisions = planner.poll(6, [BUILD, REVIEW], rows)
                 self.assertTrue(all(d.proposal is None for d in decisions))
                 self.assertIsNone(planner.unused()["shared"])
+
+    def test_unscoped_allowance_blocks_even_with_complete_reports(self):
+        planner = simulation()
+        rows = samples(1, 5, 5)
+        rows.append(dict(rows[0], pool=None, provider="gemini", remaining="0"))
+        self.assertIsNone(planner.poll(1, [REVIEW], rows)[0].proposal)
+        self.assertIsNone(planner.unused()["shared"])
+        self.assertTrue(planner.poll(2, [REVIEW], samples(2, 5, 5))[0].proposal)
+
+    def test_percentages_are_not_interchangeable_across_windows(self):
+        planner = Runway({"shared": Pool("percent", 1, 0, 0)}, {"codex": "shared"}, {"blue": 1})
+        rows = [dict(row, units="percent") for row in samples(0, 20, 60)]
+        planner.poll(0, [], rows)
+        self.assertIsNone(planner.unused()["shared"])
+
+    def test_invalid_lifetime_and_malformed_batch_fail_before_polling(self):
+        with self.assertRaises(ValueError):
+            Runway({}, {}, {}, max_age=0)
+        planner = simulation()
+        planner.poll(0, [BUILD], samples(0, 8, 8))
+        before = planner.forecast("shared")
+        with self.assertRaises(ValueError):
+            planner.poll(2, [REVIEW], samples(2, 5, 5) + [{"provider": "unsupported"}])
+        self.assertEqual(planner.forecast("shared"), before)
+        self.assertTrue(planner.poll(1, [REVIEW], samples(1, 6, 6))[0].proposal)
 
     def test_reset_cannot_move_or_be_inferred_from_clock(self):
         planner = simulation()

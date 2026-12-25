@@ -8,7 +8,7 @@ python3 -m unittest discover -s scheduling/runway
 python3 -m scheduling.runway.replay
 ```
 
-Expect 4 and 15 passing tests respectively, then this synthetic trace.
+Expect 4 and 18 passing tests respectively, then this synthetic trace.
 
 ```text
 297 propose build (priority 1, chose codex (codex: 3 task(s) fit above reserve))
@@ -31,8 +31,9 @@ turn. At minute 597 both observed rates are zero, so an approved regression
 fits. Each score compares a forecast made **after** proposals with the
 closing five-hour balance after settlements. The fixture has no further
 activity from the final reading to expiry. Error is absolute difference in
-turns and includes subsequent work. Weekly capacity overlaps both windows
-and is reported separately.
+turns and includes subsequent work. Weekly capacity overlaps both windows.
+The replay ends before weekly expiry, so it reports the weekly balance
+without scoring the weekly forecast.
 
 ## Local contract
 
@@ -49,7 +50,8 @@ and is reported separately.
   (300 or 10080 minutes) and the same whole task units. Percentages with
   different denominators cannot be combined. Missing, conflicting, expired
   or stale readings (over five minutes by default) block new proposals.
-  Malformed #7 records raise before polling. A timer never creates capacity.
+  An allowance with no pool blocks all pools. Malformed #7 records raise
+  before polling. A timer never creates capacity.
 - As in #14, report the balance after **outside** use only. One local
   completion debits both windows containing its settlement minute. A hold
   counts once against each until cancellation or settlement, even across
@@ -66,7 +68,10 @@ and is reported separately.
   observation through reset, rounds demand up and assumes all holds settle.
   Depletion measures minutes from now until both reserves together are
   reached. A zero rate above reserve is idle. This simple extrapolation
-  can miss bursts and overstate sustained weekly demand.
+  can miss bursts and overstate sustained weekly demand. For example, a
+  single outside turn in the latest minute projects 9,783 turns over the
+  rest of the week at minute 297. That can block backlog until the rate
+  drops or the weekly reset approaches.
 - Foreground work uses verified balances and #14 reserves. Builds leave
   the review margin, and reviews may use it. Backlog requires an approved
   review or regression within three minutes of either reset. Both windows

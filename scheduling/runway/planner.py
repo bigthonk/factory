@@ -180,7 +180,11 @@ class Runway(Planner):
             window = row.get("window")
             if window is not None and not isinstance(window, str):
                 raise ValueError("expected a window label")
-            readings.append(_Reading(checked["pool"], window, checked))
+            if checked["pool"] is None and checked["funding"] not in ("credits", "api"):
+                # An unscoped allowance could contradict any configured pool.
+                readings.extend(_Reading(pool, None, checked) for pool in self.pools)
+            else:
+                readings.append(_Reading(checked["pool"], window, checked))
         return super().poll(now, tasks, readings)
 
     def other_funding(self, pool):
