@@ -1,0 +1,91 @@
+# Read-only. Asks for no titles, descriptions, comment text or links.
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    defaultBranchRef { name }
+    pullRequests(states: OPEN, first: 10, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        state
+        isDraft
+        createdAt
+        headRefOid
+        baseRefName
+        mergeable
+        mergeStateStatus
+        reviewDecision
+        mergeQueueEntry { enqueuedAt }
+        autoMergeRequest { enabledAt }
+        author { __typename login }
+        assignees(first: 10) { nodes { login } }
+        reviewRequests(first: 1) { totalCount }
+        baseRef {
+          associatedPullRequests(first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
+            pageInfo { hasNextPage }
+            nodes { number state }
+          }
+        }
+        closingIssuesReferences(first: 10) {
+          pageInfo { hasNextPage }
+          nodes {
+            number
+            state
+            repository { nameWithOwner }
+            issueDependenciesSummary { blockedBy blocking }
+            blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
+            blocking(first: 20) { nodes { number state repository { nameWithOwner } } }
+          }
+        }
+        latestOpinionatedReviews(first: 30, writersOnly: true) {
+          pageInfo { hasNextPage }
+          nodes { state submittedAt commit { oid } }
+        }
+        reviewThreads(first: 50) {
+          pageInfo { hasNextPage }
+          nodes { isResolved comments(last: 1) { nodes { createdAt author { login } } } }
+        }
+        progress: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, READY_FOR_REVIEW_EVENT, BASE_REF_CHANGED_EVENT, REOPENED_EVENT]) {
+          nodes {
+            __typename
+            ... on HeadRefForcePushedEvent { createdAt }
+            ... on ReadyForReviewEvent { createdAt }
+            ... on BaseRefChangedEvent { createdAt }
+            ... on ReopenedEvent { createdAt }
+          }
+        }
+        requested: timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+          nodes { ... on ReviewRequestedEvent { createdAt } }
+        }
+        dismissed: timelineItems(last: 50, itemTypes: [REVIEW_DISMISSED_EVENT]) {
+          pageInfo { hasPreviousPage }
+          nodes { ... on ReviewDismissedEvent { previousReviewState review { commit { oid } } } }
+        }
+        commits(last: 1) {
+          nodes {
+            commit {
+              oid
+              committedDate
+              status { contexts { context state createdAt } }
+              checkSuites(first: 20) {
+                pageInfo { hasNextPage }
+                nodes {
+                  status
+                  conclusion
+                  createdAt
+                  app { slug }
+                  workflowRun { event workflow { databaseId name } }
+                  checkRuns(first: 50, filterBy: {checkType: ALL}) {
+                    pageInfo { hasNextPage }
+                    nodes { databaseId name status conclusion startedAt completedAt }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
