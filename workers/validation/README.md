@@ -35,7 +35,8 @@ longest wait among the rest.
   for tree in one two; do
     echo 'the same uncommitted edit' > "$root/$tree/input"
     python3 workers/validation/coalesce.py --state "$root/state" --scope demo \
-      --root "$root/$tree" --exclude .git --tool 'uname -sr' -- sh check.sh &
+      --root "$root/$tree" --exclude .git --tool 'cat --version' \
+      -- sh check.sh &
   done
   wait
   echo "executions: $(wc -l < "$root/log")"
@@ -71,11 +72,12 @@ python3 FACTORY/workers/validation/coalesce.py \
 5. Pass each needed variable with `--env NAME`. The check gets those and
    `PATH`, and no others.
 
-Declare each file outside the root that the check reads with `--input FILE`,
-using a path without links. The wrapper looks for other existing outside paths
-in the arguments and variables (except `PATH`), and does not share if it finds
-one. That includes folders, so keep shared headers inside the root. It cannot
-recognize every way to write a path, or see what a script inside the root reads.
+Keep what the check reads inside the root. An argument or variable (except
+`PATH`) that names a path outside it makes the request unshared, even if the
+path leads back. The wrapper errs on that side, but it cannot recognize every
+way to write a path, or see what a script inside the root reads. If a check
+reads an outside file without naming it, add a tool command that prints the
+content, such as `--tool 'cat /shared/config'`.
 
 From Python, call `run(Check(...), state)` in `coalesce.py`. It returns a
 `Report` and raises `Cancelled` once the optional `cancel` event is set.
@@ -105,9 +107,9 @@ exit code would stand in for that job's own run.
 
 The key is a SHA-256 over the scope, user and groups, host, platform and kernel,
 command and flags, declared environment, tool commands with their programs and
-output, declared outside files, exclusions, and every file, link and folder in
-the root with its owner and mode. That covers uncommitted, untracked and ignored
-files. Branch names and commits play no part.
+output, exclusions, and every file, link and folder in the root with its owner
+and mode. That covers uncommitted, untracked and ignored files. Branch names and
+commits play no part.
 
 These run separately and are never stored:
 
@@ -115,8 +117,7 @@ These run separately and are never stored:
   over a minute
 - an undeclared `.git`, an unreadable or special file, or a link that leaves
   the checked content
-- an outside file that is missing, irregular or reached through a link, or an
-  undeclared outside path found in an argument or variable
+- an argument or variable found to name a path outside the root
 - a state directory that is unusable or open to others
 
 Inputs are read again after the run. If anything changed, even if it was undone,
@@ -145,15 +146,14 @@ inputs again before accepting a result.
 ## Limits
 
 - Equivalence is only as good as the declaration. The wrapper is not a sandbox
-  and does not see undeclared reads of other outside files, the network, clock,
-  home directory, caches, services or other programs on `PATH`. It ignores file
-  times, extended attributes, the root's own location, and inherited limits such
-  as `ulimit` and `umask`. Do not share checks that depend on these.
-- An undone change goes unnoticed if it was to something the wrapper cannot
-  name, such as what a tool reads, or if a folder above an outside file or
-  program was replaced and put back. The same goes for a program that briefly
-  shadowed another on `PATH`. Folders on `PATH` can change too often to reject
-  every change to them.
+  and does not see undeclared reads of outside files, the network, clock, home
+  directory, caches, services or other programs on `PATH`. It ignores file
+  times, inode numbers, links from outside to files in the root, extended
+  attributes, the root's own location, and inherited process state such as
+  `ulimit` and `umask`. Do not share checks that depend on these.
+- An undone change outside the root can go unnoticed. Examples are a file that a
+  tool command reads, a folder above a program that was replaced and put back,
+  and a program that briefly shadowed another on `PATH`.
 - A flaky result is shared with everyone waiting for that run.
 - Output appears only at the end, is held in memory, and may mention the
   worktree that ran the check.

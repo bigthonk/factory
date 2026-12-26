@@ -345,10 +345,11 @@ class LocalTests(unittest.TestCase):
         run(check, self.state)
         path = next(self.state.glob("*.run"))
         good = json.loads(path.read_text())
-        damaged = [path.read_text()[:-9], "", "[]", "{}"] + [
+        damaged = [path.read_text()[:-9], "", "[]", "{}", "[" * 100000 + "]" * 100000] + [
             json.dumps({**good, **change}) for change in (
                 {"key": "0" * 64}, {"exit_code": None}, {"exit_code": False},
-                {"exit_code": -9}, {"exit_code": "0"}, {"stdout": "%"}, {"finished": None})]
+                {"exit_code": -9}, {"exit_code": 256}, {"exit_code": "0"},
+                {"seconds": -1.0}, {"seconds": float("inf")}, {"stdout": "%"}, {"finished": None})]
         for text in damaged:
             with self.subTest(text=text[:40]):
                 path.write_text(text)
@@ -379,59 +380,83 @@ class LocalTests(unittest.TestCase):
             self.assert_unshared(self.check(), "could not list")
             odd.rmdir()
 
-    def test_a_named_path_outside_the_root_must_be_a_declared_input(self):
-        outside = self.base / "outside"
+    def test_a_named_path_outside_the_root_is_unknown(self):
+        outside, inside = self.base / "outside", self.root / "input"
         outside.write_text("1")
-        inside = self.root / "input"
         command = self.check().command
         for text in (str(outside), "../outside", f"--config={outside}", f"-I{outside}",
-                     "-I../outside", "-isystem../outside", "-O2 -I../outside",
-                     "cat <../outside 2>/dev/null", "x=$(cat '../outside')", "@../outside",
-                     "../outside::case",
-                     str(self.base)):
-            self.assert_unshared(self.check(command=[*command, text]), "undeclared path")
+                     "-I../outside", "-isystem../outside", "-O2 -I../outside", "@../outside",
+                     "cat <../outside 2>/dev/null", "x=$(cat '../outside')", "~/settings",
+                     "../outside::case", "../missing", str(self.base), f"{self.root}/../outside",
+                     # These lead back, but only while something outside allows it.
+                     "../root/input", "../missing/../root/input", f"{self.root}/../root/input"):
+            with self.subTest(text=text):
+                self.assert_unshared(self.check(command=[*command, text]), "names a path outside")
         for text in (str(outside), f"{inside}:{outside}", "-O2 -I../outside"):
             report = self.assert_unshared(
                 self.check(env={"PATH": os.defpath, "SETTINGS": text}), "variable 'SETTINGS'")
             self.assertNotIn(str(outside), report.reason)
-        for text in ("input", ".", str(inside), "--config=input", "-Iinput", "/nowhere",
-                     "https://a.example",
-                     "cat <input 2>/dev/null"):
-            check = self.check(command=[*command, text])
-            self.assertIsNone(run(check, self.state).reason)
+        (self.root / "folder").mkdir()
+        for text in ("input", ".", str(inside), "--config=input", "-Iinput", "folder/../input",
+                     "missing", "/nowhere", "https://a.example", "cat <input 2>/dev/null"):
+            with self.subTest(text=text):
+                check = self.check(command=[*command, text])
+                self.assertIsNone(run(check, self.state).reason)
 
-    def test_declared_inputs_are_content_and_an_undone_edit_shows(self):
-        outside = self.base / "outside"
-        outside.write_text("1")
-        command = self.check().command
-        check = self.check(command=[*command, "-I../outside"], inputs=["../outside"])
+    def test_a_link_may_not_leave_the_content_even_to_return(self):
+        (self.base / "aside").symlink_to(self.base)
+        (self.root / "skipped").mkdir()
+        (self.root / "loop").symlink_to("loop")
+        self.assert_unshared(self.check(), "links outside")
+        (self.root / "loop").unlink()
+        link = self.root / "link"
+        for target in ("../root/input", "../aside/root/input", self.base / "aside/root/input",
+                       "skipped/../input", "skipped"):
+            link.symlink_to(target)
+            with self.subTest(target=target):
+                self.assert_unshared(self.check(exclude=["skipped"]), "links outside")
+            link.unlink()
+        for target in ("input", self.root / "input", ".", "missing", "skipped/../input"):
+            link.symlink_to(target)
+            with self.subTest(target=target):
+                self.assertIsNone(run(self.check(), self.state).reason)
+            link.unlink()
 
-        def sources():
-            return [run(check, self.state, reuse_seconds=600).source for _ in range(2)]
+    def test_the_check_runs_in_the_root_that_was_read(self):
+        # Swap the folder above the root while the check starts, then put it back.
+        for name in ("current", "other"):
+            (self.base / name / "tree").mkdir(parents=True)
+            (self.base / name / "tree/script").write_text(f"#!/bin/sh\nls\necho {name}\n")
+            (self.base / name / "tree/script").chmod(0o755)
+        (self.base / "other/tree/feature").touch()
+        execute = coalesce._run
 
-        self.assertEqual(sources(), ["ran", "reused"])
-        outside.write_text("2")
-        self.assertEqual(sources(), ["ran", "reused"])
+        def swapped(*arguments):
+            current, other, away = (self.base / name for name in ("current", "other", "away"))
+            current.rename(away)
+            other.rename(current)
+            try:
+                return execute(*arguments)
+            finally:
+                current.rename(other)
+                away.rename(current)
 
-        time.sleep(0.05)  # Longer than one tick of the file system clock.
-        undone = self.check(f"echo 3 > {outside}; printf 2 > {outside}", inputs=[str(outside)])
-        self.assert_unshared(undone, "inputs changed")
-        for text in ("../missing", ".."):
-            self.assert_unshared(self.check(inputs=[text]), "could not read")
+        check = self.check(root=self.base / "current/tree", command=["./script"])
+        with patch.object(coalesce, "_run", swapped):
+            report = run(check, self.state)
+        self.assertEqual((report.stdout, report.reason), (b"script\ncurrent\n", None))
 
-    def test_an_input_reached_through_a_link_is_unknown(self):
-        # Here ../link/../config is real/config, although its text reduces to ../config.
-        (self.base / "real/folder").mkdir(parents=True)
-        (self.base / "real/config").write_text("bad")
-        (self.base / "config").write_text("good")
-        (self.base / "link").symlink_to("real/folder")
-        (self.base / "alias").symlink_to("config")
-        command = self.check().command
-        self.assert_unshared(self.check(inputs=["../missing/../config"]), "could not read")
-        for text in ("../link/../config", "../alias"):
-            self.assert_unshared(self.check(inputs=[text]), "goes through a link")
-            check = self.check(command=[*command, text], inputs=["../config"])
-            self.assert_unshared(check, "undeclared path")
+        snapshot = coalesce._snapshot
+
+        def replaced(*arguments):
+            (self.base / "current").rename(self.base / "away")
+            (self.base / "other").rename(self.base / "current")
+            return snapshot(*arguments)
+
+        with patch.object(coalesce, "_snapshot", replaced):
+            report = run(check, self.state)
+        self.assertIn("the root was replaced", report.reason)
+        self.assertIn(b"current", report.stdout)
 
     def test_an_undone_change_to_a_folder_shows(self):
         (self.root / "build").mkdir(mode=0o555)
@@ -509,6 +534,10 @@ class LocalTests(unittest.TestCase):
                     run(self.check(**changes), self.state, cancel=cancel)
                 self.assert_nothing_stored()
         self.assertEqual(self.count(), 4)
+
+        cancel = Event()
+        with cancel_after("_snapshot", 2), self.assertRaises(Cancelled):
+            run(self.check("echo changed > input"), self.state, cancel=cancel)
 
         run(self.check(), self.state)
         cancel = Event()

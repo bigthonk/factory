@@ -48,7 +48,6 @@ class Check:
     command: Sequence[str]
     scope: str
     tools: Sequence[Sequence[str]] = ()  # Commands whose output identifies the toolchain.
-    inputs: Sequence[str] = ()  # Files outside the root, absolute or relative to it.
     exclude: Sequence[str] = ()  # Declared not to influence the result.
     env: Mapping[str, Optional[str]] = None  # The whole environment. None records "not set".
 
@@ -75,6 +74,13 @@ class Report:
 
 
 @dataclass(frozen=True)
+class _Bound(Check):
+    """A valid check and an open handle to its root, which stays the same if it is moved."""
+
+    handle: int = -1
+
+
+@dataclass(frozen=True)
 class _Finished:
     code: int
     stdout: bytes
@@ -88,10 +94,17 @@ def run(check: Check, state: Path, *, reuse_seconds: float = 0,
     """Run the check, or return the result of an identical one that is running.
 
     A finished pass is reused only within `reuse_seconds`. A finished failure never is.
-    Raises Cancelled once `cancel` is set, after stopping a check started here.
+    Raises Cancelled if `cancel` is set before the result is final, after stopping a check
+    started here.
     """
     check = _validated(check, Path(state), reuse_seconds, wait_seconds)
-    cancel = cancel or Event()
+    try:
+        return _request(check, state, reuse_seconds, wait_seconds, cancel or Event(), on_wait)
+    finally:
+        os.close(check.handle)
+
+
+def _request(check, state, reuse_seconds, wait_seconds, cancel, on_wait) -> Report:
     asked = None
     _heed(cancel)
     try:
@@ -109,9 +122,9 @@ def run(check: Check, state: Path, *, reuse_seconds: float = 0,
         return _run(check, cancel, str(exc), waited)[0]
     # No lock is held here, so whatever happens below delays nobody else.
     change = _change(check, key, stamps, cancel)
+    _heed(cancel)
     if change:
         return _run(check, cancel, f"inputs changed while waiting: {change}", waited)[0]
-    _heed(cancel)
     return Report("failed" if found["exit_code"] else "passed", found["exit_code"], source,
                   None, waited, found["seconds"], found["stdout"], found["stderr"])
 
@@ -137,8 +150,9 @@ def _validated(check, state, *seconds):
         raise ValueError("expected a directory as the root")
     if root in (state.resolve(), *state.resolve().parents):
         raise ValueError("keep the state directory outside the checked root")
-    return Check(root, tuple(check.command), check.scope, tuple(map(tuple, check.tools)),
-                 tuple(check.inputs), tuple(check.exclude), dict(check.env or {}))
+    handle = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    return _Bound(root, tuple(check.command), check.scope, tuple(map(tuple, check.tools)),
+                  tuple(check.exclude), dict(check.env or {}), handle)
 
 
 # Running a check
@@ -168,9 +182,9 @@ def _run_and_publish(check, key, stamps, started, waited, cancel) -> Report:
     if not ended:
         return report
     change = _change(check, key, stamps, cancel)
+    _heed(cancel)
     reason = change and f"inputs changed before the check ended: {change}"
     if not change:
-        _heed(cancel)
         try:
             _publish(started, key, report)
         except OSError as exc:
@@ -192,13 +206,15 @@ def _find(name, check) -> Optional[str]:
 def _execute(command, program, check, cancel, seconds=None, lock=None) -> _Finished:
     _heed(cancel)
     env = {name: value for name, value in check.env.items() if value is not None}
+    if _below(program, check) is not None:  # Found from the working directory, as opened.
+        program = "." + _below(program, check)
     began = time.monotonic()
     # Files instead of pipes, so a background process that outlives the check cannot block us.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # The check also holds the lock. If this process is killed, nobody starts a second
         # run while the first is still working.
-        process = Popen(command, executable=program, cwd=check.root, env=env, stdin=DEVNULL,
-                        stdout=out, stderr=err, start_new_session=True,
+        process = Popen(command, executable=program, cwd=f"/proc/self/fd/{check.handle}",
+                        env=env, stdin=DEVNULL, stdout=out, stderr=err, start_new_session=True,
                         pass_fds=() if lock is None else (lock,))
         try:
             pause = 0.001
@@ -276,7 +292,6 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
         "tools": check.tools,
         "programs": programs,
         "env": check.env,
-        "inputs": [[text, *_file(_plain(text, check), text, stamps)] for text in check.inputs],
         "exclude": sorted(set(check.exclude)),
         "tree": _tree(check, stamps, cancel),
     }
@@ -284,37 +299,62 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
 
 
 def _require_known_paths(check):
-    """Refuse arguments and variables that visibly name something outside the content we read.
+    """Refuse arguments and variables that visibly name something outside the root.
 
     PATH is exempt. The programs we resolve with it are read, and the caller names others.
     """
-    declared = {_plain(text, check) for text in check.inputs}
     named = [(f"argument {text!r}", text) for text in check.command[1:]]
     named += [(f"variable {name!r}", text) for name, text in check.env.items()
               if text and name != "PATH"]
     for label, text in named:
-        words = {text, *re.split(r"""[\s=:,;|&<>()'"`]""", text)}
+        words = {text, *re.split(r"""[\s=:,;|&<>(){}'"`]""", text)}
         for word in list(words):
             if word[:1] in ("-", "@"):  # Such as -I../folder. The path may start anywhere.
                 words.update(word[start:] for start in range(1, word.find("/") + 1))
         for word in words - {"", os.devnull}:
-            path = os.path.join(check.root, word)
-            ends = os.path.normpath(path), os.path.realpath(path)
-            if os.path.lexists(path) and not all(_within(end, check.root) for end in ends) and (
-                    ends[0] != ends[1] or ends[0] not in declared):
-                raise Unknown(f"{label} names an undeclared path outside the root")
+            inner = _below(word, check) if word[0] == "/" else word
+            # An absolute path means the same to every caller, including that it is missing.
+            if word[0] == "~" or (os.path.lexists(word) if inner is None
+                                  else not _stays_inside(inner, check)):
+                raise Unknown(f"{label} names a path outside the root")
 
 
-def _plain(text, check) -> str:
-    """Return an input's path, which must not depend on a link that we would not record."""
-    path = os.path.join(check.root, text)
-    try:
-        os.stat(path)  # Also fails for a missing folder that a later ".." would hide.
-    except OSError as exc:
-        raise Unknown(f"could not read input {text!r}: {exc.strerror}")
-    if os.path.normpath(path) != os.path.realpath(path):
-        raise Unknown(f"input {text!r} goes through a link")
-    return os.path.normpath(path)
+def _below(path, check) -> Optional[str]:
+    """Return what follows the root in an absolute path that literally starts with it."""
+    root = str(check.root)
+    return path[len(root):] if path == root or path.startswith(root + "/") else None
+
+
+def _stays_inside(path, check, content_only=False) -> bool:
+    """Follow a path from the root as the kernel does. Say whether no step leaves the root.
+
+    A detour through the outside counts even if it returns, because what it passes through
+    is not part of the key. Missing entries are fine, because the key shows they are missing.
+    """
+    here, rest, links = [], path.split("/")[::-1], 0
+    while rest:
+        part = rest.pop()
+        if part == "..":
+            if not here:
+                return False
+            here.pop()
+        elif part not in ("", "."):
+            here.append(part)
+            if content_only and _excluded("/".join(here), check):
+                return False
+            try:
+                target = os.readlink(os.path.join(check.root, *here))
+            except OSError:
+                continue  # Not a link.
+            links += 1
+            if target.startswith("/"):
+                here, target = [], _below(target, check)
+            else:
+                here.pop()
+            if target is None or links > MAX_LINKS:
+                return False
+            rest += target.split("/")[::-1]
+    return True
 
 
 def _change(check, key, stamps, cancel) -> Optional[str]:
@@ -377,7 +417,9 @@ def _tree(check, stamps, cancel) -> list:
             info = os.lstat(folder)
         except OSError as exc:
             fail(exc)
-        relative = "." if folder == str(check.root) else _inside(folder, check.root)
+        relative = _inside(folder, check.root) or "."
+        if relative == "." and not os.path.samestat(info, os.fstat(check.handle)):
+            raise Unknown("the root was replaced")
         entries.append(["folder", relative, *_access(info)])
         stamps[folder] = _stamp(info)
         folders[:] = [name for name in folders
@@ -413,10 +455,6 @@ def _inside(path, root) -> Optional[str]:
     return None if relative.split("/")[0] in (".", "..") else relative
 
 
-def _within(path, root) -> bool:
-    return path == str(root) or _inside(path, root) is not None
-
-
 def _excluded(relative, check) -> bool:
     """A bare name matches at any depth. A path with a slash matches from the root."""
     parts = relative.split("/")
@@ -431,14 +469,10 @@ def _excluded(relative, check) -> bool:
 
 
 def _link(path, relative, check) -> str:
-    """Return a link's text if what it points to is itself part of the checked content."""
-    target = os.readlink(path)
-    for end in (os.path.normpath(os.path.join(os.path.dirname(path), target)),
-                os.path.realpath(path)):
-        inner = _inside(end, check.root)
-        if end != str(check.root) and (inner is None or _excluded(inner, check)):
-            raise Unknown(f"{relative!r} links outside the checked content")
-    return target
+    """Return a link's text if following it never leaves the checked content."""
+    if not _stays_inside(relative, check, content_only=True):
+        raise Unknown(f"{relative!r} links outside the checked content")
+    return os.readlink(path)
 
 
 def _file(path, label, stamps) -> list:
@@ -627,9 +661,11 @@ def _read(handle, key) -> Optional[dict]:
                 return None
         for name in ("stdout", "stderr"):
             record[name] = base64.b64decode(record[name], validate=True)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
-    return record if record["key"] == key and record["exit_code"] >= 0 else None
+    sound = (record["key"] == key and 0 <= record["exit_code"] <= 255
+             and math.isfinite(record["seconds"]) and record["seconds"] >= 0)
+    return record if sound else None
 
 
 # Command line
@@ -646,8 +682,6 @@ def main(arguments=None) -> int:
                         help="checked content and working directory (default: .)")
     parser.add_argument("--tool", action="append", default=[], metavar="'COMMAND ...'",
                         help="prints what identifies the toolchain. Repeat for each")
-    parser.add_argument("--input", action="append", default=[], metavar="FILE",
-                        help="file outside the root that the check reads")
     parser.add_argument("--exclude", action="append", default=[], metavar="NAME|PATH",
                         help="content you declare cannot affect the result")
     parser.add_argument("--env", action="append", default=[], metavar="NAME",
@@ -678,8 +712,7 @@ def main(arguments=None) -> int:
     try:
         report = run(
             Check(options.root, command, options.scope,
-                  [shlex.split(tool) for tool in options.tool], options.input,
-                  options.exclude,
+                  [shlex.split(tool) for tool in options.tool], options.exclude,
                   {name: os.environ.get(name) for name in ("PATH", *options.env)}),
             options.state, reuse_seconds=options.reuse_seconds,
             wait_seconds=options.wait_seconds, cancel=cancel,
