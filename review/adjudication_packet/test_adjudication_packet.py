@@ -398,6 +398,135 @@ class ChronologicalReconciliationTests(unittest.TestCase):
             any(r["event"] == "jd-16" and "authored or reviewed" in r["reason"] for r in pkt["route_summary"]["rejected"])
         )
 
+    def test_r2_b1_materialized_placeholder_colliding_with_genuine_blocker_rejected(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        base_events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+        valid_dec = mod.load_json(folder / "decision_valid.json")
+
+        # Generate the original fixture's round-5 placeholder (tracking ID: missing-verdict-round-5).
+        orig_res = mod.validate_and_translate(base_events, context, valid_dec)
+        placeholder_ev = orig_res["events"][0]
+        self.assertEqual(placeholder_ev["findings"][0]["id"], "missing-verdict-round-5")
+
+        # Now add an unresolved reproduced genuine blocker named "missing-verdict-round-5" to mv-12,
+        # and append the old placeholder without adjudication.
+        colliding_events = copy.deepcopy(base_events)
+        for ev in colliding_events:
+            if ev["id"] == "mv-12":
+                ev["findings"].append({
+                    "id": "missing-verdict-round-5",
+                    "severity": "blocker",
+                    "scope": "in",
+                    "claim": "Genuine blocker sharing placeholder ID",
+                    "evidence": {"command": "ops-board --check-collision", "observed": "exit 1, crash"},
+                })
+        colliding_events.append(placeholder_ev)
+
+        # Must fail closed instead of merging the placeholder with the genuine blocker.
+        with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
+            mod.build_packet(colliding_events, context)
+        with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
+            mod.validate_and_translate(colliding_events, context, valid_dec)
+
+    def test_r2_b2_reconciliation_never_retroactively_authorizes_rejected_adjudication(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # Add unresolved blocker B to mv-12 (round 4) and an early independent adjudication at minute 38.
+        for ev in events:
+            if ev["id"] == "mv-12":
+                ev["findings"].append({
+                    "id": "blocker-b",
+                    "severity": "blocker",
+                    "scope": "in",
+                    "claim": "Unresolved blocker introduced in round 4",
+                    "evidence": {"command": "ops-board --check-b", "observed": "exit 1"},
+                })
+        events.append({
+            "id": "adj-early",
+            "minute": 38,
+            "issue": "missing-fifth-verdict",
+            "kind": "adjudication",
+            "adjudicator": "adjudicator-early",
+            "revision": "r5",
+            "decisions": [{"id": "blocker-b", "decision": "dismiss", "reason": "Early attempt before round 5"}],
+        })
+
+        # Raw route.py rejects adj-early because only 4 reviews occurred.
+        raw_row = mod.ROUTE.route(events, limit=5)["issues"]["missing-fifth-verdict"]
+        self.assertEqual(raw_row["adjudications"], [])
+        self.assertTrue(any(r["event"] == "adj-early" for r in raw_row["rejected"]))
+
+        # Reconciliation must fail closed rather than retroactively authorizing adj-early.
+        with self.assertRaisesRegex(ValueError, "retroactively authorize"):
+            mod.build_packet(events, context)
+
+    def test_r2_s1_reopening_closed_blocker_advertised_and_validated_on_unchanged_and_changed_base(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # Replace round 5 with a completed clean review on r5 (closed blockers exist: lease-renewal-race, etc.).
+        events.append({
+            "id": "mv-15", "minute": 39, "issue": "missing-fifth-verdict",
+            "kind": "review", "reviewer": "reviewer-5", "revision": "r5",
+            "findings": [], "fixed": [],
+        })
+        context["authorized_rounds"][4] = {
+            "round": 5, "status": "completed", "event_id": "mv-15",
+            "reviewer": "reviewer-5", "revision": "r5", "base_revision": "base-200",
+        }
+
+        # Unchanged base: packet advertises reopenable_finding_ids and uphold_fixes_required/reject_change.
+        pkt = mod.build_packet(events, context)
+        self.assertIn("lease-renewal-race", pkt["disposition_needed"]["reopenable_finding_ids"])
+        self.assertEqual(
+            pkt["disposition_needed"]["allowed_verdicts"],
+            ["clear_findings", "uphold_fixes_required", "reject_change"],
+        )
+        reopen_dec = {
+            "artifact_version": 1,
+            "issue": "missing-fifth-verdict",
+            "adjudicator": "adjudicator-1",
+            "revision": "r5",
+            "base_revision": "base-200",
+            "access_boundary": "public-synthetic",
+            "verdict": "uphold_fixes_required",
+            "summary": "Reopen lease-renewal-race after independent inspection.",
+            "decisions": [{
+                "id": "lease-renewal-race",
+                "decision": "uphold",
+                "reason": "Edge case still fails AC1 under concurrent renewal.",
+            }],
+            "missing_verdict_decisions": [],
+        }
+        res_unchanged = mod.validate_and_translate(events, context, reopen_dec)
+        self.assertEqual(res_unchanged["status"], "accepted")
+        self.assertEqual(res_unchanged["route_after"]["recommendation"], "fix")
+
+        # Changed base: clear_findings is NOT advertised, while uphold_fixes_required/reject_change ARE.
+        moved_ctx = copy.deepcopy(context)
+        moved_ctx["current_base"] = "base-201"
+        pkt_moved = mod.build_packet(events, moved_ctx)
+        self.assertEqual(
+            pkt_moved["disposition_needed"]["allowed_verdicts"],
+            ["uphold_fixes_required", "reject_change"],
+        )
+        reopen_moved = copy.deepcopy(reopen_dec)
+        reopen_moved["base_revision"] = "base-201"
+        res_moved = mod.validate_and_translate(events, moved_ctx, reopen_moved)
+        self.assertEqual(res_moved["status"], "accepted")
+        self.assertEqual(res_moved["route_after"]["recommendation"], "fix")
+
+        clear_moved = copy.deepcopy(reopen_moved)
+        clear_moved["verdict"] = "clear_findings"
+        clear_moved["decisions"] = []
+        res_clear_moved = mod.validate_and_translate(events, moved_ctx, clear_moved)
+        self.assertEqual(res_clear_moved["status"], "rejected")
+        self.assertIn("changed_base_blocks_clearing", _error_codes(res_clear_moved))
+
 
 class GuardrailAndEdgeCaseTests(unittest.TestCase):
     def _base_scenario(self):
@@ -688,6 +817,79 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
             self.assertFalse(report["verified"])
             self.assertTrue(any("journal_discrepancy.valid_status" in f for f in report["failures"]))
 
+            # R2 N1: Removing repeated nit reports in rounds 2..5 causes replay verification to fail.
+            copy_dir2 = Path(tmp) / "fixtures2"
+            shutil.copytree(mod.FIXTURES_DIR, copy_dir2)
+            rn_path = copy_dir2 / "repeated_nits" / "events.jsonl"
+            rn_events = mod.load_events(rn_path)
+            for ev in rn_events:
+                if ev["id"] in ("rn-04", "rn-05", "rn-06", "rn-07"):
+                    ev["findings"] = [f for f in ev["findings"] if f["id"] != "trailing-comma"]
+            rn_path.write_text(
+                "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in rn_events),
+                encoding="utf-8",
+            )
+            report2 = mod.replay_verification_scenarios(copy_dir2)
+            self.assertFalse(report2["verified"])
+            self.assertTrue(any("repeated_nits.nit_repeats" in f for f in report2["failures"]))
+
+    def test_r2_s3_validation_never_discloses_unrelated_issue_evidence(self):
+        folder = mod.FIXTURES_DIR / "repeated_nits"
+        pub_events = mod.load_events(folder / "events.jsonl")
+        pub_ctx = mod.load_json(folder / "context.json")
+        pub_dec = mod.load_json(folder / "decision_valid.json")
+
+        restricted_events = [
+            {"id": "priv-1", "minute": 1, "issue": "restricted-issue", "kind": "started",
+             "author": "restricted-author", "revision": "p1"},
+            {"id": "priv-2", "minute": 18, "issue": "restricted-issue", "kind": "review",
+             "reviewer": "restricted-reviewer", "revision": "p1",
+             "findings": [{"id": "priv-finding", "severity": "blocker", "scope": "in",
+                           "claim": "RESTRICTED_CLAIM_SENTINEL",
+                           "evidence": {"command": "RESTRICTED_CMD_SENTINEL",
+                                        "observed": "RESTRICTED_OBS_SENTINEL"}}]},
+        ]
+        combined_input = sorted(pub_events + restricted_events, key=lambda e: e["minute"])
+
+        res = mod.validate_and_translate(combined_input, pub_ctx, pub_dec)
+        self.assertEqual(res["status"], "accepted")
+        serialized = json.dumps(res)
+        for sentinel in (
+            "restricted-issue", "restricted-author", "restricted-reviewer",
+            "RESTRICTED_CLAIM_SENTINEL", "RESTRICTED_CMD_SENTINEL", "RESTRICTED_OBS_SENTINEL",
+        ):
+            self.assertNotIn(sentinel, serialized)
+        # Minute still respects global max minute (18) for safe manual append if desired.
+        self.assertGreaterEqual(res["events"][0]["minute"], 18)
+
+    def test_r2_s4_markdown_includes_round_history_nits_out_of_scope_and_prior_responses(self):
+        folder = mod.FIXTURES_DIR / "repeated_nits"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+        md = mod.render_markdown(mod.build_packet(events, context))
+
+        self.assertIn("## Authorized Review Rounds", md)
+        self.assertIn("Round 5", md)
+        self.assertIn("## Non-Blocking Context", md)
+        self.assertIn("### Nits", md)
+        self.assertIn("`trailing-comma`", md)
+        self.assertIn("repeats=4", md)
+        self.assertIn("### Out-of-Scope Suggestions", md)
+        self.assertIn("`dark-mode`", md)
+        self.assertIn("Style nit outside acceptance criteria AC1 and AC2.", md)
+
+    def test_r2_n2_jsonl_loader_handles_unicode_line_separator_like_router(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "u2028.jsonl"
+            claim = "First part\u2028Second part"
+            lines = [
+                json.dumps({"id": "u1", "minute": 0, "issue": "uni", "kind": "started", "author": "worker-a", "revision": "r1"}),
+                json.dumps({"id": "u2", "minute": 1, "issue": "uni", "kind": "review", "reviewer": "rev-1", "revision": "r1",
+                            "findings": [{"id": "F1", "severity": "nit", "scope": "in", "claim": claim}]}, ensure_ascii=False),
+            ]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.assertEqual(mod.load_events(path), mod.ROUTE.load(path))
+
 
 class CliIsolationTests(unittest.TestCase):
     def _run_cli(self, args, home):
@@ -856,6 +1058,48 @@ class CliIsolationTests(unittest.TestCase):
             self.assertEqual(res_dir.returncode, 2)
             self.assertIn("directory", res_dir.stderr)
             self.assertFalse(fresh_two.exists())
+
+            # R2 S2: Non-directory parent (ordinary file) as second destination prevents writing the first destination.
+            ordinary_file = home / "ordinary-file"
+            ordinary_file.write_text("not a dir\n", encoding="utf-8")
+            fresh_three = home / "fresh_three.jsonl"
+            res_notdir = self._run_cli(
+                ["validate", "--events", str(ev_copy), "--context", str(ctx_copy),
+                 "--decision", str(dec_copy), "--emit-events", str(fresh_three),
+                 "--emit-stream", str(ordinary_file / "combined.jsonl")],
+                home,
+            )
+            self.assertEqual(res_notdir.returncode, 2)
+            self.assertIn("not an existing directory", res_notdir.stderr)
+            self.assertFalse(fresh_three.exists())
+
+            # R2 S3 via CLI: multi-issue stream with restricted issue never leaks into stdout or --emit-stream.
+            mixed_events = mod.load_events(ev_copy) + [
+                {"id": "priv-1", "minute": 1, "issue": "restricted-issue", "kind": "started",
+                 "author": "restricted-author", "revision": "p1"},
+                {"id": "priv-2", "minute": 18, "issue": "restricted-issue", "kind": "review",
+                 "reviewer": "restricted-reviewer", "revision": "p1",
+                 "findings": [{"id": "priv-f", "severity": "blocker", "scope": "in",
+                               "claim": "RESTRICTED_CLI_SENTINEL",
+                               "evidence": {"command": "RESTRICTED_CMD", "observed": "RESTRICTED_OBS"}}]},
+            ]
+            mixed_events.sort(key=lambda e: e["minute"])
+            mixed_path = home / "mixed.jsonl"
+            mixed_path.write_text(
+                "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in mixed_events),
+                encoding="utf-8",
+            )
+            scoped_out = home / "scoped.jsonl"
+            res_scoped = self._run_cli(
+                ["validate", "--events", str(mixed_path), "--context", str(ctx_copy),
+                 "--decision", str(dec_copy), "--emit-stream", str(scoped_out)],
+                home,
+            )
+            self.assertEqual(res_scoped.returncode, 0, res_scoped.stderr)
+            self.assertNotIn("reconciled_stream", json.loads(res_scoped.stdout))
+            for sentinel in ("restricted-issue", "restricted-reviewer", "RESTRICTED_CLI_SENTINEL", "RESTRICTED_CMD"):
+                self.assertNotIn(sentinel, res_scoped.stdout)
+                self.assertNotIn(sentinel, scoped_out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
