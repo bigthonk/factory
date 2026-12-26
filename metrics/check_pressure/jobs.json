@@ -1,0 +1,121 @@
+{
+  "start": "2025-01-01T00:00:00Z",
+  "end": "2025-01-01T00:30:00Z",
+  "complete": true,
+  "pull_requests": [
+    {"repository":"sample/widget","number":1,"state":"open","merged_at":null},
+    {"repository":"sample/widget","number":2,"state":"open","merged_at":null},
+    {"repository":"sample/widget","number":3,"state":"open","merged_at":null},
+    {"repository":"sample/widget","number":4,"state":"open","merged_at":null}
+  ],
+  "attempts": [
+    {
+      "repository": "sample/widget",
+      "run_id": 10,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 1,
+      "head_sha": "previous",
+      "requested_at": "2025-01-01T00:00:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id":1,"name":"native","labels":["native"],"created_at":"2025-01-01T00:00:00Z","started_at":"2025-01-01T00:00:00Z","completed_at":"2025-01-01T00:04:00Z","conclusion":"success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 11,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 1,
+      "head_sha": "alpha",
+      "requested_at": "2025-01-01T00:00:00Z",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            {"id":2,"name":"native","labels":["native"],"created_at":"2025-01-01T00:00:00Z","started_at":"2025-01-01T00:04:00Z","completed_at":"2025-01-01T00:08:00Z","conclusion":"success"},
+            {"id":3,"name":"lint","labels":["general"],"created_at":"2025-01-01T00:00:00Z","started_at":"2025-01-01T00:00:00Z","completed_at":"2025-01-01T00:06:00Z","conclusion":"success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 12,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 1,
+      "head_sha": "alpha",
+      "requested_at": "2025-01-01T00:01:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id":4,"name":"native","labels":["native"],"created_at":"2025-01-01T00:01:00Z","started_at":"2025-01-01T00:08:00Z","completed_at":"2025-01-01T00:12:00Z","conclusion":"success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 13,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 2,
+      "head_sha": "beta",
+      "requested_at": "2025-01-01T00:02:00Z",
+      "pages": [
+        {
+          "total_count": 4,
+          "jobs": [
+            {"id":5,"name":"native","labels":["native"],"created_at":"2025-01-01T00:02:00Z","started_at":"2025-01-01T00:12:00Z","completed_at":"2025-01-01T00:18:00Z","conclusion":"success"},
+            {"id":6,"name":"lint","labels":["general"],"created_at":"2025-01-01T00:02:00Z","started_at":"2025-01-01T00:02:00Z","completed_at":"2025-01-01T00:09:00Z","conclusion":"success"},
+            {"id":7,"name":"test","labels":["general"],"created_at":"2025-01-01T00:03:00Z","started_at":"2025-01-01T00:03:00Z","completed_at":"2025-01-01T00:07:00Z","conclusion":"success"},
+            {"id":8,"name":"docs","labels":["general"],"created_at":"2025-01-01T00:10:00Z","started_at":"2025-01-01T00:10:00Z","completed_at":"2025-01-01T00:19:00Z","conclusion":"success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 14,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 3,
+      "head_sha": "gamma",
+      "requested_at": "2025-01-01T00:03:00Z",
+      "pages": [
+        {
+          "total_count": 3,
+          "jobs": [
+            {"id":9,"name":"matrix (a)","labels":["general"],"created_at":"2025-01-01T00:07:00Z","started_at":"2025-01-01T00:07:00Z","completed_at":"2025-01-01T00:09:00Z","conclusion":"cancelled"},
+            {"id":10,"name":"matrix (b)","labels":["general"],"created_at":"2025-01-01T00:03:00Z","started_at":null,"completed_at":"2025-01-01T00:09:00Z","conclusion":"cancelled","never_started":true},
+            {"id":11,"name":"matrix (c)","labels":["general"],"created_at":"2025-01-01T00:03:00Z","started_at":null,"completed_at":"2025-01-01T00:09:00Z","conclusion":"skipped"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 15,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 4,
+      "head_sha": "delta",
+      "requested_at": "2025-01-01T00:04:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id":12,"name":"package","labels":["special"],"created_at":"2025-01-01T00:04:00Z","started_at":null,"completed_at":"2025-01-01T00:14:00Z","conclusion":"success"}
+          ]
+        }
+      ]
+    }
+  ]
+}
