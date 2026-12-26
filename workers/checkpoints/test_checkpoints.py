@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from workers.checkpoints import LIMIT, handoff, save
-from workers.checkpoints.tree import observe
+from workers.checkpoints.tree import _git, observe
 from workers.leases import LEASE_MINUTES, Leases
 
 
@@ -222,13 +222,16 @@ class Checkpoints(unittest.TestCase):
         self.workspace.symlink_to(self.root / "moved")
         self.assertIsNone(handoff(self.leases, self.attempt, base="topic")["tree"])
 
-    def test_git_output_and_path_counts_are_bounded(self):
+    def test_changed_path_count_is_bounded(self):
         for number in range(129):
             (self.workspace / str(number)).touch()
         self.assertIsNone(self.read()["tree"])
-        for number in range(180):
-            (self.workspace / ("p" * 190 + str(number))).touch()
-        self.assertIsNone(self.read()["tree"])
+
+    def test_git_output_cap_independent_of_path_count(self):
+        (self.workspace / "large").write_bytes(b"x" * 32769)
+        self.git("add", "large")
+        with self.assertRaisesRegex(ValueError, "git output too large"):
+            _git(self.workspace, "show", ":large")
 
     def test_private_root_required(self):
         self.root.chmod(0o755)

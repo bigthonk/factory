@@ -51,8 +51,9 @@ print(json.dumps(dict(version=before["version"], tree=before["tree"], progress=p
 ## Use it in the workflow
 
 The trusted dispatcher owns a private lease root (mode 0700). Give each
-attempt its own checkout. Run the command there via the dispatcher, supplying
-the root and **current** attempt ID. Use `--base BRANCH` on both commands for
+attempt its own checkout. Run the command from the dispatcher's trusted
+Factory repository root, supplying the lease root and **current** attempt
+ID. It locates the attempt workspace automatically. Use `--base BRANCH` for
 a local branch other than `main`. No fetch, lease renewal or time advance
 occurs. Keep using the existing heartbeat and simulated clock.
 
@@ -80,7 +81,11 @@ has none of its own. Even with identical commits that history is invalidated.
 Version zero starts the new lease. Never open an expired workspace to recover
 a checkpoint. Inactive attempts, unavailable storage and corrupt records
 return errors (nonzero CLI exit). There is no fallback to older evidence
-after a read error.
+after a read error. Corrupt history can block a retry's first handoff.
+Stop the affected workers and have the dispatcher quarantine the damaged
+`<attempt_id>.json` in private storage once its source lease has expired.
+Read again under the current lease and repeat any unverified work. Never
+reset a live lease's version by moving its checkpoint.
 
 ## Local format and limits
 
