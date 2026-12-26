@@ -7,7 +7,7 @@ from pathlib import Path
 from dispatcher import plan
 from scheduling.refill import report as refill
 from . import planner
-from .snapshot import flag, identifier, mapping
+from .snapshot import Snapshot, flag, identifier, mapping
 
 
 def observation(source, name, now, ages, gaps):
@@ -24,7 +24,7 @@ def observation(source, name, now, ages, gaps):
         problem = "missing"
     if problem:
         gaps[name] = problem
-        return None
+    # Validate supplied payloads even when freshness prevents their use.
     return source["data"]
 
 
@@ -51,21 +51,44 @@ def inventory(export, history, now, gaps):
                                    window_minutes=sample.window)
 
 
-def occupancy(processes, slots, export, gaps):
-    """Require explicit coverage. A claim alone says nothing about a physical slot."""
-    if set(mapping(processes)) != set(slots) or any(v is None for v in processes.values()):
-        gaps["processes"] = "incomplete roster"
-        return None
-    rows = {}
-    for name, process in sorted(processes.items()):
-        slot = slots[name]
+def capacity_probe(capacity, projects, now, observed, gaps):
+    """Validate all routes and the existing idle inputs even with no vacancies."""
+    plan.fields(capacity, "capacity", ("slots", "routes", "permitted", "pools", "pressure"))
+    routes = capacity["routes"]
+    if not isinstance(routes, dict) or routes.keys() - projects.keys():
+        raise ValueError("invalid routes")
+    for repo in projects:
+        route = routes.get(repo)
+        if route is None:
+            gaps["routes"] = "incomplete coverage"
+            continue
+        plan.fields(route, "route", ("providers", "turns"))
+        for provider in plan.names(route["providers"], "providers"):
+            identifier(provider)
+        plan.integer(route["turns"], "turns", 1)
+    slots = {}
+    for name, slot in mapping(capacity["slots"]).items():
         plan.fields(slot, "slot", ("provider", "online", "home", "borrowers"))
-        flag(slot["online"])
-        identifier(slot["provider"])
         home = slot["home"]
+        plan.names([home], "home")
         allowed = plan.names(slot["borrowers"], "borrowers")
-        if home in allowed or any(r not in export["projects"] for r in [home, *allowed]):
+        if home in allowed or any(r not in projects for r in [home, *allowed]):
             raise ValueError("invalid sharing policy")
+        slots[name] = dict(provider=slot["provider"], online=slot["online"])
+    probe = dict(version=1, minute=now, queue=[], claims=[], prs=[], completed=[],
+                 observed=dict.fromkeys(("queue", "claims", "prs", "slots", "pressure"), observed),
+                 history=dict(start=0, observed=None, events=[]), slots=slots,
+                 pressure=capacity["pressure"], permitted=capacity["permitted"],
+                 pools=capacity["pools"])
+    Snapshot(probe)
+    return probe
+
+
+def occupancy(processes, capacity, projects, export, gaps):
+    """Require explicit coverage. A claim alone says nothing about a physical slot."""
+    for process in mapping(processes).values():
+        if process is None:
+            continue
         plan.fields(process, "process", ("role",), ("project", "issue"))
         role = process["role"]
         if role != "idle":
@@ -76,18 +99,30 @@ def occupancy(processes, slots, export, gaps):
             plan.names([repo, issue], "occupant")
             if repo not in export["projects"]:
                 raise ValueError("unknown project")
-            dispatcher = export["projects"][repo]["dispatcher"]
-            if not dispatcher or issue not in {c["issue"] for c in dispatcher["claims"] or []}:
-                gaps["processes"] = "occupant without matching claim"
         elif len(process) != 1:
             raise ValueError("idle slot with occupant")
-        rows[name] = dict(process, home=home, provider=slot["provider"], online=slot["online"])
+    if "processes" in gaps or "capacity" in gaps:
+        return None
+    slots = capacity["slots"]
+    if set(processes) != set(slots) or None in processes.values():
+        gaps["processes"] = "incomplete roster"
+        return None
+    rows = {}
+    for name, process in sorted(processes.items()):
+        slot = slots[name]
+        repo = process.get("project")
+        if repo and not projects[repo]["unknown"]:
+            claims = export["projects"][repo]["dispatcher"]["claims"]
+            if process["issue"] not in {c["issue"] for c in claims}:
+                gaps["processes"] = "occupant without matching claim"
+        rows[name] = dict(process, home=slot["home"], provider=slot["provider"], online=slot["online"])
     return rows
 
 
-def vacancy(name, slot, capacity, projects, export, now, observed):
+def vacancy(name, capacity, projects, export, probe):
     """Probe one return at a time. Refill has already checked ownership and budget."""
     queue, labels = [], {}
+    slot = capacity["slots"][name]
     routes = capacity["routes"]
     for repo in [slot["home"], *sorted(set(slot["borrowers"]))]:
         route = routes[repo]
@@ -105,13 +140,7 @@ def vacancy(name, slot, capacity, projects, export, now, observed):
                           requires=[], reads=task["reads"], writes=task["writes"],
                           approved=True, providers=route["providers"], turns=route["turns"]))
 
-    probe = dict(version=1, minute=now, queue=queue, claims=[], prs=[], completed=[],
-                 observed=dict.fromkeys(("queue", "claims", "prs", "slots", "pressure"), observed),
-                 history=dict(start=0, observed=None, events=[]),
-                 slots={name: dict(provider=slot["provider"], online=slot["online"])},
-                 pressure=capacity["pressure"], permitted=capacity["permitted"],
-                 pools=capacity["pools"])
-    result = planner.preview(probe)
+    result = planner.preview(dict(probe, queue=queue, slots={name: probe["slots"][name]}))
     row = result["slots"][name]
     if row["reason"] == "refresh":
         pool = capacity["permitted"][slot["provider"]]
@@ -135,24 +164,15 @@ def explain(export, observations, now):
     ]
     if intake is not None:
         flag(intake)
+    if "intake" in gaps:
+        intake = None
     rows = counts = None
     if capacity is not None:
-        plan.fields(capacity, "capacity", ("slots", "routes", "permitted", "pools", "pressure"))
-        slots = mapping(capacity["slots"])
-        routes = capacity["routes"]
-        if (not isinstance(routes, dict) or set(routes) != set(projects)
-                or None in routes.values()):
-            gaps["routes"] = "incomplete coverage"
-        else:
-            for route in routes.values():
-                plan.fields(route, "route", ("providers", "turns"))
-                for provider in plan.names(route["providers"], "providers"):
-                    identifier(provider)
-                plan.integer(route["turns"], "turns", 1)
-        if processes is not None:
-            rows = occupancy(processes, slots, export, gaps)
-            if rows is not None:
-                counts = Counter(row["role"] for row in rows.values())
+        probe = capacity_probe(capacity, projects, now, observations["capacity"]["observed"], gaps)
+    if processes is not None:
+        rows = occupancy(processes, capacity, projects, export, gaps)
+        if rows is not None:
+            counts = Counter(row["role"] for row in rows.values())
 
     if intake is False:
         status = "blocked_intake"
@@ -165,8 +185,7 @@ def explain(export, observations, now):
         for name, row in rows.items():
             if row["role"] != "idle":
                 continue
-            row.update(vacancy(name, slots[name], capacity, projects, export, now,
-                               observations["capacity"]["observed"]))
+            row.update(vacancy(name, capacity, projects, export, probe))
             if row["options"] is None:
                 gaps["quota." + name] = row["quota"]
             elif row["options"]:
@@ -177,7 +196,7 @@ def explain(export, observations, now):
         r["eligible"] for r in summary.values())
     return dict(version=1, dry_run=True, minute=now, status=status, intake_ok=intake,
                 ages=ages, unknowns=gaps, history=history, projects=summary,
-                eligible=eligible, roles=counts, slots=rows)
+                eligible=eligible, roles=None if counts is None else dict(counts), slots=rows)
 
 
 def render(report):
@@ -206,6 +225,8 @@ def render(report):
                 detail += f"  {action} {option['project']} {ascii(option['issue'])}"
         yield f"{name} [{row['home']}]  {detail}"
     for source, reason in report["unknowns"].items():
+        if isinstance(reason, dict):
+            reason = ", ".join(f"{k} {v}" for k, v in sorted(reason.items()))
         yield f"Unknown {source} ({reason})"
 
 

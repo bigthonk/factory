@@ -38,6 +38,7 @@ class Stall(unittest.TestCase):
         self.assertEqual(before, (source, self.data))
         self.assertEqual(report["status"], "healthy_saturation")
         self.assertEqual(report["roles"], dict(implementation=1, checks=1, review=1))
+        self.assertIs(type(report["roles"]), dict)
         self.assertEqual(report["projects"][APPLE]["latest_assignment"], 6)
         self.assertIn("54 min ago", "\n".join(render(report)))
         stock = refill.preview(source, 60)["projects"]
@@ -143,6 +144,51 @@ class Stall(unittest.TestCase):
         del self.data["history"]
         self.assertIn("latest assignment unknown (missing)", "\n".join(render(self.report())))
 
+    def test_unavailable_claims_cannot_disprove_occupancy(self):
+        self.bundle["projects"][APPLE]["prs"]["complete"] = False
+        result = self.report()
+        self.assertEqual(result["unknowns"], {APPLE: {"dispatcher": "missing"}})
+        self.assertIn("Unknown demo/apple (dispatcher missing)", list(render(result)))
+        for missing in (True, False):
+            source, _ = export(example(), 60)
+            project = source["projects"][APPLE]
+            if missing:
+                project["dispatcher"]["claims"] = None
+            else:
+                project["observed"]["dispatcher"] = 56
+                self.processes["first"]["issue"] = "work-15"
+            result = explain(source, self.data, 60)
+            self.assertEqual(result["status"], "stale_snapshot")
+            self.assertNotIn("processes", result["unknowns"])
+
+    def test_validate_capacity_even_when_full_or_missing_processes(self):
+        for key, invalid in (("pressure", "invalid"), ("permitted", {"pine": "absent"}),
+                             ("pools", {"shared": {"remaining": -1}}), ("routes", 123),
+                             ("routes", {"demo/typo": None}),
+                             ("routes", {APPLE: None, BERRY: dict(providers=[], turns=-5)})):
+            with self.subTest(key=key, invalid=invalid):
+                data = deepcopy(self.data)
+                data["capacity"]["data"][key] = invalid
+                with self.assertRaises(ValueError):
+                    explain(export(self.bundle, 60)[0], data, 60)
+        self.data["processes"] = None
+        self.capacity["slots"]["first"]["home"] = [APPLE]
+        with self.assertRaises(ValueError):
+            self.report()
+        self.capacity["slots"]["first"] = "invalid"
+        with self.assertRaises(ValueError):
+            self.report()
+
+    def test_unknown_route_vs_denied(self):
+        self.release("first")
+        routes = self.capacity["routes"]
+        routes[BERRY] = dict(providers=[], turns=1)
+        self.assertEqual(self.report()["slots"]["first"]["options"], [])
+        routes[BERRY] = None
+        self.assertEqual(self.report()["status"], "stale_snapshot")
+        del routes[BERRY]
+        self.assertEqual(self.report()["unknowns"]["routes"], "incomplete coverage")
+
     def test_cli_reads_export_in_isolated_home_and_redacts_errors(self):
         with tempfile.TemporaryDirectory() as home:
             source = Path(home) / "queue.json"
@@ -159,6 +205,9 @@ class Stall(unittest.TestCase):
             self.assertEqual(source.read_bytes(), before)
             self.assertEqual(inputs.read_bytes(), SAMPLE.read_bytes())
             self.assertEqual(set(Path(home).iterdir()), {source, inputs})
+            self.capacity["pressure"] = "invalid"
+            inputs.write_text(json.dumps(self.data), encoding="utf-8")
+            self.assertEqual(run().returncode, 2)
             inputs.write_text('{"opaque":1,"opaque":2}', encoding="utf-8")
             bad = run()
             self.assertEqual(bad.returncode, 2)

@@ -179,7 +179,9 @@ A missing or stale quota (five-minute limit) makes affected options null.
 A known fit elsewhere remains visible. With no fits or gaps the result is
 `no_eligible_capacity`. Inspect each slot's reason. An unassessed idle
 slot has no options field. Valid reports exit 0. Read or validation errors
-exit 2.
+exit 2. Supplied payloads are validated even during saturation and with
+incomplete coverage. Only current, known inventory can establish a claim
+mismatch.
 
 This is a point-in-time explanation. Silent omissions, races, inaccurate
 attestations and changes since collection cannot be ruled out. Refresh
