@@ -130,13 +130,34 @@ print('private output')
         self.assertEqual([probe["status"] for probe in report["subsets"]],
                          ["clean"] * 5 + ["failed"])
 
+    def test_read_only_source_pack_directory(self):
+        pack = self.repo / ".git/objects/pack"
+        self.addCleanup(pack.chmod, pack.stat().st_mode)
+        pack.chmod(0o555)
+        if os.access(pack, os.W_OK):
+            self.skipTest("permissions do not restrict this user")
+        self.check("clean", "producer", "notes")
+
+    def test_scratch_on_another_filesystem(self):
+        other = Path("/dev/shm")
+        if not os.access(other, os.W_OK | os.X_OK) or other.stat().st_dev == self.repo.stat().st_dev:
+            self.skipTest("no separate writable temporary filesystem")
+        with tempfile.TemporaryDirectory(dir=other) as scratch:
+            self.scratch = Path(scratch)
+            self.env["TMPDIR"] = scratch
+            self.check("clean", "producer", "notes")
+            report = self.check("failed", "producer", "consumer")
+            self.assertEqual(report["pair"], ["producer", "consumer"])
+
     def test_text_conflict_without_running_combined_check(self):
         self.git("checkout", "-b", "alternate")
         (self.repo / "api.py").write_text("def emit(): return 1 + 0\n")
         self.git("commit", "-am", "Alternate implementation")
-        report = self.check("conflict", "notes", "producer", "alternate")
+        report = self.check("conflict", "notes", "producer", "alternate",
+                            options=["--max-subsets", "3"])
         self.assertEqual(report["at"], "alternate")
         self.assertEqual(report["pair"], ["producer", "alternate"])
+        self.assertEqual(len(report["subsets"]), 3)
         report = self.check("conflict", "producer", "alternate", options=["--max-subsets", "0"],
                             command=[sys.executable, "-c", "raise SystemExit(3)"])
         self.assertEqual(report["subsets"], [])
@@ -174,11 +195,11 @@ if Path("notes.txt").exists():
         script = """
 import pathlib, subprocess, sys, time
 subprocess.Popen([sys.executable, '-c',
-    'import sys,time,pathlib; time.sleep(1.3); pathlib.Path(sys.argv[1]).touch()', sys.argv[1]])
+    'import sys,time,pathlib; time.sleep(3.3); pathlib.Path(sys.argv[1]).touch()', sys.argv[1]])
 pathlib.Path(sys.argv[2]).touch()
 time.sleep(10)
 """
-        report = self.check("inconclusive", "producer", "notes", options=["--timeout", "1"],
+        report = self.check("inconclusive", "producer", "notes", options=["--timeout", "3"],
                             command=[sys.executable, "-c", script, str(marker), str(started)])
         self.assertEqual(report["reason"], "check timed out")
         self.assertEqual(report["subsets"], [])
@@ -189,8 +210,9 @@ time.sleep(10)
     def test_unavailable_input_does_not_run_check(self):
         self.git("tag", "tag-only", "notes")
         self.git("update-ref", "refs/remotes/origin/notes", "notes")
+        self.git("symbolic-ref", "refs/heads/alias", "refs/heads/notes")
         marker = self.root / "ran"
-        for name in ("missing", "tag-only", "origin/notes", "notes~1", "producer", "main"):
+        for name in ("missing", "tag-only", "origin/notes", "alias", "notes~1", "producer", "main"):
             with self.subTest(name=name):
                 self.check("inconclusive", "producer", name,
                            command=[sys.executable, "-c",
@@ -200,6 +222,10 @@ time.sleep(10)
         self.check("inconclusive", "producer", "notes", base="missing")
         self.git("config", "remote.origin.promisor", "true")
         self.check("inconclusive", "producer", "notes")
+        self.git("config", "--unset", "remote.origin.promisor")
+        (self.repo / ".git/shallow").write_bytes(self.git("rev-parse", "main"))
+        report = self.check("inconclusive", "producer", "notes")
+        self.assertEqual(report["reason"], "shallow repository")
 
     def test_check_unavailable_and_unrelated_history(self):
         self.check("inconclusive", "producer", "notes", command=["missing-synthetic-check"])

@@ -35,11 +35,11 @@ def environment(home):
     }
 
 
-def run(argv, cwd, env, timeout, *, data=None, capture=False):
+def run(argv, cwd, env, timeout, *, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL):
+    data = stdin if isinstance(stdin, bytes) else None
     with subprocess.Popen(
         argv, cwd=cwd, env=env, start_new_session=True,
-        stdin=subprocess.PIPE if data else subprocess.DEVNULL,
-        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+        stdin=subprocess.PIPE if data is not None else stdin, stdout=stdout,
         stderr=subprocess.DEVNULL,
     ) as process:
         try:
@@ -53,16 +53,16 @@ def run(argv, cwd, env, timeout, *, data=None, capture=False):
         return process.returncode, output
 
 
-def git(cwd, env, *args, data=None, allow_one=False):
+def git(cwd, env, *args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, allow_one=False):
     code, output = run(
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", *args],
-        cwd, env, 60, data=data, capture=True,
+        cwd, env, 60, stdin=stdin, stdout=stdout,
     )
     if allow_one and code == 1:
         return None
     if code:
         raise Unavailable("git " + args[0] + " failed")
-    return output.strip()
+    return output.strip() if output is not None else None
 
 
 def snapshot(root, names):
@@ -89,19 +89,24 @@ def snapshot(root, names):
     if len(set(tips.values())) != len(names):
         raise Unavailable("expected distinct branches and revisions")
     revisions = "".join(oid + "\n" for oid in tips.values()).encode("ascii")
-    git(source, env, "pack-objects", "--revs", "-q", str(root / "pack"), data=revisions)
-    return fmt, tips
+    # A path argument to pack-objects stages files in the source object store
+    # before renaming them, which also fails across filesystems.
+    git(root, env, "init", "--template=", "--object-format=" + fmt, "snapshot")
+    with tempfile.TemporaryFile(dir=root) as pack:
+        git(source, env, "pack-objects", "--revs", "-q", "--stdout",
+            stdin=revisions, stdout=pack)
+        pack.seek(0)
+        git(root / "snapshot", env, "index-pack", "--stdin", stdin=pack)
+    return tips
 
 
-def trial(root, fmt, tips, args, branches):
+def trial(root, tips, args, branches):
     """Use a new repository and home even for retries of a smaller subset."""
     with tempfile.TemporaryDirectory(dir=root) as folder:
         home = Path(folder)
         env = environment(home)
         repo = home / "repo"
-        git(home, env, "init", "--template=", "--object-format=" + fmt, "repo")
-        for pack in root.glob("pack-*"):
-            shutil.copyfile(pack, repo / ".git/objects/pack" / pack.name)
+        shutil.copytree(root / "snapshot", repo)
         git(repo, env, "checkout", "--detach", tips[args.base])
         for branch in branches:
             merged = git(repo, env, "merge", "--no-ff", "--no-edit", "-m", "Compose",
@@ -126,7 +131,13 @@ def trial(root, fmt, tips, args, branches):
 def diagnose(branches, check, budget, report):
     """Only name a pair when both members passed separately on this base."""
     singles = {}
-    for pair in itertools.combinations(branches, 2):
+    if report["status"] == "conflict":
+        # Try the last merge against its immediate predecessors first.
+        at = report["at"]
+        pairs = ((name, at) for name in reversed(branches[:branches.index(at)]))
+    else:
+        pairs = itertools.combinations(branches, 2)
+    for pair in pairs:
         for name in pair:
             if name not in singles:
                 if len(report["subsets"]) >= budget:
@@ -162,10 +173,10 @@ def observe(action):
 def compose(args):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder).resolve()
-        fmt, tips = snapshot(root, [args.base, *args.branches])
+        tips = snapshot(root, [args.base, *args.branches])
 
         def check(branches):
-            result = observe(lambda: trial(root, fmt, tips, args, branches))
+            result = observe(lambda: trial(root, tips, args, branches))
             return dict(branches=branches, **result)
 
         report = check(args.branches)

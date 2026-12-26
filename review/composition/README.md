@@ -36,12 +36,14 @@ prerequisites and is safe to repeat.
 | `inconclusive` | 2 | Missing input, Git or launch trouble, timeout, signal or a reserved check exit. See `reason`. |
 
 Usage errors exit 2 with help on stderr. Check exits 124, 126 and 127 are
-reserved for unavailable results. Have a wrapper return one of these for
-missing dependencies or data. Other nonzero exits count as failures, even
+reserved for unavailable results. Only signals to the direct child are
+detected. Have a wrapper return a reserved code for missing dependencies,
+missing data or a killed subprocess. Other nonzero exits count as failures, even
 if the check itself misunderstood its environment. The tool discards child
 output. Reproduce failures separately for logs.
 
-On a conflict or failure the tool explores pairs in input order. It first
+On a conflict the tool pairs the branch in `at` with earlier branches,
+nearest first. On a failed check it explores pairs in input order. It first
 tries each member alone on the base and reuses those observations. It only
 reports a `pair` if both singles are clean and the pair exhibits the same
 status as the full run. For two branches the full run already supplies the
@@ -58,8 +60,8 @@ approval and triggers no workflow action.
 
 ## Isolation and limits
 
-- The tool pins local tips, packs their reachable history once and copies
-  the pack into a fresh, remote-free repository for each trial. It checks out
+- The tool pins local tips and streams their reachable history into a
+  temporary repository. Each trial copies that remote-free repository, checks out
   the base detached and makes sequential temporary merge commits. No worktree
   registration, local ref updates in the source, fetch, push or hosting API
   is needed. Dirty and untracked source files stay out of the run.
