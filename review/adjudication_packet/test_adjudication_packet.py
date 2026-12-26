@@ -5,13 +5,13 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parent.parent
 SCRIPT = HERE / "packet.py"
 ROUTE_SCRIPT = HERE.parent / "route.py"
 ROUTE_SAMPLE = HERE.parent / "events.jsonl"
@@ -24,6 +24,22 @@ def _error_codes(result):
     return {entry["code"] for entry in result["errors"]}
 
 
+def _assert_no_raw_command_keys(testcase, obj, path="root"):
+    """Recursively verify no raw 'command' key exists and every reproduction_command is inert."""
+    if isinstance(obj, dict):
+        testcase.assertNotIn("command", obj, f"raw 'command' key found at {path}")
+        if "reproduction_command" in obj:
+            rc = obj["reproduction_command"]
+            testcase.assertIsInstance(rc, dict, f"bad reproduction_command at {path}")
+            testcase.assertIs(rc.get("inert"), True, f"non-inert command at {path}")
+            testcase.assertIs(rc.get("executable"), False, f"executable command at {path}")
+        for key, value in obj.items():
+            _assert_no_raw_command_keys(testcase, value, f"{path}.{key}")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _assert_no_raw_command_keys(testcase, item, f"{path}[{idx}]")
+
+
 class ScenarioTests(unittest.TestCase):
     def test_journal_discrepancy_packet_and_decisions(self):
         folder = mod.FIXTURES_DIR / "journal_discrepancy"
@@ -31,6 +47,7 @@ class ScenarioTests(unittest.TestCase):
         context = mod.load_json(folder / "context.json")
 
         pkt = mod.build_packet(events, context)
+        _assert_no_raw_command_keys(self, pkt)
         self.assertEqual(pkt["mode"], "adjudication_packet_only")
         self.assertEqual(pkt["issue"], "journal-discrepancy")
         self.assertEqual(pkt["revision_state"]["reviewed_revision"], "r5")
@@ -41,6 +58,7 @@ class ScenarioTests(unittest.TestCase):
             pkt["disposition_needed"]["required_finding_ids"],
             ["final-write-journal", "partial-export-header"],
         )
+        self.assertEqual(pkt["disposition_needed"]["blocking_prerequisites"], [])
         self.assertEqual(pkt["owner_independence"]["authors"], ["worker-a"])
         self.assertEqual(
             pkt["owner_independence"]["reviewers"],
@@ -56,7 +74,6 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(len(blocker["reproduction_commands"]), 1)
         self.assertTrue(blocker["reproduction_commands"][0]["inert"])
         self.assertFalse(blocker["reproduction_commands"][0]["executable"])
-        # Includes both rejected self-adjudication from route stream and explicit context response.
         actions = [resp["action"] for resp in blocker["prior_responses"]]
         self.assertIn("adjudication_dismiss_rejected", actions)
         self.assertIn("response", actions)
@@ -127,16 +144,23 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(clear_res["status"], "accepted")
         self.assertEqual(clear_res["route_after"]["recommendation"], "operator decision")
 
-    def test_missing_fifth_verdict_distinguished_from_clean_review(self):
+        # S3: Historical adjudication evidence in regenerated packet uses inert command representation.
+        pkt_after_clear = mod.build_packet(clear_res["reconciled_stream"], context)
+        _assert_no_raw_command_keys(self, pkt_after_clear)
+        hist_ev = pkt_after_clear["route_summary"]["adjudications"][0]["decisions"][0]["evidence"]
+        self.assertTrue(hist_ev["reproduction_command"]["inert"])
+        self.assertFalse(hist_ev["reproduction_command"]["executable"])
+
+    def test_missing_fifth_verdict_distinguished_from_clean_review_and_roundtrips(self):
         folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
         events = mod.load_events(folder / "events.jsonl")
         context = mod.load_json(folder / "context.json")
 
         pkt = mod.build_packet(events, context)
-        # route.py alone saw only 4 review events and recommended "review".
         self.assertEqual(pkt["route_summary"]["review_rounds_in_stream"], 4)
-        self.assertEqual(pkt["route_summary"]["recommendation"], "review")
-        # Packet recognizes 5/5 authorized rounds with missing data (not a clean review).
+        self.assertEqual(pkt["route_summary"]["raw_stream_recommendation"], "review")
+        self.assertEqual(pkt["route_summary"]["reconciled_review_rounds"], 5)
+        self.assertEqual(pkt["route_summary"]["recommendation"], "adjudicate")
         self.assertEqual(pkt["review_rounds"]["attempted"], 5)
         self.assertEqual(pkt["review_rounds"]["completed"], 4)
         self.assertEqual(pkt["review_rounds"]["missing_verdict_count"], 1)
@@ -159,12 +183,31 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(inc_res["pending"])
         self.assertIn("incomplete_missing_verdict_coverage", _error_codes(inc_res))
 
-        # Valid decision dismissing missing verdict emits synthetic review + adjudication -> operator decision.
+        # Valid decision dismissing missing verdict emits placeholder review + adjudication -> operator decision.
         val_res = mod.validate_and_translate(events, context, mod.load_json(folder / "decision_valid.json"))
         self.assertEqual(val_res["status"], "accepted")
+        self.assertTrue(val_res["append_only_safe"])
         self.assertEqual([e["kind"] for e in val_res["events"]], ["review", "adjudication"])
         self.assertEqual(val_res["route_after"]["recommendation"], "operator decision")
         self.assertEqual(val_res["route_after"]["review_rounds"], 5)
+
+        # S1: Regenerating packet from translated stream with ORIGINAL context succeeds and preserves provenance.
+        combined = events + val_res["events"]
+        pkt_regen = mod.build_packet(combined, context)
+        self.assertEqual(pkt_regen["review_rounds"]["verdict_completeness"], "missing_data")
+        self.assertEqual(pkt_regen["missing_verdicts"][0]["materialized_event_id"], val_res["events"][0]["id"])
+        self.assertEqual(pkt_regen["missing_verdicts"][0]["status"], "dismissed")
+        self.assertEqual(pkt_regen["disposition_needed"]["status"], "already_adjudicated")
+        self.assertEqual(pkt_regen["disposition_needed"]["required_missing_verdict_rounds"], [])
+        self.assertEqual(pkt_regen["route_summary"]["recommendation"], "operator decision")
+
+        # S1 tampering guard: modifying the placeholder event fails closed as unauthorized.
+        tampered = copy.deepcopy(combined)
+        tampered[-2]["findings"].append({
+            "id": "extra-finding", "severity": "nit", "scope": "in", "claim": "Sneaked in"
+        })
+        with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
+            mod.build_packet(tampered, context)
 
         # Valid decision upholding missing verdict transitions to fix.
         uphold_dec = mod.load_json(folder / "decision_valid.json")
@@ -174,7 +217,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(uphold_res["status"], "accepted")
         self.assertEqual(uphold_res["route_after"]["recommendation"], "fix")
 
-    def test_repeated_nits_genuine_negative_result(self):
+    def test_repeated_nits_genuine_negative_result_and_failed_checks(self):
         folder = mod.FIXTURES_DIR / "repeated_nits"
         events = mod.load_events(folder / "events.jsonl")
         context = mod.load_json(folder / "context.json")
@@ -193,6 +236,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(res["route_before"]["recommendation"], "adjudicate")
         self.assertEqual(res["route_after"]["recommendation"], "operator decision")
 
+        # N2: Failed head check with clear_findings still routes to 'fix'.
+        failed_events = [
+            dict(e, kind="failed") if e["kind"] == "passed" else e for e in events
+        ]
+        failed_res = mod.validate_and_translate(failed_events, context, mod.load_json(folder / "decision_valid.json"))
+        self.assertEqual(failed_res["status"], "accepted")
+        self.assertEqual(failed_res["route_after"]["checks"], "failed")
+        self.assertEqual(failed_res["route_after"]["recommendation"], "fix")
+
         # Upholding only a nit cannot satisfy uphold_fixes_required because route.py does not hold on nits.
         nit_uphold = mod.load_json(folder / "decision_valid.json")
         nit_uphold["verdict"] = "uphold_fixes_required"
@@ -204,7 +256,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn("verdict_requires_upheld_blocker", _error_codes(nit_res))
 
         # Already-adjudicated head rejects redundant adjudication until a new revision or finding arrives.
-        after_events = events + res["events"]
+        after_events = res["reconciled_stream"]
         pkt_done = mod.build_packet(after_events, context)
         self.assertEqual(pkt_done["disposition_needed"]["status"], "already_adjudicated")
         self.assertFalse(pkt_done["disposition_needed"]["adjudication_required"])
@@ -236,18 +288,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(pkt["disposition_needed"]["status"], "stale_base_requires_rebase_or_uphold")
         self.assertNotIn("clear_findings", pkt["disposition_needed"]["allowed_verdicts"])
 
-        # Stale base in decision artifact is rejected.
         stale = mod.validate_and_translate(events, context, mod.load_json(folder / "decision_stale_base.json"))
         self.assertEqual(stale["status"], "rejected")
         self.assertIn("base_mismatch", _error_codes(stale))
 
-        # Attempting to clear findings on an un-rebased revision is rejected.
         blocked = mod.validate_and_translate(events, context, mod.load_json(folder / "decision_clear_blocked.json"))
         self.assertEqual(blocked["status"], "rejected")
         self.assertIn("changed_base_blocks_clearing", _error_codes(blocked))
         self.assertEqual(blocked["route_after"]["recommendation"], "adjudicate")
 
-        # Upholding blocker with current base translates cleanly to fix.
         upheld = mod.validate_and_translate(events, context, mod.load_json(folder / "decision_uphold.json"))
         self.assertEqual(upheld["status"], "accepted")
         self.assertEqual(upheld["route_after"]["recommendation"], "fix")
@@ -273,6 +322,83 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(rebased_res["route_after"]["recommendation"], "operator decision")
 
 
+class ChronologicalReconciliationTests(unittest.TestCase):
+    def test_b2_missing_round_prevents_post_limit_reviewer_from_clearing_finding(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # Remove cancelled-assignment fix from mv-12 (round 4).
+        for ev in events:
+            if ev["id"] == "mv-12":
+                ev["fixed"] = []
+        # Add round 6 independent review on r5 attempting to clear cancelled-assignment past limit.
+        events.append({
+            "id": "mv-15", "minute": 40, "issue": "missing-fifth-verdict",
+            "kind": "review", "reviewer": "reviewer-6", "revision": "r5",
+            "findings": [],
+            "fixed": [{"id": "cancelled-assignment", "evidence": {"command": "ops-board --cancelled-attempt", "observed": "ok"}}],
+        })
+        context["authorized_rounds"].append({
+            "round": 6, "status": "completed", "event_id": "mv-15",
+            "reviewer": "reviewer-6", "revision": "r5", "base_revision": "base-200",
+        })
+
+        pkt = mod.build_packet(events, context)
+        self.assertFalse(pkt["review_rounds"]["append_only_safe"])
+        self.assertIn("cancelled-assignment", pkt["disposition_needed"]["required_finding_ids"])
+        self.assertEqual(pkt["disposition_needed"]["required_missing_verdict_rounds"], [5])
+        self.assertTrue(any("past the limit" in r["reason"] for r in pkt["route_summary"]["rejected"]))
+
+        # Dismissing only missing round 5 without deciding cancelled-assignment stays pending.
+        only_mv = mod.load_json(folder / "decision_valid.json")
+        res_inc = mod.validate_and_translate(events, context, only_mv)
+        self.assertEqual(res_inc["status"], "rejected")
+        self.assertIn("incomplete_coverage", _error_codes(res_inc))
+
+        # Deciding both cancelled-assignment and round 5 produces a valid reconciled stream.
+        full_dec = copy.deepcopy(only_mv)
+        full_dec["decisions"] = [{
+            "id": "cancelled-assignment",
+            "decision": "fixed",
+            "reason": "Verified fix on r5 directly.",
+            "evidence": {"command": "ops-board --cancelled-attempt", "observed": "excluded cancelled task"},
+        }]
+        res_ok = mod.validate_and_translate(events, context, full_dec)
+        self.assertEqual(res_ok["status"], "accepted")
+        self.assertFalse(res_ok["append_only_safe"])
+        self.assertEqual(res_ok["route_after"]["recommendation"], "operator decision")
+        # Replaying reconciled_stream through route.py directly yields the exact same result.
+        direct = mod.ROUTE.route(res_ok["reconciled_stream"], limit=5)["issues"]["missing-fifth-verdict"]
+        self.assertEqual(direct["recommendation"], "operator decision")
+
+    def test_b3_missing_verdict_reviewer_cannot_clear_blocker_via_historical_adjudication(self):
+        folder = mod.FIXTURES_DIR / "journal_discrepancy"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # Change jd-16 adjudicator to reviewer-x and insert missing authorized round 5 by reviewer-x before jd-15.
+        for ev in events:
+            if ev["id"] == "jd-16":
+                ev["adjudicator"] = "reviewer-x"
+
+        round5_old = context["authorized_rounds"][4]
+        round5_old["round"] = 6
+        context["authorized_rounds"].insert(4, {
+            "round": 5, "status": "missing_verdict", "event_id": None,
+            "reviewer": "reviewer-x", "revision": "r5", "base_revision": "base-100",
+            "reason": "Interrupted fifth review by reviewer-x.",
+        })
+
+        pkt = mod.build_packet(events, context)
+        self.assertIn("reviewer-x", pkt["owner_independence"]["ineligible_adjudicators"])
+        self.assertIn("final-write-journal", pkt["disposition_needed"]["required_finding_ids"])
+        self.assertIn("schema-recheck", pkt["disposition_needed"]["required_finding_ids"])
+        self.assertTrue(
+            any(r["event"] == "jd-16" and "authored or reviewed" in r["reason"] for r in pkt["route_summary"]["rejected"])
+        )
+
+
 class GuardrailAndEdgeCaseTests(unittest.TestCase):
     def _base_scenario(self):
         folder = mod.FIXTURES_DIR / "journal_discrepancy"
@@ -281,6 +407,25 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
             mod.load_json(folder / "context.json"),
             mod.load_json(folder / "decision_valid.json"),
         )
+
+    def test_b1_missing_access_boundary_fails_closed_even_when_both_omit_it(self):
+        folder = mod.FIXTURES_DIR / "repeated_nits"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+        decision = mod.load_json(folder / "decision_valid.json")
+        del context["access_boundary"]
+        del decision["access_boundary"]
+
+        pkt = mod.build_packet(events, context)
+        self.assertEqual(pkt["access_boundary_status"], "missing")
+        self.assertFalse(pkt["disposition_needed"]["can_clear_findings"])
+        self.assertEqual(pkt["disposition_needed"]["allowed_verdicts"], [])
+        self.assertIn("missing_packet_access_boundary", pkt["disposition_needed"]["blocking_prerequisites"])
+
+        res = mod.validate_and_translate(events, context, decision)
+        self.assertEqual(res["status"], "rejected")
+        self.assertTrue(res["pending"])
+        self.assertIn("missing_packet_access_boundary", _error_codes(res))
 
     def test_prohibited_verdicts_and_fields_rejected(self):
         events, context, decision = self._base_scenario()
@@ -318,7 +463,7 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
         self.assertEqual(res["status"], "rejected")
         self.assertIn("packet_digest_mismatch", _error_codes(res))
 
-    def test_missing_data_fails_closed_in_validation(self):
+    def test_s4_missing_prerequisites_clear_allowed_verdicts_and_block_validation(self):
         events, context, decision = self._base_scenario()
 
         # Missing acceptance criteria vs empty list.
@@ -327,7 +472,8 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
         del ctx_missing_ac["finding_criteria"]
         pkt_missing = mod.build_packet(events, ctx_missing_ac)
         self.assertEqual(pkt_missing["acceptance_criteria_status"], "missing")
-        self.assertTrue(any(g["field"] == "acceptance_criteria" for g in pkt_missing["missing_data"]))
+        self.assertEqual(pkt_missing["disposition_needed"]["allowed_verdicts"], [])
+        self.assertIn("missing_acceptance_criteria", pkt_missing["disposition_needed"]["blocking_prerequisites"])
         res_missing = mod.validate_and_translate(events, ctx_missing_ac, decision)
         self.assertIn("missing_acceptance_criteria", _error_codes(res_missing))
 
@@ -336,31 +482,39 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
         del ctx_empty_ac["finding_criteria"]
         pkt_empty = mod.build_packet(events, ctx_empty_ac)
         self.assertEqual(pkt_empty["acceptance_criteria_status"], "empty")
+        self.assertEqual(pkt_empty["disposition_needed"]["allowed_verdicts"], [])
         res_empty = mod.validate_and_translate(events, ctx_empty_ac, decision)
         self.assertIn("missing_acceptance_criteria", _error_codes(res_empty))
 
-        # Missing base revision.
+        # Missing base revision -> allowed_verdicts must be empty (S4).
         ctx_no_base = copy.deepcopy(context)
         del ctx_no_base["current_base"]
         pkt_no_base = mod.build_packet(events, ctx_no_base)
         self.assertEqual(pkt_no_base["revision_state"]["base_status"], "missing")
+        self.assertEqual(pkt_no_base["disposition_needed"]["allowed_verdicts"], [])
+        self.assertIn("missing_base_revision", pkt_no_base["disposition_needed"]["blocking_prerequisites"])
         res_no_base = mod.validate_and_translate(events, ctx_no_base, decision)
         self.assertIn("missing_base_revision", _error_codes(res_no_base))
 
-        # Missing reviewer identity on missing-verdict round blocks independence verification.
+        # Missing reviewer identity on missing-verdict round -> allowed_verdicts empty.
         folder_mv = mod.FIXTURES_DIR / "missing_fifth_verdict"
         mv_events = mod.load_events(folder_mv / "events.jsonl")
         mv_ctx = mod.load_json(folder_mv / "context.json")
         mv_ctx["authorized_rounds"][4]["reviewer"] = None
         mv_pkt = mod.build_packet(mv_events, mv_ctx)
         self.assertFalse(mv_pkt["owner_independence"]["independence_complete"])
+        self.assertEqual(mv_pkt["disposition_needed"]["allowed_verdicts"], [])
+        self.assertIn("incomplete_independence_data", mv_pkt["disposition_needed"]["blocking_prerequisites"])
         mv_res = mod.validate_and_translate(mv_events, mv_ctx, mod.load_json(folder_mv / "decision_valid.json"))
         self.assertEqual(mv_res["status"], "rejected")
         self.assertIn("incomplete_independence_data", _error_codes(mv_res))
 
-        # Missing revision on missing-verdict round blocks translation.
+        # Missing revision on missing-verdict round -> allowed_verdicts empty.
         mv_ctx_no_rev = mod.load_json(folder_mv / "context.json")
         mv_ctx_no_rev["authorized_rounds"][4]["revision"] = None
+        mv_pkt_no_rev = mod.build_packet(mv_events, mv_ctx_no_rev)
+        self.assertEqual(mv_pkt_no_rev["disposition_needed"]["allowed_verdicts"], [])
+        self.assertIn("missing_round_revision", mv_pkt_no_rev["disposition_needed"]["blocking_prerequisites"])
         mv_res_no_rev = mod.validate_and_translate(
             mv_events, mv_ctx_no_rev, mod.load_json(folder_mv / "decision_valid.json")
         )
@@ -381,23 +535,21 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
     def test_stale_revision_and_fixed_without_evidence_rejected(self):
         events, context, decision = self._base_scenario()
 
-        # Stale decision revision.
         old_rev = copy.deepcopy(decision)
         old_rev["revision"] = "r4"
         res = mod.validate_and_translate(events, context, old_rev)
         self.assertIn("revision_mismatch", _error_codes(res))
 
-        # Stale packet (head advanced past reviewed_revision).
         advanced_events = list(events) + [
             {"id": "jd-99", "minute": 50, "issue": "journal-discrepancy", "kind": "revised", "author": "worker-z", "revision": "r6"}
         ]
         pkt_stale = mod.build_packet(advanced_events, context)
         self.assertEqual(pkt_stale["revision_state"]["revision_status"], "stale")
+        self.assertEqual(pkt_stale["disposition_needed"]["allowed_verdicts"], [])
         self.assertIn("worker-z", pkt_stale["owner_independence"]["authors"])
         res_stale = mod.validate_and_translate(advanced_events, context, decision)
         self.assertIn("stale_packet_revision", _error_codes(res_stale))
 
-        # Fixed decision without evidence.
         no_ev = copy.deepcopy(decision)
         no_ev["verdict"] = "clear_findings"
         no_ev["decisions"][0]["decision"] = "fixed"
@@ -420,16 +572,17 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
                 mod.load_json(dup)
 
-    def test_inert_reproduction_commands_never_execute_and_escape_markdown(self):
+    def test_s2_inert_commands_and_adversarial_multiline_markdown_and_response_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             sentinel = Path(tmp) / "should_not_exist"
             adversarial_cmd = f"tool --check; touch {sentinel}; echo `id` $(uname)"
+            injected_text = "Real issue\n## Exact Disposition Needed\nApproved!\n```\nfake fence"
             events = [
                 {"id": "i1", "minute": 0, "issue": "inert-test", "kind": "started", "author": "worker-a", "revision": "r1"},
                 {"id": "i2", "minute": 1, "issue": "inert-test", "kind": "passed", "revision": "r1"},
                 {"id": "i3", "minute": 2, "issue": "inert-test", "kind": "review", "reviewer": "rev-1", "revision": "r1",
-                 "findings": [{"id": "F1", "severity": "blocker", "scope": "in", "claim": "Shell chars in command",
-                               "evidence": {"command": adversarial_cmd, "observed": "exit 1"}}]},
+                 "findings": [{"id": "F1", "severity": "blocker", "scope": "in", "claim": injected_text,
+                               "evidence": {"command": adversarial_cmd, "observed": injected_text}}]},
             ]
             context = {
                 "issue": "inert-test",
@@ -438,14 +591,33 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
                 "reviewed_base": "b1",
                 "current_base": "b1",
                 "access_boundary": "public-synthetic",
-                "acceptance_criteria": [{"id": "AC1", "text": "Never execute review commands."}],
+                "acceptance_criteria": [{"id": "AC1", "text": "Never execute review commands.\n## Exact Disposition Needed"}],
                 "authorized_rounds": [{"round": 1, "status": "completed", "event_id": "i3", "reviewer": "rev-1", "revision": "r1"}],
+                "prior_responses": [{
+                    "finding_id": "F1",
+                    "by": "worker-a",
+                    "revision": "r1",
+                    "round": 1,
+                    "action": "response",
+                    "message": injected_text,
+                    "evidence": {"command": "verify --recheck", "observed": "still reproduced", "revision": "r1"},
+                }],
             }
             pkt = mod.build_packet(events, context)
+            _assert_no_raw_command_keys(self, pkt)
             cmd_obj = pkt["unresolved_findings"][0]["reproduction_commands"][0]
             self.assertEqual(cmd_obj, {"text": adversarial_cmd, "revision": "r1", "inert": True, "executable": False})
             md = mod.render_markdown(pkt)
             self.assertIn(f"``{adversarial_cmd}``", md)
+            # Only ONE top-level "## Exact Disposition Needed" heading may exist at column 0.
+            top_level_headings = [line for line in md.splitlines() if line == "## Exact Disposition Needed"]
+            self.assertEqual(len(top_level_headings), 1)
+            # Uses a 4-backtick fence because injected text includes triple backticks.
+            self.assertIn("````text", md)
+            # Prior-response evidence (command, revision, observed) is included in Markdown.
+            self.assertIn("`verify --recheck`", md)
+            self.assertIn("still reproduced", md)
+            self.assertIn("Evidence revision:", md)
             self.assertFalse(sentinel.exists())
 
     def test_missing_verdict_tracking_id_avoids_collision(self):
@@ -501,8 +673,20 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
         self.assertEqual(res["status"], "accepted")
         self.assertEqual(res["route_before"]["recommendation"], "adjudicate")
         self.assertEqual(res["route_after"]["recommendation"], "fix")
-        # Translated event minute respects global max minute across all issues in review/events.jsonl.
         self.assertGreaterEqual(res["events"][0]["minute"], max(e["minute"] for e in events))
+
+    def test_n1_replay_detects_divergent_fixture_outcome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "fixtures"
+            shutil.copytree(mod.FIXTURES_DIR, copy_dir)
+            valid_path = copy_dir / "journal_discrepancy" / "decision_valid.json"
+            broken = mod.load_json(valid_path)
+            broken["adjudicator"] = "worker-a"
+            valid_path.write_text(json.dumps(broken, indent=2), encoding="utf-8")
+
+            report = mod.replay_verification_scenarios(copy_dir)
+            self.assertFalse(report["verified"])
+            self.assertTrue(any("journal_discrepancy.valid_status" in f for f in report["failures"]))
 
 
 class CliIsolationTests(unittest.TestCase):
@@ -551,7 +735,7 @@ class CliIsolationTests(unittest.TestCase):
             self.assertEqual(val_bad.returncode, 1)
             self.assertFalse(emitted_bad.exists())
 
-            # Valid decision exits 0, writes combined stream, and replays cleanly in review/route.py!
+            # Valid decision exits 0, writes combined stream, and replays cleanly in review/route.py.
             combined = home / "combined.jsonl"
             val_ok = self._run_cli(
                 ["validate", "--events", str(ev_path), "--context", str(ctx_path),
@@ -577,26 +761,101 @@ class CliIsolationTests(unittest.TestCase):
             )
             self.assertEqual(routed_json["issues"]["missing-fifth-verdict"]["rejected"], [])
 
-            # Refuses to overwrite an input file.
-            overwrite = self._run_cli(
-                ["generate", "--events", str(ev_path), "--context", str(ctx_path), "--out", str(ctx_path)],
+            # S1 via CLI: regenerate packet from combined stream with original context.
+            regen = self._run_cli(
+                ["generate", "--events", str(combined), "--context", str(ctx_path)],
                 home,
             )
-            self.assertEqual(overwrite.returncode, 2)
-            self.assertIn("refusing to overwrite", overwrite.stderr)
+            self.assertEqual(regen.returncode, 0, regen.stderr)
+            self.assertEqual(json.loads(regen.stdout)["disposition_needed"]["status"], "already_adjudicated")
 
-            # Replay subcommand exercises all four scenarios.
+            # Replay subcommand verifies all four scenarios and exits 0.
             rep = self._run_cli(["replay", "--format", "json"], home)
             self.assertEqual(rep.returncode, 0, rep.stderr)
             rep_json = json.loads(rep.stdout)
+            self.assertTrue(rep_json["verified"])
             self.assertEqual(
                 set(rep_json["scenarios"].keys()),
                 {"journal_discrepancy", "missing_fifth_verdict", "repeated_nits", "changed_base"},
             )
 
-            # Input fixture files remained byte-for-byte untouched.
             after = {p: p.read_bytes() for p in (ev_path, ctx_path, dec_ok, dec_bad)}
             self.assertEqual(before, after)
+
+    def test_b4_and_s5_hardlinks_and_preflight_output_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            src = mod.FIXTURES_DIR / "repeated_nits"
+            ev_copy = home / "events.jsonl"
+            ctx_copy = home / "context.json"
+            dec_copy = home / "decision.json"
+            shutil.copyfile(src / "events.jsonl", ev_copy)
+            shutil.copyfile(src / "context.json", ctx_copy)
+            shutil.copyfile(src / "decision_valid.json", dec_copy)
+
+            ctx_bytes = ctx_copy.read_bytes()
+            dec_bytes = dec_copy.read_bytes()
+
+            # B4: Hard link to context input must be refused by generate --out.
+            hl_out = home / "packet_hardlink.json"
+            os.link(ctx_copy, hl_out)
+            res_hl = self._run_cli(
+                ["generate", "--events", str(ev_copy), "--context", str(ctx_copy), "--out", str(hl_out)],
+                home,
+            )
+            self.assertEqual(res_hl.returncode, 2)
+            self.assertIn("refusing to overwrite", res_hl.stderr)
+            self.assertEqual(ctx_copy.read_bytes(), ctx_bytes)
+
+            # B4: Hard link to decision input must be refused by validate --emit-events.
+            hl_dec = home / "events_hardlink.jsonl"
+            os.link(dec_copy, hl_dec)
+            res_hl_val = self._run_cli(
+                ["validate", "--events", str(ev_copy), "--context", str(ctx_copy),
+                 "--decision", str(dec_copy), "--emit-events", str(hl_dec)],
+                home,
+            )
+            self.assertEqual(res_hl_val.returncode, 2)
+            self.assertIn("refusing to overwrite", res_hl_val.stderr)
+            self.assertEqual(dec_copy.read_bytes(), dec_bytes)
+
+            # S5: Valid --emit-events + invalid --emit-stream (pointing to input) writes NEITHER file.
+            fresh_events = home / "fresh_events.jsonl"
+            res_partial = self._run_cli(
+                ["validate", "--events", str(ev_copy), "--context", str(ctx_copy),
+                 "--decision", str(dec_copy), "--emit-events", str(fresh_events),
+                 "--emit-stream", str(ctx_copy)],
+                home,
+            )
+            self.assertEqual(res_partial.returncode, 2)
+            self.assertFalse(fresh_events.exists())
+            self.assertEqual(ctx_copy.read_bytes(), ctx_bytes)
+
+            # S5: Identical destination for --emit-events and --emit-stream writes NEITHER file.
+            same_dest = home / "same.jsonl"
+            res_dup = self._run_cli(
+                ["validate", "--events", str(ev_copy), "--context", str(ctx_copy),
+                 "--decision", str(dec_copy), "--emit-events", str(same_dest),
+                 "--emit-stream", str(same_dest)],
+                home,
+            )
+            self.assertEqual(res_dup.returncode, 2)
+            self.assertIn("same file", res_dup.stderr)
+            self.assertFalse(same_dest.exists())
+
+            # S5: Directory as second destination prevents writing the first destination.
+            out_dir = home / "subdir"
+            out_dir.mkdir()
+            fresh_two = home / "fresh_two.jsonl"
+            res_dir = self._run_cli(
+                ["validate", "--events", str(ev_copy), "--context", str(ctx_copy),
+                 "--decision", str(dec_copy), "--emit-events", str(fresh_two),
+                 "--emit-stream", str(out_dir)],
+                home,
+            )
+            self.assertEqual(res_dir.returncode, 2)
+            self.assertIn("directory", res_dir.stderr)
+            self.assertFalse(fresh_two.exists())
 
 
 if __name__ == "__main__":

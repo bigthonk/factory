@@ -9,7 +9,10 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import sys
+import tempfile
 from pathlib import Path
 
 PACKET_VERSION = 1
@@ -135,6 +138,96 @@ def _raw_evidence(evidence, *, required=False):
     }
 
 
+def _normalize_adjudications(adjudications):
+    """Ensure every historical adjudication decision uses inert command markers."""
+    normalized = []
+    for adj in adjudications:
+        decisions = []
+        for dec in adj["decisions"]:
+            decisions.append({
+                "id": dec["id"],
+                "decision": dec["decision"],
+                "reason": dec["reason"],
+                "evidence": _inert_evidence(dec.get("evidence")),
+            })
+        normalized.append({
+            "event": adj["event"],
+            "by": adj["by"],
+            "revision": adj["revision"],
+            "decisions": decisions,
+        })
+    return normalized
+
+
+def _normalize_route_row(route_row):
+    """Return a copy of a route.py issue summary with inert evidence markers."""
+    def norm_finding(f):
+        out = dict(f)
+        out["reports"] = [
+            dict(r, evidence=_inert_evidence(r.get("evidence"))) for r in f["reports"]
+        ]
+        if f["closed"] is not None:
+            closed = dict(f["closed"])
+            if "evidence" in closed:
+                closed["evidence"] = _inert_evidence(closed.get("evidence"))
+            out["closed"] = closed
+        return out
+
+    return {
+        "recommendation": route_row["recommendation"],
+        "reason": route_row["reason"],
+        "revision": route_row["revision"],
+        "checks": route_row["checks"],
+        "review_rounds": route_row["review_rounds"],
+        "unresolved": [norm_finding(f) for f in route_row["unresolved"]],
+        "nits": [norm_finding(f) for f in route_row["nits"]],
+        "out_of_scope": [norm_finding(f) for f in route_row["out_of_scope"]],
+        "closed": [norm_finding(f) for f in route_row["closed"]],
+        "reviews": [dict(r) for r in route_row["reviews"]],
+        "adjudications": _normalize_adjudications(route_row["adjudications"]),
+        "rejected": [dict(r) for r in route_row["rejected"]],
+    }
+
+
+def _missing_verdict_claim(round_no, reason):
+    return (
+        f"Authorized review round {round_no} ended without a verdict "
+        f"(missing data, not a negative result): {reason}"
+    )
+
+
+def _is_matching_placeholder_event(event, issue, round_no, reviewer_norm, revision, reason):
+    """Strictly verify whether a stream review event is the deterministic placeholder for round_no."""
+    if event.get("kind") != "review" or event.get("issue") != issue:
+        return False
+    if reviewer_norm is None or revision is None:
+        return False
+    if not re.fullmatch(rf"missing-round-{round_no}-[1-9][0-9]*", event.get("id", "")):
+        return False
+    if _identity(event.get("reviewer", "")) != reviewer_norm:
+        return False
+    if event.get("revision") != revision:
+        return False
+    if event.get("fixed", []):
+        return False
+    findings = event.get("findings", [])
+    if not isinstance(findings, list) or len(findings) != 1:
+        return False
+    finding = findings[0]
+    if not isinstance(finding, dict):
+        return False
+    fid = finding.get("id", "")
+    if not re.fullmatch(rf"missing-verdict-round-{round_no}(?:-(?:[2-9]|[1-9][0-9]+))?", fid):
+        return False
+    if finding.get("severity") != "blocker" or finding.get("scope") != "in":
+        return False
+    if finding.get("evidence") is not None:
+        return False
+    if finding.get("claim") != _missing_verdict_claim(round_no, reason):
+        return False
+    return True
+
+
 def load_json(path):
     raw = Path(path).read_bytes()
     try:
@@ -187,27 +280,44 @@ def _dedupe_events(events):
 
 def _issue_stream_facts(unique_events, issue):
     revisions = []
+    rev_intro_idx = {}
     authors = set()
     review_events = []
     review_by_id = {}
+    review_idx_by_id = {}
     issue_events = []
-    for event in unique_events:
+    issue_indices = []
+    started_idx = None
+
+    for idx, event in enumerate(unique_events):
         if event.get("issue") != issue:
             continue
         issue_events.append(event)
+        issue_indices.append(idx)
         kind = event.get("kind")
-        if kind in ("started", "revised"):
+        if kind == "started":
+            started_idx = idx
             revisions.append(event["revision"])
+            rev_intro_idx[event["revision"]] = idx
+            authors.add(_identity(event["author"]))
+        elif kind == "revised":
+            revisions.append(event["revision"])
+            rev_intro_idx[event["revision"]] = idx
             authors.add(_identity(event["author"]))
         elif kind == "review":
             review_events.append(event)
             review_by_id[event["id"]] = event
+            review_idx_by_id[event["id"]] = idx
     return {
+        "started_idx": started_idx,
         "issue_events": issue_events,
+        "issue_indices": issue_indices,
         "revisions": revisions,
+        "rev_intro_idx": rev_intro_idx,
         "authors": authors,
         "review_events": review_events,
         "review_by_id": review_by_id,
+        "review_idx_by_id": review_idx_by_id,
     }
 
 
@@ -237,19 +347,52 @@ def _parse_acceptance_criteria(context):
     return "present", criteria, by_id
 
 
-def _parse_authorized_rounds(context, facts, route_row, reviewed_revision, reviewed_base):
+def _allocate_tracking_id(round_no, existing_ids):
+    base = f"missing-verdict-round-{round_no}"
+    if base not in existing_ids:
+        existing_ids.add(base)
+        return base
+    suffix = 2
+    while f"{base}-{suffix}" in existing_ids:
+        suffix += 1
+    chosen = f"{base}-{suffix}"
+    existing_ids.add(chosen)
+    return chosen
+
+
+def _allocate_event_id(prefix, existing_ids):
+    idx = 1
+    while f"{prefix}-{idx}" in existing_ids:
+        idx += 1
+    eid = f"{prefix}-{idx}"
+    existing_ids.add(eid)
+    return eid
+
+
+def _all_findings_by_id(route_row):
+    findings = {}
+    for bucket in ("unresolved", "nits", "out_of_scope", "closed"):
+        for finding in route_row[bucket]:
+            findings[finding["id"]] = finding
+    return findings
+
+
+def _parse_and_reconcile_rounds(unique_events, context, facts, raw_route_row, issue, limit,
+                                reviewed_revision, reviewed_base):
+    """Validate authorized_rounds and reconcile missing rounds chronologically into a router stream."""
     if "authorized_rounds" not in context or context["authorized_rounds"] is None:
         raise ValueError("expected a list in 'authorized_rounds'")
     raw_rounds = context["authorized_rounds"]
     if not isinstance(raw_rounds, list):
         raise ValueError("expected a list in 'authorized_rounds'")
 
-    review_summary_by_id = {row["event"]: row for row in route_row["reviews"]}
-    review_order = [event["id"] for event in facts["review_events"]]
     known_revisions = set(facts["revisions"])
+    stream_review_ids = [ev["id"] for ev in facts["review_events"]]
 
-    parsed = []
-    seen_event_ids = []
+    # First pass: parse each authorized round and match completed + materialized missing placeholders.
+    specs = []
+    matched_ids = set()
+    matched_order = []
     reviewers = set()
     missing_identities = []
 
@@ -283,11 +426,9 @@ def _parse_authorized_rounds(context, facts, route_row, reviewed_revision, revie
                 raise ValueError(
                     f"authorized_rounds[{round_no}]: event_id {event_id!r} is not a review event for issue"
                 )
-            if event_id in seen_event_ids:
+            if event_id in matched_ids:
                 raise ValueError(f"authorized_rounds[{round_no}]: duplicate event_id {event_id!r}")
-            seen_event_ids.append(event_id)
             event = facts["review_by_id"][event_id]
-
             event_reviewer = _identity(event["reviewer"])
             supplied_reviewer = _optional_utf8_text(item, "reviewer", f"authorized_rounds[{round_no}].reviewer")
             if supplied_reviewer is not None and _identity(supplied_reviewer) != event_reviewer:
@@ -300,25 +441,21 @@ def _parse_authorized_rounds(context, facts, route_row, reviewed_revision, revie
                 raise ValueError(
                     f"authorized_rounds[{round_no}]: revision mismatch with event {event_id!r}"
                 )
+            matched_ids.add(event_id)
+            matched_order.append(event_id)
             reviewers.add(event_reviewer)
-            summary = review_summary_by_id[event_id]
-            parsed.append({
+            specs.append({
                 "round": round_no,
                 "status": "completed",
-                "data_status": "recorded",
                 "event_id": event_id,
+                "stream_idx": facts["review_idx_by_id"][event_id],
                 "reviewer": event_reviewer,
                 "revision": event_revision,
                 "base_revision": base_rev,
-                "findings_reported": [f["id"] for f in event.get("findings", [])],
-                "fixed_claimed": [f["id"] for f in event.get("fixed", [])],
-                "newly_reproduced_blockers": list(summary["newly_reproduced_blockers"]),
-                "other_new": list(summary["other_new"]),
-                "duplicates": list(summary["duplicates"]),
-                "already_closed": list(summary["already_closed"]),
-                "out_of_scope": list(summary["out_of_scope"]),
                 "reason": _optional_utf8_text(item, "reason", f"authorized_rounds[{round_no}].reason"),
                 "note": note,
+                "materialized_event_id": None,
+                "tracking_id": None,
             })
         else:
             if item.get("event_id") is not None:
@@ -338,14 +475,200 @@ def _parse_authorized_rounds(context, facts, route_row, reviewed_revision, revie
                 raise ValueError(
                     f"authorized_rounds[{round_no}]: unknown revision {supplied_revision!r}"
                 )
-            parsed.append({
+            # Check for an already-materialized deterministic placeholder in the stream.
+            mat_event = None
+            for ev in facts["review_events"]:
+                if ev["id"] in matched_ids:
+                    continue
+                if _is_matching_placeholder_event(ev, issue, round_no, reviewer_norm, supplied_revision, reason):
+                    mat_event = ev
+                    break
+            mat_id = None
+            mat_idx = None
+            tracking_id = None
+            if mat_event is not None:
+                mat_id = mat_event["id"]
+                mat_idx = facts["review_idx_by_id"][mat_id]
+                tracking_id = mat_event["findings"][0]["id"]
+                matched_ids.add(mat_id)
+                matched_order.append(mat_id)
+            specs.append({
                 "round": round_no,
                 "status": "missing_verdict",
-                "data_status": "missing_data",
                 "event_id": None,
+                "stream_idx": mat_idx,
                 "reviewer": reviewer_norm,
                 "revision": supplied_revision,
                 "base_revision": base_rev,
+                "reason": reason,
+                "note": note,
+                "materialized_event_id": mat_id,
+                "tracking_id": tracking_id,
+            })
+
+    if reviewed_base is not None:
+        latest_on_reviewed = [
+            spec for spec in specs
+            if spec["revision"] == reviewed_revision and spec["base_revision"] is not None
+        ]
+        if latest_on_reviewed and latest_on_reviewed[-1]["base_revision"] != reviewed_base:
+            spec = latest_on_reviewed[-1]
+            raise ValueError(
+                f"authorized_rounds[{spec['round']}]: latest base_revision {spec['base_revision']!r} "
+                f"for reviewed_revision {reviewed_revision!r} conflicts with reviewed_base {reviewed_base!r}"
+            )
+
+    unauthorized = [eid for eid in stream_review_ids if eid not in matched_ids]
+    if unauthorized:
+        raise ValueError(
+            f"review event(s) in stream are not in authorized_rounds: {', '.join(unauthorized)}"
+        )
+    if matched_order != stream_review_ids:
+        raise ValueError("authorized_rounds event order must match event stream order")
+
+    # Second pass: allocate tracking IDs and insert unmaterialized missing rounds in chronological position.
+    existing_finding_ids = set(_all_findings_by_id(raw_route_row).keys())
+    existing_event_ids = {ev["id"] for ev in unique_events}
+    insertions = {}  # insert_before_idx -> list of placeholder_event
+    append_only_safe = True
+    unmaterialized_placeholders = []
+    min_target_idx = 0
+
+    for pos, spec in enumerate(specs):
+        if spec["status"] != "missing_verdict" or spec["materialized_event_id"] is not None:
+            if spec["stream_idx"] is not None:
+                min_target_idx = max(min_target_idx, spec["stream_idx"] + 1)
+            continue
+        spec["tracking_id"] = _allocate_tracking_id(spec["round"], existing_finding_ids)
+
+        lower_bound = facts["started_idx"]
+        for prev in reversed(specs[:pos]):
+            if prev["stream_idx"] is not None:
+                lower_bound = max(lower_bound, prev["stream_idx"])
+                break
+        if spec["revision"] is not None:
+            lower_bound = max(lower_bound, facts["rev_intro_idx"][spec["revision"]])
+
+        upper_bound = len(unique_events)
+        for nxt in specs[pos + 1:]:
+            if nxt["stream_idx"] is not None:
+                upper_bound = nxt["stream_idx"]
+                break
+
+        if lower_bound >= upper_bound or min_target_idx > upper_bound:
+            raise ValueError(
+                f"authorized_rounds[{spec['round']}]: missing_verdict revision cannot precede subsequent completed review"
+            )
+
+        # Place strictly before the first subsequent review, adjudication, or landed event for this issue
+        # (so post-limit fixes and non-independent adjudications are properly rejected by route.py).
+        search_start = max(lower_bound + 1, min_target_idx)
+        target_idx = upper_bound
+        for idx in range(search_start, upper_bound):
+            ev = unique_events[idx]
+            if ev.get("issue") == issue and ev.get("kind") in ("review", "adjudication", "landed"):
+                target_idx = idx
+                break
+        min_target_idx = max(min_target_idx, target_idx)
+
+        if target_idx < len(unique_events):
+            append_only_safe = False
+            minute = unique_events[target_idx - 1]["minute"] if target_idx > 0 else 0
+        else:
+            minute = max((ev["minute"] for ev in unique_events), default=0)
+
+        # Determine revision and reviewer for internal chronological reconciliation.
+        if spec["revision"] is not None:
+            recon_revision = spec["revision"]
+        else:
+            # Latest revision introduced up to lower_bound (internal limit-counting only).
+            recon_revision = facts["revisions"][0]
+            for rev_name in facts["revisions"]:
+                if facts["rev_intro_idx"][rev_name] <= lower_bound:
+                    recon_revision = rev_name
+
+        recon_reviewer = (
+            spec["reviewer"]
+            if spec["reviewer"] is not None
+            else f"<missing-reviewer-round-{spec['round']}>"
+        )
+        placeholder_id = _allocate_event_id(f"missing-round-{spec['round']}", existing_event_ids)
+        placeholder = {
+            "id": placeholder_id,
+            "minute": minute,
+            "issue": issue,
+            "kind": "review",
+            "reviewer": recon_reviewer,
+            "revision": recon_revision,
+            "findings": [{
+                "id": spec["tracking_id"],
+                "severity": "blocker",
+                "scope": "in",
+                "claim": _missing_verdict_claim(spec["round"], spec["reason"]),
+            }],
+        }
+        spec["synthesized_event"] = placeholder
+        insertions.setdefault(target_idx, []).append(placeholder)
+        unmaterialized_placeholders.append(placeholder)
+
+    reconciled_events = []
+    for idx, ev in enumerate(unique_events):
+        if idx in insertions:
+            reconciled_events.extend(insertions[idx])
+        reconciled_events.append(ev)
+    if len(unique_events) in insertions:
+        reconciled_events.extend(insertions[len(unique_events)])
+
+    reconciled_route_row = ROUTE.route(reconciled_events, limit=limit)["issues"][issue]
+
+    # Check historical accepted adjudications against complete authorized reviewer set (B3 guard).
+    historical_independence_errors = []
+    for adj in reconciled_route_row["adjudications"]:
+        if adj["by"] in reviewers or adj["by"] in facts["authors"]:
+            historical_independence_errors.append(
+                f"historical adjudication {adj['event']!r} by {adj['by']!r} conflicts with authorized reviewers/authors"
+            )
+    if missing_identities and reconciled_route_row["adjudications"]:
+        historical_independence_errors.append(
+            "cannot verify independence of historical adjudication(s) while authorized reviewer identities are missing"
+        )
+
+    review_summary_by_id = {row["event"]: row for row in reconciled_route_row["reviews"]}
+    parsed_rounds = []
+    for spec in specs:
+        if spec["status"] == "completed":
+            event = facts["review_by_id"][spec["event_id"]]
+            summary = review_summary_by_id[spec["event_id"]]
+            parsed_rounds.append({
+                "round": spec["round"],
+                "status": "completed",
+                "data_status": "recorded",
+                "event_id": spec["event_id"],
+                "materialized_event_id": None,
+                "reviewer": spec["reviewer"],
+                "revision": spec["revision"],
+                "base_revision": spec["base_revision"],
+                "findings_reported": [f["id"] for f in event.get("findings", [])],
+                "fixed_claimed": [f["id"] for f in event.get("fixed", [])],
+                "newly_reproduced_blockers": list(summary["newly_reproduced_blockers"]),
+                "other_new": list(summary["other_new"]),
+                "duplicates": list(summary["duplicates"]),
+                "already_closed": list(summary["already_closed"]),
+                "out_of_scope": list(summary["out_of_scope"]),
+                "reason": spec["reason"],
+                "note": spec["note"],
+            })
+        else:
+            parsed_rounds.append({
+                "round": spec["round"],
+                "status": "missing_verdict",
+                "data_status": "missing_data",
+                "event_id": None,
+                "materialized_event_id": spec["materialized_event_id"],
+                "tracking_id": spec["tracking_id"],
+                "reviewer": spec["reviewer"],
+                "revision": spec["revision"],
+                "base_revision": spec["base_revision"],
                 "findings_reported": [],
                 "fixed_claimed": [],
                 "newly_reproduced_blockers": [],
@@ -353,39 +676,21 @@ def _parse_authorized_rounds(context, facts, route_row, reviewed_revision, revie
                 "duplicates": [],
                 "already_closed": [],
                 "out_of_scope": [],
-                "reason": reason,
-                "note": note,
+                "reason": spec["reason"],
+                "note": spec["note"],
             })
 
-    if reviewed_base is not None:
-        latest_on_reviewed = [
-            rnd for rnd in parsed
-            if rnd["revision"] == reviewed_revision and rnd["base_revision"] is not None
-        ]
-        if latest_on_reviewed and latest_on_reviewed[-1]["base_revision"] != reviewed_base:
-            rnd = latest_on_reviewed[-1]
-            raise ValueError(
-                f"authorized_rounds[{rnd['round']}]: latest base_revision {rnd['base_revision']!r} "
-                f"for reviewed_revision {reviewed_revision!r} conflicts with reviewed_base {reviewed_base!r}"
-            )
-
-    if seen_event_ids != review_order:
-        unauthorized = [eid for eid in review_order if eid not in seen_event_ids]
-        if unauthorized:
-            raise ValueError(
-                f"review event(s) in stream are not in authorized_rounds: {', '.join(unauthorized)}"
-            )
-        raise ValueError("authorized_rounds completed event_ids must match event stream order")
-
-    return parsed, reviewers, missing_identities
-
-
-def _all_findings_by_id(route_row):
-    findings = {}
-    for bucket in ("unresolved", "nits", "out_of_scope", "closed"):
-        for finding in route_row[bucket]:
-            findings[finding["id"]] = finding
-    return findings
+    return {
+        "specs": specs,
+        "rounds": parsed_rounds,
+        "reviewers": reviewers,
+        "missing_identities": missing_identities,
+        "reconciled_events": reconciled_events,
+        "reconciled_route_row": reconciled_route_row,
+        "append_only_safe": append_only_safe,
+        "unmaterialized_placeholders": unmaterialized_placeholders,
+        "historical_independence_errors": historical_independence_errors,
+    }
 
 
 def _parse_finding_criteria(context, all_findings, criteria_by_id):
@@ -431,6 +736,8 @@ def _collect_prior_responses(context, facts, route_row, all_findings, round_coun
             revision = event["revision"]
             for fixed_item in event.get("fixed", []):
                 fid = fixed_item["id"]
+                if fid not in by_finding:
+                    continue
                 matched_reject = [
                     r for r in rejected_reasons if r.startswith(f"{fid}:")
                 ]
@@ -449,6 +756,8 @@ def _collect_prior_responses(context, facts, route_row, all_findings, round_coun
             revision = event["revision"]
             for dec in event.get("decisions", []):
                 fid = dec["id"]
+                if fid not in by_finding:
+                    continue
                 action = (
                     f"adjudication_{dec['decision']}_rejected"
                     if rejected_reasons
@@ -593,19 +902,6 @@ def _format_finding(finding, criteria_map, responses_by_finding, head_revision, 
     return formatted
 
 
-def _allocate_tracking_id(round_no, existing_ids):
-    base = f"missing-verdict-round-{round_no}"
-    if base not in existing_ids:
-        existing_ids.add(base)
-        return base
-    suffix = 2
-    while f"{base}-{suffix}" in existing_ids:
-        suffix += 1
-    chosen = f"{base}-{suffix}"
-    existing_ids.add(chosen)
-    return chosen
-
-
 def _compute_digest(packet_body):
     canonical = json.dumps(
         packet_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -613,8 +909,8 @@ def _compute_digest(packet_body):
     return hashlib.sha256(canonical).hexdigest()
 
 
-def build_packet(events, context):
-    """Build a deterministic adjudication packet from route events and local context."""
+def _build_packet_with_state(events, context):
+    """Internal builder returning (packet, internal_state) for shared validation logic."""
     if not isinstance(context, dict):
         raise ValueError("expected a JSON object for context")
     extra_ctx = set(context.keys()) - ALLOWED_CONTEXT_KEYS
@@ -626,13 +922,13 @@ def build_packet(events, context):
     _require_pos_int(limit, "'limit'")
 
     unique_events = _dedupe_events(events)
-    routed = ROUTE.route(unique_events, limit=limit)
-    if issue not in routed["issues"]:
+    raw_routed = ROUTE.route(unique_events, limit=limit)
+    if issue not in raw_routed["issues"]:
         raise ValueError(f"issue {issue!r} not found in event stream")
-    route_row = routed["issues"][issue]
+    raw_route_row = raw_routed["issues"][issue]
     facts = _issue_stream_facts(unique_events, issue)
 
-    head_revision = route_row["revision"]
+    head_revision = raw_route_row["revision"]
     reviewed_revision = _require_utf8_text(context.get("reviewed_revision"), "'reviewed_revision'")
     if reviewed_revision not in facts["revisions"]:
         raise ValueError(f"reviewed_revision {reviewed_revision!r} is not a known revision for {issue!r}")
@@ -652,54 +948,91 @@ def build_packet(events, context):
 
     access_boundary = _optional_utf8_text(context, "access_boundary", "'access_boundary'")
     ac_status, criteria, criteria_by_id = _parse_acceptance_criteria(context)
-    rounds, round_reviewers, missing_identities = _parse_authorized_rounds(
-        context, facts, route_row, reviewed_revision, reviewed_base
+    recon = _parse_and_reconcile_rounds(
+        unique_events, context, facts, raw_route_row, issue, limit, reviewed_revision, reviewed_base
     )
+    route_row = recon["reconciled_route_row"]
+    rounds = recon["rounds"]
+    round_reviewers = recon["reviewers"]
+    missing_identities = recon["missing_identities"]
+    historical_independence_errors = recon["historical_independence_errors"]
 
     all_findings = _all_findings_by_id(route_row)
-    criteria_map = _parse_finding_criteria(context, all_findings, criteria_by_id)
-    responses_by_finding = _collect_prior_responses(context, facts, route_row, all_findings, len(rounds))
+    mv_tracking_ids = {
+        rnd["tracking_id"] for rnd in rounds if rnd["status"] == "missing_verdict"
+    }
+    code_findings = {fid: f for fid, f in all_findings.items() if fid not in mv_tracking_ids}
+    criteria_map = _parse_finding_criteria(context, code_findings, criteria_by_id)
+    responses_by_finding = _collect_prior_responses(
+        context, facts, route_row, code_findings, len(rounds)
+    )
 
     unresolved = [
         _format_finding(f, criteria_map, responses_by_finding, head_revision, is_unresolved=True)
         for f in route_row["unresolved"]
+        if f["id"] not in mv_tracking_ids
     ]
     nits = [
         _format_finding(f, criteria_map, responses_by_finding, head_revision, is_unresolved=False)
         for f in route_row["nits"]
+        if f["id"] not in mv_tracking_ids
     ]
     out_of_scope = [
         _format_finding(f, criteria_map, responses_by_finding, head_revision, is_unresolved=False)
         for f in route_row["out_of_scope"]
+        if f["id"] not in mv_tracking_ids
     ]
     closed = [
         _format_finding(f, criteria_map, responses_by_finding, head_revision, is_unresolved=False)
         for f in route_row["closed"]
+        if f["id"] not in mv_tracking_ids
     ]
 
-    existing_finding_ids = set(all_findings.keys())
     missing_verdicts = []
     for rnd in rounds:
-        if rnd["status"] == "missing_verdict":
-            tracking_id = _allocate_tracking_id(rnd["round"], existing_finding_ids)
-            missing_verdicts.append({
-                "round": rnd["round"],
-                "tracking_id": tracking_id,
-                "reviewer": rnd["reviewer"],
-                "revision": rnd["revision"],
-                "base_revision": rnd["base_revision"],
-                "reason": rnd["reason"],
-                "data_status": "missing_data",
-                "disposition_needed": {
-                    "required": True,
-                    "allowed_decisions": list(ALLOWED_MISSING_VERDICT_DECISIONS),
-                    "reason_required": True,
-                },
-            })
+        if rnd["status"] != "missing_verdict":
+            continue
+        tid = rnd["tracking_id"]
+        mv_finding = all_findings[tid]
+        mv_closed = None
+        if mv_finding["closed"] is not None:
+            mv_closed = {
+                "by": mv_finding["closed"]["by"],
+                "revision": mv_finding["closed"]["revision"],
+                "reason": mv_finding["closed"].get("reason"),
+                "evidence": _inert_evidence(mv_finding["closed"].get("evidence")),
+            }
+        mv_status = mv_finding["status"]
+        if mv_status == "open" and mv_finding["upheld"] == head_revision:
+            effective_status = "upheld"
+        else:
+            effective_status = mv_status
+        required = mv_status == "open" and (
+            mv_finding["upheld"] != head_revision or route_row["recommendation"] == "adjudicate"
+        )
+        missing_verdicts.append({
+            "round": rnd["round"],
+            "tracking_id": tid,
+            "materialized_event_id": rnd["materialized_event_id"],
+            "reviewer": rnd["reviewer"],
+            "revision": rnd["revision"],
+            "base_revision": rnd["base_revision"],
+            "reason": rnd["reason"],
+            "data_status": "missing_data",
+            "status": effective_status,
+            "closed": mv_closed,
+            "disposition_needed": {
+                "required": required,
+                "allowed_decisions": list(ALLOWED_MISSING_VERDICT_DECISIONS),
+                "reason_required": True,
+                "currently_undecided_on_head": mv_status == "open" and mv_finding["upheld"] != head_revision,
+            },
+        })
 
     attempted = len(rounds)
     completed = sum(1 for r in rounds if r["status"] == "completed")
     missing_verdict_count = len(missing_verdicts)
+    open_missing_verdicts = [mv for mv in missing_verdicts if mv["disposition_needed"]["required"]]
     limit_reached = attempted >= limit
 
     if missing_verdict_count > 0:
@@ -714,7 +1047,7 @@ def build_packet(events, context):
     if access_boundary is None:
         missing_data.append({
             "field": "access_boundary",
-            "detail": "Access boundary label not supplied; keep packet within source repository boundary.",
+            "detail": "Access boundary label not supplied; required before validating decisions.",
         })
     if ac_status == "missing":
         missing_data.append({
@@ -756,14 +1089,15 @@ def build_packet(events, context):
     authors = sorted(facts["authors"])
     reviewers = sorted(round_reviewers)
     ineligible = sorted(facts["authors"] | round_reviewers)
-    independence_complete = len(missing_identities) == 0
+    independence_complete = len(missing_identities) == 0 and len(historical_independence_errors) == 0
 
     landed = route_row["recommendation"] == "none"
     already_adjudicated_on_head = (
         route_row["recommendation"] != "adjudicate"
         and any(a["revision"] == head_revision for a in route_row["adjudications"])
         and not any(f["disposition_needed"]["currently_undecided_on_head"] for f in unresolved)
-        and missing_verdict_count == 0
+        and not any(mv["disposition_needed"]["currently_undecided_on_head"] for mv in missing_verdicts)
+        and len(historical_independence_errors) == 0
     )
 
     reasons = []
@@ -793,11 +1127,11 @@ def build_packet(events, context):
             reasons.append(
                 f"{len(unresolved)} unresolved blocking/should-fix finding(s) require explicit per-finding disposition."
             )
-        if missing_verdict_count:
+        if open_missing_verdicts:
             reasons.append(
-                f"{missing_verdict_count} authorized round(s) have missing verdicts (missing data, not clean reviews) and require explicit disposition."
+                f"{len(open_missing_verdicts)} authorized round(s) have missing verdicts (missing data, not clean reviews) and require explicit disposition."
             )
-        if not unresolved and missing_verdict_count == 0:
+        if not unresolved and not open_missing_verdicts:
             reasons.append(
                 "All completed rounds reported no unresolved blockers or should-fix findings (nits/out-of-scope only); explicit limit closure decision is required."
             )
@@ -806,22 +1140,41 @@ def build_packet(events, context):
                 f"Target base changed from {reviewed_base!r} to {current_base!r}; clearing to operator decision is blocked until rebased and re-verified."
             )
 
-    can_clear = (
-        adjudication_required
-        and not landed
-        and revision_matches_head
-        and limit_reached
-        and base_status == "unchanged"
-        and independence_complete
-        and ac_status == "present"
-        and all(mv["revision"] is not None for mv in missing_verdicts)
-    )
+    # Derive blocking prerequisites identically to validate_and_translate (S4).
+    blocking_prerequisites = []
+    if landed:
+        blocking_prerequisites.append("already_landed")
+    if status == "already_adjudicated":
+        blocking_prerequisites.append("already_adjudicated")
+    if not limit_reached:
+        blocking_prerequisites.append("limit_not_reached")
+    if not revision_matches_head:
+        blocking_prerequisites.append("stale_packet_revision")
+    if access_boundary is None:
+        blocking_prerequisites.append("missing_packet_access_boundary")
+    if ac_status != "present":
+        blocking_prerequisites.append("missing_acceptance_criteria")
+    if base_status == "missing":
+        blocking_prerequisites.append("missing_base_revision")
+    if missing_identities:
+        blocking_prerequisites.append("incomplete_independence_data")
+    if historical_independence_errors:
+        blocking_prerequisites.append("historical_adjudication_not_independent")
+    if any(mv["revision"] is None for mv in open_missing_verdicts):
+        blocking_prerequisites.append("missing_round_revision")
+
+    can_validate = adjudication_required and len(blocking_prerequisites) == 0
+    can_clear = can_validate and base_status == "unchanged"
+
     allowed_verdicts = []
-    if adjudication_required and not landed and revision_matches_head:
+    if can_validate:
         if can_clear:
             allowed_verdicts.append("clear_findings")
-        if unresolved or missing_verdicts:
+        if unresolved or open_missing_verdicts:
             allowed_verdicts.extend(["uphold_fixes_required", "reject_change"])
+
+    required_finding_ids = [f["id"] for f in unresolved] if adjudication_required else []
+    required_mv_rounds = [mv["round"] for mv in open_missing_verdicts] if adjudication_required else []
 
     packet_body = {
         "packet_version": PACKET_VERSION,
@@ -846,10 +1199,12 @@ def build_packet(events, context):
         "route_summary": {
             "recommendation": route_row["recommendation"],
             "reason": route_row["reason"],
-            "review_rounds_in_stream": route_row["review_rounds"],
+            "raw_stream_recommendation": raw_route_row["recommendation"],
+            "review_rounds_in_stream": raw_route_row["review_rounds"],
+            "reconciled_review_rounds": route_row["review_rounds"],
             "checks": route_row["checks"],
-            "adjudications": route_row["adjudications"],
-            "rejected": route_row["rejected"],
+            "adjudications": _normalize_adjudications(route_row["adjudications"]),
+            "rejected": [dict(r) for r in route_row["rejected"]],
         },
         "review_rounds": {
             "limit": limit,
@@ -859,6 +1214,7 @@ def build_packet(events, context):
             "over_limit_rounds": max(0, attempted - limit),
             "limit_reached": limit_reached,
             "verdict_completeness": verdict_completeness,
+            "append_only_safe": recon["append_only_safe"],
             "rounds": rounds,
         },
         "unresolved_findings": unresolved,
@@ -867,7 +1223,7 @@ def build_packet(events, context):
             "nits": nits,
             "out_of_scope": out_of_scope,
             "closed_findings": closed,
-            "rejected_attempts": route_row["rejected"],
+            "rejected_attempts": [dict(r) for r in route_row["rejected"]],
         },
         "owner_independence": {
             "authors": authors,
@@ -875,6 +1231,7 @@ def build_packet(events, context):
             "ineligible_adjudicators": ineligible,
             "independence_complete": independence_complete,
             "missing_identities": missing_identities,
+            "historical_independence_errors": historical_independence_errors,
             "rule": (
                 "Adjudicator must not appear in authors or reviewers for any revision or "
                 "authorized round of this issue. Identities are compared case-insensitively "
@@ -885,8 +1242,9 @@ def build_packet(events, context):
             "adjudication_required": adjudication_required,
             "status": status,
             "reasons": reasons,
-            "required_finding_ids": [f["id"] for f in unresolved],
-            "required_missing_verdict_rounds": [mv["round"] for mv in missing_verdicts],
+            "blocking_prerequisites": blocking_prerequisites,
+            "required_finding_ids": required_finding_ids,
+            "required_missing_verdict_rounds": required_mv_rounds,
             "can_clear_findings": can_clear,
             "allowed_verdicts": allowed_verdicts,
             "prohibited_actions": list(PROHIBITED_ACTIONS),
@@ -894,43 +1252,58 @@ def build_packet(events, context):
         "missing_data": missing_data,
     }
     packet = dict(packet_body, packet_digest=_compute_digest(packet_body))
+    state = {
+        "unique_events": unique_events,
+        "raw_route_row": raw_route_row,
+        "reconciled_events": recon["reconciled_events"],
+        "reconciled_route_row": route_row,
+        "append_only_safe": recon["append_only_safe"],
+        "unmaterialized_placeholders": recon["unmaterialized_placeholders"],
+        "all_findings": all_findings,
+        "code_findings": code_findings,
+        "mv_tracking_ids": mv_tracking_ids,
+        "specs": recon["specs"],
+        "historical_independence_errors": historical_independence_errors,
+    }
+    return packet, state
+
+
+def build_packet(events, context):
+    """Build a deterministic adjudication packet from route events and local context."""
+    packet, _ = _build_packet_with_state(events, context)
     return packet
 
 
-def _allocate_event_id(prefix, existing_ids):
-    idx = 1
-    while f"{prefix}-{idx}" in existing_ids:
-        idx += 1
-    eid = f"{prefix}-{idx}"
-    existing_ids.add(eid)
-    return eid
-
-
-def _reject_result(packet, route_before, errors):
+def _reject_result(packet, route_before_norm, raw_rec, errors):
     return {
         "status": "rejected",
         "pending": True,
         "mode": "translation_only",
         "issue": packet["issue"],
         "packet_digest": packet["packet_digest"],
+        "append_only_safe": packet["review_rounds"]["append_only_safe"],
         "errors": errors,
         "events": [],
-        "route_before": route_before,
-        "route_after": route_before,
+        "reconciled_stream": [],
+        "raw_route_before_recommendation": raw_rec,
+        "route_before": route_before_norm,
+        "route_after": route_before_norm,
     }
 
 
 def validate_and_translate(events, context, decision_artifact):
     """Validate a structured decision artifact and translate into route.py events.
 
-    Returns a structured dict with status 'accepted' (with translated events and
-    verified route_after) or 'rejected' (with errors, empty events, and pending=True).
+    Returns a structured dict with status 'accepted' (with translated events,
+    chronologically reconciled stream, and verified route_after) or 'rejected'
+    (with errors, empty events, and pending=True).
     Never approves, modifies branches, invokes review commands, or auto-merges.
     """
-    unique_events = _dedupe_events(events)
-    packet = build_packet(unique_events, context)
+    packet, state = _build_packet_with_state(events, context)
     limit = packet["review_rounds"]["limit"]
-    route_before = ROUTE.route(unique_events, limit=limit)["issues"][packet["issue"]]
+    route_before = state["reconciled_route_row"]
+    route_before_norm = _normalize_route_row(route_before)
+    raw_rec = state["raw_route_row"]["recommendation"]
 
     errors = []
 
@@ -939,7 +1312,7 @@ def validate_and_translate(events, context, decision_artifact):
 
     if not isinstance(decision_artifact, dict):
         add_error("invalid_artifact", "decision artifact must be a JSON object")
-        return _reject_result(packet, route_before, errors)
+        return _reject_result(packet, route_before_norm, raw_rec, errors)
 
     forbidden_present = sorted(FORBIDDEN_DECISION_KEYS & set(decision_artifact.keys()))
     if forbidden_present:
@@ -967,24 +1340,23 @@ def validate_and_translate(events, context, decision_artifact):
     elif issue != packet["issue"]:
         add_error("issue_mismatch", f"decision issue {issue!r} does not match packet issue {packet['issue']!r}")
 
-    # Access boundary check.
+    # Access boundary check (B1: missing packet boundary always fails closed).
     packet_boundary = packet["access_boundary"]
     decision_boundary = decision_artifact.get("access_boundary")
-    if packet_boundary is not None:
-        if not isinstance(decision_boundary, str) or not decision_boundary.strip():
-            add_error(
-                "missing_access_boundary",
-                f"decision artifact must preserve packet access_boundary {packet_boundary!r}",
-            )
-        elif decision_boundary != packet_boundary:
-            add_error(
-                "access_boundary_mismatch",
-                f"decision access_boundary {decision_boundary!r} does not match packet {packet_boundary!r}",
-            )
-    elif decision_boundary is not None:
+    if packet_boundary is None:
+        add_error(
+            "missing_packet_access_boundary",
+            "packet is missing 'access_boundary'; supply an explicit access boundary before validating decisions",
+        )
+    elif not isinstance(decision_boundary, str) or not decision_boundary.strip():
+        add_error(
+            "missing_access_boundary",
+            f"decision artifact must preserve packet access_boundary {packet_boundary!r}",
+        )
+    elif decision_boundary != packet_boundary:
         add_error(
             "access_boundary_mismatch",
-            "decision artifact specifies an access_boundary when the packet has none",
+            f"decision access_boundary {decision_boundary!r} does not match packet {packet_boundary!r}",
         )
 
     # Optional packet digest pinning.
@@ -996,7 +1368,7 @@ def validate_and_translate(events, context, decision_artifact):
                 "decision packet_digest does not match the current adjudication packet",
             )
 
-    # Packet eligibility checks.
+    # Packet eligibility checks (aligned with disposition_needed.blocking_prerequisites).
     if route_before["recommendation"] == "none":
         add_error("already_landed", "cannot adjudicate an issue after a landing event")
     if packet["disposition_needed"]["status"] == "already_adjudicated":
@@ -1019,12 +1391,14 @@ def validate_and_translate(events, context, decision_artifact):
             "missing_acceptance_criteria",
             f"cannot validate adjudication without issue acceptance criteria (status: {packet['acceptance_criteria_status']})",
         )
-    if not packet["owner_independence"]["independence_complete"]:
+    if packet["owner_independence"]["missing_identities"]:
         add_error(
             "incomplete_independence_data",
             "cannot verify adjudicator independence because reviewer identities are missing: "
             + ", ".join(packet["owner_independence"]["missing_identities"]),
         )
+    for hist_err in state["historical_independence_errors"]:
+        add_error("historical_adjudication_not_independent", hist_err)
 
     # Adjudicator independence check.
     adjudicator_raw = decision_artifact.get("adjudicator")
@@ -1092,8 +1466,8 @@ def validate_and_translate(events, context, decision_artifact):
     if not isinstance(summary, str) or not summary.strip():
         add_error("missing_summary", "decision artifact must include nonempty 'summary'")
 
-    # Parse and validate per-finding decisions.
-    all_findings = _all_findings_by_id(route_before)
+    # Parse and validate per-finding decisions (code findings only; missing verdicts use missing_verdict_decisions).
+    code_findings = state["code_findings"]
     required_finding_ids = set(packet["disposition_needed"]["required_finding_ids"])
     raw_decisions = decision_artifact.get("decisions")
     parsed_decisions = []
@@ -1120,7 +1494,13 @@ def validate_and_translate(events, context, decision_artifact):
                 add_error("duplicate_finding_decision", f"duplicate decision for finding {fid!r}")
                 continue
             seen_finding_ids.add(fid)
-            if fid not in all_findings:
+            if fid in state["mv_tracking_ids"]:
+                add_error(
+                    "missing_verdict_in_decisions",
+                    f"missing-verdict tracking ID {fid!r} must be decided under 'missing_verdict_decisions'",
+                )
+                continue
+            if fid not in code_findings:
                 add_error("unknown_finding_id", f"decision references unknown finding {fid!r}")
                 continue
             dec = item.get("decision")
@@ -1137,7 +1517,10 @@ def validate_and_translate(events, context, decision_artifact):
             try:
                 ev = _raw_evidence(item.get("evidence"), required=(dec == "fixed"))
             except ValueError as exc:
-                add_error("missing_fix_evidence" if dec == "fixed" else "invalid_evidence", f"finding {fid!r}: {exc}")
+                add_error(
+                    "missing_fix_evidence" if dec == "fixed" else "invalid_evidence",
+                    f"finding {fid!r}: {exc}",
+                )
                 continue
             parsed_decisions.append({"id": fid, "decision": dec, "reason": reason, "evidence": ev})
 
@@ -1150,6 +1533,7 @@ def validate_and_translate(events, context, decision_artifact):
 
     # Parse and validate missing-verdict round decisions.
     missing_by_round = {mv["round"]: mv for mv in packet["missing_verdicts"]}
+    required_mv_rounds = set(packet["disposition_needed"]["required_missing_verdict_rounds"])
     raw_mv_decisions = decision_artifact.get("missing_verdict_decisions", [])
     parsed_mv_decisions = []
     seen_mv_rounds = set()
@@ -1217,7 +1601,7 @@ def validate_and_translate(events, context, decision_artifact):
                 "reason": reason,
             })
 
-        uncovered_rounds = sorted(set(missing_by_round.keys()) - seen_mv_rounds)
+        uncovered_rounds = sorted(required_mv_rounds - seen_mv_rounds)
         if uncovered_rounds:
             add_error(
                 "incomplete_missing_verdict_coverage",
@@ -1232,7 +1616,7 @@ def validate_and_translate(events, context, decision_artifact):
             d["decision"] == "uphold" for d in parsed_mv_decisions
         )
         blocking_upheld = any(
-            d["decision"] == "uphold" and ROUTE.holds(all_findings[d["id"]])
+            d["decision"] == "uphold" and ROUTE.holds(code_findings[d["id"]])
             for d in parsed_decisions
         ) or any(d["decision"] == "uphold" for d in parsed_mv_decisions)
 
@@ -1255,33 +1639,12 @@ def validate_and_translate(events, context, decision_artifact):
                 )
 
     if errors:
-        return _reject_result(packet, route_before, errors)
+        return _reject_result(packet, route_before_norm, raw_rec, errors)
 
-    # Translate into existing review/route.py events.
-    existing_ids = {event["id"] for event in unique_events}
-    next_minute = max((event["minute"] for event in unique_events), default=0)
-    translated_events = []
-
-    for mv_dec in sorted(parsed_mv_decisions, key=lambda d: d["round"]):
-        mv_info = missing_by_round[mv_dec["round"]]
-        rev_event_id = _allocate_event_id(f"missing-round-{mv_dec['round']}", existing_ids)
-        translated_events.append({
-            "id": rev_event_id,
-            "minute": next_minute,
-            "issue": packet["issue"],
-            "kind": "review",
-            "reviewer": mv_info["reviewer"],
-            "revision": mv_info["revision"],
-            "findings": [{
-                "id": mv_dec["tracking_id"],
-                "severity": "blocker",
-                "scope": "in",
-                "claim": (
-                    f"Authorized review round {mv_dec['round']} ended without a verdict "
-                    f"(missing data, not a negative result): {mv_info['reason']}"
-                ),
-            }],
-        })
+    # Translate into existing review/route.py events using the chronologically reconciled stream.
+    reconciled_events = list(state["reconciled_events"])
+    existing_ids = {event["id"] for event in reconciled_events}
+    next_minute = max((event["minute"] for event in reconciled_events), default=0)
 
     route_decisions = []
     for dec in parsed_decisions:
@@ -1297,7 +1660,7 @@ def validate_and_translate(events, context, decision_artifact):
         })
 
     adj_event_id = _allocate_event_id(f"adj-{packet['issue']}", existing_ids)
-    translated_events.append({
+    adj_event = {
         "id": adj_event_id,
         "minute": next_minute,
         "issue": packet["issue"],
@@ -1305,11 +1668,13 @@ def validate_and_translate(events, context, decision_artifact):
         "adjudicator": adjudicator_raw.strip(),
         "revision": head_revision,
         "decisions": route_decisions,
-    })
+    }
 
-    # Verify translated events cleanly through review/route.py.
-    combined = unique_events + translated_events
-    route_after = ROUTE.route(combined, limit=limit)["issues"][packet["issue"]]
+    full_stream = reconciled_events + [adj_event]
+    translated_events = list(state["unmaterialized_placeholders"]) + [adj_event]
+
+    # Verify chronologically reconciled stream cleanly through review/route.py.
+    route_after = ROUTE.route(full_stream, limit=limit)["issues"][packet["issue"]]
     prior_rejected_count = len(route_before["rejected"])
     if len(route_after["rejected"]) != prior_rejected_count:
         new_rejections = route_after["rejected"][prior_rejected_count:]
@@ -1317,13 +1682,13 @@ def validate_and_translate(events, context, decision_artifact):
             "route_rejected_translation",
             f"review/route.py rejected translated event(s): {new_rejections}",
         )
-        return _reject_result(packet, route_before, errors)
+        return _reject_result(packet, route_before_norm, raw_rec, errors)
     if verdict in ("uphold_fixes_required", "reject_change") and route_after["recommendation"] != "fix":
         add_error(
             "unexpected_post_adjudication_state",
             f"expected review/route.py recommendation 'fix' after {verdict!r}, got {route_after['recommendation']!r}",
         )
-        return _reject_result(packet, route_before, errors)
+        return _reject_result(packet, route_before_norm, raw_rec, errors)
 
     return {
         "status": "accepted",
@@ -1337,10 +1702,13 @@ def validate_and_translate(events, context, decision_artifact):
         "base_revision": current_base,
         "access_boundary": packet_boundary,
         "packet_digest": packet["packet_digest"],
+        "append_only_safe": state["append_only_safe"],
         "errors": [],
         "events": translated_events,
-        "route_before": route_before,
-        "route_after": route_after,
+        "reconciled_stream": full_stream,
+        "raw_route_before_recommendation": raw_rec,
+        "route_before": route_before_norm,
+        "route_after": _normalize_route_row(route_after),
     }
 
 
@@ -1361,83 +1729,138 @@ def _md_code_span(text):
     return f"{fence}{clean}{fence}"
 
 
+def _md_escape_inline(text):
+    """Escape Markdown inline syntax for single-line untrusted text."""
+    escaped = []
+    for ch in text:
+        if ch in "\\`*_[]<>#~|":
+            escaped.append("\\" + ch)
+        else:
+            escaped.append(ch)
+    return "".join(escaped)
+
+
+def _md_append_text_field(lines, indent, label, text):
+    """Render untrusted text safely so newlines or Markdown tokens cannot alter structure."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "\n" not in normalized:
+        lines.append(f"{indent}- **{label}:** {_md_escape_inline(normalized)}")
+        return
+    longest = 0
+    current = 0
+    for ch in normalized:
+        if ch == "`":
+            current += 1
+            if current > longest:
+                longest = current
+        else:
+            current = 0
+    fence = "`" * max(3, longest + 1)
+    block_indent = indent + "  "
+    lines.append(f"{indent}- **{label}:**")
+    lines.append(f"{block_indent}{fence}text")
+    for raw_line in normalized.split("\n"):
+        lines.append(f"{block_indent}{raw_line}")
+    lines.append(f"{block_indent}{fence}")
+
+
+def _md_append_evidence(lines, indent, evidence):
+    if evidence is None:
+        lines.append(f"{indent}- **Evidence:** _missing_")
+        return
+    cmd = evidence["reproduction_command"]["text"]
+    lines.append(
+        f"{indent}- **Reproduction command (inert text, do not auto-execute):** {_md_code_span(cmd)}"
+    )
+    if evidence.get("revision") is not None:
+        lines.append(f"{indent}- **Evidence revision:** {_md_code_span(evidence['revision'])}")
+    _md_append_text_field(lines, indent, "Observed", evidence["observed"])
+
+
 def render_markdown(packet):
-    """Render an adjudication packet as human-readable Markdown with inert commands."""
+    """Render an adjudication packet as human-readable Markdown with inert text and commands."""
     rev = packet["revision_state"]
     rounds = packet["review_rounds"]
     disp = packet["disposition_needed"]
     indep = packet["owner_independence"]
 
     lines = [
-        f"# Adjudication Packet: `{packet['issue']}`",
+        f"# Adjudication Packet: {_md_code_span(packet['issue'])}",
         "",
-        f"- **Mode:** `{packet['mode']}` (never approves, modifies branches, runs commands, or auto-merges)",
-        f"- **Packet digest:** `{packet['packet_digest']}`",
-        f"- **Access boundary:** `{packet['access_boundary']}` (`{packet['access_boundary_status']}`)",
-        f"- **Reviewed / head revision:** `{rev['reviewed_revision']}` / `{rev['head_revision']}` (`{rev['revision_status']}`)",
-        f"- **Reviewed / current base:** `{rev['reviewed_base']}` / `{rev['current_base']}` (`{rev['base_status']}`)",
-        f"- **Checks on head:** `{rev['checks_on_head']}`",
-        f"- **Authorized rounds:** {rounds['attempted']}/{rounds['limit']} attempted ({rounds['completed']} completed, {rounds['missing_verdict_count']} missing verdict; `{rounds['verdict_completeness']}`)",
-        f"- **Disposition status:** `{disp['status']}`",
+        f"- **Mode:** {_md_code_span(packet['mode'])} (never approves, modifies branches, runs commands, or auto-merges)",
+        f"- **Packet digest:** {_md_code_span(packet['packet_digest'])}",
+        f"- **Access boundary:** {_md_code_span(str(packet['access_boundary']))} ({_md_code_span(packet['access_boundary_status'])})",
+        f"- **Reviewed / head revision:** {_md_code_span(rev['reviewed_revision'])} / {_md_code_span(rev['head_revision'])} ({_md_code_span(rev['revision_status'])})",
+        f"- **Reviewed / current base:** {_md_code_span(str(rev['reviewed_base']))} / {_md_code_span(str(rev['current_base']))} ({_md_code_span(rev['base_status'])})",
+        f"- **Checks on head:** {_md_code_span(rev['checks_on_head'])}",
+        f"- **Authorized rounds:** {rounds['attempted']}/{rounds['limit']} attempted ({rounds['completed']} completed, {rounds['missing_verdict_count']} missing verdict; {_md_code_span(rounds['verdict_completeness'])})",
+        f"- **Disposition status:** {_md_code_span(disp['status'])}",
         "",
         "## Issue Acceptance Criteria",
         "",
     ]
     if packet["acceptance_criteria"]:
         for ac in packet["acceptance_criteria"]:
-            lines.append(f"- **{ac['id']}:** {ac['text']}")
+            _md_append_text_field(lines, "", _md_code_span(ac["id"]), ac["text"])
     else:
-        lines.append(f"- _None ({packet['acceptance_criteria_status']})._")
+        lines.append(f"- _None ({_md_code_span(packet['acceptance_criteria_status'])})._")
 
     lines.extend(["", "## Exact Disposition Needed", ""])
     for reason in disp["reasons"]:
-        lines.append(f"- {reason}")
+        _md_append_text_field(lines, "", "Requirement", reason)
     lines.append(
-        f"- **Required finding IDs:** {', '.join(disp['required_finding_ids']) or 'none'}"
+        f"- **Required finding IDs:** {', '.join(_md_code_span(x) for x in disp['required_finding_ids']) or 'none'}"
     )
     lines.append(
         f"- **Required missing-verdict rounds:** {', '.join(map(str, disp['required_missing_verdict_rounds'])) or 'none'}"
     )
     lines.append(
-        f"- **Allowed verdicts:** {', '.join(disp['allowed_verdicts']) or 'none (refresh packet or rebase first)'}"
+        f"- **Allowed verdicts:** {', '.join(_md_code_span(x) for x in disp['allowed_verdicts']) or 'none (resolve prerequisites or rebase first)'}"
     )
+    if disp["blocking_prerequisites"]:
+        lines.append(
+            f"- **Blocking prerequisites:** {', '.join(_md_code_span(x) for x in disp['blocking_prerequisites'])}"
+        )
 
     lines.extend(["", "## Owner Independence", ""])
-    lines.append(f"- **Authors:** {', '.join(indep['authors']) or 'none'}")
-    lines.append(f"- **Reviewers:** {', '.join(indep['reviewers']) or 'none'}")
-    lines.append(f"- **Ineligible adjudicators:** {', '.join(indep['ineligible_adjudicators']) or 'none'}")
+    lines.append(f"- **Authors:** {', '.join(_md_code_span(x) for x in indep['authors']) or 'none'}")
+    lines.append(f"- **Reviewers:** {', '.join(_md_code_span(x) for x in indep['reviewers']) or 'none'}")
+    lines.append(
+        f"- **Ineligible adjudicators:** {', '.join(_md_code_span(x) for x in indep['ineligible_adjudicators']) or 'none'}"
+    )
     lines.append(f"- **Independence complete:** `{indep['independence_complete']}`")
     if indep["missing_identities"]:
-        lines.append(f"- **Missing identities:** {', '.join(indep['missing_identities'])}")
+        lines.append(
+            f"- **Missing identities:** {', '.join(_md_code_span(x) for x in indep['missing_identities'])}"
+        )
+    for err in indep["historical_independence_errors"]:
+        _md_append_text_field(lines, "", "Historical independence error", err)
 
     lines.extend(["", "## Unresolved Findings", ""])
     if not packet["unresolved_findings"]:
         lines.append("_No unresolved blockers or should-fix findings._")
     else:
         for finding in packet["unresolved_findings"]:
-            crit_ids = ", ".join(c["id"] for c in finding["criteria"]) or "unmapped"
+            crit_ids = ", ".join(_md_code_span(c["id"]) for c in finding["criteria"]) or "unmapped"
             lines.extend([
-                f"### `{finding['id']}` ({finding['severity']}, scope={finding['scope']}, reproduced={finding['reproduced']})",
+                f"### {_md_code_span(finding['id'])} ({finding['severity']}, scope={finding['scope']}, reproduced={finding['reproduced']})",
                 "",
-                f"- **Criteria:** {crit_ids} (`{finding['criteria_status']}`)",
-                f"- **Seen:** first `{finding['first_seen']}`, last `{finding['last_seen']}`, repeats {finding['repeats']}, evidence `{finding['evidence_status']}`",
+                f"- **Criteria:** {crit_ids} ({_md_code_span(finding['criteria_status'])})",
+                f"- **Seen:** first {_md_code_span(finding['first_seen'])}, last {_md_code_span(finding['last_seen'])}, repeats {finding['repeats']}, evidence {_md_code_span(finding['evidence_status'])}",
             ])
             for rep in finding["reports"]:
-                lines.append(f"- **Claim ({rep['severity']}):** {rep['claim']}")
-                if rep["evidence"] is not None:
-                    cmd = rep["evidence"]["reproduction_command"]["text"]
-                    lines.append(
-                        f"  - **Reproduction command (inert text, do not auto-execute):** {_md_code_span(cmd)}"
-                    )
-                    lines.append(f"  - **Observed:** {rep['evidence']['observed']}")
-                else:
-                    lines.append("  - **Evidence:** _missing_")
+                _md_append_text_field(lines, "", f"Claim ({rep['severity']})", rep["claim"])
+                _md_append_evidence(lines, "  ", rep["evidence"])
             if finding["prior_responses"]:
                 lines.append("- **Prior responses:**")
                 for resp in finding["prior_responses"]:
-                    lines.append(
-                        f"  - `{resp['by']}` on `{resp['revision']}` (`{resp['action']}`, {resp['source']}): {resp['message']}"
+                    header = (
+                        f"{_md_code_span(resp['by'])} on {_md_code_span(resp['revision'])} "
+                        f"({_md_code_span(resp['action'])}, {resp['source']})"
                     )
+                    _md_append_text_field(lines, "  ", header, resp["message"])
+                    if resp.get("evidence") is not None:
+                        _md_append_evidence(lines, "    ", resp["evidence"])
             else:
                 lines.append("- **Prior responses:** _none_")
             lines.append("")
@@ -1445,25 +1868,33 @@ def render_markdown(packet):
     if packet["missing_verdicts"]:
         lines.extend(["## Missing Verdicts (Missing Data, Not Negative Results)", ""])
         for mv in packet["missing_verdicts"]:
-            lines.append(
-                f"- **Round {mv['round']}** (`{mv['tracking_id']}`): reviewer=`{mv['reviewer']}`, "
-                f"revision=`{mv['revision']}`, reason: {mv['reason']}"
+            header = (
+                f"Round {mv['round']} ({_md_code_span(mv['tracking_id'])}, "
+                f"reviewer={_md_code_span(str(mv['reviewer']))}, "
+                f"revision={_md_code_span(str(mv['revision']))}, "
+                f"status={_md_code_span(mv['status'])})"
             )
+            _md_append_text_field(lines, "", header, mv["reason"])
         lines.append("")
 
     if packet["missing_data"]:
         lines.extend(["## Missing Data", ""])
         for gap in packet["missing_data"]:
-            lines.append(f"- `{gap['field']}`: {gap['detail']}")
+            _md_append_text_field(lines, "", _md_code_span(gap["field"]), gap["detail"])
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
 
 
 def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
-    """Replay all bundled synthetic scenarios offline and report measured outcomes."""
+    """Replay and verify all bundled synthetic scenarios offline."""
     root = Path(fixtures_dir)
     scenarios = {}
+    failures = []
+
+    def expect(scenario, label, actual, expected):
+        if actual != expected:
+            failures.append(f"{scenario}.{label}: expected {expected!r}, got {actual!r}")
 
     # 1. Journal discrepancy (like #118)
     s1 = root / "journal_discrepancy"
@@ -1484,6 +1915,11 @@ def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
         "route_before": r1_valid["route_before"]["recommendation"],
         "route_after": r1_valid["route_after"]["recommendation"],
     }
+    expect("journal_discrepancy", "packet_status", scenarios["journal_discrepancy"]["packet_status"], "adjudication_required")
+    expect("journal_discrepancy", "author_attempt_status", r1_author["status"], "rejected")
+    expect("journal_discrepancy", "incomplete_attempt_status", r1_incomplete["status"], "rejected")
+    expect("journal_discrepancy", "valid_status", r1_valid["status"], "accepted")
+    expect("journal_discrepancy", "route_after", r1_valid["route_after"]["recommendation"], "fix")
 
     # 2. Missing fifth verdict (like #109)
     s2 = root / "missing_fifth_verdict"
@@ -1497,12 +1933,19 @@ def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
         "verdict_completeness": p2["review_rounds"]["verdict_completeness"],
         "missing_verdict_rounds": p2["disposition_needed"]["required_missing_verdict_rounds"],
         "route_stream_rounds_before": p2["route_summary"]["review_rounds_in_stream"],
+        "raw_route_before": r2_valid["raw_route_before_recommendation"],
+        "route_before": r2_valid["route_before"]["recommendation"],
         "incomplete_attempt_status": r2_incomplete["status"],
         "incomplete_error_codes": [e["code"] for e in r2_incomplete["errors"]],
         "valid_status": r2_valid["status"],
-        "route_before": r2_valid["route_before"]["recommendation"],
         "route_after": r2_valid["route_after"]["recommendation"],
     }
+    expect("missing_fifth_verdict", "verdict_completeness", p2["review_rounds"]["verdict_completeness"], "missing_data")
+    expect("missing_fifth_verdict", "raw_route_before", r2_valid["raw_route_before_recommendation"], "review")
+    expect("missing_fifth_verdict", "route_before", r2_valid["route_before"]["recommendation"], "adjudicate")
+    expect("missing_fifth_verdict", "incomplete_attempt_status", r2_incomplete["status"], "rejected")
+    expect("missing_fifth_verdict", "valid_status", r2_valid["status"], "accepted")
+    expect("missing_fifth_verdict", "route_after", r2_valid["route_after"]["recommendation"], "operator decision")
 
     # 3. Repeated nits
     s3 = root / "repeated_nits"
@@ -1519,6 +1962,9 @@ def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
         "route_before": r3_valid["route_before"]["recommendation"],
         "route_after": r3_valid["route_after"]["recommendation"],
     }
+    expect("repeated_nits", "verdict_completeness", p3["review_rounds"]["verdict_completeness"], "complete_no_unresolved")
+    expect("repeated_nits", "valid_status", r3_valid["status"], "accepted")
+    expect("repeated_nits", "route_after", r3_valid["route_after"]["recommendation"], "operator decision")
 
     # 4. Changed base
     s4 = root / "changed_base"
@@ -1540,20 +1986,70 @@ def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
         "route_before": r4_uphold["route_before"]["recommendation"],
         "route_after": r4_uphold["route_after"]["recommendation"],
     }
+    expect("changed_base", "base_status", p4["revision_state"]["base_status"], "changed")
+    expect("changed_base", "can_clear_findings", p4["disposition_needed"]["can_clear_findings"], False)
+    expect("changed_base", "stale_base_status", r4_stale_base["status"], "rejected")
+    expect("changed_base", "clear_attempt_status", r4_clear["status"], "rejected")
+    expect("changed_base", "uphold_status", r4_uphold["status"], "accepted")
+    expect("changed_base", "route_after", r4_uphold["route_after"]["recommendation"], "fix")
 
-    return {"mode": "synthetic_offline_replay", "scenarios": scenarios}
+    return {
+        "mode": "synthetic_offline_replay",
+        "verified": len(failures) == 0,
+        "failures": failures,
+        "scenarios": scenarios,
+    }
 
 
-def _check_not_input_path(target, inputs):
-    resolved = Path(target).resolve()
-    for src in inputs:
-        if resolved == Path(src).resolve():
-            raise ValueError(f"refusing to overwrite input file {target}")
+def _same_path_or_file(path_a, path_b):
+    pa, pb = Path(path_a), Path(path_b)
+    if pa.resolve() == pb.resolve():
+        return True
+    if pa.exists() and pb.exists():
+        try:
+            return os.path.samefile(pa, pb)
+        except OSError:
+            return False
+    return False
+
+
+def _validate_output_paths(outputs, inputs):
+    """Preflight all output paths against inputs (including hard links) and one another."""
+    active = [p for p in outputs if p is not None]
+    for target in active:
+        tpath = Path(target)
+        parent = tpath.parent
+        if not parent.exists():
+            raise ValueError(f"output parent directory does not exist: {parent}")
+        if tpath.exists() and tpath.is_dir():
+            raise ValueError(f"output destination is a directory: {target}")
+        for src in inputs:
+            if _same_path_or_file(target, src):
+                raise ValueError(f"refusing to overwrite input file {target}")
+    for i, first in enumerate(active):
+        for second in active[i + 1:]:
+            if _same_path_or_file(first, second):
+                raise ValueError(f"output destinations refer to the same file: {first} and {second}")
+
+
+def _atomic_write_text(path, text):
+    target = Path(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=".adjudication-tmp-", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _write_jsonl(path, events):
     content = "".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events)
-    Path(path).write_text(content, encoding="utf-8")
+    _atomic_write_text(path, content)
 
 
 def main(argv=None):
@@ -1570,39 +2066,42 @@ def main(argv=None):
     val.add_argument("--events", required=True, help="review/route.py JSONL event stream")
     val.add_argument("--context", required=True, help="local issue context JSON file")
     val.add_argument("--decision", required=True, help="structured decision artifact JSON file")
-    val.add_argument("--emit-events", help="optional JSONL output path for translated events only")
-    val.add_argument("--emit-stream", help="optional JSONL output path for combined original + translated stream")
+    val.add_argument("--emit-events", help="optional JSONL output path for translated events only (append-only safe streams)")
+    val.add_argument("--emit-stream", help="optional JSONL output path for chronologically reconciled full stream")
 
-    rep = sub.add_parser("replay", help="replay the four bundled synthetic verification scenarios")
+    rep = sub.add_parser("replay", help="replay and verify the four bundled synthetic verification scenarios")
     rep.add_argument("--format", choices=("text", "json"), default="text")
 
     args = parser.parse_args(argv)
     try:
         if args.command == "generate":
+            _validate_output_paths((args.out,), (args.events, args.context))
             events = load_events(args.events)
             context = load_json(args.context)
             packet = build_packet(events, context)
             rendered = render_markdown(packet) if args.format == "markdown" else json.dumps(packet, indent=2) + "\n"
             if args.out:
-                _check_not_input_path(args.out, (args.events, args.context))
-                Path(args.out).write_text(rendered, encoding="utf-8")
+                _atomic_write_text(args.out, rendered)
             else:
                 sys.stdout.write(rendered)
             return 0
 
         if args.command == "validate":
+            inputs = (args.events, args.context, args.decision)
+            _validate_output_paths((args.emit_events, args.emit_stream), inputs)
             events = load_events(args.events)
             context = load_json(args.context)
             decision = load_json(args.decision)
             result = validate_and_translate(events, context, decision)
             if result["status"] == "accepted":
-                inputs = (args.events, args.context, args.decision)
+                if args.emit_events and not result["append_only_safe"]:
+                    raise ValueError(
+                        "cannot use --emit-events when a missing-verdict round precedes an existing later event; use --emit-stream"
+                    )
                 if args.emit_events:
-                    _check_not_input_path(args.emit_events, inputs)
                     _write_jsonl(args.emit_events, result["events"])
                 if args.emit_stream:
-                    _check_not_input_path(args.emit_stream, inputs)
-                    _write_jsonl(args.emit_stream, _dedupe_events(events) + result["events"])
+                    _write_jsonl(args.emit_stream, result["reconciled_stream"])
             sys.stdout.write(json.dumps(result, indent=2) + "\n")
             return 0 if result["status"] == "accepted" else 1
 
@@ -1613,7 +2112,10 @@ def main(argv=None):
             else:
                 for name, row in report["scenarios"].items():
                     sys.stdout.write(f"{name}: {json.dumps(row, sort_keys=True)}\n")
-            return 0
+                if not report["verified"]:
+                    for failure in report["failures"]:
+                        sys.stderr.write(f"verification failed: {failure}\n")
+            return 0 if report["verified"] else 1
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2
