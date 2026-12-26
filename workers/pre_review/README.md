@@ -50,7 +50,8 @@ measured. Independent review is always required.
 
 Supply one UTF-8 JSON object on stdin (at most 64 KiB), with exactly
 `access`, `paths` and `criteria` as shown. Both lists accept nonblank strings.
-Use repository-relative slash-separated paths. A directory component or
+Use repository-relative slash-separated paths with printable components
+and no leading or trailing whitespace in any component. A directory component or
 final file stem matches a marker exactly and case-sensitively.
 
 | Class markers | Checks added |

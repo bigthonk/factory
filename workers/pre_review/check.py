@@ -42,7 +42,9 @@ def select(paths, criteria):
     unmapped = []
     for index, path in enumerate(paths):
         parts = path.split("/")
-        if any(part in ("", ".", "..") for part in parts) or "\\" in path or "\0" in path:
+        if not path.isprintable() or "\\" in path or any(
+            part in ("", ".", "..") or part.strip() != part for part in parts
+        ):
             raise ValueError
         names = set(parts[:-1]) | {Path(parts[-1]).stem}
         matched = False

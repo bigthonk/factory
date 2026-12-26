@@ -9,7 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from workers.pre_review import check
+if __package__:
+    from . import check
+else:
+    import check
 
 
 EMPTY = {"access": "public-synthetic", "paths": [], "criteria": []}
@@ -64,6 +67,9 @@ class SelectionTests(unittest.TestCase):
             (dict(JOURNAL, paths="../journal.py"), "invalid_request"),
             (dict(JOURNAL, paths=["../journal.py"]), "invalid_request"),
             (dict(JOURNAL, paths=["/journal.py"]), "invalid_request"),
+            (dict(JOURNAL, paths=["sample/journal.py\n"]), "invalid_request"),
+            (dict(JOURNAL, paths=["journal/ "]), "invalid_request"),
+            (dict(JOURNAL, paths=["journal/ padded.py"]), "invalid_request"),
         ]:
             with self.subTest(request=request), patch.object(check, "run_check") as run:
                 report = check.evaluate(request)
