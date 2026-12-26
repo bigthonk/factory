@@ -6,6 +6,7 @@ import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import mkdtemp
 
 from integrations.exograph.client.fixture_server import VAULT, WORKERS
 from integrations.exograph.preflight import Claim
@@ -44,8 +45,7 @@ class Drill:
                                    WORKERS["worker-b"], "secret://sample/reader", True)
         self.cache = root / "brief"
         self.receipt = None
-        self.home = root / "build"
-        self.home.mkdir()
+        self.home = Path(mkdtemp(dir=root))
         self.launched = []
         self.now = 0
         self.restart()
@@ -65,6 +65,8 @@ class Drill:
         if self.receipt.scope != self.config:
             return "invalid", None, ""
         age = self.now - self.receipt.checked
+        if age < 0:
+            return "invalid", None, ""
         if age >= TTL:
             return "expired", age, ""
         try:
@@ -72,7 +74,7 @@ class Drill:
                 data = stream.read(1537)  # worker_read caps the brief at 1536 bytes
         except OSError:
             return "missing", age, ""
-        if age < 0 or hashlib.sha256(data).digest() != self.receipt.digest:
+        if hashlib.sha256(data).digest() != self.receipt.digest:
             return "invalid", age, ""
         return "warm", age, data.decode("ascii")
 

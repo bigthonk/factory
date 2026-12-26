@@ -119,6 +119,25 @@ class OutageTests(unittest.TestCase):
                          ("invalid", "ok", "handoff:2"))
         self.assertEqual(json.loads(worker.cache.read_bytes())["value"], "JSON Lines")
 
+    def test_new_launcher_ignores_untrusted_file_and_uses_new_home(self):
+        self.worker.dispatch("prime")
+        self.worker.cache.write_bytes(b"{")
+        self.server.memory.notes[NOTE] = [AFTER]
+        fresh = Drill(self.server, self.worker.cache.parent)
+        self.assertNotEqual(fresh.home, self.worker.home)
+        row = fresh.dispatch("fresh")
+        self.assertEqual((row["cache"], row["reason"], row["citation"]),
+                         ("cold", "ok", "handoff:2"))
+
+    def test_clock_regression_invalidates_even_a_missing_file(self):
+        worker = self.worker
+        worker.now = 5
+        worker.dispatch("prime")
+        worker.cache.unlink()
+        worker.now = 4
+        row = worker.dispatch("earlier")
+        self.assertEqual((row["cache"], row["age"], row["reason"]), ("invalid", None, "ok"))
+
     def test_missing_note_empty_lookup_and_partial_are_distinct(self):
         del self.server.memory.notes[NOTE]
         missing = self.worker.dispatch("missing")
