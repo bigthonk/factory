@@ -4,8 +4,10 @@ Reads existing JSON outputs from metrics/verified and (optionally) metrics/score
 totals against the source reports, and writes linked static HTML pages with zero JavaScript.
 """
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from html import escape
@@ -18,9 +20,16 @@ DEFAULT_VERIFIED = HERE / "fixtures" / "drilldown_verified.json"
 DEFAULT_SCORECARD = HERE / "fixtures" / "drilldown_scorecard.json"
 DEFAULT_OUT = HERE / ".local" / "drilldown"
 MANIFEST_NAME = ".drilldown-manifest.json"
+GENERATED_FILE_RE = re.compile(r"^(?:index|view-[a-z0-9-]+)\.html$")
+DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
 DEFAULT_SYNTHETIC_NOTE = (
     "Synthetic example built from bundled metrics/verified and metrics/scorecard fixtures. "
+    "All repositories, issues, pull requests and times are invented."
+)
+DEFAULT_SYNTHETIC_VERIFIED_ONLY_NOTE = (
+    "Synthetic example built from the bundled metrics/verified fixture only (no scorecard report supplied). "
     "All repositories, issues, pull requests and times are invented."
 )
 DEFAULT_MIXED_NOTE = (
@@ -29,6 +38,10 @@ DEFAULT_MIXED_NOTE = (
 )
 DEFAULT_CUSTOM_NOTE = (
     "Offline read-only snapshot built from local metrics/verified and metrics/scorecard outputs. "
+    "Do not publish pages built from private repository data."
+)
+DEFAULT_CUSTOM_VERIFIED_ONLY_NOTE = (
+    "Offline read-only snapshot built from a local metrics/verified output only (no scorecard report supplied). "
     "Do not publish pages built from private repository data."
 )
 
@@ -57,6 +70,7 @@ RECON_BADGES = {
     "reconciled": ("ok", "Reconciled"),
     "verified_only": ("info", "Verified reconciled"),
     "explained_difference": ("info", "Explained difference"),
+    "partial_coverage": ("warn", "Partial coverage"),
     "incomparable_measure": ("warn", "Incomparable measure"),
     "missing_source": ("warn", "Missing source"),
     "cohort_scope_limit": ("warn", "Cohort scope limit"),
@@ -160,7 +174,7 @@ def section_nav(cohort):
 
 
 def headline(cohort):
-    """Describe cohort landing volume and acceptance outcomes as independent measurements."""
+    """Describe landing volume, acceptance, observation and regressions independently."""
     c = cohort["counts"]
     if c["unverified_status"] == "observed":
         unverified_html = '<a href="#bucket-unverified">%s unverified</a>' % count(c["unverified"], "landed issue")
@@ -169,20 +183,24 @@ def headline(cohort):
             'weekly unverified issues are undated (<a href="#bucket-unverified">%s in %s</a>)'
             % (count(c["repo_unverified"], "issue"), escape(cohort["repository"]))
         )
+    reg_qualifier = " recorded so far (observation incomplete)" if c["incomplete_observation"] else ""
     return (
         'In this cohort: <a href="#pulls-landed">%s</a> on the default branch and '
         '<a href="#bucket-accepted">%s</a> — '
         '<a href="#bucket-clean">%d clean</a>, '
         '<a href="#bucket-observing">%d still in observation</a> '
         '(<a href="#bucket-pending-regressed">%d already regressed</a>), '
-        '<a href="#bucket-regressed-complete">%d regressed in complete windows</a> '
-        '(<a href="#bucket-reopened">%d reopened in 7 days</a>), '
-        '<a href="#bucket-unclear-window">%d unclear</a>; %s.'
+        '<a href="#bucket-regressed-complete">%d regressed in complete windows</a>, '
+        '<a href="#bucket-unclear-window">%d unclear</a>; '
+        '7-day regressions across all windows%s: '
+        '<a href="#bucket-regressed">%d total</a> (<a href="#bucket-reopened">%d reopened</a>); %s.'
         % (
             count(c["landed_pulls"], "landed PR"),
             count(c["accepted"], "verified accepted issue"),
             c["clean"], c["observing"], c["pending_regressed"],
-            c["regressed_complete"], c["reopened_7d"], c["unclear_window"],
+            c["regressed_complete"], c["unclear_window"],
+            reg_qualifier,
+            c["regressed_any_7d"], c["reopened_7d"],
             unverified_html,
         )
     )
@@ -197,8 +215,9 @@ def summary_cards(cohort):
     ]
     if c["off_default_pulls"]:
         merged_subs.append(
-            '<li><a href="#pulls-off-default">%s confirmed off default (stack/branch)</a></li>'
-            % count(c["off_default_pulls"], "PR")
+            '<li><a href="#pulls-off-default">%s confirmed off default</a> '
+            '(<a href="#bucket-merged-elsewhere">%s</a>)</li>'
+            % (count(c["off_default_pulls"], "PR"), count(c["merged_elsewhere_issues"] or 0, "issue"))
         )
     if c["unknown_landing_pulls"]:
         merged_subs.append(
@@ -244,20 +263,28 @@ def summary_cards(cohort):
         % (c["observing"], badge("warn", "Not clean") if c["observing"] else "", "".join(obs_subs))
     )
 
-    # Card 4: Reopened & 7-day regressions
+    # Card 4: Reopened & 7-day regressions (explicitly qualify when observation is incomplete!)
+    inc_badge = " " + badge("warn", "Incomplete observation") if c["incomplete_observation"] else ""
+    reop_suffix = " reopened recorded so far" if c["incomplete_observation"] else " reopened (7d)"
+    reg_suffix = " regressed recorded so far (all kinds)" if c["incomplete_observation"] else " regressed in 7 days (all kinds)"
     reop_subs = [
-        '<li><a href="#bucket-regressed">%d regressed in 7 days (all kinds)</a></li>' % c["regressed_any_7d"],
+        '<li><a href="#bucket-regressed">%d%s</a></li>' % (c["regressed_any_7d"], reg_suffix),
         '<li><small>By kind: <a href="#bucket-reopened">%d reopened</a>, '
         '<a href="#bucket-reverted">%d reverted</a>, '
         '<a href="#bucket-follow-up">%d follow-up</a></small></li>'
         % (c["reopened_7d"], c["reverted_7d"], c["follow_up_7d"]),
         '<li><a href="#bucket-regressed-later">%d regressed after 7 days</a></li>' % c["regressed_later"],
     ]
+    if c["incomplete_observation"]:
+        reop_subs.append(
+            '<li><small>Final 7-day outcome unknown while %d observing and %d unclear remain.</small></li>'
+            % (c["observing"], c["unclear_window"])
+        )
     card_reopened = (
         '<li><h3>Reopened &amp; regressions</h3>'
-        '<p class="metric"><a href="#bucket-reopened"><b>%d</b> reopened (7d)</a></p>'
+        '<p class="metric"><a href="#bucket-reopened"><b>%d</b>%s</a>%s</p>'
         '<ul class="sublinks">%s</ul></li>'
-        % (c["reopened_7d"], "".join(reop_subs))
+        % (c["reopened_7d"], reop_suffix, inc_badge, "".join(reop_subs))
     )
 
     # Card 5: Unverified work
@@ -341,31 +368,33 @@ def observation_section(cohort, view):
         ppl_val = "– (no accepted issues)"
     else:
         if fc["observed"]:
-            fc_val = "%d of %d passed" % (fc["passed"], fc["observed"])
+            fc_val = '<a href="#bucket-first-check-passed">%d passed</a> of <a href="#bucket-first-check-observed">%d observed</a>' % (
+                fc["passed"], fc["observed"]
+            )
             if fc["missing"]:
-                fc_val += " (%d missing)" % fc["missing"]
+                fc_val += ' (<a href="#bucket-first-check-missing">%d missing</a>)' % fc["missing"]
         else:
-            fc_val = badge("warn", "Unknown") + " (%d missing; not counted as passed or failed)" % fc["missing"]
+            fc_val = badge("warn", "Unknown") + ' (<a href="#bucket-first-check-missing">%d missing</a>; not counted as passed or failed)' % fc["missing"]
 
         obs_ppl = people["issues"]["observed"]
         inc_ppl = people["issues"]["incomplete"]
         mis_ppl = people["issues"]["missing"]
+        ppl_links = (
+            '<a href="#bucket-interventions-observed">%d complete</a>, '
+            '<a href="#bucket-interventions-incomplete">%d incomplete</a>, '
+            '<a href="#bucket-interventions-missing">%d missing</a>'
+            % (obs_ppl, inc_ppl, mis_ppl)
+        )
         if obs_ppl == c["accepted"]:
-            ppl_val = "%d min across %d interventions (complete for all %d issues)" % (
-                people["minutes"], people["count"], c["accepted"]
-            )
+            ppl_val = "%d min across %d interventions (%s)" % (people["minutes"], people["count"], ppl_links)
         elif people["minutes"] or obs_ppl:
-            ppl_val = "at least %d min (%d complete, %d incomplete, %d missing — missing is not zero)" % (
-                people["minutes"], obs_ppl, inc_ppl, mis_ppl
-            )
+            ppl_val = "at least %d min (%s — missing is not zero)" % (people["minutes"], ppl_links)
         else:
-            ppl_val = badge("warn", "Unknown") + " (%d incomplete, %d missing; missing is not zero)" % (
-                inc_ppl, mis_ppl
-            )
+            ppl_val = badge("warn", "Unknown") + " (%s — missing is not zero)" % ppl_links
 
     qual_note = (
-        "<p class=\"about\"><strong>First check (accepted issues):</strong> %s. "
-        "<strong>Human intervention time:</strong> %s.</p>" % (fc_val, ppl_val)
+        '<p class="about"><strong>First check (accepted issues):</strong> %s. '
+        '<strong>Human intervention time:</strong> %s.</p>' % (fc_val, ppl_val)
     )
     return table(
         "Observation period breakdown",
@@ -397,6 +426,8 @@ def cohorts_overview_table(view):
         reg_cell = '<a href="%s#bucket-regressed">%d</a> (<a href="%s#bucket-reopened">%d reopened</a>)' % (
             fn, cnt["regressed_any_7d"], fn, cnt["reopened_7d"]
         )
+        if cnt["incomplete_observation"]:
+            reg_cell += '<small>incomplete observation</small>'
         rows.append([
             '<a href="%s">%s</a>' % (fn, escape(c["label"])),
             '<a href="%s#pulls-landed">%d</a>' % (fn, cnt["landed_pulls"]),
@@ -423,11 +454,25 @@ def reconciliation_section(cohort):
     for item in cohort["reconciliation"]:
         kind, text = RECON_BADGES[item["status"]]
         target = escape(item["target"])
+        v_target = escape(item["v_target"])
+        if item["extra_targets"]:
+            dd_cell = ", ".join(
+                '<a href="#%s">%s</a>' % (escape(t), escape(lbl))
+                for t, lbl in item["extra_targets"]
+            )
+            v_cell = dd_cell
+        else:
+            v_cell = '<a href="#%s">%s</a>' % (v_target, escape(item["verified"]))
+            dd_cell = '<a href="#%s">%s</a>' % (target, escape(item["drilldown"]))
+        if item["s_target"]:
+            sc_cell = '<a href="#%s">%s</a>' % (escape(item["s_target"]), escape(item["scorecard"]))
+        else:
+            sc_cell = escape(item["scorecard"])
         rows.append([
             '<a href="#%s">%s</a>' % (target, escape(item["metric"])),
-            escape(item["verified"]),
-            '<a href="#%s">%s</a>' % (target, escape(item["drilldown"])),
-            escape(item["scorecard"]),
+            v_cell,
+            dd_cell,
+            sc_cell,
             badge(kind, text),
             escape(item["explanation"]),
         ])
@@ -531,7 +576,7 @@ def buckets_section(cohort):
                 )
             body = "<ul>%s</ul>" % "".join(items)
         else:
-            body = "<p class=\"about\">None in this cohort.</p>"
+            body = '<p class="about">None in this cohort.</p>'
         cards.append(
             '<div class="bucket">'
             '<h3 id="%s" tabindex="-1">%s (%s)</h3>'
@@ -613,7 +658,7 @@ def render_issue_card(rec, has_scorecard):
         sc_dl = [
             ("Landed minute", str(sc["landed_minute"]) if sc["landed_minute"] is not None else "Not landed on default"),
             ("Accepted minute", str(sc["accepted_minute"]) if sc["accepted_minute"] is not None else "Not currently accepted"),
-            ("Verified off default", "Yes (stack/feature branch)" if sc["verified_off_default"] else "No"),
+            ("Accepted without default landing", "Yes (verified_off_default)" if sc["verified_off_default"] else "No"),
             ("Reopened count", str(sc["reopened"])),
             ("First check", sc_fc_text),
             ("Retries", sc_ret_text),
@@ -693,7 +738,7 @@ def gaps_section(cohort, view):
     )
     boundaries = (
         "<p class=\"about\"><strong>Access boundaries:</strong> This page is generated offline from "
-        "local JSON files produced by <code>metrics/verified</code> and <code>metrics/scorecard</code>. "
+        "local JSON files produced by <code>metrics/verified</code> and (when provided) <code>metrics/scorecard</code>. "
         "It runs no scripts, makes no network or API calls, modifies no source reports, and grants no "
         "merge or acceptance authority. Missing data is shown as unknown rather than zero or clean.</p>"
     )
@@ -817,7 +862,6 @@ def _check_output_dir(out):
         if not out.is_dir():
             raise ValueError("%s exists and is not a directory" % out)
         return
-    # Walk up until the first existing ancestor and refuse if it is a symlink.
     probe = out.parent
     while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
         probe = probe.parent
@@ -825,21 +869,29 @@ def _check_output_dir(out):
         raise ValueError("%s is a symlink; refusing to write through directory symlinks" % probe)
 
 
+def _sha256_bytes(payload):
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _read_manifest(path):
-    """Return previously generated safe filenames from the manifest, or empty list."""
+    """Return {filename: sha256} for recognized generated filenames only."""
     if path.is_symlink() or not path.is_file():
-        return []
+        return {}
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(loaded, dict) or not isinstance(loaded.get("files"), list):
-        return []
-    safe = []
-    for name in loaded["files"]:
-        if isinstance(name, str) and name == Path(name).name and name.endswith(".html"):
-            safe.append(name)
-    return safe
+        return {}
+    if not isinstance(loaded, dict) or loaded.get("version") != 1:
+        return {}
+    files = loaded.get("files")
+    if not isinstance(files, dict):
+        return {}
+    verified_entries = {}
+    for name, digest in files.items():
+        if (isinstance(name, str) and GENERATED_FILE_RE.fullmatch(name)
+                and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)):
+            verified_entries[name] = digest
+    return verified_entries
 
 
 def write_page(path, text):
@@ -851,10 +903,9 @@ def write_page(path, text):
 
 
 def write_site(view, out, note, protected_inputs=()):
-    """Render and atomically write all linked cohort HTML pages, removing stale generated pages."""
+    """Render and atomically write all linked cohort HTML pages, removing unmodified stale generated pages."""
     out = Path(out)
     _check_output_dir(out)
-    # Render all pages in memory before touching disk so failures leave no partial files.
     rendered = [(cohort["filename"], render_page(view, cohort, note)) for cohort in view["cohorts"]]
     protected = [Path(p) for p in protected_inputs if p is not None and Path(p).exists()]
     new_names = [filename for filename, _ in rendered]
@@ -870,21 +921,24 @@ def write_site(view, out, note, protected_inputs=()):
     previous = _read_manifest(manifest_path)
 
     paths = {}
+    new_digests = {}
     for filename, html in rendered:
         target = out / filename
         write_page(target, html)
         paths[filename] = target
+        new_digests[filename] = _sha256_bytes(html.encode("utf-8"))
 
-    # Remove stale pages tracked from an earlier drill-down build without touching user files.
-    new_set = set(new_names)
-    for old_name in previous:
-        if old_name not in new_set:
+    # Remove only stale recognized generated files whose SHA-256 still matches the previous build.
+    for old_name, expected_digest in previous.items():
+        if old_name not in new_digests:
             stale = out / old_name
             if not stale.is_symlink() and stale.is_file():
                 if not any(stale.samefile(src) for src in protected):
-                    stale.unlink()
+                    if _sha256_bytes(stale.read_bytes()) == expected_digest:
+                        stale.unlink()
 
-    write_page(manifest_path, json.dumps({"files": sorted(new_names)}, indent=2) + "\n")
+    manifest = {"version": 1, "files": dict(sorted(new_digests.items()))}
+    write_page(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return paths
 
 
@@ -920,12 +974,16 @@ def main(argv=None):
 
     if args.note is not None:
         note = args.note
-    elif verified_is_default and args.scorecard is None:
+    elif verified_is_default and scorecard_path == DEFAULT_SCORECARD:
         note = DEFAULT_SYNTHETIC_NOTE
+    elif verified_is_default and scorecard_path is None:
+        note = DEFAULT_SYNTHETIC_VERIFIED_ONLY_NOTE
     elif verified_is_default and args.scorecard is not None:
         note = DEFAULT_MIXED_NOTE
-    else:
+    elif scorecard_path is not None:
         note = DEFAULT_CUSTOM_NOTE
+    else:
+        note = DEFAULT_CUSTOM_VERIFIED_ONLY_NOTE
 
     if not note.strip():
         parser.error("--note must not be empty")
