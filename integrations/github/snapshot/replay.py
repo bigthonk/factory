@@ -75,8 +75,8 @@ class Replay:
             if row["number"] == int(number):
                 break
         else:
-            row = next(held["elsewhere"][identity] for held in self.repositories.values()
-                       if identity in held.get("elsewhere", {}))
+            row = {key: row for held in self.repositories.values()
+                   for key, row in held.get("elsewhere", {}).items()}[identity]
         return {"__typename": "PullRequest", "number": int(number), "base": row["base"],
                 "repository": {"nameWithOwner": own, "defaultBranchRef": {"name": default}},
                 "state": row["state"], "draft": row.get("draft", False),

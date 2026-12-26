@@ -79,7 +79,8 @@
           "draft": false,
           "updated_at": "2026-01-19T00:00:00Z",
           "merged_at": null,
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "pull_open",
@@ -109,7 +110,8 @@
           "draft": false,
           "updated_at": "2026-01-18T00:00:00Z",
           "merged_at": null,
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "pull_open",
@@ -139,7 +141,8 @@
           "draft": false,
           "updated_at": "2026-01-17T00:00:00Z",
           "merged_at": null,
-          "into_default": false
+          "into_default": false,
+          "certain": true
         }
       ],
       "work": "pull_open",
@@ -182,7 +185,8 @@
           "draft": false,
           "updated_at": "2026-01-03T00:00:00Z",
           "merged_at": "2026-01-03T00:00:00Z",
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "closed",
@@ -215,7 +219,8 @@
           "draft": false,
           "updated_at": "2026-01-16T00:00:00Z",
           "merged_at": null,
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "pull_open",
@@ -246,7 +251,8 @@
           "draft": true,
           "updated_at": "2026-01-15T00:00:00Z",
           "merged_at": null,
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "pull_open",
@@ -276,7 +282,8 @@
           "draft": false,
           "updated_at": "2026-01-10T00:00:00Z",
           "merged_at": "2026-01-10T00:00:00Z",
-          "into_default": false
+          "into_default": false,
+          "certain": true
         }
       ],
       "work": "merged_issue_open",
@@ -315,7 +322,8 @@
           "draft": false,
           "updated_at": "2026-01-05T00:00:00Z",
           "merged_at": "2026-01-05T00:00:00Z",
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "no_pull_seen",
@@ -345,7 +353,8 @@
           "draft": false,
           "updated_at": "2026-01-03T00:00:00Z",
           "merged_at": "2026-01-03T00:00:00Z",
-          "into_default": true
+          "into_default": true,
+          "certain": true
         },
         {
           "pull": "example/widgets#12",
@@ -357,7 +366,8 @@
           "draft": false,
           "updated_at": "2026-01-16T00:00:00Z",
           "merged_at": null,
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "mentioned_by_open_pull",
@@ -435,7 +445,8 @@
           "draft": false,
           "updated_at": "2026-01-11T00:00:00Z",
           "merged_at": "2026-01-11T00:00:00Z",
-          "into_default": true
+          "into_default": true,
+          "certain": true
         }
       ],
       "work": "closed",

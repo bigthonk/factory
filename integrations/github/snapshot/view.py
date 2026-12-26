@@ -51,6 +51,25 @@ def _unknown(item):
     return sorted({_PART_FIELDS.get(name, name) for name in names})
 
 
+def _items(held):
+    """Yield (number, item, when its read began), letting newer pages correct the last whole read."""
+    rows = {}
+    for entry in [held["entry"], *held["fresh"]] if held["entry"] else ():
+        for number, item in entry["items"].items():
+            old, started = rows.get(number, (None, None))
+            if old and item["updated_at"] < old["updated_at"]:
+                continue
+            if old and item["updated_at"] == old["updated_at"] and _unknown(item):
+                # Nothing says that the old copy is wrong, so keep it and add the links seen since.
+                item = dict(old, parts=dict(old["parts"], **{
+                    name: dict(old["parts"][name], rows={**old["parts"][name]["rows"], **item["parts"][name]["rows"]})
+                    for name in ("links", "references", "closing") if name in old["parts"]}))
+            else:
+                started = entry["started"]
+            rows[number] = item, started
+    return [(number, *row) for number, row in rows.items()]
+
+
 def _pull(identity, item, default, known):
     reviews = item["parts"]["reviews"]["rows"].values()
     given = Counter((row["state"], row["revision"] == item["head"]) for row in reviews)
@@ -82,8 +101,11 @@ def _later(*copies):
     return max(copies, key=lambda row: (row["updated_at"], row["merged_at"] is not None))
 
 
-def _links(identity, item, pulls, closers):
-    """Join what the issue says about pull requests with what the pull requests say about it."""
+def _links(identity, item, pulls, closers, settled):
+    """Join what the issue says about pull requests with what the pull requests say about it.
+
+    A link is `certain` if no unread description could turn a mention into a closing reference.
+    """
     found = {}
 
     def add(pull, basis, summary):
@@ -91,9 +113,6 @@ def _links(identity, item, pulls, closers):
         row["basis"].add(basis)
         row["summary"] = _later(row["summary"], summary)
 
-    for pull in closers.get(identity, ()):
-        for basis in next(row["basis"] for row in pulls[pull]["closes"] if row["issue"] == identity):
-            add(pull, basis, pulls[pull])
     for pull, summary in item["parts"]["links"]["rows"].items():
         add(pull, "github", summary)
     for pull, summary in item["parts"]["references"]["rows"].items():
@@ -105,6 +124,11 @@ def _links(identity, item, pulls, closers):
         merged = summary["merged_at"] and summary["merged_at"] <= item["last_close"]["at"]
         proven = item["last_close"]["by"] == "pull" or (sole and merged)
         add(pull, "closed_it" if proven else "mention", summary)
+    for pull in closers.get(identity, ()):
+        # What a description said counts only while nothing newer is known about the pull request.
+        current = pull not in found or pulls[pull]["updated_at"] >= found[pull]["summary"]["updated_at"]
+        for basis in next(row["basis"] for row in pulls[pull]["closes"] if row["issue"] == identity):
+            add(pull, basis if current else "mention", pulls[pull])
     result = []
     for pull in sorted(found, key=_order):
         basis = found[pull]["basis"]
@@ -115,11 +139,14 @@ def _links(identity, item, pulls, closers):
             "state": summary["state"], "draft": summary["draft"],
             "updated_at": summary["updated_at"], "merged_at": summary["merged_at"],
             "into_default": summary["into_default"],
+            # GitHub itself lists what closes an issue on the default branch. It ignores closing
+            # keywords aimed at other branches, so there only the description can tell.
+            "certain": bool(firm or summary["into_default"] or settled.get(pull, "") >= summary["updated_at"]),
         })
     return result
 
 
-def _work(item, links, started, reads, settled):
+def _work(item, links, started, reads):
     """Say what GitHub shows about work on an issue, and why. It never speaks about a worker."""
     if item["state"] != "open":
         return "closed", None
@@ -140,8 +167,7 @@ def _work(item, links, started, reads, settled):
     if since:
         return "merged_issue_open", None
     if any((link["state"] == "open" or (link["merged_at"] or "") > (item["reopened_at"] or ""))
-           and not link["into_default"] and settled.get(link["pull"], "") < link["updated_at"] for link in links):
-        # GitHub ignores closing keywords there, so only the description can tell.
+           and not link["certain"] for link in links):
         return "unknown", "a pull request that mentions this issue was not read in full"
     if any(link["state"] == "open" for link in links):
         return "mentioned_by_open_pull", None
@@ -150,12 +176,18 @@ def _work(item, links, started, reads, settled):
 
 def build(reports, now, max_age, origin):
     coverage, issues, pulls, closers = [], [], {}, {}
-    known = {"%s#%s" % (name, number) for name, report in reports if report["pulls"]["entry"]
-             for number in report["pulls"]["entry"]["items"]}
+    rows = {(name, source): _items(held) for name, report in reports for source, held in report.items()}
+    # Every number known to be a pull request, listed or at the other end of a link.
+    known = {"%s#%s" % (name, number) for (name, source), held in rows.items() if source == "pulls"
+             for number, _, _ in held}
+    for (_, source), held in rows.items():
+        for _, item, _ in held if source == "issues" else ():
+            known.update(item["parts"]["links"]["rows"], item["parts"]["references"]["rows"],
+                         (item["last_close"] or {"pulls": ()})["pulls"])
     for name, report in reports:
         coverage += [_coverage(name, source, held, now, max_age) for source, held in report.items()]
         entry = report["pulls"]["entry"]
-        for number, item in (entry["items"] if entry else {}).items():
+        for number, item, _ in rows[name, "pulls"]:
             identity = "%s#%s" % (name, number)
             pulls[identity] = _pull(identity, item, entry["default_branch"], known)
             for row in pulls[identity]["closes"]:
@@ -165,12 +197,11 @@ def build(reports, now, max_age, origin):
     settled = {identity: row["updated_at"] for identity, row in pulls.items()
                if identity.split("#")[0] in whole and "closes" not in row["unknown"]}
     for name, report in reports:
-        entry = report["issues"]["entry"]
         reads = {row["source"]: row["status"] for row in coverage if row["repository"] == name}
-        for number, item in (entry["items"] if entry else {}).items():
+        for number, item, started in rows[name, "issues"]:
             identity = "%s#%s" % (name, number)
-            links = _links(identity, item, pulls, closers)
-            work, reason = _work(item, links, entry["started"], reads, settled)
+            links = _links(identity, item, pulls, closers, settled)
+            work, reason = _work(item, links, started, reads)
             closed = item["last_close"]
             issues.append({
                 "id": identity, "state": item["state"], "state_reason": item["state_reason"],

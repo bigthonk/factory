@@ -38,10 +38,13 @@ def main(arguments=None):
     if options.replay:
         try:
             data = load(options.replay)
+            transport, own = Replay(data), sorted(data["repositories"].keys())
             now = datetime.strptime(data["now"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             parser.error("the replay file cannot be used")
-        clock, transport, origin, names = (lambda: now), Replay(data), "replay", names or list(data["repositories"])
+        clock, origin, names = (lambda: now), "replay", names or own
+        if not names:
+            parser.error("the replay file has no repositories")
     try:
         names = [repository(name) for name in names]
     except ValueError as error:

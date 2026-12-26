@@ -13,6 +13,7 @@ from .github import PARTS, NoAccess
 SOURCES = ("issues", "pulls")
 GONE = ("not_found", "refused", "renamed")  # GitHub no longer offers what it offered before.
 FORMAT = 1  # Raise this when the shape of the saved state changes.
+_PULL_URL = re.compile(r"/pull/[0-9]+\Z", re.I)  # An owner or a repository can be called "pull" too.
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}/(?!\.{1,2}$)[a-z0-9_.-]{1,100}")
 
 
@@ -41,7 +42,7 @@ class State(Checkpoint):
         except (KeyError, OSError) as error:
             raise Unreadable("checkpoint cannot be used") from error
         if not self.path.exists():
-            return dict(state, snapshot={}, gone={}, format=self.format)
+            return dict(state, snapshot={}, newer={}, gone={}, format=self.format)
         if state.get("format") != self.format or state.get("digest") != self._digest(state):
             raise Unreadable("checkpoint was not written by this version, or was changed")
         return state
@@ -80,7 +81,7 @@ def keywords(body, own):
     """
     found = set()
     for match in reader._REFERENCE.finditer(reader._NOT_PROSE.sub("\0", (body or "").replace("\r\n", "\n"))):
-        if "/pull/" in match[0]:  # Closing a pull request closes no issue.
+        if _PULL_URL.search(match[0]):  # Closing a pull request closes no issue.
             continue
         if match["word"] and match["word"].lower() not in ("replaces", "supersedes"):
             name = (match["repo"] or match["urlrepo"] or own).lower()
@@ -318,6 +319,7 @@ class Run:
         """Continue the read of one source, saving every page with the position after it.
 
         Return the finished read. It replaces the saved one unless only the saved one is whole.
+        Then it is kept next to it, because what it did see is newer.
         """
         entry = state["reading"].get(source) or {
             "started": self.clock(), "items": {}, "next": None, "seen": [], "listed": False, "whole": True,
@@ -344,6 +346,9 @@ class Run:
         saved = state["snapshot"].get(source)
         if entry["whole"] or not saved or not saved["whole"]:
             state["snapshot"][source] = entry
+            state["newer"].pop(source, None)
+        else:
+            state["newer"][source] = entry
         save()
         return entry
 
@@ -361,9 +366,9 @@ class Run:
             try:
                 opened[own] = checkpoint, checkpoint.load()
             except Unreadable:
-                reports[own] = {source: dict(reason="state_unreadable", resume_after=None, entry=None, finished=False)
+                reports[own] = {source: dict(reason="state_unreadable", resume_after=None, entry=None, finished=False, fresh=[])
                                 for source in SOURCES}
-        halted = None
+        halted, stops, entries = None, {}, {}
         if self.clock() < common["resume_after"]:
             halted = Stopped("rate_limited", True, common["resume_after"])
         # Whatever was read longest ago goes first, so that short runs reach every source in turn.
@@ -388,8 +393,13 @@ class Run:
                 if halted is None:  # A source that was cut short keeps its turn.
                     turns[" ".join((own, source))] = max(turns.values(), default=0) + 1
                 shared.save(common)
-            finished = entry or state["snapshot"].get(source)
+            stops[own, source], entries[own, source] = stop, entry
+        for own, source in queue:  # Only now, because one source can show that the whole repository is gone.
+            state, stop, entry = opened[own][1], stops[own, source], entries[own, source]
+            finished, reading = entry or state["snapshot"].get(source), state["reading"].get(source)
+            # Pages read after the last whole read. They are not the whole list, but they are newer.
+            fresh = [] if entry or not finished else [state["newer"].get(source), reading]
             reports[own][source] = {
                 "reason": state["gone"].get(source) or (stop and stop.reason), "resume_after": stop and stop.resume_after,
-                "entry": finished or state["reading"].get(source), "finished": bool(finished)}
+                "entry": finished or reading, "finished": bool(finished), "fresh": [held for held in fresh if held]}
         return [(own, {source: reports[own][source] for source in SOURCES}) for own in names]

@@ -57,6 +57,8 @@ The snapshot is printed even when it has gaps. The exit code is 0 if every sourc
 | `closed_it` | GitHub names it as what last closed the issue, or names a commit that only it holds, and it had merged by then |
 | `mention` | Any other reference. It can remain after the text is edited |
 
+`certain` is false for a mention that may be more. GitHub ignores a closing keyword aimed at a branch other than the default one, so only the current description can tell, and it was not read. A keyword from an older description does not count as `closes`.
+
 **Closing and reopening.** `last_close.by` is `pull`, `commit`, `other`, or null when GitHub names no change, as when a person closes it. It stays after a reopen, and `reopened_at` shows which came last. A close does not show that acceptance criteria were verified.
 
 **People.** `assignees` is a number. Names are never requested.
@@ -65,7 +67,7 @@ The snapshot is printed even when it has gaps. The exit code is 0 if every sourc
 
 - `review.decision` is GitHub's own answer. It is null when the repository requires no review, so approvals and requested changes are counted too. `approved` counts only the current revision.
 - `checks` uses the [outcome rules](../README.md) for the current revision and includes commit statuses. `missing` means nothing has reported.
-- `closes` can name issues in repositories you did not ask for. There, a keyword such as `Closes owner/name#5` may in fact name a pull request.
+- `closes` can name issues in repositories you did not ask for. There, a keyword such as `Closes owner/name#5` may in fact name a pull request, unless a link shows that it is one.
 
 ## Coverage
 
@@ -78,7 +80,7 @@ Each repository has two sources, `issues` and `pulls`, each with its own row. On
 | `partial` | Only some pages arrived, or GitHub withheld some rows |
 | `missing` | Nothing to show |
 
-`observed_at` is when the read began, because its first page is that old. `reason` says why this run could not read the source, such as `rate_limited` with `resume_after`. The last whole read is then shown with its real age. Until `resume_after`, no request is made from that state directory. In a row, `unknown` lists the fields that GitHub did not give in full. A null or an empty list outside `unknown` was observed.
+`observed_at` is when the read began, because its first page is that old. `reason` says why this run could not read the source, such as `rate_limited` with `resume_after`. The last whole read is then shown with its real age, corrected by any newer pages that did arrive. An issue or pull request that changed since may therefore have `unknown` fields under a `complete` source. Until `resume_after`, no request is made from that state directory. In a row, `unknown` lists the fields that GitHub did not give in full. A null or an empty list outside `unknown` was observed.
 
 ## Use it with the idle planner
 
@@ -87,8 +89,8 @@ Each repository has two sources, `issues` and `pulls`, each with its own row. On
 | Its field | From here |
 | --- | --- |
 | `queue[].issue` | Open issues with `no_pull_seen`. `labels` can help you choose a priority |
-| `prs[].issue` | Every issue that an open pull request closes, including closed issues and those outside the queue |
-| `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if GitHub withheld a link, because an active change could be missing |
+| `prs[].issue` | Every issue that an open pull request closes, with no paths, so that nobody starts it again. Then every open pull request under its own ID, with its paths. The planner looks for paths in the repository of the ID, and a pull request can close an issue of another one |
+| `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if GitHub withheld a link, or if an open pull request in a repository you named was not read in full, because an active change could be missing |
 | `reads`, `writes`, `requires`, `priority`, `providers`, `approved`, `turns` | You. Never take them from issue text |
 | `completed` | You, after verifying the work. `last_close` is only a hint. The planner dates it with `observed.queue` |
 | `claims`, `slots`, `pressure`, `permitted`, `pools`, `history` | Other sources. GitHub shows none of them |
@@ -100,7 +102,8 @@ from datetime import datetime
 def idle_input(snapshot, operator):
     """Return a part of the planner's input, and the open issues to check by hand.
 
-    `operator` maps an issue ID to the fields you supply. Every issue needs `reads` and `writes`.
+    `operator` maps the ID of an issue you would queue to the fields you supply, and the ID of
+    every open pull request to the `reads` and `writes` that it takes up in its own repository.
     """
     observed = None
     if all(row["status"] == "complete" for row in snapshot["coverage"]):
@@ -108,6 +111,11 @@ def idle_input(snapshot, operator):
         observed = int(datetime.fromisoformat(first.replace("Z", "+00:00")).timestamp()) // 60
     hidden = any(pull["state"] == "open" and "closes" in pull["unknown"] for pull in snapshot["pulls"])
     hidden |= any("links" in row["unknown"] for row in snapshot["issues"])
+    changes = sorted(pull["id"] for pull in snapshot["pulls"] if pull["state"] == "open")
+    named = {row["repository"] for row in snapshot["coverage"]}
+    hidden |= any(link["state"] == "open" and link["pull"].split("#")[0] in named
+                  and not (link["certain"] and link["pull"] in changes)
+                  for row in snapshot["issues"] for link in row["links"])
     active = {row["id"] for row in snapshot["issues"] for link in row["links"]
               if link["relation"] == "closes" and link["state"] == "open"}
     active |= {row["issue"] for pull in snapshot["pulls"] if pull["state"] == "open" for row in pull["closes"]}
@@ -117,13 +125,13 @@ def idle_input(snapshot, operator):
         "observed": {"queue": observed, "prs": None if hidden else observed},
         "queue": [{"issue": issue, **operator[issue]} for issue in ready],
         # A missing entry here raises an error: an active change with unknown paths is not safe to ignore.
-        "prs": [{"issue": issue, "reads": operator[issue]["reads"], "writes": operator[issue]["writes"]}
-                for issue in sorted(active)],
+        "prs": [{"issue": issue, "reads": [], "writes": []} for issue in sorted(active)]
+        + [{"issue": pull, "reads": operator[pull]["reads"], "writes": operator[pull]["writes"]} for pull in changes],
     }
     return part, [issue for issue in waiting if issue not in active and issue not in ready]
 ```
 
-Merge `observed` with your own times for the other sources. The issues to check by hand are only mentioned, merged but still open, unknown, or without paths from you. Keep them out of the queue until you have looked. An open pull request in a repository you did not name may close one of them without appearing in `prs`, so name every repository whose work matters.
+Merge `observed` with your own times for the other sources. The issues to check by hand are only mentioned, merged but still open, unknown, or without fields from you. Keep them out of the queue until you have looked. The paths of an open pull request in a repository you did not name are not in `prs`, so name every repository you queue work for.
 
 ## How it reads
 

@@ -108,6 +108,11 @@ class CleanTests(SnapshotCase):
         pull = self.find(self.clean()[0], "example/widgets#12", "pulls")
         self.assertEqual([row["issue"] for row in pull["closes"]], ["example/widgets#2"])
 
+    def test_a_link_shows_that_a_number_elsewhere_is_a_pull_request(self):
+        self.row("pulls", WIDGETS, 12)["body"] += ". Closes example/site#7, closes example/site#8"
+        pull = self.find(self.clean()[0], "example/widgets#12", "pulls")
+        self.assertEqual([row["issue"] for row in pull["closes"]], ["example/site#8", "example/widgets#2"])
+
     def test_a_later_mention_does_not_undo_a_declared_link(self):
         issue = self.row("issues", WIDGETS, 2)
         issue["links"] = []
@@ -501,6 +506,13 @@ class StaleTests(SnapshotCase):
         self.data = load()
         self.assertEqual({status for status, _ in self.status(self.read()).values()}, {"complete"})
 
+    def test_one_source_can_show_that_the_whole_repository_is_gone(self):
+        self.read(names=[WIDGETS])
+        gone = Response(200, {}, {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "path": ["repository"]}]})
+        first = self.read(Replay(self.data, page_size=100, part_size=100, faults={2: gone}), names=[WIDGETS])
+        for snapshot in (first, self.read(names=[WIDGETS], max_requests=0)):
+            self.assertEqual(set(self.status(snapshot).values()), {("stale", "not_found")})
+
     def test_a_refusal_concerns_its_own_source(self):
         self.read(names=[WIDGETS])
         refused = Response(403, {}, {"message": "Forbidden"})
@@ -528,6 +540,52 @@ class StaleTests(SnapshotCase):
         four = self.find(snapshot, "example/widgets#4")
         self.assertEqual((four["work"], four["links"][0]["state"]), ("unknown", "merged"))
         self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "merged_issue_open")
+
+    def test_a_keyword_read_before_the_description_changed_proves_nothing(self):
+        pull = self.row("pulls", WIDGETS, 14)
+        merged = dict(pull, body="See #4")
+        pull.update(state="OPEN", merged_at=None, updated_at="2026-01-09T00:00:00Z")
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "pull_open")
+        pull.update(merged)
+        lost = Replay(self.data, page_size=100, part_size=100, faults={2: Interrupted("lost")})
+        four = self.find(self.read(lost, names=[WIDGETS]), "example/widgets#4")
+        self.assertEqual((four["work"], four["links"][0]["relation"], four["links"][0]["certain"]), ("unknown", "mentions", False))
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "no_pull_seen")
+
+    def test_an_unfinished_read_corrects_the_last_whole_one(self):
+        for updated, link, work in (
+                ("2026-01-19T00:00:00Z", True, "pull_open"), ("2026-01-14T00:00:00Z", True, "pull_open"),
+                # The labels are still to come here, and links could be too.
+                ("2026-01-19T00:00:00Z", False, "unknown"), ("2026-01-14T00:00:00Z", False, "no_pull_seen")):
+            with self.subTest(updated=updated, link=link):
+                self.data, self.state = load(), self.state.with_name("fresh-%s-%s" % (updated[:10], link))
+                self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#7")["work"], "no_pull_seen")
+                seven = self.row("issues", WIDGETS, 7)
+                seven.update(updated_at=updated, references=[{}, {}, {}], links=["example/widgets#12"] if link else [])
+                snapshot = self.read(Replay(self.data, page_size=100), names=[WIDGETS], max_requests=1)
+                self.assertEqual(self.status(snapshot)[WIDGETS, "issues"], ("complete", "request_limit"))
+                self.assertEqual((self.find(snapshot, "example/widgets#7")["work"], len(snapshot["issues"])), (work, 9))
+
+    def test_an_unfinished_read_of_pull_requests_counts_too(self):
+        self.read(names=[WIDGETS])
+        new = dict(self.row("pulls", WIDGETS, 12), number=18, body="Closes #7", closing=["example/widgets#7"],
+                   created_at="2026-01-20T00:00:00Z", updated_at="2026-01-20T00:00:00Z")
+        self.data["repositories"][WIDGETS]["pulls"].append(new)
+        # The issues are read again and still show no link. The pull requests are cut short.
+        snapshot = self.read(Replay(self.data, page_size=100), names=[WIDGETS], max_requests=8)
+        self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("complete", "request_limit"))
+        self.assertEqual(self.find(snapshot, "example/widgets#7")["work"], "pull_open")
+
+    def test_a_partial_read_still_corrects_the_whole_one_later(self):
+        def withhold(body):
+            body["data"]["repository"]["items"]["nodes"][0] = None
+
+        whole = {"page_size": 100, "part_size": 100}
+        self.read(names=[WIDGETS])
+        self.row("issues", WIDGETS, 7).update(links=["example/widgets#12"], updated_at="2026-01-19T00:00:00Z")
+        self.read(Replay(self.data, faults={1: withhold}, **whole), names=[WIDGETS])
+        snapshot = self.read(names=[WIDGETS], max_requests=0)
+        self.assertEqual((self.find(snapshot, "example/widgets#7")["work"], len(snapshot["issues"])), ("pull_open", 9))
 
     def test_a_missing_merge_time(self):
         def damage(body):
@@ -602,7 +660,9 @@ class PrivacyTests(SnapshotCase):
                      "Supersedes #8. Fixes https://github.com/example/widgets/issues/5"):
             self.assertEqual(sorted(keywords(text, WIDGETS)),
                              sorted("%s#%d" % (WIDGETS, number) for number in references(text, WIDGETS)["closes"]))
-        self.assertEqual(keywords("Closes https://github.com/example/widgets/pull/3", WIDGETS), [])
+        for text, closes in (("example/widgets/pull/3", []), ("example/widgets/PULL/3", []), ("example/pull/pull/3", []),
+                             ("example/pull/issues/7", ["example/pull#7"]), ("pull/widgets/issues/7", ["pull/widgets#7"])):
+            self.assertEqual(keywords("Closes https://github.com/" + text, WIDGETS), closes)
         self.assertEqual(keywords("Closes Other/Repo#2, resolves #3, see #4", WIDGETS), ["example/widgets#3", "other/repo#2"])
 
     def test_repository_names(self):
@@ -715,52 +775,92 @@ class CommandTests(SnapshotCase):
                 self.call(*arguments)
             self.assertEqual(caught.exception.code, 2)
 
-    def test_documented_rows_for_the_idle_planner(self):
-        """Run the example in the README, and give what it returns to the planner itself."""
-        code = re.search(r"```python\n(.*?)```", (HERE / "README.md").read_text(), re.S)[1]
+    def test_replay_files_that_cannot_be_used(self):
+        self.state.mkdir()
+        path = self.state / "replay.json"
+        now = {"now": "2026-01-20T12:00:00Z"}
+        for data in ([], {}, now, dict(now, repositories=[]), dict(now, repositories={}), dict(now, repositories=None),
+                     {"repositories": {}}, dict(now, repositories={"widgets": {}})):
+            path.write_text(json.dumps(data))
+            with self.subTest(data=data), self.assertRaises(SystemExit) as caught:
+                self.call("--replay", str(path))
+            self.assertEqual(caught.exception.code, 2)
+        self.data["repositories"][GADGETS]["elsewhere"] = {}  # A link that leads nowhere.
+        path.write_text(json.dumps(self.data))
+        self.assertEqual(self.call("--replay", str(path))[0], 75)
+
+    YOURS = {"reads": [], "writes": ["src"], "priority": 1, "requires": [], "providers": ["pine"], "approved": True, "turns": 1}
+
+    def idle(self, snapshot, **writes):
+        """Run the example in the README. `writes` gives paths by number for widgets, and the rest use src."""
         space = {}
-        exec(code, space)
-        snapshot, _ = self.clean()
-        yours = {"reads": [], "writes": ["src"], "priority": 1, "requires": [], "providers": ["pine"],
-                 "approved": True, "turns": 1}
-        operator = {"example/%s#%d" % key: yours for key in (
-            ("widgets", 2), ("widgets", 3), ("widgets", 7), ("gadgets", 1), ("gadgets", 2), ("gadgets", 3))}
+        exec(re.search(r"```python\n(.*?)```", (HERE / "README.md").read_text(), re.S)[1], space)
+        operator = {"example/widgets#7": self.YOURS}
+        for pull in ("gadgets#4", "widgets#12", "widgets#13", "widgets#14", "widgets#17"):
+            operator["example/" + pull] = {"reads": [], "writes": ["src"]}
+        for number, path in writes.items():
+            identity = "example/widgets#" + number.strip("_")
+            operator[identity] = dict(operator[identity], writes=[path])
+        return space["idle_input"](copy.deepcopy(snapshot), operator)
+
+    @staticmethod
+    def first(part):
+        """Ask the planner about one slot, with invented values for the sources GitHub does not show."""
         minute = NOW // 60
-        part, by_hand = space["idle_input"](copy.deepcopy(snapshot), operator)
-        self.assertEqual([row["issue"] for row in part["prs"]],
-                         ["example/gadgets#1", "example/gadgets#2", "example/gadgets#3", "example/widgets#2", "example/widgets#3"])
-        self.assertEqual(part["queue"], [dict(yours, issue="example/widgets#7")])
-        self.assertEqual(part["prs"][0], {"issue": "example/gadgets#1", "reads": [], "writes": ["src"]})
+        others = json.loads((ROOT / "scheduling" / "idle" / "sample.json").read_text())
+        observed = dict(dict.fromkeys(others["observed"], minute), **part["observed"])
+        pools = {name: dict(pool, observed=minute) for name, pool in others["pools"].items()}
+        slot = preview(dict(others, **dict(
+            part, observed=observed, minute=minute, completed=[], pools=pools,
+            history={"start": minute - 1, "observed": minute, "events": []})))["slots"]["first"]
+        return slot["next"], slot["reason"]
+
+    def test_documented_rows_for_the_idle_planner(self):
+        """Give what the example in the README returns to the planner itself."""
+        snapshot, _ = self.clean()
+        minute = NOW // 60
+        part, by_hand = self.idle(snapshot)
+        issues = ["example/gadgets#1", "example/gadgets#2", "example/gadgets#3", "example/widgets#2", "example/widgets#3"]
+        pulls = ["example/gadgets#4", "example/widgets#12", "example/widgets#13", "example/widgets#17"]
+        self.assertEqual(part["prs"], [{"issue": issue, "reads": [], "writes": []} for issue in issues]
+                         + [{"issue": pull, "reads": [], "writes": ["src"]} for pull in pulls])
+        self.assertEqual(part["queue"], [dict(self.YOURS, issue="example/widgets#7")])
         self.assertEqual(by_hand, ["example/widgets#4", "example/widgets#5", "example/widgets#6"])
         self.assertEqual(part["observed"], {"queue": minute, "prs": minute})
-
-        def first(part):
-            """Ask the planner about one slot, with invented values for the sources GitHub does not show."""
-            others = json.loads((ROOT / "scheduling" / "idle" / "sample.json").read_text())
-            observed = dict(dict.fromkeys(others["observed"], minute), **part["observed"])
-            pools = {name: dict(pool, observed=minute) for name, pool in others["pools"].items()}
-            return preview(dict(others, **dict(
-                part, observed=observed, minute=minute, completed=[], pools=pools,
-                history={"start": minute - 1, "observed": minute, "events": []})))["slots"]["first"]
-
-        # The path of widgets#7 is taken by the open pull requests of widgets#2 and widgets#3.
-        self.assertEqual((first(part)["next"], first(part)["reason"]), (None, "conflicts_with_claim"))
-        free = dict(operator, **{"example/widgets#7": dict(yours, writes=["docs"])})
-        self.assertEqual(first(space["idle_input"](snapshot, free)[0])["next"], "example/widgets#7")
+        self.assertEqual(self.first(part), (None, "conflicts_with_claim"))
+        self.assertEqual(self.first(self.idle(snapshot, _7="docs")[0])[0], "example/widgets#7")
         for row in snapshot["coverage"]:
             row["status"] = "stale"  # Either source alone is enough to doubt both answers.
-            part, _ = space["idle_input"](snapshot, free)
+            part, _ = self.idle(snapshot, _7="docs")
             self.assertEqual(part["observed"], {"queue": None, "prs": None})
-            self.assertEqual(first(part)["reason"], "refresh")
+            self.assertEqual(self.first(part), (None, "refresh"))
             row["status"] = "complete"
         for row, field in ((self.find(snapshot, "example/widgets#17", "pulls"), "closes"), (snapshot["issues"][0], "links")):
             row["unknown"] = [field]
-            self.assertEqual(space["idle_input"](snapshot, operator)[0]["observed"], {"queue": minute, "prs": None})
+            self.assertEqual(self.idle(snapshot)[0]["observed"], {"queue": minute, "prs": None})
             row["unknown"] = []
-        # An open change can still name an issue that a person closed, and its paths stay in use.
+        # An open change can still name an issue that a person closed.
         self.row("issues", GADGETS, 2)["state"] = "CLOSED"
-        part, _ = space["idle_input"](self.clean()[0], operator)
+        part, _ = self.idle(self.clean()[0])
         self.assertIn("example/gadgets#2", [row["issue"] for row in part["prs"]])
+
+    def test_a_pull_request_takes_up_paths_in_its_own_repository(self):
+        """widgets#17 closes an issue of gadgets, but what it changes is in widgets."""
+        snapshot, _ = self.clean()
+        self.assertEqual(self.first(self.idle(snapshot, _7="docs", _17="docs")[0]), (None, "conflicts_with_claim"))
+        self.assertEqual(self.first(self.idle(snapshot, _7="docs", _17="src")[0])[0], "example/widgets#7")
+
+    def test_an_unread_open_mention_stops_the_planner(self):
+        pull = self.row("pulls", WIDGETS, 14)
+        pull.update(state="OPEN", merged_at=None, body="See #4", updated_at="2026-01-09T00:00:00Z")
+        part, _ = self.idle(self.read(names=[WIDGETS]), _7="docs")
+        self.assertEqual(self.first(part)[0], "example/widgets#7")
+        pull.update(body="Closes #4", updated_at="2026-01-19T00:00:00Z")
+        lost = Replay(self.data, page_size=100, part_size=100, faults={2: Interrupted("lost")})
+        snapshot = self.read(lost, names=[WIDGETS])
+        self.assertEqual({status for status, _ in self.status(snapshot).values()}, {"complete"})
+        part, _ = self.idle(snapshot, _7="docs")
+        self.assertEqual((part["observed"]["prs"], self.first(part)), (None, (None, "refresh")))
 
 
 if __name__ == "__main__":
