@@ -152,15 +152,17 @@ class ExecutionTests(unittest.TestCase):
             "import os, pathlib, sys\n"
             "assert sys.argv == ['journal.py', 'save', 'repaired']\n"
             "assert 'SAMPLE_CONTEXT' not in os.environ\n"
-            "assert pathlib.Path.home() == pathlib.Path.cwd()\n"
-            "assert pathlib.Path(os.environ['TMPDIR']) == pathlib.Path.cwd()\n"
+            "assert pathlib.Path.home().samefile(pathlib.Path.cwd())\n"
+            "assert pathlib.Path(os.environ['TMPDIR']).samefile(pathlib.Path.cwd())\n"
             "assert not sys.stdin.read()\n"
             "pathlib.Path('owned').touch(exist_ok=False)\n"
             "sys.exit(10)\n"
         )
+        alias = self.root / "alias"
+        alias.symlink_to(self.homes, target_is_directory=True)
         with patch.dict(os.environ, SAMPLE_CONTEXT="private"), patch.object(
             check, "HERE", self.root
-        ):
+        ), patch.object(tempfile, "tempdir", str(alias)):
             for _ in range(2):
                 self.assertEqual(check.run_check("happy_path", False), (True, "passed"))
 
