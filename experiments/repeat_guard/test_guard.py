@@ -77,8 +77,10 @@ class RepeatGuard(unittest.TestCase):
             decision = assess(PROJECT, third, history)
             self.assertEqual(decision.status, "review")
             self.assertIn("one repeat", decision.reason)
-            self.assertIn("refuted", assess(PROJECT, offer("retry-4"), history).reason)
-            self.assertIn("supported", assess(PROJECT, changed, history).reason)
+            for proposal, outcome in ((offer("retry-4"), "refuted"), (changed, "supported")):
+                match = assess(PROJECT, proposal, history)
+                self.assertEqual(match.status, "equivalent")
+                self.assertIn(outcome, match.reason)
         self.assertEqual(assess(PROJECT, third, [NEGATIVE, Trial(changed, "pending")]).status,
                          "review")
 
@@ -91,7 +93,9 @@ class RepeatGuard(unittest.TestCase):
                 self.assertEqual(decision.status, "review")
                 self.assertNotIn("refuted", decision.reason)
         conflict = [NEGATIVE, Trial(offer(), "supported")]
-        self.assertIn("conflicting", assess(PROJECT, BASE, conflict).reason)
+        decision = assess(PROJECT, BASE, conflict)
+        self.assertEqual(decision.status, "review")
+        self.assertIn("conflicting", decision.reason)
 
     def test_independent_replication_always_requires_review(self):
         for history in ([], [NEGATIVE]):
