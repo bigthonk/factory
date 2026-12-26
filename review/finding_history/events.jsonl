@@ -1,0 +1,10 @@
+{"id":"start","issue":"table","minute":0,"kind":"started","revision":"a","author":"writer"}
+{"id":"r1","issue":"table","minute":1,"kind":"review","revision":"a","reviewer":"reader","verdict":"changes-requested","findings":[{"id":"empty","severity":"blocker","scope":"in","claim":"table.py crashes on empty input","reproducible":true,"evidence":{"command":"table --rows 0","observed":"crash"}},{"id":"width","severity":"should-fix","scope":"in","claim":"table.py drops the last column","reproducible":true,"evidence":{"command":"table --cols 3","observed":"two columns"}}]}
+{"id":"patch","issue":"table","minute":2,"kind":"revised","revision":"b","author":"writer","claimed":[{"id":"empty"},{"id":"width"}]}
+{"id":"check","issue":"table","minute":3,"kind":"passed","revision":"b"}
+{"id":"r2","issue":"table","minute":4,"kind":"review","revision":"b","reviewer":"other","verdict":"clean","findings":[],"fixed":[{"id":"width","retest_of":"r1","passed":true,"evidence":{"command":"table --cols 3","observed":"three columns"}}]}
+{"id":"r3","issue":"table","minute":5,"kind":"review","revision":"b","reviewer":"reader","verdict":"changes-requested","findings":[{"id":"zero","same_as":"empty","severity":"blocker","scope":"in","claim":"No rows still crashes","reproducible":true,"evidence":{"command":"table --rows 0","observed":"crash"}}]}
+{"id":"retry","issue":"table","minute":6,"kind":"revised","revision":"c","author":"writer","claimed":[{"id":"zero"}]}
+{"id":"r4","issue":"table","minute":7,"kind":"review","revision":"c","reviewer":"other","verdict":"clean","findings":[],"fixed":[{"id":"zero","retest_of":"r3","passed":true,"evidence":{"command":"table --rows 0","observed":"empty table"}}]}
+{"id":"next","issue":"table","minute":8,"kind":"revised","revision":"d","author":"writer"}
+{"id":"r5","issue":"table","minute":9,"kind":"review","revision":"d","reviewer":"third","findings":[{"id":"zero","severity":"blocker","scope":"in","claim":"Empty input crashes again","reproducible":true,"evidence":{"command":"table --rows 0","observed":"crash"}}]}
