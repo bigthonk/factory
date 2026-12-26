@@ -63,16 +63,20 @@ def plan(data, *, reserve=True):
                 gate.cancel(decision.work)
         return decisions
 
+    def gate_reason(job):
+        # Gate checks fleet pressure and identity independently of provider.
+        # This temporary probe never grants a route or leaves a hold.
+        decision, = probe([job.work("unassigned")])
+        return None if decision.admitted else decision.reason
+
     def coverage():
         options, blocked = {}, {}
         for job in reviews:
             choices = [p for p in job.routes if free.get(p, 0)]
-            # Gate checks identity and fleet pressure independently of provider.
-            if job.routes:
-                decision, = probe([job.work(next(iter(job.routes)))])
-                if not decision.admitted:
-                    blocked[job.name] = decision.reason
-                    choices = []
+            reason = gate_reason(job)
+            if reason:
+                blocked[job.name] = reason
+                choices = []
             options[job.name] = choices
         matched = match(options, free)
         # Separate individual availability from simultaneous fleet capacity.
@@ -88,16 +92,21 @@ def plan(data, *, reserve=True):
 
     current = coverage()
     initial = current.assigned
-    uncertain = [job.name for job in reviews if job.unknown and job.name not in initial]
+    uncertain = [job.name for job in reviews if job.unknown
+                 and job.name not in initial and job.name not in current.blocked]
     decisions = []
     for job in builds:
         attempts = []
-        row = dict(job=job.name, unknown=job.unknown, excluded=job.excluded,
+        reason = gate_reason(job)
+        row = dict(job=job.name, unknown=job.unknown, excluded=job.excluded, gate_reason=reason,
                    attempts=attempts, route=None, provider=None)
         decisions.append(row)
         for provider, route in job.routes.items():
             attempt = dict(provider=provider, route=route)
             attempts.append(attempt)
+            if reason:
+                attempt["reason"] = reason
+                continue
             if not complete:
                 attempt["reason"] = "review_count_mismatch"
                 continue
@@ -137,10 +146,10 @@ def plan(data, *, reserve=True):
             action = "review"
         elif name in current.blocked:
             action = current.blocked[name]
-        elif current.options[name]:
-            action = "wait_for_reviewer"
         elif job.unknown:
             action = "refresh_evidence"
+        elif current.options[name]:
+            action = "wait_for_reviewer"
         elif job.routes or "quota_exhausted" in job.excluded:
             action = "wait_for_capacity"
         else:

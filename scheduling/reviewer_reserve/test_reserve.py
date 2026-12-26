@@ -84,6 +84,37 @@ class ReserveTests(unittest.TestCase):
         self.data["pressure"]["observed"] = 6
         self.assertEqual(self.result()["action"], "stale_sample")
 
+    def test_pressure_precedes_missing_routes_and_capacity(self):
+        self.data["pressure"]["observed"] = 6
+        self.window["idle"] = 0
+        for offers in ([], None):
+            self.review["offers"] = offers
+            report = plan(self.data)
+            self.assertEqual(report["reviews"][0]["action"], "stale_sample")
+            self.assertEqual(report["builds"][0]["attempts"][0]["reason"], "stale_sample")
+        self.data["reviews"] = []
+        self.data["pressure"]["pending_reviews"] = 0
+        self.assertEqual(plan(self.data)["builds"][0]["gate_reason"], "stale_sample")
+
+    def test_active_or_claimed_unknown_review_does_not_hold_unrelated_builds(self):
+        del self.data["windows"]["codex"]
+        self.data["builds"] = [job("grove", "start", 10, ["claude"])]
+        self.data["pressure"]["claims"] = [["grove", "r0"]]
+        self.assertEqual(self.result()["action"], "already_claimed")
+        self.assertEqual(plan(self.data)["builds"][0]["provider"], "claude")
+        self.review["offers"] = None
+        self.data["pressure"]["running"] = [
+            dict(repo="grove", key="r0", provider="codex", kind="review")]
+        self.assertEqual(self.result()["action"], "already_occupied")
+        self.assertEqual(plan(self.data)["builds"][0]["provider"], "claude")
+
+    def test_refresh_when_known_option_is_taken_by_older_review(self):
+        self.data["reviews"].append(job("grove", "next", 8, ["codex", "gemini"], author="claude"))
+        self.data["pressure"]["pending_reviews"] = 2
+        report = plan(self.data)
+        self.assertEqual(report["reviews"][1]["action"], "refresh_evidence")
+        self.assertEqual(report["builds"][0]["attempts"][0]["refresh"], ["grove#next"])
+
     def test_conflicting_work_explains_whole_batch(self):
         data = fixture("scarce")
         work = dict(repo="grove", key="other", provider="codex", kind="build")

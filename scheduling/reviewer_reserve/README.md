@@ -59,15 +59,18 @@ snapshot. Keep real inputs outside the checkout.
   The caller must reconcile history, shared pools, concurrent holds and
   fresh refills across snapshots. Providers are independent pools here.
 - Use `null` for missing author, offers, idle, remaining or observed window
-  data. An absent provider row also means unknown. Unknown options never
-  count toward coverage. Other verified options remain usable. If a review
+  data. An absent provider row or an invalid reading such as a negative
+  count or a boolean also means unknown. Unknown options never count
+  toward coverage. Other verified options remain usable. If a gate-eligible review
   with missing evidence has no confirmed assignment, defer builds across
   the fleet (`unknown_review_coverage`) until the evidence is refreshed.
   This conservative rule can leave unrelated workers idle. With no
   usable option, refresh missing evidence, wait for known busy or exhausted
   capacity, or seek manual independent review if no route qualifies (including
   an explicit empty offer list). Structural errors and mismatched request IDs
-  exit with status 2. Gate refusals keep their own reason codes.
+  exit with status 2. Gate refusals take precedence even without a route.
+  Reviews already claimed, occupied or blocked by the gate do not trigger
+  a separate hold for missing evidence.
 
 ## Read the decision
 
