@@ -164,6 +164,32 @@ class UsageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not belong"):
             self.report()
 
+    def test_job_run_and_attempt_ids_require_integers(self):
+        job = self.attempts[2]["pages"][0]["jobs"][0]
+        for field, value in (("run_attempt", True), ("run_id", 20.0)):
+            with self.subTest(field=field):
+                job[field] = value
+                with self.assertRaisesRegex(ValueError, "invalid count or identifier"):
+                    self.report()
+                del job[field]
+
+    def test_merge_time_takes_precedence_with_warning(self):
+        self.pulls[0]["state"] = "open"
+        result = self.report()
+        self.assertEqual(result["landed_prs"], 2)
+        self.assertTrue(any("merge time without closed state" in w for w in result["warnings"]))
+
+    def test_cli_explains_invalid_timestamp_without_echoing_input(self):
+        path = Path(os.environ["HOME"]) / "bad.json"
+        self.data["start"] = "invalid-example-value"
+        path.write_text(json.dumps(self.data), encoding="utf-8")
+        result = subprocess.run([sys.executable, str(HERE / "ci_usage.py"), str(path)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected ISO timestamp", result.stderr)
+        self.assertNotIn(self.data["start"], result.stderr)
+        self.assertNotIn(str(path), result.stderr)
+
     def test_offline_commands_from_empty_home(self):
         command = [sys.executable, str(HERE / "ci_usage.py")]
         for args in ([], ["--json"]):

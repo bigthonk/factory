@@ -8,26 +8,33 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+class ExportError(ValueError):
+    """A static diagnostic that can be displayed without echoing input."""
+
+
 def timestamp(value):
     if not isinstance(value, str):
-        raise ValueError("expected timestamp")
+        raise ExportError("expected timestamp")
     if value.endswith("Z"):
         value = value[:-1] + "+00:00"
-    dt = datetime.fromisoformat(value)
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        raise ExportError("expected ISO timestamp") from None
     if dt.tzinfo is None or dt.microsecond:
-        raise ValueError("expected whole seconds and timezone")
+        raise ExportError("expected whole seconds and timezone")
     return dt.astimezone(timezone.utc)
 
 
 def number(value, minimum=1):
     if type(value) is not int or value < minimum:
-        raise ValueError("invalid count or identifier")
+        raise ExportError("invalid count or identifier")
     return value
 
 
 def label(value):
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("expected nonempty label")
+        raise ExportError("expected nonempty label")
     return value
 
 
@@ -37,7 +44,7 @@ def index_export(data):
     for pr in data["pull_requests"]:
         key = label(pr["repository"]), number(pr["number"])
         if pulls.setdefault(key, pr) != pr:
-            raise ValueError("conflicting pull request")
+            raise ExportError("conflicting pull request")
 
     attempts = {}
     identities = {}
@@ -49,11 +56,11 @@ def index_export(data):
             number(pr)
         identity = label(item["workflow"]), pr, label(item["head_sha"])
         if identities.setdefault((repo, run), identity) != identity:
-            raise ValueError("conflicting run metadata")
+            raise ExportError("conflicting run metadata")
         meta = identity + (timestamp(item["requested_at"]),)
         saved, pages = attempts.setdefault((repo, run, attempt), (meta, []))
         if saved != meta:
-            raise ValueError("conflicting attempt")
+            raise ExportError("conflicting attempt")
         pages.extend(item.get("pages", []))
     return pulls, attempts
 
@@ -70,12 +77,13 @@ def collect_jobs(key, sha, pages, seen, warn):
         for job in page["jobs"]:
             jid = number(job["id"])
             label(job["name"])
-            if (job.get("run_id", run) != run or job.get("run_attempt", attempt) != attempt
+            if (number(job.get("run_id", run)) != run
+                    or number(job.get("run_attempt", attempt)) != attempt
                     or job.get("head_sha", sha) != sha):
-                raise ValueError("job does not belong to attempt")
+                raise ExportError("job does not belong to attempt")
             entry = key, job
             if seen.setdefault((repo, jid), entry) != entry:
-                raise ValueError("conflicting job")
+                raise ExportError("conflicting job")
             jobs[jid] = job
     if not counts:
         warn("unknown job count")
@@ -101,7 +109,7 @@ def measure(job, warn):
     never = job.get("never_started", False)
     if type(never) is not bool or (never and (
             job.get("started_at") is not None or job.get("conclusion") != "cancelled")):
-        raise ValueError("invalid never_started evidence")
+        raise ExportError("invalid never_started evidence")
     queued_until = end if never else start
     queue = None
     if created and queued_until and created <= queued_until:
@@ -177,7 +185,7 @@ class Usage:
 def report(data):
     start, end = map(timestamp, (data["start"], data["end"]))
     if start >= end:
-        raise ValueError("empty or reversed window")
+        raise ExportError("empty or reversed window")
     pulls, attempts = index_export(data)
     warnings = set()
     if data.get("complete") is not True:
@@ -190,6 +198,8 @@ def report(data):
         state = pr.get("state")
         if pr.get("merged_at") is not None:
             merged = timestamp(pr["merged_at"])
+            if state != "closed":
+                warnings.add(f"{key[0]} PR {key[1]}: merge time without closed state")
             state = "landed" if start <= merged < end else "merged_outside"
         elif state not in ("open", "closed") or "merged_at" not in pr:
             state = "unknown"
@@ -308,8 +318,10 @@ def main():
     args = parser.parse_args()
     try:
         result = report(json.loads(args.export.read_text(encoding="utf-8")))
+    except ExportError as error:
+        parser.error(str(error))
     except (OSError, ValueError, OverflowError, KeyError, AttributeError, TypeError):
-        parser.error("cannot read export or conflicting/invalid records, see README")
+        parser.error("unreadable or malformed export, see README")
     if args.json:
         print(json.dumps(result, indent=2))
     else:
