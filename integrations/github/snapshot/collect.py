@@ -1,0 +1,344 @@
+"""Read issues and pull requests page by page into one checkpoint file per repository."""
+import re
+import time
+from pathlib import Path
+
+from integrations.github import reader
+from integrations.github.reader import Checkpoint, Interrupted, Response, Unreadable
+
+from .github import PARTS, NoAccess
+
+SOURCES = ("issues", "pulls")
+_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}/(?!\.{1,2}$)[a-z0-9_.-]{1,100}")
+
+
+class Stopped(Exception):
+    """This source cannot be read further now. `everything` ends the whole run."""
+
+    def __init__(self, reason, everything=False, resume_after=None):
+        super().__init__(reason)
+        self.reason, self.everything, self.resume_after = reason, everything, resume_after
+
+
+def repository(name):
+    """Return the lowercase owner/name that qualifies every ID. GitHub ignores case in names."""
+    if not isinstance(name, str) or not _NAME.fullmatch(name.lower()):
+        raise ValueError("expected a repository as owner/name")
+    return name.lower()
+
+
+def _qualified(raw):
+    return "%s#%d" % (raw["repository"]["nameWithOwner"].lower(), raw["number"])
+
+
+def stamp(value, optional=False):
+    return reader._time(value, optional)
+
+
+def _summary(raw):
+    """What a link says about the pull request at its other end."""
+    return {"state": raw["state"].lower(), "draft": raw["draft"], "updated_at": stamp(raw["updated_at"]),
+            "merged_at": stamp(raw["merged_at"], optional=True)}
+
+
+def keywords(body, own):
+    """Return the issues that a description says it closes, in any repository.
+
+    These are the reader's rules. `references` there keeps only one repository's numbers.
+    """
+    found = set()
+    for match in reader._REFERENCE.finditer(reader._NOT_PROSE.sub("\0", (body or "").replace("\r\n", "\n"))):
+        if match["word"] and match["word"].lower() not in ("replaces", "supersedes"):
+            name = (match["repo"] or match["urlrepo"] or own).lower()
+            found.add("%s#%s" % (name, match["hash"] or match["gh"] or match["url"]))
+    return sorted(found)
+
+
+# One row of a nested list -> (key, value), or None for a row that is of no use here ----------
+
+def _label(raw):
+    return raw["name"], True
+
+
+def _link(raw):
+    return _qualified(raw), _summary(raw)
+
+
+def _reference(raw):
+    source = raw["source"]
+    if source["__typename"] != "PullRequest":
+        return None
+    return _qualified(source), dict(_summary(source), declared=raw["willCloseTarget"])
+
+
+def _closing(raw):
+    return _qualified(raw), True
+
+
+def _review(raw):
+    return raw["id"], {"state": raw["state"].lower(), "revision": (raw["commit"] or {}).get("oid")}
+
+
+def _check(raw):
+    """Give check runs and commit statuses the shape that the outcome rules judge."""
+    if raw["__typename"] == "CheckRun":
+        return "run %d" % raw["databaseId"], {
+            "id": raw["databaseId"], "name": raw["name"], "suite": (raw["checkSuite"] or {}).get("databaseId"),
+            "status": raw["status"].lower(), "conclusion": (raw["conclusion"] or "").lower() or None}
+    state = raw["state"].lower()
+    waiting = state in ("pending", "expected")
+    return "status " + raw["context"], {
+        "id": 0, "name": raw["context"], "suite": "commit status",
+        "status": "in_progress" if waiting else "completed", "conclusion": None if waiting else state}
+
+
+_ROWS = {"labels": _label, "links": _link, "references": _reference,
+         "closing": _closing, "reviews": _review, "checks": _check}
+
+
+def _add(part, name, raw, head):
+    """Merge one page of a nested list. A row that GitHub withheld leaves the part not whole."""
+    if raw is None:
+        part.update(next=None, whole=False)
+        return
+    if name == "checks":  # Only the head revision counts, and it may have moved since.
+        commit = raw["nodes"][0]["commit"] if raw["nodes"] else None
+        if commit is None or commit["oid"] != head:
+            part.update(next=None, whole=False)
+            return
+        if commit["statusCheckRollup"] is None:  # Nothing has reported on this revision.
+            part.update(next=None, whole=part["whole"] and not part["rows"])
+            return
+        raw = commit["statusCheckRollup"]["contexts"]
+    for row in raw["nodes"]:
+        if row is None or (name == "references" and row["source"] is None):
+            part["whole"] = False
+            continue
+        kept = _ROWS[name](row)
+        if kept is None:
+            continue
+        key, value = kept
+        if name == "checks":
+            value["revision"] = head
+        old = part["rows"].get(key)
+        if name == "references" and old:  # One pull request can refer to an issue many times.
+            value = dict(max(old, value, key=lambda row: row["updated_at"]),
+                         declared=old["declared"] or value["declared"])
+        part["rows"][key] = value
+    following = raw["pageInfo"]["endCursor"] if raw["pageInfo"]["hasNextPage"] else None
+    if raw["pageInfo"]["hasNextPage"] and (not following or following == part["next"]):
+        raise Unreadable("pages loop")
+    part["next"] = following
+
+
+# One issue or pull request ------------------------------------------------------------------
+
+def _last_close(raw, unknown):
+    """Say what closed an issue last, even if it was reopened. A person shows only as `by: null`."""
+    rows = raw["closed"]["nodes"]
+    if not rows or rows[0] is None:
+        if rows or raw["state"] == "CLOSED":
+            unknown.add("last_close")
+        return None
+    closer = rows[0]["closer"]
+    result = {"at": stamp(rows[0]["createdAt"]), "by": None, "commit": None, "pulls": {}}
+    if closer is None:
+        return result
+    if closer["__typename"] == "PullRequest":
+        return dict(result, by="pull", pulls=dict([_link(closer)]))
+    if closer["__typename"] == "Commit":
+        held = closer["associatedPullRequests"]
+        if held is None or None in held["nodes"] or held["totalCount"] > len(held["nodes"]):
+            unknown.add("last_close")
+        pulls = {} if held is None else dict(_link(row) for row in held["nodes"] if row)
+        return dict(result, by="commit", commit=closer["oid"], pulls=pulls)
+    return dict(result, by="other")
+
+
+def _item(source, raw, damaged, own):
+    """Keep only the fields the snapshot reports. `damaged` names what an error left empty."""
+    unknown = set()
+    if source == "issues":
+        reopened = raw["reopened"]
+        item = {
+            "state": raw["state"].lower(), "state_reason": (raw["state_reason"] or "").lower() or None,
+            "updated_at": stamp(raw["updated_at"]), "closed_at": stamp(raw["closed_at"], optional=True),
+            "assignees": raw["assignees"] and raw["assignees"]["totalCount"],
+            "last_close": raw["closed"] and _last_close(raw, unknown),
+            "reopens": reopened and reopened["filteredCount"],
+            "reopened_at": None,
+        }
+        if reopened is None or (reopened["filteredCount"] and not any(reopened["nodes"])):
+            unknown.add("reopens")
+        elif reopened["filteredCount"]:
+            item["reopened_at"] = stamp(reopened["nodes"][0]["createdAt"])
+    else:
+        item = {
+            "state": raw["state"].lower(), "draft": raw["draft"], "created_at": stamp(raw["created_at"]),
+            "updated_at": stamp(raw["updated_at"]), "merged_at": stamp(raw["merged_at"], optional=True),
+            "closed_at": stamp(raw["closed_at"], optional=True), "base": raw["base"], "head": raw["head"],
+            "merge_commit": (raw["merge_commit"] or {}).get("oid"),
+            "keywords": keywords(raw["body"], own),
+            "decision": (raw["decision"] or "").lower() or None,
+            "requested": raw["requested"] and raw["requested"]["totalCount"],
+        }
+    parts = {}
+    for name in PARTS[source]:
+        parts[name] = {"rows": {}, "next": None, "whole": name not in damaged}
+        _add(parts[name], name, raw[name], raw.get("head"))
+    aliases = {"closed": "last_close", "reopened": "reopens", "body": "keywords"}
+    unknown |= {aliases.get(name, name) for name in damaged if name not in parts}
+    return dict(item, node=raw["id"], parts=parts, unknown=sorted(unknown))
+
+
+def _damage(errors, base):
+    """Map a row index to the fields an error touched. An error with no such place is fatal."""
+    result = {}
+    for error in errors:
+        path = error.get("path") or []
+        if path[:len(base)] != base or len(path) <= len(base):
+            raise Stopped({"NOT_FOUND": "not_found", "FORBIDDEN": "refused"}.get(error.get("type"), "query_failed"))
+        result.setdefault(path[len(base)], set()).update(path[len(base) + 1:len(base) + 2])
+    return result
+
+
+def _store_list(source, entry, body, own):
+    damage = _damage(body.get("errors") or [], ["repository", "items", "nodes"])
+    found = body["data"]["repository"]
+    if found is None:
+        raise Stopped("not_found")
+    if found["nameWithOwner"].lower() != own:
+        # Links elsewhere use the new name, so the old one would split one issue into two.
+        raise Stopped("renamed to " + found["nameWithOwner"].lower())
+    entry["default_branch"] = (found["defaultBranchRef"] or {}).get("name")
+    page = found["items"]
+    for index, raw in enumerate(page["nodes"]):
+        if raw is None:
+            entry["whole"] = False
+            continue
+        item, key = _item(source, raw, damage.get(index, ()), own), str(raw["number"])
+        old = entry["items"].get(key)
+        if old is None or old["updated_at"] < item["updated_at"]:
+            entry["items"][key] = item
+    entry["expected"] = page["totalCount"]
+    following = page["pageInfo"]["endCursor"] if page["pageInfo"]["hasNextPage"] else None
+    if page["pageInfo"]["hasNextPage"] and (not following or following == entry["next"]):
+        raise Unreadable("pages loop")
+    entry.update(next=following, listed=following is None)
+    if entry["listed"] and len(entry["items"]) < entry["expected"]:
+        entry["whole"] = False
+
+
+def _store_part(item, name, body):
+    part, node, errors = item["parts"][name], (body.get("data") or {}).get("node"), body.get("errors") or []
+    if node is None:
+        if any(error.get("type") not in ("NOT_FOUND", "FORBIDDEN") for error in errors):
+            raise Stopped("query_failed")
+        part.update(next=None, whole=False)  # Deleted, moved or out of reach since it was listed.
+        return
+    part["whole"] = part["whole"] and not errors
+    _add(part, name, node[name], item.get("head"))
+
+
+# A whole run --------------------------------------------------------------------------------
+
+class Run:
+    """Read several repositories. One that fails does not hide the others."""
+
+    def __init__(self, transport, directory, clock=time.time, origin="github", max_requests=None):
+        self.transport, self.directory, self.origin = transport, Path(directory), origin
+        self.clock, self.left, self.requests = (lambda: int(clock())), max_requests, 0
+
+    def _ask(self, name, variables):
+        if self.left is not None and self.requests >= self.left:
+            raise Stopped("request_limit", everything=True)
+        self.requests += 1
+        try:
+            response = self.transport.ask(name, variables)
+        except Interrupted:
+            raise Stopped("interrupted")
+        except NoAccess as error:
+            raise Stopped(str(error), everything=True)
+        body = response.body
+        errors = (body.get("errors") if isinstance(body, dict) else None) or []
+        if response.status == 200 and any(error.get("type") in ("RATE_LIMITED", "RATE_LIMIT") for error in errors):
+            response = Response(429, response.headers, body)  # GraphQL reports this limit with a 200.
+        if any(error.get("type") == "INVALID_CURSOR_ARGUMENTS" for error in errors):
+            raise Unreadable("the saved position is no longer valid")
+        wait = reader._rate_limit_wait(response, self.clock())
+        if wait is not None:
+            raise Stopped("rate_limited", everything=True, resume_after=wait)
+        if response.status == 401:
+            raise Stopped("gh is not signed in", everything=True)
+        if response.status != 200:
+            raise Stopped("interrupted" if response.status >= 500 else "refused")
+        return body
+
+    def _read(self, source, own, state, save):
+        """Continue the read of one source, saving every page with the position after it."""
+        entry = state["reading"].setdefault(source, {
+            "started": self.clock(), "items": {}, "next": None, "listed": False, "whole": True,
+            "expected": None, "default_branch": None})
+        try:
+            while not entry["listed"]:
+                owner, name = own.split("/")
+                body = self._ask(source, {"owner": owner, "name": name, "after": entry["next"]})
+                _store_list(source, entry, body, own)
+                save()
+            for item in entry["items"].values():
+                for name, part in item["parts"].items():
+                    while part["next"]:
+                        body = self._ask(source + "." + name, {"id": item["node"], "after": part["next"]})
+                        _store_part(item, name, body)
+                        save()
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError, Unreadable):
+            del state["reading"][source]  # These pages cannot be continued. Start over next time.
+            save()
+            raise Stopped("unexpected_response")
+        state["snapshot"][source] = state["reading"].pop(source)
+        save()
+
+    def collect(self, names):
+        """Return one report per repository, in name order."""
+        names = sorted({repository(name) for name in names})
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        opened, reports = {}, []
+        for own in names:
+            checkpoint = Checkpoint(self.directory / (own + ".json"), own)
+            try:
+                state = checkpoint.load()
+                if state["snapshot"] is None and not state["reading"]:
+                    state.update(snapshot={}, format=self.origin)
+                if state.get("format") != self.origin:
+                    raise Unreadable("state of another kind")
+                opened[own] = checkpoint, state
+            except (Unreadable, KeyError, OSError):
+                opened[own] = None
+        # One login has one limit, so a wait that any repository met holds for all of them.
+        resume = max([held[1]["resume_after"] for held in opened.values() if held], default=0)
+        halted = Stopped("rate_limited", True, resume) if self.clock() < resume else None
+        for own in names:
+            if opened[own] is None:
+                failed = dict(reason="state_unreadable", resume_after=None, entry=None, retained=False)
+                reports.append((own, {source: failed for source in SOURCES}))
+                continue
+            checkpoint, state = opened[own]
+            report = {}
+            for source in SOURCES:
+                stop = halted
+                if stop is None:
+                    try:
+                        self._read(source, own, state, lambda: checkpoint.save(state))
+                    except Stopped as error:
+                        stop = error
+                        if stop.everything:
+                            halted = stop
+                        if stop.resume_after:
+                            state["resume_after"] = stop.resume_after
+                            checkpoint.save(state)
+                whole = state["snapshot"].get(source)
+                report[source] = {
+                    "reason": stop and stop.reason, "resume_after": stop and stop.resume_after,
+                    "entry": whole or state["reading"].get(source), "retained": bool(stop and whole)}
+            reports.append((own, report))
+        return reports

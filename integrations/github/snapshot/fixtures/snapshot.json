@@ -1,0 +1,702 @@
+{
+  "version": 1,
+  "origin": "replay",
+  "as_of": "2026-01-20T12:00:00Z",
+  "max_age_seconds": 900,
+  "coverage": [
+    {
+      "repository": "example/gadgets",
+      "source": "issues",
+      "status": "complete",
+      "reason": null,
+      "observed_at": "2026-01-20T12:00:00Z",
+      "age_seconds": 0,
+      "items": 3,
+      "expected": 3,
+      "items_with_unknowns": 0,
+      "resume_after": null
+    },
+    {
+      "repository": "example/gadgets",
+      "source": "pulls",
+      "status": "complete",
+      "reason": null,
+      "observed_at": "2026-01-20T12:00:00Z",
+      "age_seconds": 0,
+      "items": 1,
+      "expected": 1,
+      "items_with_unknowns": 0,
+      "resume_after": null
+    },
+    {
+      "repository": "example/widgets",
+      "source": "issues",
+      "status": "complete",
+      "reason": null,
+      "observed_at": "2026-01-20T12:00:00Z",
+      "age_seconds": 0,
+      "items": 9,
+      "expected": 9,
+      "items_with_unknowns": 0,
+      "resume_after": null
+    },
+    {
+      "repository": "example/widgets",
+      "source": "pulls",
+      "status": "complete",
+      "reason": null,
+      "observed_at": "2026-01-20T12:00:00Z",
+      "age_seconds": 0,
+      "items": 7,
+      "expected": 7,
+      "items_with_unknowns": 0,
+      "resume_after": null
+    }
+  ],
+  "issues": [
+    {
+      "id": "example/gadgets#1",
+      "state": "open",
+      "state_reason": null,
+      "labels": [
+        "enhancement"
+      ],
+      "assignees": 0,
+      "updated_at": "2026-01-19T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#17",
+          "relation": "closes",
+          "basis": [
+            "github",
+            "keyword"
+          ],
+          "state": "open",
+          "draft": false,
+          "updated_at": "2026-01-19T00:00:00Z",
+          "merged_at": null
+        }
+      ],
+      "work": "pull_open",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/gadgets#2",
+      "state": "open",
+      "state_reason": null,
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-18T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/site#7",
+          "relation": "closes",
+          "basis": [
+            "github"
+          ],
+          "state": "open",
+          "draft": false,
+          "updated_at": "2026-01-18T00:00:00Z",
+          "merged_at": null
+        }
+      ],
+      "work": "pull_open",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/gadgets#3",
+      "state": "open",
+      "state_reason": null,
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-17T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/gadgets#4",
+          "relation": "closes",
+          "basis": [
+            "keyword"
+          ],
+          "state": "open",
+          "draft": false,
+          "updated_at": "2026-01-17T00:00:00Z",
+          "merged_at": null
+        }
+      ],
+      "work": "pull_open",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#1",
+      "state": "closed",
+      "state_reason": "completed",
+      "labels": [
+        "bug",
+        "parser",
+        "urgent"
+      ],
+      "assignees": 1,
+      "updated_at": "2026-01-03T00:00:00Z",
+      "closed_at": "2026-01-03T00:00:00Z",
+      "last_close": {
+        "at": "2026-01-03T00:00:00Z",
+        "by": "pull",
+        "commit": null,
+        "pulls": [
+          "example/widgets#11"
+        ]
+      },
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#11",
+          "relation": "closes",
+          "basis": [
+            "closed_it",
+            "github",
+            "keyword"
+          ],
+          "state": "merged",
+          "draft": false,
+          "updated_at": "2026-01-03T00:00:00Z",
+          "merged_at": "2026-01-03T00:00:00Z"
+        }
+      ],
+      "work": "closed",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#2",
+      "state": "open",
+      "state_reason": null,
+      "labels": [
+        "bug"
+      ],
+      "assignees": 1,
+      "updated_at": "2026-01-16T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#12",
+          "relation": "closes",
+          "basis": [
+            "github",
+            "keyword"
+          ],
+          "state": "open",
+          "draft": false,
+          "updated_at": "2026-01-16T00:00:00Z",
+          "merged_at": null
+        }
+      ],
+      "work": "pull_open",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#3",
+      "state": "open",
+      "state_reason": null,
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-15T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#13",
+          "relation": "closes",
+          "basis": [
+            "github",
+            "keyword"
+          ],
+          "state": "open",
+          "draft": true,
+          "updated_at": "2026-01-15T00:00:00Z",
+          "merged_at": null
+        }
+      ],
+      "work": "pull_open",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#4",
+      "state": "open",
+      "state_reason": null,
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-10T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#14",
+          "relation": "closes",
+          "basis": [
+            "keyword"
+          ],
+          "state": "merged",
+          "draft": false,
+          "updated_at": "2026-01-10T00:00:00Z",
+          "merged_at": "2026-01-10T00:00:00Z"
+        }
+      ],
+      "work": "merged_issue_open",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#5",
+      "state": "open",
+      "state_reason": "reopened",
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-08T00:00:00Z",
+      "closed_at": null,
+      "last_close": {
+        "at": "2026-01-05T00:00:00Z",
+        "by": "pull",
+        "commit": null,
+        "pulls": [
+          "example/widgets#15"
+        ]
+      },
+      "reopens": 1,
+      "reopened_at": "2026-01-08T00:00:00Z",
+      "links": [
+        {
+          "pull": "example/widgets#15",
+          "relation": "closes",
+          "basis": [
+            "closed_it",
+            "github",
+            "keyword"
+          ],
+          "state": "merged",
+          "draft": false,
+          "updated_at": "2026-01-05T00:00:00Z",
+          "merged_at": "2026-01-05T00:00:00Z"
+        }
+      ],
+      "work": "no_pull_seen",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#6",
+      "state": "open",
+      "state_reason": null,
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-16T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#11",
+          "relation": "mentions",
+          "basis": [
+            "mention"
+          ],
+          "state": "merged",
+          "draft": false,
+          "updated_at": "2026-01-03T00:00:00Z",
+          "merged_at": "2026-01-03T00:00:00Z"
+        },
+        {
+          "pull": "example/widgets#12",
+          "relation": "mentions",
+          "basis": [
+            "mention"
+          ],
+          "state": "open",
+          "draft": false,
+          "updated_at": "2026-01-16T00:00:00Z",
+          "merged_at": null
+        }
+      ],
+      "work": "mentioned_by_open_pull",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#7",
+      "state": "open",
+      "state_reason": null,
+      "labels": [
+        "good first issue"
+      ],
+      "assignees": 0,
+      "updated_at": "2026-01-14T00:00:00Z",
+      "closed_at": null,
+      "last_close": null,
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [],
+      "work": "no_pull_seen",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#8",
+      "state": "closed",
+      "state_reason": "not_planned",
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-09T00:00:00Z",
+      "closed_at": "2026-01-09T00:00:00Z",
+      "last_close": {
+        "at": "2026-01-09T00:00:00Z",
+        "by": null,
+        "commit": null,
+        "pulls": []
+      },
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [],
+      "work": "closed",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#9",
+      "state": "closed",
+      "state_reason": "completed",
+      "labels": [],
+      "assignees": 0,
+      "updated_at": "2026-01-11T00:00:00Z",
+      "closed_at": "2026-01-11T00:00:00Z",
+      "last_close": {
+        "at": "2026-01-11T00:00:00Z",
+        "by": "commit",
+        "commit": "merge-16",
+        "pulls": [
+          "example/widgets#16"
+        ]
+      },
+      "reopens": 0,
+      "reopened_at": null,
+      "links": [
+        {
+          "pull": "example/widgets#16",
+          "relation": "closes",
+          "basis": [
+            "closed_it"
+          ],
+          "state": "merged",
+          "draft": false,
+          "updated_at": "2026-01-11T00:00:00Z",
+          "merged_at": "2026-01-11T00:00:00Z"
+        }
+      ],
+      "work": "closed",
+      "work_reason": null,
+      "worker": "unknown",
+      "unknown": []
+    }
+  ],
+  "pulls": [
+    {
+      "id": "example/gadgets#4",
+      "state": "open",
+      "draft": false,
+      "created_at": "2026-01-17T00:00:00Z",
+      "updated_at": "2026-01-17T00:00:00Z",
+      "merged_at": null,
+      "closed_at": null,
+      "base": "parser",
+      "into_default": false,
+      "head": "head-g4",
+      "merge_commit": null,
+      "review": {
+        "decision": null,
+        "requested": 1,
+        "approved": 0,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "missing",
+        "failing": []
+      },
+      "closes": [
+        {
+          "issue": "example/gadgets#3",
+          "basis": [
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#11",
+      "state": "merged",
+      "draft": false,
+      "created_at": "2026-01-02T00:00:00Z",
+      "updated_at": "2026-01-03T00:00:00Z",
+      "merged_at": "2026-01-03T00:00:00Z",
+      "closed_at": "2026-01-03T00:00:00Z",
+      "base": "main",
+      "into_default": true,
+      "head": "head-11",
+      "merge_commit": "merge-11",
+      "review": {
+        "decision": "approved",
+        "requested": 0,
+        "approved": 1,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "passed",
+        "failing": []
+      },
+      "closes": [
+        {
+          "issue": "example/widgets#1",
+          "basis": [
+            "github",
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#12",
+      "state": "open",
+      "draft": false,
+      "created_at": "2026-01-12T00:00:00Z",
+      "updated_at": "2026-01-16T00:00:00Z",
+      "merged_at": null,
+      "closed_at": null,
+      "base": "main",
+      "into_default": true,
+      "head": "head-12",
+      "merge_commit": null,
+      "review": {
+        "decision": "changes_requested",
+        "requested": 0,
+        "approved": 1,
+        "approved_older_revision": 1,
+        "changes_requested": 1
+      },
+      "checks": {
+        "verdict": "failed",
+        "failing": [
+          "unit"
+        ]
+      },
+      "closes": [
+        {
+          "issue": "example/widgets#2",
+          "basis": [
+            "github",
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#13",
+      "state": "open",
+      "draft": true,
+      "created_at": "2026-01-13T00:00:00Z",
+      "updated_at": "2026-01-15T00:00:00Z",
+      "merged_at": null,
+      "closed_at": null,
+      "base": "main",
+      "into_default": true,
+      "head": "head-13",
+      "merge_commit": null,
+      "review": {
+        "decision": null,
+        "requested": 0,
+        "approved": 0,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "pending",
+        "failing": []
+      },
+      "closes": [
+        {
+          "issue": "example/widgets#3",
+          "basis": [
+            "github",
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#14",
+      "state": "merged",
+      "draft": false,
+      "created_at": "2026-01-09T00:00:00Z",
+      "updated_at": "2026-01-10T00:00:00Z",
+      "merged_at": "2026-01-10T00:00:00Z",
+      "closed_at": "2026-01-10T00:00:00Z",
+      "base": "parser",
+      "into_default": false,
+      "head": "head-14",
+      "merge_commit": "merge-14",
+      "review": {
+        "decision": null,
+        "requested": 0,
+        "approved": 0,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "missing",
+        "failing": []
+      },
+      "closes": [
+        {
+          "issue": "example/widgets#4",
+          "basis": [
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#15",
+      "state": "merged",
+      "draft": false,
+      "created_at": "2026-01-04T00:00:00Z",
+      "updated_at": "2026-01-05T00:00:00Z",
+      "merged_at": "2026-01-05T00:00:00Z",
+      "closed_at": "2026-01-05T00:00:00Z",
+      "base": "main",
+      "into_default": true,
+      "head": "head-15",
+      "merge_commit": "merge-15",
+      "review": {
+        "decision": null,
+        "requested": 0,
+        "approved": 0,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "missing",
+        "failing": []
+      },
+      "closes": [
+        {
+          "issue": "example/widgets#5",
+          "basis": [
+            "github",
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#16",
+      "state": "merged",
+      "draft": false,
+      "created_at": "2026-01-10T00:00:00Z",
+      "updated_at": "2026-01-11T00:00:00Z",
+      "merged_at": "2026-01-11T00:00:00Z",
+      "closed_at": "2026-01-11T00:00:00Z",
+      "base": "main",
+      "into_default": true,
+      "head": "head-16",
+      "merge_commit": "merge-16",
+      "review": {
+        "decision": null,
+        "requested": 0,
+        "approved": 0,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "missing",
+        "failing": []
+      },
+      "closes": [],
+      "unknown": []
+    },
+    {
+      "id": "example/widgets#17",
+      "state": "open",
+      "draft": false,
+      "created_at": "2026-01-19T00:00:00Z",
+      "updated_at": "2026-01-19T00:00:00Z",
+      "merged_at": null,
+      "closed_at": null,
+      "base": "main",
+      "into_default": true,
+      "head": "head-17",
+      "merge_commit": null,
+      "review": {
+        "decision": "review_required",
+        "requested": 2,
+        "approved": 0,
+        "approved_older_revision": 0,
+        "changes_requested": 0
+      },
+      "checks": {
+        "verdict": "passed",
+        "failing": []
+      },
+      "closes": [
+        {
+          "issue": "example/gadgets#1",
+          "basis": [
+            "github",
+            "keyword"
+          ]
+        }
+      ],
+      "unknown": []
+    }
+  ]
+}
