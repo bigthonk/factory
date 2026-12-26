@@ -420,6 +420,16 @@ class HeldTests(unittest.TestCase):
                 self.assertEqual(ids(row["unresolved"]), ["lost"])
         self.assertIn("requested head", self.row(journal(), "a")["reason"])
 
+    def test_scope_mismatch_does_not_hide_failed_verification(self):
+        events = journal()
+        events[7]["changes"][0]["paths"].append("extra.py")
+        events[8]["results"][0]["result"] = "failed"
+        row = self.row(events)
+        self.assertEqual(row["recommendation"], "escalate")
+        self.assertIn("differ from the repair plan", row["reason"])
+        self.assertIn("verification failed for lost", row["reason"])
+        self.assertEqual(ids(row["unresolved"]), ["lost"])
+
     def test_missing_evidence_is_distinct_from_failure(self):
         for index, key in ((6, "decisions"), (8, "results")):
             events = journal()
@@ -493,16 +503,24 @@ class HeldTests(unittest.TestCase):
             path = Path(home, "held.jsonl")
             path.write_text("".join(json.dumps(e) + "\n" for e in journal()), encoding="utf-8")
             script = Path(__file__).resolve().with_name("route.py")
-            command = [sys.executable, str(script), "--held", "b", str(path)]
-            done = subprocess.run(command, cwd=home, env=dict(os.environ, HOME=home),
-                                  capture_output=True, text=True, check=True)
+
+            def run(*options):
+                command = [sys.executable, str(script), *options, str(path)]
+                return subprocess.run(command, cwd=home, env=dict(os.environ, HOME=home),
+                                      capture_output=True, text=True)
+
+            done = run("--held", "b")
+            self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(json.loads(done.stdout)["issues"]["journal"], self.row(journal()))
-            for head in ("", "   "):
-                command[3] = head
-                bad = subprocess.run(command, cwd=home, env=dict(os.environ, HOME=home),
-                                     capture_output=True, text=True)
+            for options, message in [
+                (("--held", ""), "expected nonempty text in 'head'"),
+                (("--held", "   "), "expected nonempty text in 'head'"),
+                (("--held", "b", "--brief"), "--held requires JSON output"),
+                (("--held", "b", "--limit", "6"), "held mode requires the five-round limit"),
+            ]:
+                bad = run(*options)
                 self.assertEqual(bad.returncode, 2)
-                self.assertIn("expected nonempty text in 'head'", bad.stderr)
+                self.assertIn(message, bad.stderr)
             self.assertEqual(list(Path(home).iterdir()), [path])
 
 

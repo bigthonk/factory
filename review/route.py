@@ -416,8 +416,11 @@ class HeldChange(Change):
         if self.repair:
             try:
                 self.check_repair()
-                if self.verification:
-                    self.check_verification()
+            except ValueError as error:
+                self.problems.append(str(error))
+        if self.repair and self.plan and self.verification:
+            try:
+                self.check_verification()
             except ValueError as error:
                 self.problems.append(str(error))
         check = self.checks.get(self.head, "missing")
