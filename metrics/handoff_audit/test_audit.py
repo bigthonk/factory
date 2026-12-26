@@ -79,6 +79,7 @@ class History(unittest.TestCase):
         result = report(self.data)
         self.assertEqual(result["project_gaps"]["unjoined_memory_rows"], 5)
         self.assertEqual(result["summary"]["coverage"]["unlinked"], 1)
+        self.assertEqual(aggregate(result)["project_gaps"], result["project_gaps"])
         self.assertEqual(result["summary"]["handoffs"], 0)
         del self.events[0]
         self.assertIsNone(report(self.data)["issues"][0]["elapsed_minutes"])
@@ -203,6 +204,7 @@ class Evidence(unittest.TestCase):
                          dict(self.mem[2], id="other", minute=1, captured=1, attempt="first")])
         self.facts["request"] = "other"
         self.assertIsNone(pair(self.data)["delivery_miss"])
+        self.assertEqual(aggregate(report(self.data))["project_gaps"]["unresolved_requests"], 1)
 
     def test_worker_omission_requires_opportunity(self):
         data = scenario("never_asked")["demo"]
@@ -229,6 +231,38 @@ class Evidence(unittest.TestCase):
         data["memory"][-1]["id"] = "unexpected"
         with self.assertRaises(ValueError):
             report(data)
+
+    def add_writer(self, data, minute):
+        data["memory"].extend([
+            dict(self.mem[0], minute=0, attempt="first", id="assignment", worker="author"),
+            dict(issue="sample", attempt="first", id="write", kind="wrote", minute=minute,
+                 record="decision", evidence="old")])
+
+    def test_omission_can_be_repaired_mid_attempt(self):
+        data = scenario("writer_omission")["demo"]
+        self.add_writer(data, 4)
+        data["memory"].append(dict(self.mem[2], id="later", minute=5))
+        data["audit"][0]["delivered"] = True
+        p = pair(data)
+        self.assertTrue(p["writer_omission"] and p["delivered"])
+        self.assertFalse(p["available"])
+        self.assertEqual(p["writer_rows"], [6])
+        data["memory"][-1]["minute"] = 3
+        with self.assertRaises(ValueError):
+            report(data)
+
+    def test_targeted_request_before_evidence_existed(self):
+        data = scenario("retrieval_miss")["demo"]
+        self.add_writer(data, 2)
+        data["memory"][0]["minute"] = data["memory"][2]["minute"] = 1
+        self.assertTrue(pair(data)["available"])
+        self.assertIsNone(pair(data)["retrieval_miss"])
+
+    def test_visibility_lost_before_lookup(self):
+        data = scenario("retrieval_miss")["demo"]
+        self.assertTrue(pair(data)["retrieval_miss"])
+        data["memory"].insert(2, dict(self.mem[1], id="revoked", minute=4, evidence=[]))
+        self.assertIsNone(pair(data)["retrieval_miss"])
 
     def test_every_failure_has_a_replay(self):
         for k in (*PROBLEMS, *LOSSES, "failed_checks", "reopened"):
@@ -272,6 +306,15 @@ class Command(unittest.TestCase):
     def test_invalid_row_location_is_safe(self):
         result = self.run_cli('{"private":{"events":[{"id":"private"}]}}')
         self.assertEqual(result.stderr, "Invalid events row 1.\n")
+
+    def test_history_errors_locate_the_conflicting_row(self):
+        data = load(SAMPLE, "demo")
+        data["audit"].append(dict(data["audit"][1], id="private"))
+        result = self.run_cli(json.dumps({"private": data}))
+        self.assertEqual(result.stderr, "Invalid audit row 4.\n")
+        data["memory"].append(dict(data["memory"][0], id="private"))
+        result = self.run_cli(json.dumps({"private": data}))
+        self.assertEqual(result.stderr, "Invalid memory row 7.\n")
 
     def test_fail_closed(self):
         for payload in ('{"private": {}, "private": {}}', '{"private":{"events":[{"id":"private"}]}}',

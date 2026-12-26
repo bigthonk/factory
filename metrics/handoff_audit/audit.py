@@ -3,7 +3,7 @@ from collections import defaultdict
 
 from metrics.memory import report as memory
 from metrics.scorecard import scorecard
-from .inputs import fields, first_acceptances, key, require, stream, validate
+from .inputs import RowError, fields, first_acceptances, key, require, stream, validate
 
 STAGES = ("available", "delivered", "opened", "cited", "used", "verified")
 LOSSES = ("writer_omission", "never_asked", "retrieval_miss", "delivery_miss",
@@ -64,40 +64,49 @@ def action_results(facts, reads, authors, accepted, changes, landings):
                 stale_after_read=any_known(ignored) if ignored else None)
 
 
-def handoff(name, facts, rows, snapshot, authors, accepted, changes, landings, connected):
-    available = None if snapshot is None else name in snapshot
+def handoff(name, facts, rows, available, authors, accepted, changes, landings, connected):
     delivered = facts.get("delivered")
     opened = contains(rows, "read", name)
     cited = contains(rows, "cited", name)
     request = facts.get("request")
-    lookup = next((e for _, e in rows if e["kind"] == "lookup" and e["id"] == request), None)
+    lookup = next(((n, e) for n, e in rows if e["kind"] == "lookup" and e["id"] == request), None)
     returned = contains(rows, "lookup", name)
-    if facts.get("recorded") is False:
-        require(not delivered and not returned)
+    miss = None
+    if available and lookup and lookup[1]["status"] in ("ok", "no_hits"):
+        # A start snapshot cannot establish availability at an earlier preflight.
+        number, result = lookup
+        at_lookup = next((e for n, e in reversed(rows) if e["kind"] == "available"
+                          and (e["minute"], n) < (result["minute"], number)), None)
+        if at_lookup and name in at_lookup["evidence"]:
+            miss = name not in result["evidence"]
     # A prefetch or another request can already have found this item.
     can_ask = connected and not returned and not opened and not cited
     request_known = request is False or lookup is not None
-    healthy = lookup is not None and lookup["status"] in ("ok", "no_hits")
     results = action_results(facts, rows, authors, accepted, changes, landings)
     return dict(
         available=available, delivered=delivered, opened=opened, cited=cited, **results,
         writer_omission=when("recorded" in facts, facts.get("recorded") is False),
         never_asked=when(available and delivered is False and can_ask and request_known, request is False),
-        retrieval_miss=(name not in lookup["evidence"]) if available and healthy else None,
+        retrieval_miss=miss,
         delivery_miss=when(returned and delivered is not None, not delivered),
         unopened=when(delivered and opened is not None, not opened),
         unused=when(opened and results["used"] is not None, not results["used"]),
     )
 
 
+def audit_check(condition, line):
+    if not condition:
+        raise RowError(f"Invalid audit row {line}.")
+
+
 def observations(rows):
     outcome, handoffs = (None, {}), {}
     for n, row in rows:
         if row["kind"] == "outcome":
-            require(outcome[0] is None)
+            audit_check(outcome[0] is None, n)
             outcome = n, row
         else:
-            require(row["evidence"] not in handoffs)
+            audit_check(row["evidence"] not in handoffs, n)
             handoffs[row["evidence"]] = n, row
     return outcome, handoffs
 
@@ -106,7 +115,7 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
     start, stop = span["start"], span["stop"]
     end = min(accepted, stop) if stop is not None else accepted
     rows = [(n, e) for n, e in mem if start is not None and e["minute"] <= end
-            and (start <= e["minute"] or e["kind"] == "lookup")]
+            and (start <= e["minute"] or e["kind"] in ("lookup", "available"))]
     (outcome_line, outcome), inventory = observations(audit)
     statuses = [e["status"] for _, e in rows if e["kind"] == "lookup"]
     connected = outcome.get("connected")
@@ -124,15 +133,15 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
         repeat_investigations=outcome.get("repeat_investigations"),
         handoffs=[], unknown_origin=0, own=0,
         **{basis: span["costs"].get(basis) for basis in COSTS})
-    snapshots = [e for _, e in mem if e["kind"] == "available" and start is not None and e["minute"] <= start]
-    snapshot = set(snapshots[-1]["evidence"]) if snapshots else None
-    result["snapshot"] = snapshot is not None
+    snapshots = [e for _, e in rows if e["kind"] == "available" and e["minute"] <= start]
+    snapshot = set(snapshots[-1]["evidence"]) if snapshots else set()
+    result["snapshot"] = bool(snapshots)
     if not worker or assignment["memory"] == "off" or start is None:
         result["unlinked"] = len(inventory)
         return result
     result["unlinked"] = 0
     # Include known cross-worker items even if no supplemental audit was captured.
-    for name in sorted((snapshot or set()) | inventory.keys()):
+    for name in sorted(snapshot | inventory.keys()):
         line, facts = inventory.get(name, (None, {}))
         earlier = [(n, who) for minute, n, who in writers[name] if minute < start]
         sources = {who for _, who in earlier}
@@ -141,16 +150,27 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
         if worker in sources or not sources:
             result["own" if worker in sources else "unknown_origin"] += 1
             continue
+        writer_rows = [n for n, _ in earlier]
         if facts.get("recorded") is False:
-            require(name not in (snapshot or set()) and not earlier)
+            audit_check(name not in snapshot and not earlier, line)
+            returns = [(e["minute"], n) for n, e in rows
+                       if e["kind"] == "lookup" and name in e["evidence"]]
+            if returns or facts.get("delivered"):
+                # An omission at start can be repaired before the first return.
+                late = [n for minute, n, _ in writers[name]
+                        if start <= minute <= min(end, facts["minute"])
+                        and (not returns or (minute, n) < returns[0])]
+                audit_check(late, line)
+                writer_rows.extend(late)
         if "actions" in facts:
             for action in facts["actions"]:
-                require(start <= action["minute"] and (stop is None or action["minute"] <= stop))
+                audit_check(start <= action["minute"] and (stop is None or action["minute"] <= stop), line)
             facts = dict(facts, actions=[a for a in facts["actions"] if a["minute"] <= accepted])
         authors = sources | {worker} | {who for _, _, who in writers[name]}
-        values = handoff(name, facts, rows, snapshot, authors, accepted, changes, landings, connected)
+        available = name in snapshot if snapshots else None
+        values = handoff(name, facts, rows, available, authors, accepted, changes, landings, connected)
         result["handoffs"].append(dict(
-            audit_row=line, writer_rows=[n for n, _ in earlier],
+            audit_row=line, writer_rows=writer_rows,
             evidence=memory_label(mem, name), **values))
     return result
 
@@ -221,7 +241,15 @@ def build(project, start, end, as_of):
     assignments = {key(e) for _, e in mem if e["kind"] == "assigned"}
     joinable = ran & assignments
     linked = [(n, e) for n, e in mem if key(e) in joinable]
-    sidecar = memory.collect(linked, ran)
+    sidecar = memory.Sidecar()
+    lookups = set()
+    for n, e in linked:
+        try:
+            sidecar.add(e, ran)
+        except memory.InputError:
+            raise RowError(f"Invalid memory row {n}.") from None
+        if e["kind"] == "lookup":
+            lookups.add((key(e), e["id"]))
     histories, records = defaultdict(list), defaultdict(list)
     extras, writers = defaultdict(list), defaultdict(list)
     landings, contents = {}, defaultdict(set)
@@ -283,13 +311,15 @@ def build(project, start, end, as_of):
     return dict(
         window=dict(start=start, end=end, as_of=as_of),
         project_gaps=dict(unjoined_memory_rows=len(mem) - len(linked),
-                          unmatched_audit_rows=sum(key(e) not in ran for _, e in audit)),
+                          unmatched_audit_rows=sum(key(e) not in ran for _, e in audit),
+                          unresolved_requests=sum(isinstance(e.get("request"), str) and
+                                                  (key(e), e["request"]) not in lookups for _, e in audit)),
         summary=summarize(issues), matched=compare(groups), examples=paths(issues), issues=issues)
 
 
 def aggregate(report):
     """No path, identifier, date, dollar amount or duration leaves the local view."""
-    counts = report["summary"].copy()
+    counts = dict(report["summary"], project_gaps=report["project_gaps"])
     for unit in ("per_attempt", "per_issue"):
         counts[unit] = {k: dict(recorded=v["recorded"], missing=v["missing"])
                         for k, v in counts[unit].items()}
