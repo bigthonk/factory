@@ -1,0 +1,56 @@
+As of 2026-02-10T12:00:00Z: 7 to act on, 5 waiting, 1 unknown
+
+ACT
+1. demo/app#14 at head-14, idle 33.0h, holds up 3
+   owner: fix "unit"
+   failing_checks: failed on the current head head-14 with no passing run there
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+2. demo/app#17 at head-17, idle 33.0h, holds up 1
+   owner: resolve the conflict with the base branch
+   conflict: GitHub cannot merge head-17 cleanly
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+3. demo/app#19 at head-19, idle 33.0h, holds up 0
+   owner: answer or resolve 1 review thread(s)
+   unresolved_review: the last word is not known to be the owner's
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+4. demo/app#20 at head-20, idle 33.0h, holds up 0
+   operator: assign someone to resolve the conflict with the base branch
+   missing_owner: nobody is assigned and no personal account wrote it
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+   then: owner: resolve the conflict with the base branch
+5. demo/app#12 at head-12, idle 30.0h, holds up 0
+   operator: decide whether to merge head-12
+   awaiting_merge: nothing in the export blocks it
+   last progress: a check gave a new result at 2026-02-09T06:00:00Z
+   note: "unit" failed on this head, then passed on a rerun
+   ... and 2 more
+
+WAIT
+1. demo/app#15 at head-15, idle 33.0h, holds up 1
+   demo/app#14: land demo/app#14
+   pending_dependency: this change is stacked on it
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+2. demo/app#13 at head-13, idle 34.0h, holds up 0
+   owner: finish the draft
+   draft: the owner has not marked it ready
+   last progress: a check gave a new result at 2026-02-09T02:00:00Z
+   then: owner: fix "unit"; reviewer: review the current head head-13
+3. demo/app#16 at head-16, idle 33.0h, holds up 0
+   demo/app#15: land demo/app#15
+   pending_dependency: this change is stacked on it
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+4. demo/app#21 at head-21, idle 33.0h, holds up 0
+   demo/app#14: land demo/app#14
+   pending_dependency: demo/app#5 is blocked by open issue demo/app#4
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+5. demo/app#23 at head-23, idle 1.0h, holds up 0
+   ci: finish "unit"
+   pending_checks: still queued or running on head-23
+   last progress: head commit was made at 2026-02-10T11:00:00Z
+
+CANNOT TELL
+1. demo/app#22 at head-22, idle 33.0h, holds up 0
+   operator: look on GitHub, or export again with access, for checks
+   unknown: nothing seen blocks it, but not everything was seen
+   last progress: review of the current head at 2026-02-09T03:00:00Z
+   not known: checks, not every check on the current head was read

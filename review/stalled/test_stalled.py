@@ -1,0 +1,348 @@
+import copy
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from export import read, when
+from stalled import render, triage
+from synthetic import AS_OF, SAMPLE, at, issue, linked, page, pull, review, run, sample, suite, thread
+
+HERE = Path(__file__).parent
+
+
+def report(*pages, trunks=(), shared=(), as_of=AS_OF, patience=4):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "export.json"
+        path.write_text(json.dumps(list(pages)), encoding="utf-8")
+        pulls, partial = read([path], trunks, shared)
+    return triage(pulls, partial, when(as_of), patience)
+
+
+def by_pull(result):
+    return {row["pull"]: row for status in ("actionable", "waiting", "unknown") for row in result[status]}
+
+
+def row(raw, *others, **options):
+    return by_pull(report(page(raw, *others), **options))["demo/app#%d" % raw["number"]]
+
+
+def checks(*runs, **options):
+    return row(pull(1, suites=[suite(*runs)]), **options)
+
+
+class Case(unittest.TestCase):
+    def expect(self, found, status, category, role, action=None):
+        self.assertEqual((status, category, role), (found["status"], found["category"], found["next_role"]))
+        if action:
+            self.assertIn(action, found["action"])
+
+
+class ScenarioTests(Case):
+    """Each replay the issue asks for, from the committed export."""
+
+    @classmethod
+    def setUpClass(cls):
+        pulls, partial = read([SAMPLE])
+        cls.report = triage(pulls, partial, when(AS_OF))
+        cls.rows = by_pull(cls.report)
+
+    def check(self, number, status, category, role, action, reason):
+        found = self.rows["demo/app#%d" % number]
+        self.expect(found, status, category, role)
+        self.assertEqual((action, reason), (found["action"], found["reason"]))
+        self.assertEqual("head-%d" % number, found["head"])
+        return found
+
+    def test_new_commit_after_approval(self):
+        found = self.check(11, "actionable", "outdated_approval", "reviewer", "review the current head head-11",
+                           "the approval covers head-11-old, and nobody has been asked")
+        self.assertEqual("2026-02-09T13:00:00Z", found["last_progress"]["at"])
+
+    def test_superseded_failed_check(self):
+        found = self.check(12, "actionable", "awaiting_merge", "operator", "decide whether to merge head-12",
+                           "nothing in the export blocks it")
+        self.assertEqual(['"unit" failed on this head, then passed on a rerun'], found["notes"])
+
+    def test_draft(self):
+        found = self.check(13, "waiting", "draft", "owner", "finish the draft",
+                           "the owner has not marked it ready")
+        self.assertEqual(["failing_checks", "missing_review"], [step["category"] for step in found["then"]])
+
+    def test_stacked_changes(self):
+        self.check(14, "actionable", "failing_checks", "owner", 'fix "unit"',
+                   "failed on the current head head-14 with no passing run there")
+        self.check(15, "waiting", "pending_dependency", "demo/app#14", "land demo/app#14",
+                   "this change is stacked on it")
+        self.check(16, "waiting", "pending_dependency", "demo/app#15", "land demo/app#15",
+                   "this change is stacked on it")
+
+    def test_genuine_conflict(self):
+        self.check(17, "actionable", "conflict", "owner", "resolve the conflict with the base branch",
+                   "GitHub cannot merge head-17 cleanly")
+
+    def test_flaky_retry(self):
+        self.check(18, "actionable", "failing_checks", "operator", 'rerun "unit" once',
+                   "it passed and then failed on the same head head-18, so the result looks flaky; "
+                   "GitHub would still allow a merge")
+
+    def test_missing_owner(self):
+        self.check(20, "actionable", "missing_owner", "operator",
+                   "assign someone to resolve the conflict with the base branch",
+                   "nobody is assigned and no personal account wrote it")
+
+    def test_linked_issue_dependency(self):
+        self.check(21, "waiting", "pending_dependency", "demo/app#14", "land demo/app#14",
+                   "demo/app#5 is blocked by open issue demo/app#4")
+
+    def test_refused_checks_are_unknown_not_absent(self):
+        found = self.rows["demo/app#22"]
+        self.expect(found, "unknown", "unknown", "operator")
+        self.assertEqual(["checks"], list(found["unknown"]))
+        self.assertEqual([], found["notes"])
+
+    def test_worklist_ranks_age_times_downstream_work(self):
+        self.assertEqual([14, 17, 19, 20, 12, 18, 11],
+                         [int(row["pull"].split("#")[1]) for row in self.report["actionable"]])
+        first, second = self.report["actionable"][:2]
+        self.assertEqual((33.0, {"pulls": 3, "issues": 0}, 132.0),
+                         (first["idle_hours"], first["downstream"], first["delay_hours"]))
+        self.assertEqual(({"pulls": 0, "issues": 1}, 66.0), (second["downstream"], second["delay_hours"]))
+
+    def test_committed_sample_matches_its_builder(self):
+        self.assertEqual(sample(), json.loads(SAMPLE.read_text(encoding="utf-8")))
+
+
+class CheckTests(Case):
+    def test_retry_in_progress_is_waiting(self):
+        found = checks(run(1, conclusion="FAILURE"), run(2, conclusion=None, start=at(10, 11)))
+        self.expect(found, "waiting", "pending_checks", "ci")
+
+    def test_queued_retry_without_a_start_time_supersedes(self):
+        found = checks(run(1, conclusion="FAILURE"), dict(run(2, conclusion=None), startedAt=None, status="QUEUED"),
+                       patience=100)
+        self.expect(found, "waiting", "pending_checks", "ci")
+
+    def test_check_running_past_patience_is_actionable(self):
+        self.expect(checks(run(1, conclusion=None)), "actionable", "pending_checks", "ci")
+
+    def test_failing_twice_is_genuine(self):
+        found = checks(run(1, conclusion="FAILURE"), run(2, conclusion="FAILURE", start=at(9, 3), end=at(9, 4)))
+        self.expect(found, "actionable", "failing_checks", "owner", "fix")
+
+    def test_repeated_flakiness_goes_to_the_owner(self):
+        found = checks(run(1, conclusion="FAILURE"), run(2, start=at(9, 3), end=at(9, 4)),
+                       run(3, conclusion="FAILURE", start=at(9, 5), end=at(9, 6)))
+        self.expect(found, "actionable", "failing_checks", "owner", "reliable")
+
+    def test_overlapping_jobs_with_one_name_do_not_hide_a_failure(self):
+        found = checks(run(1, conclusion="FAILURE", start=at(9, 1), end=at(9, 3)), run(2, start=at(9, 2), end=at(9, 4)))
+        self.expect(found, "actionable", "failing_checks", "owner", "fix")
+
+    def test_same_name_in_another_workflow_does_not_supersede(self):
+        found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE")),
+                                    suite(run(2, start=at(9, 5), end=at(9, 6)), workflow="docs")]))
+        self.expect(found, "actionable", "failing_checks", "owner", "fix")
+
+    def test_a_newer_unfinished_suite_is_a_retry(self):
+        found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE")),
+                                    suite(status="QUEUED", conclusion=None, created=at(10, 11))]))
+        self.expect(found, "waiting", "pending_checks", "ci")
+
+    def test_cancelled_is_rerun_once_then_investigated(self):
+        self.expect(checks(run(1, conclusion="CANCELLED")), "actionable", "failing_checks", "operator", "rerun")
+        found = checks(run(1, conclusion="CANCELLED"), run(2, conclusion="TIMED_OUT", start=at(9, 3), end=at(9, 4)))
+        self.expect(found, "actionable", "failing_checks", "operator", "keeps stopping")
+
+    def test_workflow_waiting_for_approval(self):
+        found = row(pull(1, suites=[suite(conclusion="ACTION_REQUIRED")]))
+        self.expect(found, "actionable", "failing_checks", "operator", "may run")
+
+    def test_workflow_that_never_ran_is_noted_and_unused_app_suite_is_not(self):
+        found = row(pull(1, suites=[suite(conclusion="STARTUP_FAILURE"),
+                                    suite(workflow=None, app="helper", status="QUEUED", conclusion=None)]))
+        self.expect(found, "actionable", "awaiting_merge", "operator")
+        self.assertEqual(['"tests" ended before running any job'], found["notes"])
+
+    def test_a_newer_suite_replaces_one_that_never_ran(self):
+        found = row(pull(1, suites=[suite(conclusion="ACTION_REQUIRED"), suite(run(1), created=at(9, 2))]))
+        self.assertEqual(("awaiting_merge", []), (found["category"], found["notes"]))
+
+    def test_no_checks_is_a_noted_negative_result(self):
+        found = row(pull(1, suites=[]))
+        self.assertEqual("awaiting_merge", found["category"])
+        self.assertEqual(["no checks are reported on this head"], found["notes"])
+
+    def test_commit_statuses_count(self):
+        for state, category in (("FAILURE", "failing_checks"), ("PENDING", "pending_checks"), ("SUCCESS", "awaiting_merge")):
+            found = row(pull(1, statuses=[{"context": "build", "state": state, "createdAt": at(9, 2)}]))
+            self.assertEqual(category, found["category"])
+
+    def test_results_for_another_head_are_not_used(self):
+        raw = pull(1, suites=[suite(run(1, conclusion="FAILURE"))], headRefOid="head-new", reviews=[review(commit="head-new")])
+        found = row(raw)
+        self.expect(found, "unknown", "unknown", "operator")
+
+    def test_a_failure_in_a_partial_list_is_unknown_but_named(self):
+        part = suite(run(1, conclusion="FAILURE"))
+        part["checkRuns"]["pageInfo"]["hasNextPage"] = True
+        found = row(pull(1, suites=[part]))
+        self.expect(found, "unknown", "unknown", "operator")
+        self.assertEqual(['"unit" failed among the checks that were read'], found["notes"])
+
+
+class ReviewTests(Case):
+    def test_approval_of_an_old_head_that_github_still_accepts(self):
+        found = row(pull(1, reviews=[review(commit="old")], reviewDecision="APPROVED"))
+        self.expect(found, "actionable", "outdated_approval", "reviewer")
+
+    def test_requested_review_waits_then_is_actionable(self):
+        raw = pull(1, reviews=[], requested=at(10, 10))
+        self.expect(row(raw), "waiting", "missing_review", "reviewer")
+        self.expect(row(raw, patience=1), "actionable", "missing_review", "reviewer")
+
+    def test_requested_changes_turn_to_the_reviewer_after_a_push(self):
+        self.expect(row(pull(1, reviews=[review("CHANGES_REQUESTED", "head-1")])),
+                    "actionable", "unresolved_review", "owner")
+        self.expect(row(pull(1, reviews=[review("CHANGES_REQUESTED", "old")])),
+                    "actionable", "unresolved_review", "reviewer")
+
+    def test_thread_turn_follows_the_last_comment(self):
+        self.expect(row(pull(1, threads=[thread()])), "actionable", "unresolved_review", "owner")
+        self.expect(row(pull(1, threads=[thread("author")])), "actionable", "unresolved_review", "reviewer")
+        self.expect(row(pull(1, threads=[thread("author")]), shared=["Author"]),
+                    "actionable", "missing_owner", "operator")
+
+    def test_one_approval_can_be_too_few(self):
+        found = row(pull(1, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"))
+        self.expect(found, "actionable", "missing_review", "reviewer", "further approval")
+
+    def test_dismissed_request_for_changes_is_not_an_approval(self):
+        found = row(pull(1, reviews=[], withdrawn=[("CHANGES_REQUESTED", "old")]))
+        self.expect(found, "actionable", "missing_review", "reviewer")
+
+    def test_verdicts_the_export_does_not_show_are_unknown(self):
+        for decision in ("APPROVED", "CHANGES_REQUESTED"):
+            found = row(pull(1, reviews=[], reviewDecision=decision))
+            self.assertEqual(("unknown", ["reviews"]), (found["status"], list(found["unknown"])))
+
+
+class DependencyTests(Case):
+    def test_own_work_on_a_stacked_change_is_not_hidden(self):
+        child = pull(2, base="part", parents=[{"number": 1, "state": "OPEN"}], mergeable="CONFLICTING")
+        found = row(child, pull(1))
+        self.expect(found, "actionable", "conflict", "owner")
+        self.assertEqual("land demo/app#1", found["then"][0]["action"])
+
+    def test_base_that_already_landed_or_vanished(self):
+        merged = pull(1, base="part", parents=[{"number": 9, "state": "MERGED"}])
+        self.expect(row(merged), "actionable", "pending_dependency", "owner", "live base")
+        self.assertEqual("awaiting_merge", row(merged, trunks=["part"])["category"])
+        self.expect(row(pull(1, base="part", baseRef=None)), "actionable", "pending_dependency", "owner", "live base")
+
+    def test_dependency_loop(self):
+        found = row(pull(1, base="b", parents=[{"number": 2, "state": "OPEN"}]),
+                    pull(2, base="a", parents=[{"number": 1, "state": "OPEN"}]))
+        self.expect(found, "actionable", "pending_dependency", "operator", "loop")
+        self.assertEqual({"pulls": 1, "issues": 0}, found["downstream"])
+
+    def test_closing_both_ends_of_a_dependency_is_not_a_loop(self):
+        both = pull(1, closes=[issue(8, blocking=[linked(9)]), issue(9, blocked_by=[linked(8)])])
+        other = pull(2, closes=[issue(8, blocking=[linked(9)])])
+        self.assertEqual("awaiting_merge", row(both, other)["category"])
+
+    def test_blocking_issue_with_no_pull_request(self):
+        found = row(pull(1, closes=[issue(8, blocked_by=[linked(9), linked(7, "CLOSED")])]))
+        self.expect(found, "actionable", "pending_dependency", "operator", "get demo/app#9 moving")
+
+    def test_blocker_this_account_cannot_see(self):
+        hidden = issue(8)
+        hidden["issueDependenciesSummary"]["blockedBy"] = 1
+        result = report(page(pull(1, closes=[hidden])))
+        self.assertEqual(["dependencies"], list(result["unknown"][0]["unknown"]))
+        self.assertIn("holds up at least 0", render(result, 5))
+
+    def test_parent_missing_from_the_export_is_not_hidden(self):
+        found = row(pull(2, base="part", parents=[{"number": 1, "state": "OPEN"}]))
+        self.expect(found, "actionable", "pending_dependency", "demo/app#1")
+
+
+class OtherTests(Case):
+    def test_merge_states(self):
+        self.expect(row(pull(1, mergeStateStatus="BEHIND")), "actionable", "behind_base", "owner")
+        self.expect(row(pull(1, mergeStateStatus="BLOCKED")), "actionable", "unexplained_block", "operator")
+        self.expect(row(pull(1, mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")), "unknown", "unknown", "operator")
+        self.expect(row(pull(1, isInMergeQueue=True), patience=100), "waiting", "awaiting_merge", "operator")
+
+    def test_every_refused_field_is_unknown_and_never_ready(self):
+        base = ["repository", "pullRequests", "nodes", 0]
+        commit = ["commits", "nodes", 0, "commit"]
+        for topic, path in (("mergeability", ["mergeable"]), ("mergeability", ["mergeStateStatus"]),
+                            ("reviews", ["reviewDecision"]), ("reviews", ["reviewRequests"]),
+                            ("reviews", ["latestOpinionatedReviews"]), ("reviews", ["dismissed"]),
+                            ("review threads", ["reviewThreads"]), ("dependencies", ["closingIssuesReferences"]),
+                            ("progress", ["progress"]), ("checks", ["commits"]), ("checks", commit + ["status"]),
+                            ("checks", commit + ["checkSuites"])):
+            with self.subTest(path=path):
+                raw = pull(1)
+                node = raw
+                for step in path[:-1]:
+                    node = node[step]
+                node[path[-1]] = None
+                result = report(page(raw, errors=[{"path": base + path, "message": "refused"}]))
+                self.assertEqual([topic], list(result["unknown"][0]["unknown"]))
+
+    def test_refused_author_leaves_ownership_unknown_but_a_deleted_one_does_not(self):
+        raw = pull(1, author=None, mergeStateStatus="BEHIND")
+        self.assertEqual("missing_owner", row(raw)["category"])
+        path = ["repository", "pullRequests", "nodes", 0, "author"]
+        found = report(page(copy.deepcopy(raw), errors=[{"path": path}]))["actionable"][0]
+        self.assertEqual(("behind_base", ["ownership"]), (found["category"], list(found["unknown"])))
+
+    def test_incomplete_pull_request_list_is_reported(self):
+        for result in (report(page(pull(1), more=True)), report(page(pull(1), total=2))):
+            self.assertEqual(["demo/app"], result["incomplete_lists"])
+            self.assertIn("INCOMPLETE", render(result, 5))
+
+    def test_progress_ignores_repeats_and_future_clocks(self):
+        found = row(pull(1, committed=at(20, 0), suites=[suite(
+            run(1, conclusion="FAILURE"), run(2, conclusion="FAILURE", start=at(9, 8), end=at(9, 9)))]))
+        self.assertEqual("2026-02-09T03:00:00Z", found["last_progress"]["at"])
+        found = row(pull(1, moved=[("ReadyForReviewEvent", at(9, 20))]))
+        self.assertEqual({"at": "2026-02-09T20:00:00Z", "event": "marked ready for review"}, found["last_progress"])
+
+    def test_check_names_cannot_control_the_terminal(self):
+        text = render(report(page(pull(1, suites=[suite(run(1, name="a\x1b[2J\nb", conclusion="FAILURE"))]))), 5)
+        self.assertNotIn("\x1b", text)
+        self.assertIn('"a\\u001b[2J\\nb"', text)
+
+    def test_logins_never_reach_the_output(self):
+        text = json.dumps(report(*sample()))
+        for login in ('"author"', "updates"):
+            self.assertNotIn(login, text.replace('"owner": "author"', ""))
+
+    def test_unusable_input_is_rejected(self):
+        for pages in ([], [{"data": {"repository": None}}], [{"data": None, "errors": [{"message": "bad"}]}], [{"x": 1}]):
+            with self.subTest(pages=pages), self.assertRaises(ValueError):
+                report(*pages)
+        with self.assertRaisesRegex(ValueError, "earlier"):
+            report(page(pull(1)), as_of="2026-02-01T00:00:00Z")
+
+    def test_command_matches_the_documented_output(self):
+        command = [sys.executable, str(HERE / "stalled.py"), str(SAMPLE), "--as-of", AS_OF]
+        shown = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+        self.assertEqual((HERE / "fixtures" / "expected.txt").read_text(encoding="utf-8"), shown)
+        self.assertEqual("recommendation only",
+                         json.loads(subprocess.run(command + ["--json"], capture_output=True, check=True).stdout)["mode"])
+
+    def test_query_only_reads(self):
+        text = (HERE / "export.graphql").read_text(encoding="utf-8")
+        self.assertNotIn("mutation", text)
+        for field in ("title", "body", "bodyText", "url"):
+            self.assertNotIn(field, text.split("\n", 1)[1].split())
+
+
+if __name__ == "__main__":
+    unittest.main()
