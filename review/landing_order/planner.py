@@ -10,14 +10,17 @@ def names(values):
             and len(values) == len(set(values)))
 
 
+def valid_tips(tips):
+    return (isinstance(tips, dict) and all(map(label, tips)) and all(map(label, tips.values()))
+            and len(set(tips.values())) == len(tips))
+
+
 def valid_pin(pin):
     if not isinstance(pin, dict) or not all(map(label, (
             pin.get("repo"), pin.get("base"), pin.get("generation")))):
         return False
     tips = pin.get("revisions")
-    return (isinstance(tips, dict) and pin["base"] in tips
-            and all(map(label, tips)) and all(map(label, tips.values()))
-            and len(set(tips.values())) == len(tips))
+    return valid_tips(tips) and pin["base"] in tips
 
 
 def valid_path(path):
@@ -96,8 +99,7 @@ def composition(reports, pin, work):
         subsets = report.get("subsets", [])
         if (report.get("base") != base or not names(branches) or len(branches) < 2
                 or base in branches or not isinstance(subsets, list)
-                or not isinstance(tips, dict) or set(tips) != {base, *branches}
-                or not all(map(label, tips.values()))):
+                or not valid_tips(tips) or set(tips) != {base, *branches}):
             raise ValueError
         members = set(branches)
         for trial_index, trial in enumerate([report, *subsets]):
@@ -184,7 +186,9 @@ def plan(data):
         return reject("stale_snapshot")
 
     heads, reports = data.get("heads"), data.get("reports")
-    if not isinstance(heads, list) or not isinstance(reports, list):
+    if any(value is not None and not isinstance(value, list) for value in (heads, reports)):
+        raise ValueError
+    if heads is None or reports is None:
         return reject("unknown_inventory")
     branches = [h.get("branch") for h in heads if isinstance(h, dict)]
     if (len(heads) != len(branches) or not names(branches)

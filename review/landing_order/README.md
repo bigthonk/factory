@@ -64,7 +64,8 @@ These fields extend the workflow locally. No shared schema changes.
   file/directory overlaps prevent grouping even with a clean receipt.
 - `reports` is an array of unmodified composition results. Use `[]` for a
   known empty inventory and `null` for unavailable data. Match base and
-  participating tips for each trial, including diagnostic subsets. Ignore
+  participating tips for each trial, including diagnostic subsets.
+  Duplicate tips invalidate the entire report. Ignore
   stale trials after validating their status and any claimed clean exit.
   An unpinned inconclusive report contains only `status` and `reason`.
   An inconclusive result supplies no verification. Any current
@@ -75,8 +76,9 @@ These fields extend the workflow locally. No shared schema changes.
 
 An evaluated preview exits 0 even if empty. Holds distinguish `blocked`,
 `unknown` and `stale` in order of composition failure, mergeability, review,
-checks, dependencies and paths. Malformed JSON, duplicate keys or invalid
-receipt structure exit 2 without a preview.
+checks, dependencies and paths. Malformed JSON, duplicate keys, a supplied
+non-null inventory of the wrong type or invalid receipt structure exit 2
+without a preview.
 
 ## Ordering and cost model
 

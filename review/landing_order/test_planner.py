@@ -147,12 +147,26 @@ class Replay(unittest.TestCase):
                 self.assertEqual(self.held()["notes"], expected)
 
     def test_missing_inventory_vs_no_known_compositions(self):
+        for field in ("heads", "reports"):
+            self.assertEqual(plan(dict(self.data, **{field: None}))["status"], "unknown_inventory")
+            for value in ({}, "invalid"):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    plan(dict(self.data, **{field: value}))
         self.data.pop("reports")
         self.assertEqual(plan(self.data)["status"], "unknown_inventory")
         self.data["reports"] = []
         self.assertEqual(plan(self.data)["next_group"], ["notes"])
         self.data["heads"].pop()
         self.assertEqual(plan(self.data)["status"], "inconsistent_inventory")
+
+    def test_duplicate_tips_invalidate_the_entire_report(self):
+        report = self.report("api", "docs", "schema")
+        report.update(status="failed", exit=1,
+                      subsets=[dict(branches=["api", "docs"], status="clean", exit=0)])
+        report["revisions"]["schema"] = report["revisions"]["docs"]
+        self.data["reports"] = [report]
+        with self.assertRaises(ValueError):
+            plan(self.data)
 
     def test_scope_and_snapshot_guard_before_scanning_heads(self):
         other_base = self.pin["revisions"].copy()
