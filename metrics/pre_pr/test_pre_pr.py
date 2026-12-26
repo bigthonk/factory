@@ -518,6 +518,256 @@ class SafetyAndSignalBoundaryTests(unittest.TestCase):
         self.assertEqual(r2["issues"]["demo/alpha#1"]["intervention"], "check_access_boundary")
         self.assertFalse(r2["issues"]["demo/alpha#1"]["safe_to_reclaim"])
 
+    def test_heartbeat_after_explicit_expiry_blocks_reclaim(self):
+        # Regression for B1.
+        data = copy.deepcopy(parse_json(SAMPLE.read_text(encoding="utf-8")))
+        data["leases"].append(
+            {"id": "ls-b1", "issue": "demo/alpha#11", "minute": 61, "kind": "heartbeat",
+             "attempt": "att-a11-1", "worker": "worker-a2"}
+        )
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#11"]
+        self.assertEqual(row["classification"], "ambiguous_ownership")
+        self.assertEqual(row["intervention"], "reconcile_ownership")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_running_build_or_check_prevents_reclaim(self):
+        # Regression for B2.
+        data = _empty_export(now=6, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 4, "attempt": "att-1",
+             "stage": "building", "kind": "build_started"},
+        ]
+        data["checks"] = [
+            {"id": "c1", "issue": "demo/alpha#1", "minute": 4, "attempt": "att-1",
+             "name": "build", "kind": "started"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertTrue(row["active_build_or_check"])
+        self.assertEqual(row["intervention"], "inspect_live_worker")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_reclaim_safety_checks_all_attempts_not_only_primary(self):
+        # Regression for B3a: post-expiry edit on superseded attempt A prevents reclaim of B.
+        data = _empty_export(now=20, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "reassigned",
+             "attempt": "att-B", "from_attempt": "att-A", "worker": "w2", "slot": "slot-2"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-A", "worker": "w1"},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2"},
+            {"id": "l4", "issue": "demo/alpha#1", "minute": 15, "kind": "expired",
+             "attempt": "att-B", "worker": "w2"},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 19, "attempt": "att-A",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        r1 = analyze(data)
+        self.assertEqual(r1["issues"]["demo/alpha#1"]["intervention"], "inspect_live_worker")
+        self.assertFalse(r1["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+        # Regression for B3b: unconfirmed_expiry on earlier attempt A prevents reclaim of B.
+        lag = _empty_export(now=20, repos=("demo/alpha",))
+        lag["observed"]["leases"] = 18
+        lag["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "reassigned",
+             "attempt": "att-B", "from_attempt": "att-A", "worker": "w2", "slot": "slot-2"},
+        ]
+        lag["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 14, "kind": "heartbeat",
+             "attempt": "att-A", "worker": "w1", "expires_minute": 19},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2"},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 18, "kind": "expired",
+             "attempt": "att-B", "worker": "w2"},
+        ]
+        r2 = analyze(lag)
+        self.assertEqual(r2["issues"]["demo/alpha#1"]["classification"], "signal_unknown")
+        self.assertEqual(r2["issues"]["demo/alpha#1"]["intervention"], "refresh_signals")
+        self.assertFalse(r2["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+    def test_completed_lease_or_unassigned_expired_lease_never_reclaims(self):
+        # Regression for B4a: completed lease with open assignment -> reconcile_ownership.
+        comp = _empty_export(now=30, repos=("demo/alpha",))
+        comp["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+        ]
+        comp["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 10, "kind": "completed",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        r1 = analyze(comp)
+        self.assertEqual(r1["issues"]["demo/alpha#1"]["classification"], "ambiguous_ownership")
+        self.assertEqual(r1["issues"]["demo/alpha#1"]["intervention"], "reconcile_ownership")
+        self.assertFalse(r1["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+        # Regression for B4b: expired lease with empty fresh assignments -> reconcile_ownership.
+        unassigned = _empty_export(now=30, repos=("demo/alpha",))
+        unassigned["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#2", "minute": 0, "kind": "claimed",
+             "attempt": "att-2", "worker": "w2"},
+            {"id": "l2", "issue": "demo/alpha#2", "minute": 5, "kind": "expired",
+             "attempt": "att-2", "worker": "w2"},
+        ]
+        r2 = analyze(unassigned)
+        self.assertEqual(r2["issues"]["demo/alpha#2"]["classification"], "ambiguous_ownership")
+        self.assertEqual(r2["issues"]["demo/alpha#2"]["intervention"], "reconcile_ownership")
+        self.assertFalse(r2["issues"]["demo/alpha#2"]["safe_to_reclaim"])
+
+    def test_candidate_pr_falls_back_to_worker_when_mentions_miss(self):
+        # Regression for B5.
+        data = copy.deepcopy(parse_json(SAMPLE.read_text(encoding="utf-8")))
+        data["prs"].append(
+            {"id": "pr-b5", "repo": "demo/alpha", "pr": 99, "minute": 20, "kind": "opened",
+             "issue": None, "link_strength": "missing", "worker": "worker-a2",
+             "mentions": ["demo/alpha#999"]}
+        )
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#11"]
+        self.assertEqual(row["classification"], "missing_pr_link")
+        self.assertEqual(row["intervention"], "link_existing_pr")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_repo_filter_preserves_cross_repo_slot_conflict_without_leaking_metadata(self):
+        # Regression for B6 and S7.
+        data = _empty_export(now=40, repos=("demo/alpha", "demo/beta"))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-a", "worker": "wa", "slot": "slot-shared"},
+            {"id": "a2", "issue": "demo/beta#1", "minute": 5, "kind": "assigned",
+             "attempt": "att-b", "worker": "wb", "slot": "slot-shared"},
+            {"id": "a2", "issue": "demo/beta#1", "minute": 5, "kind": "assigned",
+             "attempt": "att-b", "worker": "wb", "slot": "slot-shared"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-a", "worker": "wa"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-a", "worker": "wa"},
+            {"id": "l3", "issue": "demo/beta#1", "minute": 38, "kind": "heartbeat",
+             "attempt": "att-b", "worker": "wb"},
+        ]
+        filtered = analyze(data, repo_filter="demo/alpha")
+        row = filtered["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "ambiguous_ownership")
+        self.assertEqual(row["intervention"], "reconcile_ownership")
+        self.assertFalse(row["safe_to_reclaim"])
+        # Zero leakage of demo/beta names or demo/beta deduplication count!
+        self.assertNotIn("demo/beta", to_json(filtered))
+        self.assertEqual(filtered["deduplicated_events"]["assignments"], 0)
+
+    def test_denied_leases_or_missing_assignments_never_claim_idle_or_exact_zero(self):
+        # Regression for S1 and S9.
+        denied_leases = _empty_export(now=60, repos=("demo/alpha",))
+        denied_leases["leases"] = None
+        denied_leases["observed"]["leases"] = "denied"
+        report = analyze(denied_leases)
+        self.assertEqual(report["summary"]["queue_status"], "signal_degraded")
+        self.assertTrue(report["summary"]["blocked_hours_is_lower_bound"])
+        self.assertTrue(report["summary"]["active_blocked_hours_is_lower_bound"])
+        md = to_markdown(report)
+        self.assertIn("active: >=0.00h", md)
+
+    def test_stale_signals_suppress_stale_link_existing_pr(self):
+        # Regression for S2 and S9.
+        data = parse_json(SAMPLE.read_text(encoding="utf-8"))
+        report = analyze(data, now_override=70)
+        self.assertEqual(report["issues"]["demo/beta#21"]["classification"], "signal_unknown")
+        self.assertEqual(report["issues"]["demo/beta#21"]["intervention"], "refresh_signals")
+        self.assertEqual(report["issues"]["demo/beta#22"]["classification"], "signal_unknown")
+        self.assertEqual(report["issues"]["demo/beta#22"]["intervention"], "refresh_signals")
+        self.assertIn("active: >=0.00h", to_markdown(report))
+
+    def test_overlapping_active_and_recovered_minutes_never_double_count(self):
+        # Regression for S3: recovered [5,40) + active [15,60) on same slot == 55m total (45 active, 10 recovered).
+        data = _empty_export(now=60, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "assigned",
+             "attempt": "att-B", "worker": "w2", "slot": "slot-1"},
+            {"id": "a3", "issue": "demo/alpha#1", "minute": 40, "kind": "released",
+             "attempt": "att-A", "reason": "abandoned"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-A", "worker": "w1"},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2"},
+            {"id": "l4", "issue": "demo/alpha#1", "minute": 15, "kind": "expired",
+             "attempt": "att-B", "worker": "w2"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["blocked_slot_minutes"], 55)
+        self.assertEqual(row["active_blocked_slot_minutes"], 45)
+        self.assertEqual(row["recovered_blocked_slot_minutes"], 10)
+        self.assertEqual(report["summary"]["blocked_slot_minutes"], 55)
+        self.assertEqual(report["summary"]["overlap_deducted_minutes"], 25)
+
+    def test_recovered_live_stall_persists_in_historical_blocked_time(self):
+        # Regression for S4: completing demo/alpha#13 at 62 turns its 17m live stall into recovered time.
+        data = copy.deepcopy(parse_json(SAMPLE.read_text(encoding="utf-8")))
+        data["assignments"].append(
+            {"id": "as-done13", "issue": "demo/alpha#13", "minute": 62, "kind": "completed",
+             "attempt": "att-a13-1"}
+        )
+        data["leases"].append(
+            {"id": "ls-done13", "issue": "demo/alpha#13", "minute": 62, "kind": "completed",
+             "attempt": "att-a13-1", "worker": "worker-a3"}
+        )
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#13"]
+        self.assertEqual(row["classification"], "completed")
+        self.assertEqual(row["active_blocked_slot_minutes"], 0)
+        self.assertEqual(row["recovered_blocked_slot_minutes"], 17)
+        self.assertEqual(row["blocked_slot_minutes"], 17)
+
+    def test_progress_only_attempt_without_assignment_does_not_crash(self):
+        # Regression for S8.
+        data = _empty_export(now=30, repos=("demo/alpha",))
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-A", "worker": "w1"},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 10, "attempt": "att-B",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "ambiguous_ownership")
+        self.assertEqual(row["intervention"], "reconcile_ownership")
+        self.assertFalse(row["safe_to_reclaim"])
+
 
 class AdapterIntegrationTests(unittest.TestCase):
     def test_from_leases_db_isolated_home_read_only(self):
@@ -537,9 +787,9 @@ class AdapterIntegrationTests(unittest.TestCase):
             export = _empty_export(now=6, repos=("demo/alpha",))
             export["assignments"] = [
                 {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
-                 "attempt": live.attempt_id, "worker": "lease-worker-0", "slot": "slot-1"},
+                 "attempt": live.attempt_id, "worker": f"attempt-{live.attempt_id}", "slot": "slot-1"},
                 {"id": "a2", "issue": "demo/alpha#2", "minute": 0, "kind": "assigned",
-                 "attempt": dead.attempt_id, "worker": "lease-worker-0", "slot": "slot-2"},
+                 "attempt": dead.attempt_id, "worker": f"attempt-{dead.attempt_id}", "slot": "slot-2"},
             ]
             export["leases"] = lease_events
             report = analyze(export)
@@ -548,7 +798,33 @@ class AdapterIntegrationTests(unittest.TestCase):
             self.assertEqual(report["issues"]["demo/alpha#2"]["classification"], "orphaned_claim")
             self.assertTrue(report["issues"]["demo/alpha#2"]["safe_to_reclaim"])
 
-    def test_from_github_snapshot_surfaces_uncertain_link(self):
+    def test_from_leases_db_renewed_lease_without_progress_does_not_reset_age(self):
+        # Regression for S5: renewing a lease through minute 60 must not invent a minute-60 claim.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Leases(root)
+            live = store.claim("demo/alpha#1")
+            for _ in range(15):
+                store.advance(4)
+                self.assertTrue(store.heartbeat(live.attempt_id))
+            store.advance(2)  # clock = 62, expires = 65 (still active!)
+            obs_min, lease_events = from_leases_db(root / "leases.sqlite", repo="demo/alpha")
+            self.assertEqual(obs_min, 62)
+
+            export = _empty_export(now=62, repos=("demo/alpha",))
+            export["assignments"] = [
+                {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+                 "attempt": live.attempt_id, "worker": f"attempt-{live.attempt_id}", "slot": "slot-1"},
+            ]
+            export["leases"] = lease_events
+            report = analyze(export)
+            row = report["issues"]["demo/alpha#1"]
+            self.assertEqual(row["age_since_useful_work_minutes"], 62)
+            self.assertEqual(row["classification"], "live_stalled")
+            self.assertEqual(row["intervention"], "inspect_live_worker")
+            self.assertFalse(row["safe_to_reclaim"])
+
+    def test_from_github_snapshot_surfaces_uncertain_link_and_preserves_age(self):
         # Synthetic snapshot in integrations.github.outcomes.reconstruct format.
         snapshot = {
             "": {"complete": True, "items": {"default_branch": "main"}},
@@ -598,31 +874,133 @@ class AdapterIntegrationTests(unittest.TestCase):
             },
         }
 
-        pr_events, check_events = from_github_snapshot(snapshot, "example/widgets", 30)
+        # Regression for S6: polling unchanged snapshot at 30 and 60 must not reset age to 0.
+        for poll_minute in (30, 60):
+            gh = from_github_snapshot(snapshot, "example/widgets", poll_minute)
+            self.assertTrue(gh["prs_complete"])
+            self.assertTrue(gh["checks_complete"])
+            export = _empty_export(now=poll_minute, repos=("example/widgets",))
+            export["assignments"] = [
+                {"id": "a10", "issue": "example/widgets#10", "minute": 0, "kind": "assigned",
+                 "attempt": "att-10", "worker": "w1", "slot": "slot-1"},
+                {"id": "a8", "issue": "example/widgets#8", "minute": 0, "kind": "assigned",
+                 "attempt": "att-8", "worker": "w2", "slot": "slot-2"},
+            ]
+            export["leases"] = [
+                {"id": "l10", "issue": "example/widgets#10", "minute": 0, "kind": "claimed",
+                 "attempt": "att-10", "worker": "w1"},
+                {"id": "l10e", "issue": "example/widgets#10", "minute": 5, "kind": "expired",
+                 "attempt": "att-10", "worker": "w1"},
+                {"id": "l8", "issue": "example/widgets#8", "minute": poll_minute - 2,
+                 "kind": "heartbeat", "attempt": "att-8", "worker": "w2"},
+            ]
+            export["prs"] = gh["prs"]
+            export["checks"] = gh["checks"]
+            export["observed"]["prs"] = gh["observed_prs"]
+            export["observed"]["checks"] = gh["observed_checks"]
+
+            report = analyze(export)
+            row10 = report["issues"]["example/widgets#10"]
+            self.assertEqual(row10["classification"], "missing_pr_link")
+            self.assertEqual(row10["intervention"], "link_existing_pr")
+            self.assertFalse(row10["safe_to_reclaim"])
+            self.assertEqual(row10["age_since_useful_work_minutes"], poll_minute)
+            self.assertEqual(report["issues"]["example/widgets#8"]["classification"], "pr_opened")
+
+    def test_from_github_snapshot_incomplete_pulls_or_checks_never_become_empty(self):
+        # Regression for B7: incomplete pulls must return None (not []) and prevent reclaim.
+        incomplete_pulls = {
+            "": {"complete": True, "items": {"default_branch": "main"}},
+            "issues": {"complete": True, "items": {"1": {"number": 1, "state": "open", "state_reason": None}}},
+            "issues/events": {"complete": True, "items": {}},
+            "pulls": {"complete": False, "items": {}},
+            "commits": {"complete": True, "items": {"root": {}}},
+        }
+        gh = from_github_snapshot(incomplete_pulls, "example/widgets", 30)
+        self.assertFalse(gh["prs_complete"])
+        self.assertIsNone(gh["prs"])
+        self.assertIsNone(gh["observed_prs"])
+        self.assertIn("pulls", gh["incomplete_sources"])
+
         export = _empty_export(now=30, repos=("example/widgets",))
-        # Issue #10 only has PR #22 mentioning it without a closing keyword -> uncertain link.
         export["assignments"] = [
-            {"id": "a10", "issue": "example/widgets#10", "minute": 0, "kind": "assigned",
-             "attempt": "att-10", "worker": "w1", "slot": "slot-1"},
-            {"id": "a8", "issue": "example/widgets#8", "minute": 0, "kind": "assigned",
-             "attempt": "att-8", "worker": "w2", "slot": "slot-2"},
+            {"id": "a1", "issue": "example/widgets#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
         ]
         export["leases"] = [
-            {"id": "l10", "issue": "example/widgets#10", "minute": 0, "kind": "claimed",
-             "attempt": "att-10", "worker": "w1"},
-            {"id": "l10e", "issue": "example/widgets#10", "minute": 5, "kind": "expired",
-             "attempt": "att-10", "worker": "w1"},
-            {"id": "l8", "issue": "example/widgets#8", "minute": 28, "kind": "heartbeat",
-             "attempt": "att-8", "worker": "w2"},
+            {"id": "l1", "issue": "example/widgets#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "example/widgets#1", "minute": 5, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
         ]
-        export["prs"] = pr_events
-        export["checks"] = check_events
-
+        export["prs"] = gh["prs"]
+        export["checks"] = gh["checks"]
+        export["observed"]["prs"] = gh["observed_prs"]
+        export["observed"]["checks"] = gh["observed_checks"]
         report = analyze(export)
-        self.assertEqual(report["issues"]["example/widgets#10"]["classification"], "missing_pr_link")
-        self.assertEqual(report["issues"]["example/widgets#10"]["intervention"], "link_existing_pr")
-        self.assertFalse(report["issues"]["example/widgets#10"]["safe_to_reclaim"])
-        self.assertEqual(report["issues"]["example/widgets#8"]["classification"], "pr_opened")
+        self.assertEqual(report["issues"]["example/widgets#1"]["classification"], "signal_unknown")
+        self.assertFalse(report["issues"]["example/widgets#1"]["safe_to_reclaim"])
+
+        # Also test unknown check verdict (missing check-runs entry) -> checks_complete = False.
+        unknown_checks = {
+            "": {"complete": True, "items": {"default_branch": "main"}},
+            "issues": {"complete": True, "items": {"1": {"number": 1, "state": "open", "state_reason": None}}},
+            "issues/events": {"complete": True, "items": {}},
+            "pulls": {
+                "complete": True,
+                "items": {
+                    "9": {
+                        "number": 9, "state": "open", "base": "main", "head": "head-9",
+                        "created_at": "2026-01-09T00:00:00Z", "merged_at": None,
+                        "merge_commit": None, "closes": [1], "mentions": [], "replaces": [],
+                    },
+                },
+            },
+            "pulls/9/commits": {"complete": True, "items": {"head-9": {}}},
+            "commits": {"complete": True, "items": {"root": {}}},
+        }
+        gh_chk = from_github_snapshot(unknown_checks, "example/widgets", 30)
+        self.assertTrue(gh_chk["prs_complete"])
+        self.assertFalse(gh_chk["checks_complete"])
+        self.assertIsNone(gh_chk["checks"])
+        self.assertIsNone(gh_chk["observed_checks"])
+
+    def test_adapters_compose_end_to_end_without_false_mismatches(self):
+        # Regression for S10: scorecard + leases DB + github snapshot compose cleanly with defaults.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Leases(root)
+            a1 = store.claim("demo/alpha#1")
+            a2 = store.claim("demo/alpha#2")
+            store.advance(3)
+            self.assertTrue(store.heartbeat(a1.attempt_id))
+            store.advance(3)  # clock=6: a2 expired at 5, a1 active until 8.
+
+            sc_events = [
+                {"id": "e1", "issue": "demo/alpha#1", "minute": 0, "kind": "started", "attempt": a1.attempt_id},
+                {"id": "e2", "issue": "demo/alpha#2", "minute": 0, "kind": "started", "attempt": a2.attempt_id},
+            ]
+            assignments, sc_checks = from_scorecard_events(sc_events, repo="demo/alpha")
+            obs_leases, lease_events = from_leases_db(root / "leases.sqlite", repo="demo/alpha")
+            gh_snap = {
+                "": {"complete": True, "items": {"default_branch": "main"}},
+                "issues": {"complete": True, "items": {}},
+                "issues/events": {"complete": True, "items": {}},
+                "pulls": {"complete": True, "items": {}},
+                "commits": {"complete": True, "items": {"root": {}}},
+            }
+            gh = from_github_snapshot(gh_snap, "demo/alpha", obs_leases)
+
+            export = _empty_export(now=obs_leases, repos=("demo/alpha",))
+            export["assignments"] = assignments
+            export["leases"] = lease_events
+            export["checks"] = sc_checks + gh["checks"]
+            export["prs"] = gh["prs"]
+            report = analyze(export)
+            # Zero false worker mismatches or false shared-slot collisions!
+            self.assertEqual(report["issues"]["demo/alpha#1"]["classification"], "healthy_active")
+            self.assertEqual(report["issues"]["demo/alpha#2"]["classification"], "orphaned_claim")
+            self.assertTrue(report["issues"]["demo/alpha#2"]["safe_to_reclaim"])
 
     def test_from_scorecard_events_alone_shows_missing_lease_signal(self):
         sc_events = [

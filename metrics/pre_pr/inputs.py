@@ -1,7 +1,6 @@
 """Strict validation, freshness checks and access-boundary guards for pre-PR exports."""
 import json
 import re
-from collections import defaultdict
 
 from dispatcher import plan as dispatch
 from metrics.scorecard import scorecard
@@ -69,6 +68,12 @@ def require_int(value, where, minimum=0):
         return dispatch.integer(value, where, minimum)
     except ValueError as exc:
         raise PrePrError(str(exc)) from exc
+
+
+def require_bool(value, where):
+    if type(value) is not bool:
+        raise PrePrError(f"{where}: expected a boolean")
+    return value
 
 
 def require_name(value, where):
@@ -151,29 +156,6 @@ def _validate_observed(raw, repos, streams, now, max_age):
     return health, obs_minutes
 
 
-def _dedupe_stream(rows, source):
-    if rows is None:
-        return [], 0
-    if not isinstance(rows, list):
-        raise PrePrError(f"{source}: expected a list or null")
-    seen = {}
-    unique_rows = []
-    duplicates = 0
-    for idx, row in enumerate(rows, 1):
-        if not isinstance(row, dict):
-            raise PrePrError(f"{source}[{idx}]: expected an object")
-        event_id = require_name(row.get("id"), f"{source}[{idx}].id")
-        if event_id in seen:
-            # Strict equality after structural checks is also re-verified below.
-            if seen[event_id] != row or _signature(seen[event_id]) != _signature(row):
-                raise PrePrError(f"{source}[{idx}]: conflicting event ID")
-            duplicates += 1
-            continue
-        seen[event_id] = row
-        unique_rows.append((idx, row))
-    return unique_rows, duplicates
-
-
 def _signature(value):
     """Type-preserving structural signature so 1 and True never compare equal."""
     if isinstance(value, dict):
@@ -181,6 +163,34 @@ def _signature(value):
     if isinstance(value, list):
         return ("list", tuple(_signature(v) for v in value))
     return (type(value).__name__, value)
+
+
+def _dedupe_stream(rows, source, repos):
+    if rows is None:
+        return [], {repo: 0 for repo in repos}
+    if not isinstance(rows, list):
+        raise PrePrError(f"{source}: expected a list or null")
+    seen = {}
+    unique_rows = []
+    dup_by_repo = {repo: 0 for repo in repos}
+    for idx, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise PrePrError(f"{source}[{idx}]: expected an object")
+        event_id = require_name(row.get("id"), f"{source}[{idx}].id")
+        if event_id in seen:
+            if seen[event_id] != row or _signature(seen[event_id]) != _signature(row):
+                raise PrePrError(f"{source}[{idx}]: conflicting event ID")
+            if source == "prs":
+                repo = require_repo(row.get("repo"), f"{source}[{idx}].repo")
+            else:
+                _, repo = require_issue(row.get("issue"), f"{source}[{idx}].issue", set(repos))
+            if repo not in dup_by_repo:
+                raise PrePrError(f"{source}[{idx}]: repository outside authorized repositories")
+            dup_by_repo[repo] += 1
+            continue
+        seen[event_id] = row
+        unique_rows.append((idx, row))
+    return unique_rows, dup_by_repo
 
 
 def _check_boundary_and_window(source, idx, repo, minute, obs_minutes):
@@ -292,14 +302,16 @@ def _validate_checks(rows, repos, obs_minutes):
         if not isinstance(kind, str) or kind not in CHECK_KINDS:
             raise PrePrError(f"checks[{idx}]: invalid kind")
         require_fields(row, f"checks[{idx}]", ("id", "issue", "minute", "kind"),
-                       ("attempt", "name", "revision"))
+                       ("attempt", "name", "revision", "time_known"))
         require_name(row["id"], f"checks[{idx}].id")
         issue, repo = require_issue(row["issue"], f"checks[{idx}].issue", repos)
         minute = require_int(row["minute"], f"checks[{idx}].minute")
         _check_boundary_and_window("checks", idx, repo, minute, obs_minutes)
+        time_known = require_bool(row.get("time_known", True), f"checks[{idx}].time_known")
         clean = {
             "id": row["id"], "issue": issue, "repo": repo, "minute": minute, "kind": kind,
             "name": require_name(row.get("name", "default"), f"checks[{idx}].name"),
+            "time_known": time_known,
         }
         for field in ("attempt", "revision"):
             if field in row:
@@ -317,7 +329,7 @@ def _validate_prs(rows, repos, obs_minutes):
             raise PrePrError(f"prs[{idx}]: invalid kind")
         require_fields(
             row, f"prs[{idx}]", ("id", "repo", "pr", "minute", "kind"),
-            ("issue", "link_strength", "attempt", "worker", "mentions"),
+            ("issue", "link_strength", "attempt", "worker", "mentions", "time_known"),
         )
         require_name(row["id"], f"prs[{idx}].id")
         repo = require_repo(row["repo"], f"prs[{idx}].repo")
@@ -326,6 +338,7 @@ def _validate_prs(rows, repos, obs_minutes):
         pr_num = require_int(row["pr"], f"prs[{idx}].pr", 1)
         minute = require_int(row["minute"], f"prs[{idx}].minute")
         _check_boundary_and_window("prs", idx, repo, minute, obs_minutes)
+        time_known = require_bool(row.get("time_known", True), f"prs[{idx}].time_known")
 
         issue = row.get("issue")
         if issue is not None:
@@ -359,6 +372,7 @@ def _validate_prs(rows, repos, obs_minutes):
         clean = {
             "id": row["id"], "repo": repo, "pr": pr_num, "minute": minute, "kind": kind,
             "issue": issue, "link_strength": strength, "mentions": mentions,
+            "time_known": time_known,
         }
         for field in ("attempt", "worker"):
             if field in row:
@@ -400,11 +414,12 @@ def load_export(data, now_override=None):
     health, obs_minutes = _validate_observed(data["observed"], repos, raw_streams, now, max_age)
 
     deduped = {}
-    duplicates = {}
+    dup_by_repo = {repo: {} for repo in repos}
     for source in SOURCES:
-        unique_rows, count = _dedupe_stream(raw_streams[source], source)
+        unique_rows, counts_by_repo = _dedupe_stream(raw_streams[source], source, repos)
         deduped[source] = unique_rows
-        duplicates[source] = count
+        for repo in repos:
+            dup_by_repo[repo][source] = counts_by_repo[repo]
 
     streams = {
         "assignments": _validate_assignments(deduped["assignments"], repo_set, obs_minutes),
@@ -436,5 +451,5 @@ def load_export(data, now_override=None):
         "signal_health": health,
         "observed_minutes": obs_minutes,
         "streams": streams,
-        "deduplicated_events": duplicates,
+        "deduplicated_by_repo": dup_by_repo,
     }
