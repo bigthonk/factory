@@ -84,16 +84,15 @@ def _cmd_capture(args):
 
 
 def _cmd_verify(args):
-    # Current generated inputs, access boundary, and --author flags come independently from CLI.
+    # Current generated inputs, access boundary, and author identities MUST come independently
+    # from CLI flags, never from the historical artifacts JSON file being verified.
     gen_inputs = _load_generated_inputs(args)
     with Path(args.artifacts).open(encoding="utf-8") as stream:
         payload = json.load(stream, object_pairs_hook=_unique_json_pairs)
     if not isinstance(payload, dict):
         raise ValueError("artifacts file must contain a JSON object")
-    file_authors = payload["authors"] if "authors" in payload else []
-    if not isinstance(file_authors, list):
-        raise ValueError("artifacts 'authors' must be a list of non-empty strings")
-    authors = list(file_authors) + list(args.author or [])
+    if "authors" in payload:
+        raise ValueError("supply trusted author identities via --author rather than artifacts.json")
     report = verify_binding(
         args.repo,
         args.base,
@@ -105,7 +104,7 @@ def _cmd_verify(args):
         dismissals=payload["dismissals"] if "dismissals" in payload else [],
         generated_inputs=gen_inputs,
         access_boundary=args.boundary,
-        authors=authors,
+        authors=list(args.author or []),
     )
     if args.brief:
         print(_format_brief(report))

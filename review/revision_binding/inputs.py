@@ -81,6 +81,8 @@ def _open_root_dir_fd(inputs_root):
     parts = check_path.parts
     if not parts or parts[0] != os.sep:
         raise ValueError("inputs_root must resolve to a POSIX directory path")
+    if any(part.lower() == ".git" for part in parts):
+        raise ValueError("inputs_root must not include .git")
 
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:

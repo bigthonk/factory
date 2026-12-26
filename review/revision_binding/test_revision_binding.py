@@ -540,6 +540,90 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(rep_b2_pend["deterministic_status"], "missing_data")
         self.assertEqual(rep_b2_pend["overall_status"], "missing_data")
 
+        # B4 regression: empty {} and partial generated_inputs on checks/reviews produce missing_data
+        # and CANNOT be masked by passing peers!
+        c1_ok = self.make_check(t1, art_id="c1-ok", name="unit-tests", outcome="passed")
+        c2_empty = self.make_check(t1, art_id="c2-empty", name="unit-tests", outcome="failed", inputs={})
+        rep_b4_chk = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev],
+            deterministic_evidence=[c1_ok, c2_empty],
+            generated_inputs=inputs,
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_b4_chk["deterministic_status"], "missing_data")
+        self.assertEqual(rep_b4_chk["overall_status"], "missing_data")
+        self.assertEqual(rep_b4_chk["refresh_required"]["reusable_deterministic_evidence"], [])
+
+        partial_neg_rev = self.make_review(
+            t1, art_id="rev-partial-neg", reviewer="reviewer-b", verdict="changes_requested",
+            inputs={"codegen": inputs["codegen"]["sha256"]},  # missing review_packet
+        )
+        rep_b4_rev = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev, partial_neg_rev],
+            deterministic_evidence=[c1_ok],
+            generated_inputs=inputs,
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_b4_rev["review_status"], "missing_data")
+        self.assertEqual(rep_b4_rev["overall_status"], "missing_data")
+
+        # S3 regression: explicit null findings/fixed fail closed as missing_data!
+        null_findings_rev = self.make_review(
+            t1, art_id="rev-null-f", verdict="approved", findings=None, fixed=None
+        )
+        rep_s3 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[null_findings_rev],
+            deterministic_evidence=[c1_ok],
+            generated_inputs=inputs,
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_s3["overall_status"], "missing_data")
+        self.assertIn("invalid_findings", rep_s3["reviews"][0]["invalidation_reasons"])
+        self.assertIn("invalid_fixed", rep_s3["reviews"][0]["invalidation_reasons"])
+
+        # S5 regression: non-deterministic head_tree check must still satisfy head_tree scope!
+        self.git("checkout", "main")
+        self.commit({"disjoint_s5.txt": "base moved\n"}, "Advance main for S5")
+        self.git("checkout", "feature")
+        t_div = capture_target(
+            self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=inputs
+        )
+        self.assertNotEqual(t_div["head_tree"], t_div["candidate_tree"])
+        nd_ht_missing = self.make_check(
+            t_div, art_id="nd-ht-miss", name="head-probe", scope="head_tree", deterministic=False, outcome="passed"
+        )
+        del nd_ht_missing["head_tree"]
+        rep_s5_miss = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(t_div)],
+            deterministic_evidence=[self.make_check(t_div, art_id="det-ok"), nd_ht_missing],
+            generated_inputs=inputs,
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_s5_miss["deterministic_status"], "missing_data")
+        self.assertIn("missing_head_tree", rep_s5_miss["deterministic_evidence"][1]["invalidation_reasons"])
+
+        nd_ht_present = self.make_check(
+            t_div, art_id="nd-ht-pres", name="head-probe", scope="head_tree", deterministic=False, outcome="passed"
+        )
+        rep_s5_div = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(t_div)],
+            deterministic_evidence=[self.make_check(t_div, art_id="det-ok"), nd_ht_present],
+            generated_inputs=inputs,
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_s5_div["deterministic_status"], "refresh_required")
+        self.assertIn("head_tree_does_not_match_candidate_tree", rep_s5_div["deterministic_evidence"][1]["invalidation_reasons"])
+
+        # Restore main back to base_v1 for remaining assertions in this test.
+        self.git("checkout", "main")
+        self.git("reset", "--hard", self.base_v1)
+        self.git("checkout", "feature")
+
         # S2 regression: weaker candidate_tree check cannot supersede stale revision-scoped check.
         old_dco = self.make_check(t1, art_id="dco-rev", name="dco", scope="revision", inputs={})
         weak_dco = self.make_check(t1, art_id="dco-tree", name="dco", scope="candidate_tree", inputs={})
@@ -818,7 +902,11 @@ class RevisionBindingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     hash_generated_inputs(self.inputs_dir, {"bad": bad_path})
 
-        # S4 regression: FIFO/named pipe inside inputs_dir fails fast without hanging (bounded timeout).
+        # S4 (round 3) regression: .git directory passed directly as inputs_root is rejected.
+        with self.assertRaises(ValueError):
+            hash_generated_inputs(self.repo / ".git", {"packet": "config"})
+
+        # S4 (round 2) regression: FIFO/named pipe inside inputs_dir fails fast without hanging (bounded timeout).
         fifo_path = self.inputs_dir / "pipe.txt"
         os.mkfifo(fifo_path)
         fifo_res = subprocess.run(
@@ -1025,12 +1113,12 @@ class RevisionBindingTests(unittest.TestCase):
             },
         ]
 
-        # Repair commit B with review R1 explicitly marking 'lost-update' fixed.
+        # Repair commit B with review ID containing '::' (B2 regression) marking 'lost-update' fixed.
         self.commit({"app.py": "def calc():\n    return 42\n"}, "Repair B")
         t2 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
         rev_r1 = self.make_review(
             t2,
-            art_id="r1-fix",
+            art_id="team::r1",
             reviewer="reviewer-b",
             inputs={},
             fixed=[{"id": "lost-update", "evidence": {"command": "test-writers", "observed": "count=2"}}],
@@ -1044,39 +1132,131 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(routed_r1["route_recommendation"], "operator decision")
         self.assertFalse(routed_r1["raw_route_output_overridden"])
 
-        # S1 regression: replaying identical report does NOT manufacture an extra review round!
+        # S1 (round 2) regression: replaying identical report does NOT manufacture an extra review round!
         routed_replay = evaluate_for_route(
             "issue-128", "worker-a", rep_r1, prior_events=routed_r1["events"], limit=2
         )
         self.assertEqual(routed_replay["raw_route_output"]["issues"]["issue-128"]["review_rounds"], 2)
         self.assertEqual(len(routed_replay["events"]), len(routed_r1["events"]))
 
-        # B3 regression: dismiss R1 and add clean approval R2 (without 'fixed') -> blocker returns -> 'fix'!
+        # B2 & B3 regression: dismiss 'team::r1' with artifact present + clean R2 -> blocker returns -> 'fix'!
         rev_r2 = self.make_review(t2, art_id="r2-clean", reviewer="reviewer-c", inputs={})
         rep_dismiss_r1_with_r2 = verify_binding(
             self.repo, "main", "feature",
             reviews=[rev_r1, rev_r2],
             deterministic_evidence=[chk_b],
-            dismissals=[{"review_id": "r1-fix", "by": "lead", "reason": "evidence revoked"}],
+            dismissals=[{"review_id": "team::r1", "by": "lead", "reason": "evidence revoked"}],
             access_boundary=self.boundary,
         )
         self.assertEqual(rep_dismiss_r1_with_r2["overall_status"], "current")
         routed_b3 = evaluate_for_route(
             "issue-128", "worker-a", rep_dismiss_r1_with_r2, prior_events=routed_r1["events"], limit=5
         )
-        self.assertEqual(routed_b3["revoked_clearance_reviews"], ["r1-fix"])
+        self.assertEqual(routed_b3["revoked_clearance_reviews"], ["team::r1"])
         self.assertEqual(routed_b3["route_recommendation"], "fix")
         self.assertEqual(
             [f["id"] for f in routed_b3["raw_route_output"]["issues"]["issue-128"]["unresolved"]],
             ["lost-update"],
         )
 
+        # B1 (round 3) regression: external dismissal when original review artifact 'team::r1' is ABSENT!
+        rep_ext_dismiss_absent = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_r2],
+            deterministic_evidence=[chk_b],
+            dismissals=[{"review_id": "team::r1", "by": "lead", "reason": "revoked externally"}],
+            access_boundary=self.boundary,
+        )
+        self.assertIn("team::r1", rep_ext_dismiss_absent["dismissed_review_ids"])
+        routed_b1_ext = evaluate_for_route(
+            "issue-128", "worker-a", rep_ext_dismiss_absent, prior_events=routed_r1["events"], limit=5
+        )
+        self.assertEqual(routed_b1_ext["revoked_clearance_reviews"], ["team::r1"])
+        self.assertEqual(routed_b1_ext["route_recommendation"], "fix")
+
+        # B5 (round 3) regression: cross-boundary prior_events MUST be rejected!
+        t2_other = capture_target(self.repo, "main", "feature", access_boundary="synthetic/other-boundary")
+        rep_other_bnd = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(t2_other, art_id="r-other", boundary="synthetic/other-boundary", inputs={})],
+            deterministic_evidence=[self.make_check(t2_other, art_id="c-other", boundary="synthetic/other-boundary", inputs={})],
+            access_boundary="synthetic/other-boundary",
+        )
+        with self.assertRaises(ValueError):
+            evaluate_for_route("issue-128", "worker-a", rep_other_bnd, prior_events=routed_r1["events"], limit=5)
+
+        # S1 (round 3) regression: passed -> failed -> passed on the same revision recovers cleanly!
+        chk_b_fail = self.make_check(t2, art_id="chk-b-fail", outcome="failed", inputs={})
+        rep_s1_pass1 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_r2], deterministic_evidence=[chk_b], access_boundary=self.boundary,
+        )
+        step_p1 = evaluate_for_route("issue-p2f2p", "worker-a", rep_s1_pass1, prior_events=[], limit=5)
+        self.assertEqual(step_p1["route_recommendation"], "operator decision")
+
+        rep_s1_fail = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_r2], deterministic_evidence=[chk_b_fail], access_boundary=self.boundary,
+        )
+        step_fail = evaluate_for_route(
+            "issue-p2f2p", "worker-a", rep_s1_fail, prior_events=step_p1["events"], limit=5
+        )
+        self.assertEqual(step_fail["route_recommendation"], "fix")
+
+        rep_s1_pass2 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_r2], deterministic_evidence=[chk_b], access_boundary=self.boundary,
+        )
+        step_p2 = evaluate_for_route(
+            "issue-p2f2p", "worker-a", rep_s1_pass2, prior_events=step_fail["events"], limit=5
+        )
+        self.assertEqual(step_p2["route_recommendation"], "operator decision")
+
+        # S2 (round 3) regression: checks-only input change does NOT manufacture an extra review round!
+        (self.inputs_dir / "check_only.txt").write_text("chk-v1\n", encoding="utf-8")
+        chk_inputs_v1 = hash_generated_inputs(
+            self.inputs_dir, {"check_only": "check_only.txt"}, applies_to={"check_only": "checks"}
+        )
+        t_ck1 = capture_target(
+            self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=chk_inputs_v1
+        )
+        rev_ck = self.make_review(t_ck1, art_id="rev-ck", inputs={})
+        chk_ck1 = self.make_check(
+            t_ck1, art_id="chk-ck1", inputs={"check_only": chk_inputs_v1["check_only"]["sha256"]}
+        )
+        rep_ck1 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_ck], deterministic_evidence=[chk_ck1],
+            generated_inputs=chk_inputs_v1, access_boundary=self.boundary,
+        )
+        step_ck1 = evaluate_for_route("issue-ck", "worker-a", rep_ck1, prior_events=[], limit=2)
+        self.assertEqual(step_ck1["route_recommendation"], "operator decision")
+
+        (self.inputs_dir / "check_only.txt").write_text("chk-v2\n", encoding="utf-8")
+        chk_inputs_v2 = hash_generated_inputs(
+            self.inputs_dir, {"check_only": "check_only.txt"}, applies_to={"check_only": "checks"}
+        )
+        t_ck2 = capture_target(
+            self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=chk_inputs_v2
+        )
+        chk_ck2 = self.make_check(
+            t_ck2, art_id="chk-ck2", inputs={"check_only": chk_inputs_v2["check_only"]["sha256"]}
+        )
+        rep_ck2 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_ck], deterministic_evidence=[chk_ck2],
+            generated_inputs=chk_inputs_v2, access_boundary=self.boundary,
+        )
+        step_ck2 = evaluate_for_route("issue-ck", "worker-a", rep_ck2, prior_events=step_ck1["events"], limit=2)
+        self.assertEqual(step_ck2["route_recommendation"], "operator decision")
+        self.assertEqual(step_ck2["raw_route_output"]["issues"]["issue-ck"]["review_rounds"], 1)
+
         # S8 regression: same-revision dismissal without replacement sets raw_route_output_overridden=True.
         rep_dismiss_only = verify_binding(
             self.repo, "main", "feature",
             reviews=[rev_r1],
             deterministic_evidence=[chk_b],
-            dismissals=[{"review_id": "r1-fix", "by": "lead", "reason": "revoked"}],
+            dismissals=[{"review_id": "team::r1", "by": "lead", "reason": "revoked"}],
             access_boundary=self.boundary,
         )
         routed_s8 = evaluate_for_route(
@@ -1186,10 +1366,40 @@ class RevisionBindingTests(unittest.TestCase):
         art_file.write_text(json.dumps({
             "access_boundary": self.boundary,
             "generated_inputs": target["generated_inputs"],
-            "authors": ["worker-a"],
             "reviews": [self.make_review(target)],
             "deterministic_evidence": [self.make_check(target)],
         }), encoding="utf-8")
+
+        # B3 (round 3) regression: artifact-level 'authors' attempting to suppress a negative review
+        # MUST be rejected by CLI (exit 2), and even when a reviewer is in authors, a negative review
+        # is never silently suppressed into 'current'!
+        suppress_file = self.root / "suppress_neg.json"
+        suppress_file.write_text(json.dumps({
+            "authors": ["reviewer-b"],
+            "reviews": [
+                self.make_review(target, art_id="r-ok", reviewer="reviewer-a", verdict="approved"),
+                self.make_review(
+                    target, art_id="r-neg", reviewer="reviewer-b", verdict="changes_requested",
+                    findings=[{"id": "b1", "severity": "blocker", "scope": "in", "claim": "Real defect"}],
+                ),
+            ],
+            "deterministic_evidence": [self.make_check(target)],
+        }), encoding="utf-8")
+        ver_suppress = subprocess.run(
+            [
+                sys.executable, "-m", "review.revision_binding", "verify",
+                "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+                "--artifacts", str(suppress_file),
+                "--boundary", self.boundary,
+                "--author", "worker-a",
+                "--inputs-root", str(self.inputs_dir),
+                "--input", "review_packet=review_packet.txt:review",
+                "--input", "codegen=codegen.json:all",
+            ],
+            cwd=REPO_ROOT, env=cli_env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(ver_suppress.returncode, 2)
+        self.assertIn("--author", ver_suppress.stderr)
 
         ver_ok = subprocess.run(
             [

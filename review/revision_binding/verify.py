@@ -102,9 +102,9 @@ def _compare_generated_inputs(artifact, target_inputs, artifact_kind):
     if missing_current:
         reasons.append("missing_current_generated_input")
 
-    if missing_current:
+    if missing_current or unbound:
         status = "missing_data"
-    elif changed or unbound:
+    elif changed:
         status = "stale"
     else:
         status = "match"
@@ -136,7 +136,7 @@ def _validate_review_findings(artifact):
     finding_ids = set()
     blocking_ids = []
 
-    if "findings" in artifact and artifact["findings"] is not None:
+    if "findings" in artifact:
         raw_findings = artifact["findings"]
         if not isinstance(raw_findings, list):
             errors.append("invalid_findings")
@@ -167,7 +167,7 @@ def _validate_review_findings(artifact):
             else:
                 findings = valid_list
 
-    if "fixed" in artifact and artifact["fixed"] is not None:
+    if "fixed" in artifact:
         raw_fixed = artifact["fixed"]
         if not isinstance(raw_fixed, list):
             errors.append("invalid_fixed")
@@ -454,7 +454,10 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
     base_entry["fixed"] = fixed
     base_entry["blocking_finding_ids"] = blocking_ids
 
-    if _identity(artifact["reviewer"]) in author_ids:
+    unresolved_count = max(len(blocking_ids), unresolved_explicit or 0)
+    is_negative_review = verdict == "changes_requested" or unresolved_count > 0
+
+    if _identity(artifact["reviewer"]) in author_ids and not is_negative_review:
         base_entry["status"] = "boundary_rejected"
         base_entry["invalidation_reasons"] = ["non_independent_reviewer"]
         return base_entry
@@ -497,15 +500,16 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
         base_entry["invalidation_reasons"] = reasons
         return base_entry
 
-    unresolved_count = max(len(blocking_ids), unresolved_explicit or 0)
-    if verdict == "changes_requested" or unresolved_count > 0:
+    if is_negative_review:
         base_entry["status"] = "current_negative"
         base_entry["counts_as_current"] = True
         base_entry["must_repeat"] = False
+        neg_reasons = []
         if verdict in POSITIVE_VERDICTS and unresolved_count > 0:
-            base_entry["invalidation_reasons"] = ["blocking_findings_present"]
-        else:
-            base_entry["invalidation_reasons"] = []
+            neg_reasons.append("blocking_findings_present")
+        if _identity(artifact["reviewer"]) in author_ids:
+            neg_reasons.append("non_independent_reviewer")
+        base_entry["invalidation_reasons"] = neg_reasons
         return base_entry
 
     if verdict in POSITIVE_VERDICTS:
@@ -589,13 +593,15 @@ def _evaluate_check(ctx, artifact, target):
         return entry
 
     fmt = target["object_format"]
-    required_oids = {
+    scope_oids = {
         "candidate_tree": ("candidate_tree",),
         "revision": ("base", "head", "candidate_tree"),
         "head_tree": ("head_tree",),
     }[scope]
     if not deterministic:
-        required_oids = ("base", "head", "candidate_tree")
+        required_oids = tuple(dict.fromkeys(("base", "head", "candidate_tree", *scope_oids)))
+    else:
+        required_oids = scope_oids
 
     missing_reasons = []
     for field in required_oids:
@@ -626,16 +632,7 @@ def _evaluate_check(ctx, artifact, target):
     if changes["claimed_tree_matches_revisions"] is False:
         reasons.append("candidate_tree_mismatch_for_claimed_revisions")
 
-    if not deterministic:
-        if changes["base_changed"]:
-            reasons.append("base_changed")
-        if changes["head_changed"]:
-            reasons.append("head_changed")
-        if changes["candidate_tree_changed"]:
-            reasons.append("candidate_tree_changed")
-        if changes["base_changed"] or changes["head_changed"] or changes["candidate_tree_changed"]:
-            reasons.append("non_deterministic_evidence")
-    elif scope == "candidate_tree":
+    if scope == "candidate_tree":
         if changes["candidate_tree_changed"]:
             reasons.append("candidate_tree_changed")
     elif scope == "revision":
@@ -655,6 +652,16 @@ def _evaluate_check(ctx, artifact, target):
             reasons.append("head_tree_does_not_match_candidate_tree")
         if artifact["head_tree"] != target["candidate_tree"]:
             reasons.append("candidate_tree_changed")
+
+    if not deterministic:
+        if changes["base_changed"] and "base_changed" not in reasons:
+            reasons.append("base_changed")
+        if changes["head_changed"] and "head_changed" not in reasons:
+            reasons.append("head_changed")
+        if changes["candidate_tree_changed"] and "candidate_tree_changed" not in reasons:
+            reasons.append("candidate_tree_changed")
+        if changes["base_changed"] or changes["head_changed"] or changes["candidate_tree_changed"]:
+            reasons.append("non_deterministic_evidence")
 
     reasons.extend(inputs_check["reasons"])
 
@@ -1012,6 +1019,9 @@ def verify_binding(
         recommendation = "supply missing data"
 
     reviews_must_repeat = review_status != "current"
+    dismissed_review_ids = sorted(
+        set(dismissal_map.keys()) | {r["id"] for r in review_entries if r["dismissed"]}
+    )
     return {
         "mode": "verification_only",
         "authority": "advisory_only_no_approval_merge_or_branch_protection_changes",
@@ -1020,6 +1030,7 @@ def verify_binding(
         "review_status": review_status,
         "deterministic_status": deterministic_status,
         "recommendation": recommendation,
+        "dismissed_review_ids": dismissed_review_ids,
         "target": target,
         "reviews": review_entries,
         "deterministic_evidence": check_entries,

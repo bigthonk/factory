@@ -7,6 +7,7 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 from .git_snapshot import GitUnavailable, ReadOnlyGitContext, capture_target, valid_oid
 from .inputs import normalize_generated_inputs
@@ -185,10 +186,21 @@ def bind_compose_report(
 
 
 def _bound_revision_token(target):
-    rev_id = f"{target['base']}:{target['head']}:{target['candidate_tree']}"
-    if target["generated_inputs"]:
+    """Build revision token pinned to boundary, base, head, candidate_tree, and review-applicable inputs.
+
+    Checks-only inputs (applies_to='checks') are excluded so refreshing checks after a
+    checks-only input change does not manufacture an extra independent review round.
+    """
+    bnd = quote(target["access_boundary"], safe="")
+    rev_id = f"bnd={bnd}:{target['base']}:{target['head']}:{target['candidate_tree']}"
+    review_inputs = {
+        name: spec
+        for name, spec in (target.get("generated_inputs") or {}).items()
+        if spec.get("applies_to") in ("all", "review")
+    }
+    if review_inputs:
         inputs_digest = sha256(
-            json.dumps(target["generated_inputs"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+            json.dumps(review_inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         rev_id = f"{rev_id}:inputs={inputs_digest}"
     return rev_id
@@ -198,29 +210,51 @@ def _strip_occurrence(rev_id):
     return rev_id.split("#occ=", 1)[0]
 
 
-def _review_event_source_id(event_id, issue):
-    """Extract source review artifact ID from a projected rb-review event ID, or None."""
+def _extract_event_boundary(ev):
+    """Extract embedded access_boundary from a projected event ID, revision token, or field."""
+    if not isinstance(ev, dict):
+        return None
+    for key in ("access_boundary", "x_access_boundary"):
+        val = ev.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    rev = ev.get("revision")
+    if isinstance(rev, str) and rev.startswith("bnd="):
+        encoded = rev[4:].split(":", 1)[0]
+        return unquote(encoded)
+    eid = ev.get("id")
+    if isinstance(eid, str) and eid.startswith(("rb-start:", "rb-revise:", "rb-check:", "rb-review:")):
+        parts = eid.split(":")
+        if len(parts) >= 3 and parts[1].startswith("bnd="):
+            return unquote(parts[1][4:])
+    return None
+
+
+def _review_event_source_id(event_id, issue, access_boundary):
+    """Extract source review artifact ID from an unambiguously percent-encoded rb-review event ID."""
     if not isinstance(event_id, str):
         return None
-    prefix = f"rb-review:{issue}:"
-    if not event_id.startswith(prefix):
+    parts = event_id.split(":")
+    if len(parts) != 5 or parts[0] != "rb-review" or not parts[1].startswith("bnd="):
         return None
-    rest = event_id[len(prefix):]
-    if "::" not in rest:
+    if unquote(parts[1][4:]) != access_boundary or unquote(parts[2]) != issue:
         return None
-    _, review_id = rest.rsplit("::", 1)
+    review_id = unquote(parts[4])
     return review_id or None
 
 
 def evaluate_for_route(issue, author, verification_report, *, prior_events, limit=5):
     """Project verified current evidence onto existing review/route.py history and run its router.
 
+    - Requires an independently established target access_boundary and rejects prior_events
+      belonging to a different access boundary.
     - Preserves prior route.py events (unresolved findings, review rounds, adjudications).
-    - Idempotent across repeated evaluations of the same report via stable provenance event IDs.
+    - Idempotent across repeated evaluations while preserving check pass/fail/pass transitions.
     - Supports returning to an earlier revision coordinate (A -> B -> A) via occurrence tokens.
-    - Revokes 'fixed' clearances from any previously projected review now marked dismissed.
-    - Exposes a single authoritative ``route_recommendation``; raw router output is labeled
-      ``raw_route_output`` with ``raw_route_output_overridden`` when binding overrides it.
+    - Revokes 'fixed' clearances from any dismissed review ID (including external dismissals
+      whose original review artifact is no longer listed).
+    - Exposes a single authoritative ``route_recommendation`` alongside diagnostic
+      ``raw_route_output`` and ``raw_route_output_overridden``.
     """
     if not isinstance(prior_events, (list, tuple)):
         raise ValueError(
@@ -228,6 +262,31 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
         )
 
     target = verification_report["target"]
+    access_boundary = target.get("access_boundary")
+    if not isinstance(access_boundary, str) or not access_boundary.strip():
+        return {
+            "issue": issue,
+            "bound_revision_id": None,
+            "history_preserved": True,
+            "route_recommendation": "supply missing data",
+            "route_reason": "missing target access_boundary",
+            "binding_override_reason": "missing target access_boundary",
+            "revoked_clearance_reviews": [],
+            "events": [dict(ev) for ev in prior_events],
+            "raw_route_output": None,
+            "raw_route_output_overridden": True,
+        }
+
+    # Reject prior events belonging to a different access boundary so history cannot cross scopes.
+    for raw_ev in prior_events:
+        if isinstance(raw_ev, dict) and raw_ev.get("issue") == issue:
+            ev_boundary = _extract_event_boundary(raw_ev)
+            if ev_boundary is not None and ev_boundary != access_boundary:
+                raise ValueError(
+                    f"prior_events belong to access_boundary {ev_boundary!r}, "
+                    f"expected {access_boundary!r}"
+                )
+
     if verification_report["git_status"] != "ok":
         return {
             "issue": issue,
@@ -242,17 +301,17 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
             "raw_route_output_overridden": True,
         }
 
-    dismissed_ids = {
+    dismissed_ids = set(verification_report.get("dismissed_review_ids") or ()) | {
         rev["id"] for rev in verification_report["reviews"] if rev.get("status") == "dismissed"
     }
 
-    # Reconstruct prior events, revoking 'fixed' clearances from any dismissed review artifact
-    # while preserving its review-round count and reported findings.
+    # Reconstruct prior events, revoking 'fixed' clearances from any dismissed review ID
+    # (whether inline or external) while preserving review-round counts and reported findings.
     events = []
     revoked_clearance_reviews = []
     for raw_ev in prior_events:
         ev = dict(raw_ev)
-        src_review_id = _review_event_source_id(ev.get("id"), issue)
+        src_review_id = _review_event_source_id(ev.get("id"), issue, access_boundary)
         if src_review_id in dismissed_ids and ev.get("kind") == "review" and ev.get("fixed"):
             ev.pop("fixed", None)
             if src_review_id not in revoked_clearance_reviews:
@@ -268,10 +327,13 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
         if ev.get("kind") in ("started", "revised") and "revision" in ev
     ]
 
+    bnd_part = "bnd=" + quote(access_boundary, safe="")
+    issue_enc = quote(issue, safe="")
     base_token = _bound_revision_token(target)
     if not prior_revs:
         active_rev_id = base_token
-        start_id = f"rb-start:{issue}:{active_rev_id}"
+        rev_enc = quote(active_rev_id, safe="")
+        start_id = f"rb-start:{bnd_part}:{issue_enc}:{rev_enc}"
         if start_id not in seen_ids:
             events.append({
                 "id": start_id,
@@ -284,12 +346,13 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
             seen_ids.add(start_id)
             minute += 1
     elif _strip_occurrence(prior_revs[-1]) == base_token:
-        # Same active revision coordinate -> reuse existing occurrence ID for idempotency.
         active_rev_id = prior_revs[-1]
+        rev_enc = quote(active_rev_id, safe="")
     else:
         prior_count = sum(1 for r in prior_revs if _strip_occurrence(r) == base_token)
         active_rev_id = base_token if prior_count == 0 else f"{base_token}#occ={prior_count + 1}"
-        revise_id = f"rb-revise:{issue}:{active_rev_id}"
+        rev_enc = quote(active_rev_id, safe="")
+        revise_id = f"rb-revise:{bnd_part}:{issue_enc}:{rev_enc}"
         if revise_id not in seen_ids:
             minute += 1
             events.append({
@@ -303,12 +366,23 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
             seen_ids.add(revise_id)
             minute += 1
 
-    # Emit check outcome for the bound revision only when verified, idempotently.
+    # Emit check outcome transitions idempotently while allowing passed -> failed -> passed recovery.
     det_status = verification_report["deterministic_status"]
     if det_status in ("negative", "current"):
         check_kind = "failed" if det_status == "negative" else "passed"
-        check_id = f"rb-check:{issue}:{active_rev_id}:{check_kind}"
-        if check_id not in seen_ids:
+        checks_on_rev = [
+            ev for ev in events
+            if isinstance(ev, dict)
+            and ev.get("issue") == issue
+            and ev.get("revision") == active_rev_id
+            and ev.get("kind") in ("passed", "failed")
+        ]
+        if not checks_on_rev or checks_on_rev[-1]["kind"] != check_kind:
+            seq = len(checks_on_rev) + 1
+            check_id = f"rb-check:{bnd_part}:{issue_enc}:{rev_enc}:{seq}:{check_kind}"
+            while check_id in seen_ids:
+                seq += 1
+                check_id = f"rb-check:{bnd_part}:{issue_enc}:{rev_enc}:{seq}:{check_kind}"
             minute += 1
             events.append({
                 "id": check_id,
@@ -319,10 +393,10 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
             })
             seen_ids.add(check_id)
 
-    # Emit current bound reviews idempotently using stable provenance event IDs.
+    # Emit current bound reviews idempotently using unambiguous percent-encoded provenance IDs.
     allow_positive_reviews = verification_report["review_status"] in ("current", "negative")
     for rev in verification_report["reviews"]:
-        ev_id = f"rb-review:{issue}:{active_rev_id}::{rev['id']}"
+        ev_id = f"rb-review:{bnd_part}:{issue_enc}:{rev_enc}:{quote(rev['id'], safe='')}"
         if ev_id in seen_ids:
             continue
         if rev["status"] == "current_positive" and allow_positive_reviews:

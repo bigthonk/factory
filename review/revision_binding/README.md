@@ -52,10 +52,11 @@ against unbound [route.py](../route.py), and a rebase onto a moved base.
 
 2. **Verify historical artifacts against independent live observations.**
    The artifacts file holds only historical records (`reviews`,
-   `deterministic_evidence`, `dismissals`, optional `authors`). Current
-   `--boundary`, current `--input` observations, and trusted `--author`
-   identities should be supplied independently on the command line so an
-   artifact file cannot validate itself or omit an author:
+   `deterministic_evidence`, `dismissals`). Current `--boundary`, current
+   `--input` observations, and trusted `--author` identities must be supplied
+   independently on the command line (top-level `authors` inside `artifacts.json`
+   is rejected) so an artifact file cannot validate itself or suppress negative
+   reviews:
 
    ```sh
    python3 -m review.revision_binding verify \
@@ -223,7 +224,13 @@ independent stale/changed/missing reasons are preserved in the report).
   or the Git repository is shallow, partial/promisor, configured with custom
   merge drivers, has ambiguous refs, or has unrelated histories.
 - **`refresh_required`**: complete artifacts exist, none are negative or missing
-  data, and at least one review is `stale`/`dismissed` or a check must be re-run.
+  data, and either no current non-dismissed exact-bound positive review exists
+  (only stale, dismissed, or non-approving reviews) or a deterministic check
+  must be re-run. Historical stale or dismissed reviews remain visible in
+  `refresh_required.stale_or_dismissed_reviews` but do not block
+  `overall_status == "current"` once a current exact-bound positive review is
+  present (from the same reviewer or another independent reviewer; same-reviewer
+  replacement is recorded via `superseded_by`).
 - **`conflict`**: `base` and `head` cannot merge cleanly (`candidate_tree` is null
   and `conflicted_paths` lists the conflicting files).
 
@@ -234,18 +241,18 @@ independent stale/changed/missing reasons are preserved in the report).
   `access_boundary` are required. Mismatched boundaries are classified
   `boundary_rejected`; missing target or artifact boundaries are classified
   `missing_data`.
-- **Independent reviewer check:** Author identities should be supplied
-  independently via `--author` on the CLI (authors listed in `artifacts.json`
-  are validated and unioned, but should not be trusted as the sole source when
-  the artifact file is untrusted). Malformed author entries raise an error
-  rather than silently disabling independence checks. A review whose normalized
-  `reviewer` identity matches an author is classified `boundary_rejected`
-  (`non_independent_reviewer`).
+- **Independent reviewer check:** Supply trusted author identities independently
+  via `--author` on the CLI (`authors` inside `artifacts.json` is rejected).
+  Malformed author entries raise an error rather than silently disabling
+  independence checks. An author's positive or commenting review is classified
+  `boundary_rejected` (`non_independent_reviewer`), while a current negative
+  review with blocking findings is never suppressed into a passing status.
 - **Contained input hashing:** `hash_generated_inputs()` traverses every
   component of `inputs_root` and each relative path via `dir_fd` with
-  `O_NOFOLLOW`, opens leaf files with `O_NOFOLLOW | O_NONBLOCK` (preventing
+  `O_NOFOLLOW`, rejects `.git` components anywhere in `inputs_root` or relative
+  paths, opens leaf files with `O_NOFOLLOW | O_NONBLOCK` (preventing
   FIFO/named-pipe hangs), validates `S_ISREG` on the opened descriptor, and
-  rejects `..`, absolute paths, `.git` components, and files over 16 MiB.
+  rejects `..`, absolute paths, and files over 16 MiB.
 - **Read-only Git inspection:** Object and ref commands execute from a temporary
   directory using `--git-dir` and a temporary `GIT_OBJECT_DIRECTORY` backed by
   `info/alternates`, with disabled user/system config, hooks, fsmonitor, and Git
