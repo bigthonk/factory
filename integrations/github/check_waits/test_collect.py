@@ -107,12 +107,29 @@ class WaitTests(unittest.TestCase):
         self.assertIsNone(collect(self.actions, self.snapshot, "head")["heads"][0]["required"])
         self.head["required"] = []
         self.assertEqual(self.rows()[0]["state"], "none_required")
+        self.assertTrue(all(r["reason"] and r["next_check"] for r in self.rows()))
 
     def test_no_merge_sha_never_falls_back(self):
         del self.head["merge_sha"]
-        self.assertEqual(self.rows()[-2]["reason"], "missing merge SHA")
-        with self.assertRaises(ExportError):
-            collect(self.actions, self.snapshot, "merge")
+        for previous in ("merge-old", None):
+            with self.subTest(previous=previous):
+                self.head["previous_merge_sha"] = previous
+                row, = [r for r in self.rows() if r["ref"] != "head"]
+                self.assertEqual(row["state"], "unknown")
+                self.assertEqual(row["reason"], "missing merge SHA")
+                with self.assertRaises(ExportError):
+                    collect(self.actions, self.snapshot, "merge")
+
+    def test_second_pending_producer_can_still_publish_the_job(self):
+        other = dict(self.run, run_id=20, check_suite_id=200, status="waiting",
+                     pages=[dict(total_count=0, jobs=[])])
+        self.actions["attempts"].append(other)
+        self.assertEqual(self.check("test (a)")["state"], "unknown")
+        other["status"] = "completed"
+        self.assertEqual(self.check("test (a)")["job_id"], 4)
+        self.head["suites"].append(dict(id=109, workflow="ci", head_sha="merge-new",
+                                        status="pending"))
+        self.assertEqual(self.check("test (a)")["state"], "unknown")
 
     def test_out_of_window_and_missing_run(self):
         self.actions["end"] = self.run["requested_at"]

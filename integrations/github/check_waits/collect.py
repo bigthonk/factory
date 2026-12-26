@@ -180,6 +180,15 @@ def explain(name, attempts, suites, filtered, actions_complete, suites_complete)
                              "Compare run IDs and matrix names with the required producer.", **evidence)
         attempt, job = selected[0]
         run = attempt["run_id"]
+        # Another producer could still publish a job with this name.
+        latest_runs = {a["run_id"]: a for a in attempts}
+        competing_run = any(r != run and a["status"] != "completed"
+                            for r, a in latest_runs.items())
+        competing_suite = any(s["run_id"] not in run_ids and s.get("status") != "completed"
+                              for s in suites)
+        if competing_run or competing_suite:
+            return diagnosis("unknown", "another run or suite may produce this job",
+                             "Compare pending producers and refresh their job pages.", **evidence)
         labels = job.get("labels")
         return dict(job_result(job), run_id=run, run_attempt=latest, job_id=job["id"],
                     suite_ids=sorted(s["id"] for s in suites if s.get("run_id") == run),
@@ -248,7 +257,9 @@ def collect(actions, snapshot, checks=None):
                     "unknown", "unknown policy", "Read the applicable required check policy.")))
                 continue
             if not required:
-                result.append(dict(row, state="none_required"))
+                result.append(dict(row, **diagnosis(
+                    "none_required", "policy lists no required checks",
+                    "No required checks to inspect for this revision.")))
             for workflow, name in sorted(required):
                 key = repo, pr, revision, workflow
                 complete = actions.get("complete") is True and not runs[repo, None, revision, workflow]
@@ -256,7 +267,7 @@ def collect(actions, snapshot, checks=None):
                 detail = explain(name, runs[key], suites[key], key in filtered, complete, covered)
                 result.append(dict(row, workflow=workflow, name=name, suites_complete=covered, **detail))
         previous = head.get("previous_merge_sha")
-        if previous:
+        if previous and merge:
             result.append(dict(repository=repo, pr=pr, ref="previous_merge", sha=previous,
                                replacement=merge, **diagnosis(
                                    "superseded", "merge ref replaced",

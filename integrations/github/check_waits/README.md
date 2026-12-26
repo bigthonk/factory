@@ -9,8 +9,9 @@ Python 3.9 or later. The example is synthetic and uses only the standard library
 ```sh
 python3 -m unittest discover -s integrations/github/check_waits
 (set -e
-export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-trap 'unlink "$HOME/checks.json" && rmdir "$HOME"' EXIT
+HOME="$(mktemp -d)"
+export HOME PYTHONNOUSERSITE=1
+trap '([ ! -f "$HOME/checks.json" ] || unlink "$HOME/checks.json") && rmdir "$HOME"' EXIT
 d=integrations/github/check_waits
 python3 -m integrations.github.check_waits.collect "$d/jobs.json" "$d/snapshot.json"
 for ref in head merge; do
@@ -56,8 +57,9 @@ lookup, writes, reruns, approvals or merge authority.
 2. In [snapshot.json](snapshot.json), use one entry per repository and PR.
    Take `head_sha` and `merge_sha` from the same PR snapshot. Recheck both after
    export and discard mixed revisions. Only set `previous_merge_sha` for a
-   confirmed replacement. An unavailable merge SHA yields an unknown row
-   and prevents `--checks merge` output. Take `required` from trusted policy,
+   confirmed replacement. An unavailable merge SHA yields an unknown row,
+   suppresses supersession and prevents `--checks merge` output.
+   Take `required` from trusted policy,
    including the stable workflow identifier and full matrix job name.
    Null or missing policy means unknown. An empty list means none required.
    Both targets use the same policy.
@@ -83,7 +85,10 @@ lookup, writes, reruns, approvals or merge authority.
 Matching uses repository, PR, exact SHA, workflow and exact job name. Within
 one run the latest attempt containing that job wins, preserving siblings
 on partial retries. Multiple matching runs or duplicate names in the selected
-attempt are ambiguous. Missing attempts, incomplete coverage and unconfirmed
+attempt are ambiguous. An unfinished second run or unlinked suite on the
+same workflow and SHA could still publish that name. The diagnosis then
+remains unknown even if pressure already sees a match.
+Missing attempts, incomplete coverage and unconfirmed
 queue causes give `unknown`. Conflicting identities reject the export.
 A job conclusion, even skipped or cancelled, records completion without
 proving execution. A suite alone cannot prove a job ran.
