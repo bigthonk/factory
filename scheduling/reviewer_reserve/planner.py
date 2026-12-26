@@ -2,7 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
-from scheduling.pressure.gate import Gate
+from scheduling.pressure.gate import Decision, Gate
 from .snapshot import parse
 
 
@@ -41,9 +41,23 @@ def plan(data, *, reserve=True):
     now, policy, sample, free, builds, reviews = parse(data)
     gate = Gate(policy)
     complete = sample.pending_reviews == len(reviews)
+    sample_error = None
+
+    def poll(work):
+        # Preserve the first rejection. Re-polling a conflicting snapshot
+        # would replace the original conflicting_work diagnostic.
+        nonlocal sample_error
+        if not work:
+            return ()
+        if sample_error:
+            return tuple(Decision(w, sample_error) for w in work)
+        decisions = gate.poll(now, sample, work).decisions
+        if decisions and decisions[0].reason in ("conflicting_work", "stale_sample", "future_sample"):
+            sample_error = decisions[0].reason
+        return decisions
 
     def probe(work):
-        decisions = gate.poll(now, sample, work).decisions
+        decisions = poll(work)
         for decision in decisions:
             if decision.admitted:
                 gate.cancel(decision.work)
@@ -54,8 +68,8 @@ def plan(data, *, reserve=True):
         for job in reviews:
             choices = [p for p in job.routes if free.get(p, 0)]
             # Gate checks identity and fleet pressure independently of provider.
-            if choices:
-                decision, = probe([job.work(choices[0])])
+            if job.routes:
+                decision, = probe([job.work(next(iter(job.routes)))])
                 if not decision.admitted:
                     blocked[job.name] = decision.reason
                     choices = []
@@ -74,11 +88,12 @@ def plan(data, *, reserve=True):
 
     current = coverage()
     initial = current.assigned
+    uncertain = [job.name for job in reviews if job.unknown and job.name not in initial]
     decisions = []
     for job in builds:
         attempts = []
         row = dict(job=job.name, unknown=job.unknown, excluded=job.excluded,
-                   attempts=attempts, route=None)
+                   attempts=attempts, route=None, provider=None)
         decisions.append(row)
         for provider, route in job.routes.items():
             attempt = dict(provider=provider, route=route)
@@ -86,11 +101,14 @@ def plan(data, *, reserve=True):
             if not complete:
                 attempt["reason"] = "review_count_mismatch"
                 continue
+            if uncertain:
+                attempt.update(reason="unknown_review_coverage", refresh=uncertain)
+                continue
             if not free.get(provider):
                 attempt["reason"] = "unknown" if provider not in free else "no_capacity"
                 continue
             work = job.work(provider)
-            decision, = gate.poll(now, sample, [work]).decisions
+            decision, = poll([work])
             if not decision.admitted:
                 attempt["reason"] = decision.reason
                 continue
@@ -123,7 +141,7 @@ def plan(data, *, reserve=True):
             action = "wait_for_reviewer"
         elif job.unknown:
             action = "refresh_evidence"
-        elif job.routes:
+        elif job.routes or "quota_exhausted" in job.excluded:
             action = "wait_for_capacity"
         else:
             action = "manual_independent_review"

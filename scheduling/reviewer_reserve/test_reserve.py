@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -77,6 +76,25 @@ class ReserveTests(unittest.TestCase):
         self.assertEqual(report["reviews"][2]["action"], "reserved_slots")
         self.assertEqual(report["builds"][0]["attempts"][0]["after"], 1)
 
+    def test_gate_rejection_remains_visible_when_window_is_empty(self):
+        self.window["idle"] = 0
+        self.data["pressure"]["running"] = [
+            dict(repo="grove", key="r0", provider="codex", kind="review")]
+        self.assertEqual(self.result()["action"], "already_occupied")
+        self.data["pressure"]["observed"] = 6
+        self.assertEqual(self.result()["action"], "stale_sample")
+
+    def test_conflicting_work_explains_whole_batch(self):
+        data = fixture("scarce")
+        work = dict(repo="grove", key="other", provider="codex", kind="build")
+        data["pressure"].update(running=[work], reserved=[dict(work, provider="claude")])
+        report = plan(data)
+        for row in report["reviews"]:
+            self.assertEqual(row["action"], "conflicting_work")
+        for row in report["builds"]:
+            self.assertIsNone(row["provider"])
+            self.assertEqual(row["attempts"][0]["reason"], "conflicting_work")
+
     def test_mismatch_stops_builds(self):
         self.data["pressure"]["pending_reviews"] = 2
         report = plan(self.data)
@@ -99,17 +117,35 @@ class ReserveTests(unittest.TestCase):
         offer = self.review["offers"][1]
         offer.update(eligible=[], pause_reasons=["provider_excluded"])
         self.assertEqual(self.result()["action"], "manual_independent_review")
-        offer.update(pause_reasons=["quota_unavailable"])
-        self.assertEqual(self.result()["action"], "refresh_evidence")
+        offer.update(pause_reasons=["quota_exhausted"])
+        self.assertEqual(self.result()["action"], "wait_for_capacity")
+        for reason in ("quota_unavailable", "overages_not_ruled_out"):
+            offer.update(pause_reasons=[reason])
+            self.assertEqual(self.result()["action"], "refresh_evidence")
+            self.assertTrue(all(b["provider"] is None for b in plan(self.data)["builds"]))
 
     def test_missing_author_or_eligibility_is_not_a_denial(self):
         for field in ("author", "offers"):
             original = self.review[field]
             self.review[field] = None
             self.assertEqual(self.result()["action"], "refresh_evidence")
+            for build in plan(self.data)["builds"]:
+                self.assertIsNone(build["route"])
+                self.assertEqual(build["attempts"][0]["reason"], "unknown_review_coverage")
             self.review[field] = original
         self.review["offers"] = []
         self.assertEqual(self.result()["action"], "manual_independent_review")
+        self.assertEqual(plan(self.data)["builds"][0]["provider"], "codex")
+
+    def test_known_coverage_still_allows_safe_work(self):
+        data = fixture("plentiful")
+        del data["windows"]["gemini"]
+        data["reviews"] = data["reviews"][:1]
+        data["pressure"]["pending_reviews"] = 1
+        report = plan(data)
+        self.assertTrue(report["reviews"][0]["unknown"])
+        self.assertEqual(report["coverage"], {"grove#r0": "codex"})
+        self.assertEqual(report["builds"][0]["provider"], "codex")
 
     def test_missing_stale_and_expired_windows_are_not_exhaustion(self):
         for key, value in (("observed", None), ("observed", 4), ("observed", 11),

@@ -22,8 +22,10 @@ changes a budget, calls a provider or approves a change.
 Export a [fixture](replay.py), edit the fictional inputs and rerun the plan.
 
 ```sh
-python3 -c 'import json; from scheduling.reviewer_reserve.replay import fixture; print(json.dumps(fixture("scarce"), indent=2))' > sample-reserve.json
-python3 -m scheduling.reviewer_reserve --snapshot sample-reserve.json
+sample="$(mktemp)"
+python3 -c 'import json; from scheduling.reviewer_reserve.replay import fixture; print(json.dumps(fixture("scarce"), indent=2))' > "$sample"
+python3 -m scheduling.reviewer_reserve --snapshot "$sample"
+rm "$sample"
 ```
 
 For a shadow pass, combine ready [dispatcher](../../dispatcher) proposals
@@ -58,7 +60,10 @@ snapshot. Keep real inputs outside the checkout.
   fresh refills across snapshots. Providers are independent pools here.
 - Use `null` for missing author, offers, idle, remaining or observed window
   data. An absent provider row also means unknown. Unknown options never
-  count toward coverage. Other verified options remain usable. With no
+  count toward coverage. Other verified options remain usable. If a review
+  with missing evidence has no confirmed assignment, defer builds across
+  the fleet (`unknown_review_coverage`) until the evidence is refreshed.
+  This conservative rule can leave unrelated workers idle. With no
   usable option, refresh missing evidence, wait for known busy or exhausted
   capacity, or seek manual independent review if no route qualifies (including
   an explicit empty offer list). Structural errors and mismatched request IDs
