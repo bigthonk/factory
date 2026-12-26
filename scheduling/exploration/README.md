@@ -97,9 +97,15 @@ grant. It can start earlier without a burn forecast, subject to verified
 balances, both margins, outstanding reservations, pressure and priority
 vetoes. It guarantees no host slot. Size all earmarks together to fit each
 pool window above reserves and within each shared grant. Oversubscribed
-earmarks can block one another throughout the simulation. An earmark ends
+earmarks can block one another throughout the simulation. Check each
+reserved route before allocating. The provider must have subscription
+access, the route and allowance grant must list each other, and the grant
+and per-attempt maximum must cover the estimate. A missing or ineligible
+route, expired grant or undersized limit can strand an earmark even when
+the ledger refuses every claim. The scheduler stops protecting an earmark
 when the allocation lacks workers, a full worker-minute or the two tokens
 required for a step.
+
 The ledger checks subscription access,
 grant eligibility, expiry, amount and attempt maximum on reserve and start.
 There is no metered fallback.
