@@ -91,6 +91,14 @@ class Delivery(unittest.TestCase):
             self.check(observe(other, self.selected), "changed")
             self.check(observe(other, None), "changed")
 
+    def test_unrelated_origin_cannot_explain_matching_bytes(self):
+        task = replace(demo.assignment("first", 9, "abstain"), instructions="Another task")
+        other, receipt = render(request=task)
+        self.assertNotEqual(receipt.assignment, self.selected.assignment)
+        self.check(observe(self.request, receipt), "missing")
+        self.check(observe(other.request, receipt), "changed")
+        self.check(observe(other.request, receipt), "missing", max_age=-1)
+
     def test_same_issue_and_attempt_in_another_project(self):
         other, receipt = render(repository="sample/alternate")
         self.assertEqual(self.request.issue, other.request.issue)

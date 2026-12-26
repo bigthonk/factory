@@ -89,7 +89,7 @@ def report(selected: Optional[Spec], entry: Optional[Entry], *, max_age: int) ->
     """Compare one attempt at ingress, without inferring use or approval."""
     missing = dict(state="missing", matches=None, cache_age_seconds=None)
     changed = dict(state="changed", matches=False, cache_age_seconds=None)
-    if (not _valid_spec(selected) or not isinstance(entry, Entry)
+    if (not _seconds(max_age) or not _valid_spec(selected) or not isinstance(entry, Entry)
             or not _seconds(entry.entered_at) or not _is_digest(entry.assignment)
             or not _is_digest(entry.scope)
             or selected.scope != entry.scope or entry.entered_at < selected.rendered_at):
@@ -99,12 +99,11 @@ def report(selected: Optional[Spec], entry: Optional[Entry], *, max_age: int) ->
 
     # Identical request bytes can come from different snapshot checksums.
     origin = entry.origin
-    if not _valid_spec(origin) or origin.rendered_at > entry.entered_at:
+    if (not _valid_spec(origin) or origin.rendered_at > entry.entered_at
+            or origin.assignment != entry.assignment):
         return missing
     if origin != selected:
         return changed
-    if not _seconds(max_age):
-        return missing
     age = entry.entered_at - selected.cached_at
     stale = age >= max_age or entry.entered_at >= selected.expires_at
     return dict(state="stale" if stale else "confirmed", matches=True,

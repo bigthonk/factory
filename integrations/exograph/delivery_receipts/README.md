@@ -74,9 +74,11 @@ planned attempt separately, including those missing a worker.
 The private scope digest covers repository, vault, issue and attempt.
 The evidence digest covers the reviewed revision and snapshot checksum.
 The request includes the reviewed anchor and expiry. Two snapshots can
-produce identical request bytes. Matching bytes without a paired origin
-therefore yield `missing`. A different digest already proves a change, even
-if the origin is absent. A new cache read time changes provenance. Rendering
+produce identical request bytes. Matching bytes yield `missing` if the
+origin is absent or names a different request digest. A received digest
+different from the selection already proves a change, even if the origin
+is absent. An invalid age limit yields `missing` for any comparison.
+A new cache read time changes provenance. Rendering
 the same selection again from the same cache entry does not reset its age.
 Only a match reports `cache_age_seconds`, measured at entry. For example,
 a read at 95 rendered at 100 and received at 105 is ten seconds old even
