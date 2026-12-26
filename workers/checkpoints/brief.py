@@ -1,5 +1,6 @@
 """Read-only projection of a same-issue checkpoint onto a pinned local base."""
 
+from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 import re
@@ -9,13 +10,25 @@ from . import _latest, _private
 from .tree import _git, changed_paths, observe, valid_revision
 
 
+def _entries(workspace, revision, paths):
+    # Mixing a directory with a descendant makes ls-tree list unrelated siblings.
+    by_depth = defaultdict(list)
+    for path in paths:
+        by_depth[path.count("/")].append(path)
+    for group in by_depth.values():
+        # Even 64 maximum-length paths plus SHA-256 metadata fit under 32 KiB.
+        for offset in range(0, len(group), 64):
+            batch = group[offset:offset + 64]
+            data = _git(workspace, "ls-tree", "-lz", "--full-tree", revision, "--", *batch)
+            if data and not data.endswith("\0"):
+                raise ValueError("incomplete tree")
+            yield from filter(None, data.split("\0"))
+
+
 def _files(workspace, revision, paths):
     # -l also asks Git for the blob size. A missing object is not a valid input.
-    data = _git(workspace, "ls-tree", "-lz", "--full-tree", revision, "--", *paths)
     files = {}
-    if data and not data.endswith("\0"):
-        raise ValueError("incomplete tree")
-    for entry in filter(None, data.split("\0")):
+    for entry in _entries(workspace, revision, paths):
         metadata, path = entry.split("\t")
         if path in paths:
             files[path] = metadata if re.fullmatch(

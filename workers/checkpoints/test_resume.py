@@ -133,16 +133,20 @@ class Resume(CheckpointFixture):
         self.assertEqual(len(brief["rerun"]), 64)
         self.assertEqual(set(brief["rerun"].values()), {"input_changed"})
 
-    def test_uncited_paths_cannot_exhaust_git_budget_for_nested_input(self):
-        (self.workspace / "src").mkdir()
-        self.commit("src/input", "original")
+    def long_inputs(self, count):
         # These entries plus Git metadata would exceed the 32 KiB output cap.
-        paths = [f"{i:03}" + "x" * 197 for i in range(127)]
+        paths = [f"{i:03}" + "x" * 197 for i in range(count)]
         for path in paths:
             (self.workspace / path).touch()
         self.git("add", "--", *paths)
         self.git("commit", "-m", "additional inputs")
         self.git("branch", "-f", "main", "HEAD")
+        return paths
+
+    def test_uncited_paths_cannot_exhaust_git_budget_for_nested_input(self):
+        (self.workspace / "src").mkdir()
+        self.commit("src/input", "original")
+        paths = self.long_inputs(127)
         self.checks = {"nested": observation(7, "src/input"),
                        "uncited": dict(observation(8, *paths), evidence=None)}
         self.replace()
@@ -158,6 +162,27 @@ class Resume(CheckpointFixture):
         report = self.read()
         self.assertEqual(report["status"], "invalidated")
         self.assertEqual(report["reasons"], ["changed_repository"])
+
+    def test_all_128_max_length_inputs_can_be_verified(self):
+        paths = self.long_inputs(128)
+        self.checks = {"first": observation(7, *paths[:64]),
+                       "last": observation(8, *paths[64:])}
+        self.replace()
+        self.assertEqual(set(self.brief()["observations"]), {"first", "last"})
+        self.commit(paths[-1], "changed")
+        self.assertEqual(self.brief()["rerun"], {"last": "input_changed"})
+
+    def test_directory_input_does_not_expand_siblings_of_nested_file(self):
+        (self.workspace / "src").mkdir()
+        self.commit("src/input", "original")
+        self.commit("src/caf\u00e9", "unrelated")
+        self.git("branch", "-f", "main", "HEAD")
+        self.checks = {"nested": observation(7, "src/input"),
+                       "directory": observation(8, "src")}
+        self.replace()
+        brief = self.brief()
+        self.assertEqual(brief["rerun"], {"directory": "input_unverified"})
+        self.assertIn("nested", brief["observations"])
 
     def test_changed_and_removed_input_withhold_only_affected_results(self):
         self.replace()
