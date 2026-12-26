@@ -136,6 +136,22 @@ class UsageTests(unittest.TestCase):
         self.pulls.append(self.pulls[0])
         self.assertEqual(self.report(), expected)
 
+    def test_duplicate_merge_times_compare_by_instant(self):
+        expected = self.report()
+        self.pulls.append(dict(self.pulls[0], merged_at="2025-01-01T01:17:00+01:00"))
+        self.assertEqual(self.report(), expected)
+        self.pulls[-1]["merged_at"] = self.data["end"]
+        with self.assertRaisesRegex(ValueError, "conflicting pull request"):
+            self.report()
+
+    def test_malformed_conclusion_warns_without_losing_runner_time(self):
+        for value in ("  ", 123):
+            with self.subTest(value=value):
+                self.attempts[-1]["pages"][0]["jobs"][0]["conclusion"] = value
+                result = self.report()
+                self.assertTrue(any("job 9: unknown conclusion" in w for w in result["warnings"]))
+                self.assertEqual(result["total"]["runner_s"], 2760)
+
     def test_incomplete_inventory_and_absent_pages(self):
         del self.data["complete"]
         del self.attempts[0]["pages"]

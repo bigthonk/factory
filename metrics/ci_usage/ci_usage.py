@@ -43,6 +43,8 @@ def index_export(data):
     pulls = {}
     for pr in data["pull_requests"]:
         key = label(pr["repository"]), number(pr["number"])
+        if pr.get("merged_at") is not None:
+            pr = dict(pr, merged_at=timestamp(pr["merged_at"]))
         if pulls.setdefault(key, pr) != pr:
             raise ExportError("conflicting pull request")
 
@@ -196,8 +198,8 @@ def report(data):
     states = {}
     for key, pr in pulls.items():
         state = pr.get("state")
-        if pr.get("merged_at") is not None:
-            merged = timestamp(pr["merged_at"])
+        merged = pr.get("merged_at")
+        if merged is not None:
             if state != "closed":
                 warnings.add(f"{key[0]} PR {key[1]}: merge time without closed state")
             state = "landed" if start <= merged < end else "merged_outside"
@@ -235,9 +237,10 @@ def report(data):
                 warn(f"job {jid}: {message}")
 
             queue, interval, never, completed = measure(job, job_warn)
-            if not job.get("conclusion"):
+            conclusion = job.get("conclusion")
+            if not isinstance(conclusion, str) or not conclusion.strip():
                 job_warn("unknown conclusion")
-            cancelled = job.get("conclusion") == "cancelled"
+            cancelled = conclusion == "cancelled"
             replaced = False
             if job.get("superseded_by") is not None:
                 target = attempts.get((repo, number(job["superseded_by"]), 1))
