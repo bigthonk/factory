@@ -1,0 +1,10 @@
+{
+  "capacity": 2,
+  "budget_remaining": 5,
+  "completed": [],
+  "claims": [{"issue": "export-format", "reads": [], "writes": ["export"]}],
+  "tasks": [
+    {"issue": "settle-retry-question", "priority": 1, "requires": [], "reads": [], "writes": ["investigations/retry"], "estimate": 1},
+    {"issue": "export-guide", "priority": 2, "requires": [], "reads": ["export"], "writes": ["docs"], "estimate": 1}
+  ]
+}

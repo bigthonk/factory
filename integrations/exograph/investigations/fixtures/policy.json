@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "project": "sample/export",
+  "approvers": ["operator-1"],
+  "attempt_quota": 4,
+  "max_attempts": 3,
+  "tests": {"retry_after_ack_loss": {"subject": "reconcile", "timeout_seconds": 20}}
+}

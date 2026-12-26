@@ -1,0 +1,11 @@
+[
+  {
+    "version": 1,
+    "id": "approval-1",
+    "request_id": "investigation-1",
+    "queue_item": "settle-retry-question",
+    "approver": "operator-1",
+    "decision": "approve",
+    "digest": "b4f9e28c1ae2f3af5bb32768dd1bb239929a86c9cdbd5b9f048b26409b92acd0"
+  }
+]
