@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 
 from integrations.github.outcomes import _verdict
 
+from .collect import GONE
+
 VERSION = 1
-_GONE = ("not_found", "refused", "renamed")
 
 
 def _iso(seconds):
@@ -23,8 +24,6 @@ def _whole(part):
 
 def _coverage(name, source, held, now, max_age):
     entry = held["entry"]
-    if entry is not None and entry["expected"] is None:
-        entry = None  # The read began, but no page arrived.
     age = entry and now - entry["started"]
     if entry is None:
         status = "missing"
@@ -32,14 +31,12 @@ def _coverage(name, source, held, now, max_age):
         status = "partial"
     elif not 0 <= age <= max_age:  # A read that starts in the future has no known age.
         status = "stale"
-    else:  # GitHub no longer offers this repository, so what it said before no longer holds.
-        status = "stale" if (held["reason"] or "").startswith(_GONE) else "complete"
-    items = entry["items"].values() if entry else ()
+    else:
+        status = "stale" if (held["reason"] or "").startswith(GONE) else "complete"
     return {
         "repository": name, "source": source, "status": status, "reason": held["reason"],
         "observed_at": entry and _iso(entry["started"]), "age_seconds": age,
-        "items": len(items), "expected": entry and entry["expected"],
-        "items_with_unknowns": sum(bool(_unknown(item)) for item in items),
+        "items": len(entry["items"]) if entry else 0, "expected": entry and entry["expected"],
         "resume_after": _iso(held["resume_after"]),
     }
 
@@ -54,14 +51,14 @@ def _unknown(item):
     return sorted({_PART_FIELDS.get(name, name) for name in names})
 
 
-def _pull(identity, item, default):
+def _pull(identity, item, default, known):
     reviews = item["parts"]["reviews"]["rows"].values()
     given = Counter((row["state"], row["revision"] == item["head"]) for row in reviews)
     checks = item["parts"]["checks"]
     verdict, failing = _verdict({"items": checks["rows"], "complete": _whole(checks)}, item["head"])
     closes = {}
     for basis, issues in (("github", item["parts"]["closing"]["rows"]), ("keyword", item["keywords"])):
-        for issue in issues:
+        for issue in set(issues) - known:  # A keyword can name a pull request by its number.
             closes.setdefault(issue, []).append(basis)
     return {
         "id": identity, "state": item["state"], "draft": item["draft"],
@@ -80,6 +77,11 @@ def _pull(identity, item, default):
     }
 
 
+def _later(*copies):
+    """Prefer the copy that changed last. Either side may have been read first, or miss a time."""
+    return max(copies, key=lambda row: (row["updated_at"], row["merged_at"] is not None))
+
+
 def _links(identity, item, pulls, closers):
     """Join what the issue says about pull requests with what the pull requests say about it."""
     found = {}
@@ -87,8 +89,7 @@ def _links(identity, item, pulls, closers):
     def add(pull, basis, summary):
         row = found.setdefault(pull, {"basis": set(), "summary": summary})
         row["basis"].add(basis)
-        if row["summary"]["updated_at"] < summary["updated_at"]:
-            row["summary"] = summary
+        row["summary"] = _later(row["summary"], summary)
 
     for pull in closers.get(identity, ()):
         for basis in next(row["basis"] for row in pulls[pull]["closes"] if row["issue"] == identity):
@@ -107,9 +108,7 @@ def _links(identity, item, pulls, closers):
     result = []
     for pull in sorted(found, key=_order):
         basis = found[pull]["basis"]
-        # Prefer the copy that changed last. The issue may have been read before the pull request.
-        summary = max([pulls[pull]] if pull in pulls else [], [found[pull]["summary"]],
-                      key=lambda rows: rows[0]["updated_at"] if rows else "")[0]
+        summary = _later(found[pull]["summary"], pulls.get(pull, found[pull]["summary"]))
         firm = basis - {"mention"}
         result.append({
             "pull": pull, "relation": "closes" if firm else "mentions", "basis": sorted(firm or basis),
@@ -132,6 +131,8 @@ def _work(item, links, started, reads, settled):
             return "unknown", "%s of this repository are %s" % (source, status)
     if {"links", "reopens"} & set(_unknown(item)):
         return "unknown", "the links of this issue were not read in full"
+    if any(link["state"] == "merged" and not link["merged_at"] for link in links):
+        return "unknown", "the time of a merge was not given"
     since = [link["merged_at"] for link in closing
              if link["merged_at"] and link["merged_at"] > (item["reopened_at"] or "")]
     if any(at >= _iso(started) for at in since):
@@ -139,7 +140,7 @@ def _work(item, links, started, reads, settled):
     if since:
         return "merged_issue_open", None
     if any(link["merged_at"] and link["merged_at"] > (item["reopened_at"] or "")
-           and not link["into_default"] and link["pull"] not in settled for link in links):
+           and not link["into_default"] and settled.get(link["pull"], "") < link["updated_at"] for link in links):
         # GitHub ignores closing keywords there, so only the description can tell.
         return "unknown", "a merged pull request that mentions this issue was not read in full"
     if any(link["state"] == "open" for link in links):
@@ -149,16 +150,19 @@ def _work(item, links, started, reads, settled):
 
 def build(reports, now, max_age, origin):
     coverage, issues, pulls, closers = [], [], {}, {}
+    known = {"%s#%s" % (name, number) for name, report in reports if report["pulls"]["entry"]
+             for number in report["pulls"]["entry"]["items"]}
     for name, report in reports:
         coverage += [_coverage(name, source, held, now, max_age) for source, held in report.items()]
         entry = report["pulls"]["entry"]
         for number, item in (entry["items"] if entry else {}).items():
             identity = "%s#%s" % (name, number)
-            pulls[identity] = _pull(identity, item, entry["default_branch"])
+            pulls[identity] = _pull(identity, item, entry["default_branch"], known)
             for row in pulls[identity]["closes"]:
                 closers.setdefault(row["issue"], []).append(identity)
     whole = {row["repository"] for row in coverage if (row["source"], row["status"]) == ("pulls", "complete")}
-    settled = {identity for identity, row in pulls.items()
+    # When each description was last known to have been read, so a later change to it is not missed.
+    settled = {identity: row["updated_at"] for identity, row in pulls.items()
                if identity.split("#")[0] in whole and "closes" not in row["unknown"]}
     for name, report in reports:
         entry = report["issues"]["entry"]
@@ -178,6 +182,10 @@ def build(reports, now, max_age, origin):
                 # Pull requests that were not read may hold more links.
                 "unknown": sorted({*_unknown(item), *(["links"] if reads["pulls"] != "complete" else [])}),
             })
+    for row in coverage:
+        items = issues if row["source"] == "issues" else pulls.values()
+        row["items_with_unknowns"] = sum(
+            bool(item["unknown"]) for item in items if item["id"].split("#")[0] == row["repository"])
     return {
         "version": VERSION, "origin": origin, "as_of": _iso(now), "max_age_seconds": max_age,
         "coverage": coverage,
@@ -187,10 +195,16 @@ def build(reports, now, max_age, origin):
 
 
 def counts(snapshot):
-    """Reduce a snapshot to numbers, for a check whose result may be published."""
+    """Reduce a snapshot to numbers, for a check whose result may be published. It names nothing."""
     links = [link for issue in snapshot["issues"] for link in issue["links"]]
+    coverage = {}
+    for source in ("issues", "pulls"):
+        rows = [row for row in snapshot["coverage"] if row["source"] == source]
+        coverage[source] = dict(
+            Counter(row["status"] for row in rows), items=sum(row["items"] for row in rows),
+            items_with_unknowns=sum(row["items_with_unknowns"] for row in rows))
     return {
-        "coverage": snapshot["coverage"],
+        "coverage": coverage,
         "issues": dict(sorted(Counter(row["work"] for row in snapshot["issues"]).items())),
         "reopened": sum(bool(row["reopens"]) for row in snapshot["issues"]),
         "pulls": dict(sorted(Counter(row["state"] for row in snapshot["pulls"]).items())),

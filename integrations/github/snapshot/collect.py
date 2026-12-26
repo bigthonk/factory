@@ -11,6 +11,7 @@ from integrations.github.reader import Checkpoint, Interrupted, Response, Unread
 from .github import PARTS, NoAccess
 
 SOURCES = ("issues", "pulls")
+GONE = ("not_found", "refused", "renamed")  # GitHub no longer offers what it offered before.
 FORMAT = 1  # Raise this when the shape of the saved state changes.
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}/(?!\.{1,2}$)[a-z0-9_.-]{1,100}")
 
@@ -40,7 +41,7 @@ class State(Checkpoint):
         except (KeyError, OSError) as error:
             raise Unreadable("checkpoint cannot be used") from error
         if not self.path.exists():
-            return dict(state, snapshot={}, format=self.format)
+            return dict(state, snapshot={}, gone={}, format=self.format)
         if state.get("format") != self.format or state.get("digest") != self._digest(state):
             raise Unreadable("checkpoint was not written by this version, or was changed")
         return state
@@ -79,6 +80,8 @@ def keywords(body, own):
     """
     found = set()
     for match in reader._REFERENCE.finditer(reader._NOT_PROSE.sub("\0", (body or "").replace("\r\n", "\n"))):
+        if "/pull/" in match[0]:  # Closing a pull request closes no issue.
+            continue
         if match["word"] and match["word"].lower() not in ("replaces", "supersedes"):
             name = (match["repo"] or match["urlrepo"] or own).lower()
             found.add("%s#%s" % (name, match["hash"] or match["gh"] or match["url"]))
@@ -298,8 +301,8 @@ class Run:
             raise Stopped(str(error), everything=True)
         body = response.body
         errors = (body.get("errors") if isinstance(body, dict) else None) or []
-        if response.status == 200 and any(error.get("type") in ("RATE_LIMITED", "RATE_LIMIT") for error in errors):
-            response = Response(429, response.headers, body)  # GraphQL reports this limit with a 200.
+        if any(error.get("type") in ("RATE_LIMITED", "RATE_LIMIT") for error in errors):
+            response = Response(429, response.headers, body)  # GraphQL can report a limit with another status.
         if any(error.get("type") == "INVALID_CURSOR_ARGUMENTS" for error in errors):
             raise Unreadable("the saved position is no longer valid")
         wait = reader._rate_limit_wait(response, self.clock())
@@ -316,14 +319,15 @@ class Run:
 
         Return the finished read. It replaces the saved one unless only the saved one is whole.
         """
-        entry = state["reading"].setdefault(source, {
+        entry = state["reading"].get(source) or {
             "started": self.clock(), "items": {}, "next": None, "seen": [], "listed": False, "whole": True,
-            "expected": None, "default_branch": None})
+            "expected": None, "default_branch": None}
         try:
             while not entry["listed"]:
                 owner, name = own.split("/")
                 body = self._ask(source, {"owner": owner, "name": name, "after": entry["next"]})
                 _store_list(source, entry, body, own)
+                state["reading"][source] = entry  # Not before a page arrived, or its age would be wrong.
                 save()
             for item in entry["items"].values():
                 for name, part in item["parts"].items():
@@ -332,10 +336,11 @@ class Run:
                         _store_part(item, name, body)
                         save()
         except (KeyError, IndexError, TypeError, AttributeError, ValueError, Unreadable):
-            del state["reading"][source]  # These pages cannot be continued. Start over next time.
+            state["reading"].pop(source, None)  # These pages cannot be continued. Start over next time.
             save()
             raise Stopped("unexpected_response")
         del state["reading"][source]
+        state["gone"].pop(source, None)
         saved = state["snapshot"].get(source)
         if entry["whole"] or not saved or not saved["whole"]:
             state["snapshot"][source] = entry
@@ -375,11 +380,16 @@ class Run:
                         halted = stop
                     if stop.resume_after:
                         common["resume_after"] = stop.resume_after
+                    if stop.reason.startswith(GONE):
+                        # Remember it until a read succeeds. A refusal can concern one source only.
+                        lost = (source,) if stop.reason == "refused" else SOURCES
+                        state["gone"].update({name: stop.reason for name in lost})
+                        checkpoint.save(state)
                 if halted is None:  # A source that was cut short keeps its turn.
                     turns[" ".join((own, source))] = max(turns.values(), default=0) + 1
                 shared.save(common)
             finished = entry or state["snapshot"].get(source)
             reports[own][source] = {
-                "reason": stop and stop.reason, "resume_after": stop and stop.resume_after,
+                "reason": state["gone"].get(source) or (stop and stop.reason), "resume_after": stop and stop.resume_after,
                 "entry": finished or state["reading"].get(source), "finished": bool(finished)}
         return [(own, {source: reports[own][source] for source in SOURCES}) for own in names]

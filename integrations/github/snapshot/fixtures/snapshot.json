@@ -13,8 +13,8 @@
       "age_seconds": 0,
       "items": 3,
       "expected": 3,
-      "items_with_unknowns": 0,
-      "resume_after": null
+      "resume_after": null,
+      "items_with_unknowns": 0
     },
     {
       "repository": "example/gadgets",
@@ -25,8 +25,8 @@
       "age_seconds": 0,
       "items": 1,
       "expected": 1,
-      "items_with_unknowns": 0,
-      "resume_after": null
+      "resume_after": null,
+      "items_with_unknowns": 0
     },
     {
       "repository": "example/widgets",
@@ -37,8 +37,8 @@
       "age_seconds": 0,
       "items": 9,
       "expected": 9,
-      "items_with_unknowns": 0,
-      "resume_after": null
+      "resume_after": null,
+      "items_with_unknowns": 0
     },
     {
       "repository": "example/widgets",
@@ -49,8 +49,8 @@
       "age_seconds": 0,
       "items": 7,
       "expected": 7,
-      "items_with_unknowns": 0,
-      "resume_after": null
+      "resume_after": null,
+      "items_with_unknowns": 0
     }
   ],
   "issues": [

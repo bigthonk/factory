@@ -102,6 +102,11 @@ class CleanTests(SnapshotCase):
         self.assertEqual({link["relation"] for link in links.values()}, {"mentions"})
         self.assertEqual(self.find(snapshot, "example/gadgets#3")["links"][0]["basis"], ["keyword"])
 
+    def test_a_keyword_for_a_pull_request_names_no_issue(self):
+        self.row("pulls", WIDGETS, 12)["body"] = "Closes #2, closes #13, closes example/gadgets#4"
+        pull = self.find(self.clean()[0], "example/widgets#12", "pulls")
+        self.assertEqual([row["issue"] for row in pull["closes"]], ["example/widgets#2"])
+
     def test_a_later_mention_does_not_undo_a_declared_link(self):
         issue = self.row("issues", WIDGETS, 2)
         issue["links"] = []
@@ -309,6 +314,7 @@ class ThrottleTests(SnapshotCase):
                 (Response(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(NOW + 90)}, {}), "2026-01-20T12:01:30Z"),
                 (Response(200, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(NOW + 60)}, limited), "2026-01-20T12:01:00Z"),
                 (Response(200, {}, limited), "2026-01-20T12:01:00Z"),
+                (Response(403, {}, limited), "2026-01-20T12:01:00Z"),
                 (Response(403, {}, {"message": "You have exceeded a secondary rate limit"}), "2026-01-20T12:01:00Z"))):
             with self.subTest(resume=resume, status=response.status):
                 self.state, self.now = self.state.with_name("throttle-%d" % number), NOW
@@ -347,6 +353,7 @@ class PartialTests(SnapshotCase):
             seven = self.find(snapshot, "example/widgets#7")
             self.assertEqual((seven["work"], seven["work_reason"], seven["unknown"]),
                              ("unknown", "pulls of this repository are missing", ["links"]))
+            self.assertEqual(snapshot["coverage"][0]["items_with_unknowns"], 9)
             # What was seen still counts.
             self.assertEqual(self.find(snapshot, "example/widgets#2")["work"], "pull_open")
             self.assertEqual(self.find(snapshot, "example/widgets#1")["work"], "closed")
@@ -480,6 +487,56 @@ class StaleTests(SnapshotCase):
         snapshot = self.read()
         self.assertEqual(self.status(snapshot)[GADGETS, "issues"], ("stale", "not_found"))
         self.assertEqual(len(snapshot["issues"]), 12)
+        # A run that cannot ask again has no reason to trust it more.
+        for budget in (0, 1):
+            snapshot = self.read(max_requests=budget)
+            self.assertEqual({self.status(snapshot)[GADGETS, source] for source in ("issues", "pulls")}, {("stale", "not_found")})
+        self.data = load()
+        self.assertEqual({status for status, _ in self.status(self.read()).values()}, {"complete"})
+
+    def test_a_refusal_concerns_its_own_source(self):
+        self.read(names=[WIDGETS])
+        refused = Response(403, {}, {"message": "Forbidden"})
+        self.read(Replay(self.data, faults={1: refused}), names=[WIDGETS], max_requests=1)
+        snapshot = self.read(names=[WIDGETS], max_requests=0)
+        self.assertEqual(self.status(snapshot), {
+            (WIDGETS, "issues"): ("stale", "refused"), (WIDGETS, "pulls"): ("complete", "request_limit")})
+
+    def test_a_read_that_never_began_has_no_age(self):
+        self.read(Replay(self.data, faults={1: Interrupted("lost")}), names=[WIDGETS])
+        self.now += 901
+        snapshot = self.read(names=[WIDGETS])
+        self.assertEqual(self.status(snapshot)[WIDGETS, "issues"], ("complete", None))
+        self.assertEqual(snapshot["coverage"][0]["age_seconds"], 0)
+
+    def test_a_description_read_before_the_merge_settles_nothing(self):
+        pull = self.row("pulls", WIDGETS, 14)
+        merged = dict(pull)
+        pull.update(state="OPEN", merged_at=None, body="See #4", updated_at="2026-01-09T00:00:00Z")
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "mentioned_by_open_pull")
+        pull.update(merged)
+        lost = Replay(self.data, page_size=100, part_size=100, faults={2: Interrupted("lost")})
+        snapshot = self.read(lost, names=[WIDGETS])
+        self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("complete", "interrupted"))
+        four = self.find(snapshot, "example/widgets#4")
+        self.assertEqual((four["work"], four["links"][0]["state"]), ("unknown", "merged"))
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "merged_issue_open")
+
+    def test_a_missing_merge_time(self):
+        def damage(body):
+            nodes = body["data"]["repository"]["items"]["nodes"]
+            index = next(index for index, row in enumerate(nodes) if row["number"] == 14)
+            nodes[index]["merged_at"] = None
+            body["errors"] = [{"type": "FORBIDDEN", "path": ["repository", "items", "nodes", index, "merged_at"]}]
+
+        whole = {"page_size": 100, "part_size": 100}
+        snapshot = self.read(Replay(self.data, faults={2: damage}, **whole), names=[WIDGETS])
+        self.assertEqual(self.find(snapshot, "example/widgets#14", "pulls")["unknown"], ["merged_at"])
+        self.assertEqual(self.find(snapshot, "example/widgets#4")["work"], "merged_issue_open")  # The link has it.
+        self.row("issues", WIDGETS, 4)["references"] = []
+        self.state = self.state.with_name("alone")
+        snapshot = self.read(Replay(self.data, faults={2: damage}, **whole), names=[WIDGETS])
+        self.assertEqual(self.find(snapshot, "example/widgets#4")["work"], "unknown")
 
     def test_age_counts_from_the_first_page(self):
         self.read(max_requests=1, names=[WIDGETS])
@@ -527,7 +584,10 @@ class PrivacyTests(SnapshotCase):
         self.assertNotIn("PRIVATE", kept + json.dumps(snapshot))
 
     def test_counts_name_no_item(self):
-        self.assertNotRegex(json.dumps(counts(self.clean()[0])), r"#\d|head-|merge-|urgent")
+        self.data["repositories"][GADGETS]["name"] = "example/gizmos"
+        found = counts(self.read())
+        self.assertNotRegex(json.dumps(found), r"#\d|head-|merge-|urgent|example|renamed|2026")
+        self.assertEqual(found["coverage"]["pulls"], {"missing": 1, "complete": 1, "items": 7, "items_with_unknowns": 0})
 
     def test_keywords_agree_with_the_reader(self):
         for text in (None, "Closes #1, fixes: #2 and RESOLVED example/widgets#3", "Closes #1, #2. Refs #3",
@@ -535,6 +595,7 @@ class PrivacyTests(SnapshotCase):
                      "Supersedes #8. Fixes https://github.com/example/widgets/issues/5"):
             self.assertEqual(sorted(keywords(text, WIDGETS)),
                              sorted("%s#%d" % (WIDGETS, number) for number in references(text, WIDGETS)["closes"]))
+        self.assertEqual(keywords("Closes https://github.com/example/widgets/pull/3", WIDGETS), [])
         self.assertEqual(keywords("Closes Other/Repo#2, resolves #3, see #4", WIDGETS), ["example/widgets#3", "other/repo#2"])
 
     def test_repository_names(self):
@@ -641,7 +702,8 @@ class CommandTests(SnapshotCase):
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
 
     def test_bad_arguments(self):
-        for arguments in ((), ("--repo", "widgets"), ("--replay", "--max-age", "-1")):
+        for arguments in ((), ("--repo", "widgets"), ("--replay", "--max-age", "-1"),
+                          ("--replay", str(self.state / "absent"))):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit) as caught:
                 self.call(*arguments)
             self.assertEqual(caught.exception.code, 2)
@@ -652,21 +714,27 @@ class CommandTests(SnapshotCase):
         space = {}
         exec(code, space)
         snapshot, _ = self.clean()
-        operator = {"example/%s#%d" % key: {"reads": [], "writes": ["src"]} for key in (
+        operator = {"example/%s#%d" % key: {"reads": [], "writes": ["src"], "priority": 1} for key in (
             ("widgets", 2), ("widgets", 3), ("widgets", 7), ("gadgets", 1), ("gadgets", 2), ("gadgets", 3))}
         rows = space["idle_input"](copy.deepcopy(snapshot), operator)
         self.assertEqual([row["issue"] for row in rows["prs"]],
                          ["example/gadgets#1", "example/gadgets#2", "example/gadgets#3", "example/widgets#2", "example/widgets#3"])
-        self.assertEqual(rows["queue"], ["example/widgets#7"])
+        self.assertEqual(rows["queue"], [{"issue": "example/widgets#7", "reads": [], "writes": ["src"], "priority": 1}])
+        self.assertEqual(rows["prs"][0], {"issue": "example/gadgets#1", "reads": [], "writes": ["src"]})
         self.assertEqual(rows["look_first"], ["example/widgets#4", "example/widgets#5", "example/widgets#6"])
         self.assertEqual(rows["observed"], {"queue": NOW // 60, "prs": NOW // 60})
         for row in snapshot["coverage"]:
             row["status"] = "stale"  # Either source alone is enough to doubt both answers.
             self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": None, "prs": None})
             row["status"] = "complete"
-        pull = self.find(snapshot, "example/widgets#17", "pulls")
-        pull["unknown"] = ["closes"]
-        self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": NOW // 60, "prs": None})
+        for row, field in ((self.find(snapshot, "example/widgets#17", "pulls"), "closes"), (snapshot["issues"][0], "links")):
+            row["unknown"] = [field]
+            self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": NOW // 60, "prs": None})
+            row["unknown"] = []
+        # An open change can still name an issue that a person closed, and its paths stay in use.
+        self.row("issues", GADGETS, 2)["state"] = "CLOSED"
+        rows = space["idle_input"](self.clean()[0], operator)
+        self.assertIn("example/gadgets#2", [row["issue"] for row in rows["prs"]])
 
 
 if __name__ == "__main__":

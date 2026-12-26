@@ -21,14 +21,14 @@ python3 -m integrations.github.snapshot --repo OWNER/NAME --counts
 python3 -m integrations.github.snapshot --repo OWNER/NAME --repo OWNER/OTHER --state .local/github
 ```
 
-The first is a smoke check. Its output has only totals, so it is safe to share for a public repository.
+The first is a smoke check. Its output has only totals and names nothing.
 
 | Option | Effect |
 | --- | --- |
 | `--state DIRECTORY` | Keeps progress and the last whole read. Without it, an interrupted read starts over |
 | `--max-age SECONDS` | Older reads count as stale. 900 by default |
 | `--max-requests N` | Stops after N requests |
-| `--counts` | Prints totals without naming any issue or pull request |
+| `--counts` | Prints totals only, without names, times or reasons |
 | `--replay [FILE]` | Reads a synthetic file. It cannot reach GitHub |
 
 The snapshot is printed even when it has gaps. The exit code is 0 if every source is complete, 75 if not, and 2 for bad arguments. Run the same command again to continue. What was read longest ago goes first, so repeated short runs reach every source. Use one state directory for one run at a time. It holds repository names, labels and branch names, so keep it and real snapshots out of commits. `.local/` is ignored here.
@@ -65,7 +65,7 @@ The snapshot is printed even when it has gaps. The exit code is 0 if every sourc
 
 - `review.decision` is GitHub's own answer. It is null when the repository requires no review, so approvals and requested changes are counted too. `approved` counts only the current revision.
 - `checks` uses the [outcome rules](../README.md) for the current revision and includes commit statuses. `missing` means nothing has reported.
-- `closes` can name issues in repositories you did not ask for.
+- `closes` can name issues in repositories you did not ask for. There, a keyword such as `Closes owner/name#5` may in fact name a pull request.
 
 ## Coverage
 
@@ -87,8 +87,8 @@ Each repository has two sources, `issues` and `pulls`, each with its own row. On
 | Its field | From here |
 | --- | --- |
 | `queue[].issue` | Open issues with `no_pull_seen`. `labels` can help you choose a priority |
-| `prs[].issue` | Every issue that an open pull request closes, including issues outside the queue |
-| `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if an open pull request may close issues that GitHub withheld |
+| `prs[].issue` | Every issue that an open pull request closes, including closed issues and those outside the queue |
+| `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if GitHub withheld a link, because an active change could be missing |
 | `reads`, `writes`, `requires`, `priority`, `providers`, `approved`, `turns` | You. Never take them from issue text |
 | `completed` | You, after verifying the work. `last_close` is only a hint |
 | `claims`, `slots`, `pressure`, `permitted`, `pools`, `history` | Other sources. GitHub shows none of them |
@@ -98,21 +98,24 @@ from datetime import datetime
 
 
 def idle_input(snapshot, operator):
-    """`operator` maps an issue ID to the paths it reads and writes."""
+    """`operator` maps an issue ID to the fields you supply. Every issue needs `reads` and `writes`."""
     observed = None
     if all(row["status"] == "complete" for row in snapshot["coverage"]):
         first = min(row["observed_at"] for row in snapshot["coverage"])
         observed = int(datetime.fromisoformat(first.replace("Z", "+00:00")).timestamp()) // 60
     hidden = any(pull["state"] == "open" and "closes" in pull["unknown"] for pull in snapshot["pulls"])
-    active = {row["id"] for row in snapshot["issues"] if row["work"] == "pull_open"}
+    hidden |= any("links" in row["unknown"] for row in snapshot["issues"])
+    active = {row["id"] for row in snapshot["issues"] for link in row["links"]
+              if link["relation"] == "closes" and link["state"] == "open"}
     active |= {row["issue"] for pull in snapshot["pulls"] if pull["state"] == "open" for row in pull["closes"]}
     ready = [row["id"] for row in snapshot["issues"] if row["work"] == "no_pull_seen" and row["id"] in operator]
     waiting = [row["id"] for row in snapshot["issues"] if row["state"] == "open"]
     return {
         "observed": {"queue": observed, "prs": None if hidden else observed},
-        "queue": ready,
+        "queue": [{"issue": issue, **operator[issue]} for issue in ready],
         # A missing entry here raises an error: an active change with unknown paths is not safe to ignore.
-        "prs": [{"issue": issue, **operator[issue]} for issue in sorted(active)],
+        "prs": [{"issue": issue, "reads": operator[issue]["reads"], "writes": operator[issue]["writes"]}
+                for issue in sorted(active)],
         "look_first": [issue for issue in waiting if issue not in active and issue not in ready],
     }
 ```

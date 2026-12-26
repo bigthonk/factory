@@ -36,8 +36,11 @@ def main(arguments=None):
         parser.error("name at least one --repo, or use --replay")
     clock, transport, origin, names = time.time, Gh(), "github", options.repo
     if options.replay:
-        data = load(options.replay)
-        now = datetime.strptime(data["now"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        try:
+            data = load(options.replay)
+            now = datetime.strptime(data["now"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except (OSError, ValueError, KeyError, TypeError):
+            parser.error("the replay file cannot be used")
         clock, transport, origin, names = (lambda: now), Replay(data), "replay", names or list(data["repositories"])
     try:
         names = [repository(name) for name in names]
