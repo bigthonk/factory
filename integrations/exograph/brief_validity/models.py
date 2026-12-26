@@ -15,7 +15,10 @@ from integrations.exograph.worker_read.snapshot import note_path as handoff_note
 MAX_INT = 2**53 - 1
 MAX_LINE = 2**31 - 1
 
-ENTRY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+# Opaque short label only: excludes `/`, `.`, `:`, `@`, whitespace and bare hex digests
+# so paths, vaults, checksums and identities cannot be smuggled through `entry_id`.
+ENTRY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+HEX_DIGEST = re.compile(r"[0-9a-fA-F]{32,64}")
 VAULT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,127})*")
 IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 TOKEN_FIELD = re.compile(r"[^\s]{1,256}")
@@ -86,6 +89,7 @@ REASONS = frozenset({
     "depth_limit",
     "node_limit",
     "call_limit",
+    "traversal_limit",
 })
 
 REAPPROVAL_REASONS = {
@@ -108,7 +112,9 @@ def _has_bad_unicode(value: str) -> bool:
 
 
 def valid_entry_id(value) -> bool:
-    return type(value) is str and ENTRY_ID.fullmatch(value) is not None
+    return (type(value) is str
+            and ENTRY_ID.fullmatch(value) is not None
+            and HEX_DIGEST.fullmatch(value) is None)
 
 
 def valid_vault(value) -> bool:
@@ -142,6 +148,14 @@ def valid_line(value) -> bool:
     return value is None or (type(value) is int and 1 <= value <= MAX_LINE)
 
 
+def valid_line_range(line, end_line) -> bool:
+    if not valid_line(line) or not valid_line(end_line):
+        return False
+    if end_line is not None and (line is None or end_line < line):
+        return False
+    return True
+
+
 def valid_line_id(value) -> bool:
     return value is None or (
         type(value) is str and LINE_ID_FIELD.fullmatch(value) is not None
@@ -165,20 +179,27 @@ def _valid_word_set(values) -> bool:
 
 @quiet
 class NoteRef(Quiet):
-    """Scoped reference to a note, or a specific line/line_id inside it."""
+    """Scoped reference to a note, a line/span, or a line_id inside it."""
 
     vault: str
     note: str
     line: Optional[int] = None
     line_id: Optional[str] = None
+    end_line: Optional[int] = None
 
     def __post_init__(self):
         if (not valid_vault(self.vault) or not valid_note_path(self.note)
-                or not valid_line(self.line) or not valid_line_id(self.line_id)):
+                or not valid_line_range(self.line, self.end_line)
+                or not valid_line_id(self.line_id)):
             raise ValueError("invalid note reference")
 
     def note_key(self) -> Tuple[str, str]:
         return (self.vault, self.note)
+
+    def span(self) -> Optional[Tuple[int, int]]:
+        if self.line is None:
+            return None
+        return (self.line, self.end_line if self.end_line is not None else self.line)
 
 
 @quiet
@@ -190,18 +211,32 @@ class PinnedNote(Quiet):
     checksum: str
     line: Optional[int] = None
     line_id: Optional[str] = None
+    end_line: Optional[int] = None
 
     def __post_init__(self):
         if (not valid_vault(self.vault) or not valid_note_path(self.note)
                 or not valid_checksum(self.checksum)
-                or not valid_line(self.line) or not valid_line_id(self.line_id)):
+                or not valid_line_range(self.line, self.end_line)
+                or not valid_line_id(self.line_id)):
             raise ValueError("invalid pinned note")
 
     def as_ref(self) -> NoteRef:
-        return NoteRef(self.vault, self.note, self.line, self.line_id)
+        return NoteRef(self.vault, self.note, self.line, self.line_id, self.end_line)
 
     def note_key(self) -> Tuple[str, str]:
         return (self.vault, self.note)
+
+
+@quiet
+class SupportEdge(Quiet):
+    """One reviewed dependency edge from `source` to `target`, preserving line scopes."""
+
+    source: NoteRef
+    target: NoteRef
+
+    def __post_init__(self):
+        if not isinstance(self.source, NoteRef) or not isinstance(self.target, NoteRef):
+            raise ValueError("invalid support edge")
 
 
 @quiet
@@ -216,21 +251,33 @@ class AcceptedReplacement(Quiet):
         if (not isinstance(self.superseded, NoteRef)
                 or not isinstance(self.replacement, PinnedNote)):
             raise ValueError("invalid accepted replacement")
+        sup_span = self.superseded.span()
+        rep_span = self.replacement.as_ref().span()
         if (self.superseded.note_key() == self.replacement.note_key()
-                and (self.superseded.line is None or self.replacement.line is None
-                     or self.superseded.line == self.replacement.line)):
+                and ((sup_span is None and self.superseded.line_id is None)
+                     or (rep_span is None and self.replacement.line_id is None)
+                     or (sup_span is not None and rep_span is not None
+                         and sup_span[0] <= rep_span[1] and rep_span[0] <= sup_span[1])
+                     or (self.superseded.line_id is not None
+                         and self.replacement.line_id == self.superseded.line_id))):
             raise ValueError("replacement cannot point to the same note scope")
 
 
 @quiet
 class ApprovedEntry(Quiet):
-    """One operator-reviewed briefing entry to validate before release."""
+    """One operator-reviewed briefing entry to validate before release.
+
+    `support_pins=None` means support notes were not pinned at review time;
+    `support_pins=()` pins an explicitly empty support set. `support_edges=None`
+    means dependency edges were not pinned; `support_edges=()` pins zero edges.
+    """
 
     entry_id: str
     target: PinnedNote
     expires_at: Optional[int] = None
     revoked: bool = False
-    support_pins: Tuple[PinnedNote, ...] = ()
+    support_pins: Optional[Tuple[PinnedNote, ...]] = None
+    support_edges: Optional[Tuple[SupportEdge, ...]] = None
     accepted_replacements: Tuple[AcceptedReplacement, ...] = ()
 
     def __post_init__(self):
@@ -238,15 +285,19 @@ class ApprovedEntry(Quiet):
                 or not isinstance(self.target, PinnedNote)
                 or (self.expires_at is not None and not valid_seconds(self.expires_at))
                 or type(self.revoked) is not bool
-                or type(self.support_pins) is not tuple
-                or any(not isinstance(pin, PinnedNote) for pin in self.support_pins)
+                or (self.support_pins is not None
+                    and (type(self.support_pins) is not tuple
+                         or any(not isinstance(pin, PinnedNote) for pin in self.support_pins)))
+                or (self.support_edges is not None
+                    and (type(self.support_edges) is not tuple
+                         or any(not isinstance(edge, SupportEdge) for edge in self.support_edges)))
                 or type(self.accepted_replacements) is not tuple
                 or any(not isinstance(acc, AcceptedReplacement)
                        for acc in self.accepted_replacements)):
             raise ValueError("invalid approved entry")
 
         seen_pins = {}
-        for pin in self.support_pins:
+        for pin in (self.support_pins or ()):
             key = pin.note_key()
             if key == self.target.note_key() and pin.checksum != self.target.checksum:
                 raise ValueError("support pin conflicts with target checksum")
@@ -255,12 +306,17 @@ class ApprovedEntry(Quiet):
             seen_pins[key] = pin.checksum
 
         seen_repl = {}
+        seen_exact = set()
         for acc in self.accepted_replacements:
             rep_key = acc.replacement.note_key()
             if rep_key in seen_pins and seen_pins[rep_key] != acc.replacement.checksum:
                 raise ValueError("accepted replacement conflicts with support pin")
             if rep_key == self.target.note_key() and acc.replacement.checksum != self.target.checksum:
                 raise ValueError("accepted replacement conflicts with target checksum")
+            exact = (acc.superseded, acc.replacement.as_ref())
+            if exact in seen_exact:
+                raise ValueError("duplicate accepted replacement")
+            seen_exact.add(exact)
             key = (acc.superseded, rep_key)
             if key in seen_repl and seen_repl[key] != acc.replacement.checksum:
                 raise ValueError("conflicting accepted replacement checksums")
@@ -316,6 +372,7 @@ class TraversalLimits:
     max_link_pages: int = 8
     page_limit: int = 50
     max_note_chars: int = 262_144
+    max_edge_visits: int = 512
 
     def __post_init__(self):
         checks = (
@@ -325,6 +382,7 @@ class TraversalLimits:
             (self.max_link_pages, 1, 100),
             (self.page_limit, 1, 500),
             (self.max_note_chars, 1, 16 * 1024 * 1024),
+            (self.max_edge_visits, 1, 16_384),
         )
         for value, low, high in checks:
             if type(value) is not int or not (low <= value <= high):
@@ -457,6 +515,7 @@ class SupportCapture(Quiet):
     reason: str
     target: Optional[PinnedNote] = None
     support_pins: Tuple[PinnedNote, ...] = ()
+    support_edges: Tuple[SupportEdge, ...] = ()
     checked_nodes: int = 0
     max_depth_reached: int = 0
     failure_depth: Optional[int] = None
@@ -469,7 +528,8 @@ def entry_from_assignment_review(
     *,
     note_line: Optional[int] = None,
     line_id: Optional[str] = None,
-    support_pins: Tuple[PinnedNote, ...] = (),
+    support_pins: Optional[Tuple[PinnedNote, ...]] = None,
+    support_edges: Optional[Tuple[SupportEdge, ...]] = None,
     accepted_replacements: Tuple[AcceptedReplacement, ...] = (),
 ) -> ApprovedEntry:
     """Adapt a `workers.assignment_evidence.Review` into an `ApprovedEntry`.
@@ -495,5 +555,6 @@ def entry_from_assignment_review(
         expires_at=review.expires_at,
         revoked=review.revoked,
         support_pins=support_pins,
+        support_edges=support_edges,
         accepted_replacements=accepted_replacements,
     )

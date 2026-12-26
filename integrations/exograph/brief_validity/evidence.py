@@ -22,6 +22,15 @@ class EvidenceSource(Protocol):
         """Read one page of depth-1 links incident to `(vault, note)`."""
         ...
 
+    def resolve_line_id(self, vault: str, note: str, line_id: str) -> Optional[int]:
+        """Resolve `line_id` inside `(vault, note)` to a 1-indexed line number.
+
+        Raise `NotFound` if the line ID definitively does not exist in the note.
+        Return `None` when the backend interface cannot authoritatively verify
+        line IDs (the checker will fail closed as `partial_evidence`).
+        """
+        ...
+
 
 class HostedClientEvidence(Quiet):
     """Read-only adapter over an already-open `HostedClient`."""
@@ -48,12 +57,17 @@ class HostedClientEvidence(Quiet):
             cancel=self._cancel,
         )
 
+    def resolve_line_id(self, vault: str, note: str, line_id: str) -> Optional[int]:
+        # HostedClient.read(note=...) returns raw text without a per-line ID map.
+        return None
+
 
 class InMemoryEvidence(Quiet):
     """Deterministic offline evidence store over typed Exograph model objects.
 
     Supports paginated `LinkPage` sequences, injected per-note errors (such as
-    `Denied`, `NotFound`, `Unavailable`), and optional `Status` enforcement.
+    `Denied`, `NotFound`, `Unavailable`), optional `Status` enforcement, and
+    optional authoritative `line_ids` maps `{(vault, note): {line_id: line}}`.
     """
 
     def __init__(
@@ -62,10 +76,14 @@ class InMemoryEvidence(Quiet):
         links: Mapping[Tuple[str, str], Union[Sequence[Link], Sequence[LinkPage], Exception]] = (),
         *,
         status: Union[Status, Exception, None] = None,
+        line_ids: Optional[Mapping[Tuple[str, str], Mapping[str, int]]] = None,
     ):
         self._documents: Dict[Tuple[str, str], Union[Document, Exception]] = dict(documents)
         self._links = dict(links) if isinstance(links, Mapping) else {}
         self._status = status
+        self._line_ids = {
+            key: dict(mapping) for key, mapping in line_ids.items()
+        } if line_ids is not None else None
 
     def read_status(self) -> Optional[Status]:
         if isinstance(self._status, Exception):
@@ -116,3 +134,16 @@ class InMemoryEvidence(Quiet):
         more = end < len(all_links)
         next_cursor = f"offset:{end}" if more else None
         return LinkPage(links=all_links[start:end], more=more, cursor=next_cursor, cut=False)
+
+    def resolve_line_id(self, vault: str, note: str, line_id: str) -> Optional[int]:
+        if not self._allowed_by_status(vault):
+            raise Denied("refused", "read")
+        key = (vault, note)
+        if key not in self._documents:
+            raise NotFound("not_found", "read")
+        if self._line_ids is None or key not in self._line_ids:
+            return None
+        mapping = self._line_ids[key]
+        if line_id not in mapping:
+            raise NotFound("not_found", "read")
+        return mapping[line_id]

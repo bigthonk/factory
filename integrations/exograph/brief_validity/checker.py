@@ -10,12 +10,14 @@ from integrations.exograph.client.model import (
 from .evidence import EvidenceSource
 from .models import (
     AcceptedReplacement, ApprovedEntry, CheckReport, Eligibility, EntryResult,
-    EvidenceState, LinkPolicy, NoteRef, PinnedNote, REAPPROVAL_REASONS, Scope,
-    SupportCapture, TraversalLimits, valid_checksum, valid_note_path,
-    valid_seconds, valid_vault,
+    EvidenceState, LinkPolicy, MAX_LINE, NoteRef, PinnedNote, REAPPROVAL_REASONS,
+    Scope, SupportCapture, SupportEdge, TraversalLimits, valid_checksum,
+    valid_line_id, valid_note_path, valid_seconds, valid_vault,
 )
 
 Span = Optional[Tuple[int, int]]
+_LOC_TEXT_FIELDS = ("note", "vault", "checksum", "line_id", "repo", "path", "commit", "symbol")
+_ABORT_REASONS = frozenset({"call_limit", "node_limit", "traversal_limit"})
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,15 @@ class _Node:
     def note_key(self) -> Tuple[str, str]:
         return (self.vault, self.note)
 
+    def to_ref(self) -> NoteRef:
+        line = self.span[0] if self.span is not None else None
+        end_line = (
+            self.span[1]
+            if self.span is not None and self.span[1] != self.span[0]
+            else None
+        )
+        return NoteRef(self.vault, self.note, line=line, line_id=self.line_id, end_line=end_line)
+
 
 @dataclass(frozen=True)
 class _Outcome:
@@ -37,25 +48,59 @@ class _Outcome:
     failure_depth: Optional[int]
 
 
-def _span_from_ref(ref: NoteRef) -> Span:
-    return (ref.line, ref.line) if ref.line is not None else None
+@dataclass(frozen=True)
+class _Memo:
+    height: int
+    used_accepted: FrozenSet[int]
+    edges: FrozenSet[SupportEdge]
 
 
 def _node_from_ref(ref: NoteRef) -> _Node:
-    return _Node(ref.vault, ref.note, _span_from_ref(ref), ref.line_id)
+    return _Node(ref.vault, ref.note, ref.span(), ref.line_id)
 
 
 def _valid_span(lines) -> bool:
     return (lines is None
             or (type(lines) is tuple and len(lines) == 2
                 and type(lines[0]) is int and type(lines[1]) is int
-                and 1 <= lines[0] <= lines[1] <= 2**31 - 1))
+                and 1 <= lines[0] <= lines[1] <= MAX_LINE))
+
+
+def _valid_location(loc) -> bool:
+    if not isinstance(loc, Location):
+        return False
+    for name in _LOC_TEXT_FIELDS:
+        value = getattr(loc, name, None)
+        if value is not None and type(value) is not str:
+            return False
+    return _valid_span(loc.lines)
 
 
 def _spans_overlap(a: Span, b: Span) -> bool:
     if a is None or b is None:
         return True
     return a[0] <= b[1] and b[0] <= a[1]
+
+
+def _merge_intervals(spans: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    if not spans:
+        return []
+    ordered = sorted(spans)
+    merged: List[Tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + 1:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _interval_covered(span: Tuple[int, int], merged: List[Tuple[int, int]]) -> bool:
+    for start, end in merged:
+        if start <= span[0] and span[1] <= end:
+            return True
+    return False
 
 
 def _nodes_overlap(a: _Node, b: _Node) -> bool:
@@ -73,9 +118,28 @@ def _nodes_overlap(a: _Node, b: _Node) -> bool:
     return True
 
 
-def _location_matches_node(loc: Location, node: _Node) -> Tuple[bool, bool]:
+def _covers_node(approved: _Node, observed: _Node) -> bool:
+    """Return True iff `approved` scope fully covers `observed` scope."""
+    if approved.note_key() != observed.note_key():
+        return False
+    if approved.span is None and approved.line_id is None:
+        return True
+    if approved.span is not None:
+        if observed.span is None:
+            return False
+        if not (approved.span[0] <= observed.span[0]
+                and observed.span[1] <= approved.span[1]):
+            return False
+    if approved.line_id is not None:
+        if observed.line_id != approved.line_id:
+            return False
+    return True
+
+
+def _location_matches_node(loc: Location, node: _Node,
+                           line_count: int) -> Tuple[bool, bool]:
     """Return `(matches, malformed)` for `loc` against `node`."""
-    if not isinstance(loc, Location):
+    if not _valid_location(loc):
         return False, True
     if loc.note != node.note:
         return False, False
@@ -84,68 +148,102 @@ def _location_matches_node(loc: Location, node: _Node) -> Tuple[bool, bool]:
         return False, True
     if loc.vault != node.vault:
         return False, False
-    if not _valid_span(loc.lines):
+    if loc.lines is not None and loc.lines[1] > line_count:
+        return False, True
+    if loc.line_id is not None and not valid_line_id(loc.line_id):
         return False, True
     other = _Node(loc.vault, loc.note, loc.lines, loc.line_id)
     return _nodes_overlap(node, other), False
 
 
 def _location_to_node(loc: Location) -> Tuple[Optional[_Node], Optional[str]]:
-    """Convert a `Location` to `_Node`, or return `(None, reason)`."""
-    if not isinstance(loc, Location):
-        return None, "partial_evidence"
-    if not _valid_span(loc.lines):
+    """Convert a validated `Location` to `_Node`, or return `(None, reason)`."""
+    if not _valid_location(loc):
         return None, "partial_evidence"
     if loc.note is None:
         return None, "non_note"
-    if not valid_vault(loc.vault) or not valid_note_path(loc.note):
+    if (not valid_vault(loc.vault) or not valid_note_path(loc.note)
+            or not valid_line_id(loc.line_id)):
         return None, "partial_evidence"
     return _Node(loc.vault, loc.note, loc.lines, loc.line_id), None
 
 
 def _classify_link(link: Link, policy: LinkPolicy) -> str:
+    """Classify a link using both `kind` and `name`; fail closed on conflict."""
     kind = link.kind.strip().lower() if type(link.kind) is str else ""
     name = (link.name.strip().lower()
             if type(link.name) is str and link.name.strip() else None)
-    if name in policy.replacement_names or (name is None and kind in policy.replacement_kinds):
-        return "replacement"
-    if name in policy.inverse_replacement_names:
-        return "inverse_replacement"
-    if name in policy.dependency_names or (name is None and kind in policy.dependency_kinds):
-        return "dependency"
+
+    kind_role = None
+    if kind in policy.replacement_kinds:
+        kind_role = "replacement"
+    elif kind in policy.dependency_kinds:
+        kind_role = "dependency"
+
+    name_role = None
+    if name in policy.replacement_names:
+        name_role = "replacement"
+    elif name in policy.inverse_replacement_names:
+        name_role = "inverse_replacement"
+    elif name in policy.dependency_names:
+        name_role = "dependency"
+
+    if kind_role is not None and name_role is not None:
+        if kind_role == name_role:
+            return name_role
+        if kind_role == "replacement" and name_role == "inverse_replacement":
+            return "inverse_replacement"
+        return "conflict"
+    if name_role is not None:
+        return name_role
+    if kind_role is not None:
+        return kind_role
     return "other"
 
 
 def _sort_key_location(loc: Location) -> Tuple:
+    lines = loc.lines if _valid_span(loc.lines) else None
     return (
-        loc.vault or "",
-        loc.note or "",
-        loc.repo or "",
-        loc.path or "",
-        loc.lines[0] if loc.lines else 0,
-        loc.lines[1] if loc.lines else 0,
-        loc.line_id or "",
+        loc.vault if type(loc.vault) is str else "",
+        loc.note if type(loc.note) is str else "",
+        loc.repo if type(loc.repo) is str else "",
+        loc.path if type(loc.path) is str else "",
+        lines[0] if lines else 0,
+        lines[1] if lines else 0,
+        loc.line_id if type(loc.line_id) is str else "",
+    )
+
+
+def _sort_key_node(node: _Node) -> Tuple:
+    return (
+        node.vault,
+        node.note,
+        node.span[0] if node.span else 0,
+        node.span[1] if node.span else 0,
+        node.line_id or "",
+    )
+
+
+def _sort_key_ref(ref: NoteRef) -> Tuple:
+    span = ref.span()
+    return (
+        ref.vault,
+        ref.note,
+        span[0] if span else 0,
+        span[1] if span else 0,
+        ref.line_id or "",
     )
 
 
 def _matches_accepted(
     acc: AcceptedReplacement,
-    cur: _Node,
+    superseded_node: _Node,
     replacement_node: _Node,
 ) -> bool:
-    sup_node = _node_from_ref(acc.superseded)
-    rep_node = _node_from_ref(acc.replacement.as_ref())
-    if not _nodes_overlap(sup_node, cur):
-        return False
-    if rep_node.note_key() != replacement_node.note_key():
-        return False
-    if rep_node.span is not None and replacement_node.span is not None:
-        if not _spans_overlap(rep_node.span, replacement_node.span):
-            return False
-    if rep_node.line_id is not None and replacement_node.line_id is not None:
-        if rep_node.line_id != replacement_node.line_id:
-            return False
-    return True
+    return (
+        _covers_node(_node_from_ref(acc.superseded), superseded_node)
+        and _covers_node(_node_from_ref(acc.replacement.as_ref()), replacement_node)
+    )
 
 
 def _resolve_status(
@@ -170,7 +268,7 @@ def _resolve_status(
     if scope.identity is not None:
         if status.identity_trust != "credential" or status.chain != (scope.identity,):
             return None, "authentication_failed"
-    if any(not valid_vault(v) for v in status.vaults):
+    if type(status.vaults) is not tuple or any(not valid_vault(v) for v in status.vaults):
         return None, "evidence_unavailable"
     return scope.vaults & frozenset(status.vaults), None
 
@@ -188,6 +286,7 @@ class _EntryEvaluator:
         *,
         entry: Optional[ApprovedEntry] = None,
         capture_mode: bool = False,
+        capture_accepted: Tuple[AcceptedReplacement, ...] = (),
     ):
         self._evidence = evidence
         self._scope = scope
@@ -197,21 +296,33 @@ class _EntryEvaluator:
         self._entry = entry
         self._capture_mode = capture_mode
 
-        self._pins: Dict[Tuple[str, str], str] = (
-            {p.note_key(): p.checksum for p in entry.support_pins}
-            if entry is not None else {}
+        if entry is not None and entry.support_pins is not None:
+            self._pins: Optional[Dict[Tuple[str, str], str]] = {
+                p.note_key(): p.checksum for p in entry.support_pins
+            }
+        else:
+            self._pins = None
+
+        self._expected_edges: Optional[FrozenSet[SupportEdge]] = (
+            frozenset(entry.support_edges)
+            if entry is not None and entry.support_edges is not None
+            else None
         )
         self._accepted: Tuple[AcceptedReplacement, ...] = (
-            entry.accepted_replacements if entry is not None else ()
+            entry.accepted_replacements if entry is not None else capture_accepted
         )
 
         self.calls_used = 0
+        self.edge_visits = 0
         self.max_depth_reached = 0
         self.checked_notes: Set[Tuple[str, str]] = set()
         self.observed_checksums: Dict[Tuple[str, str], str] = {}
+        self.observed_edges: Set[SupportEdge] = set()
+        self.used_accepted: Set[int] = set()
         self._docs: Dict[Tuple[str, str], Document] = {}
         self._links: Dict[Tuple[str, str], Tuple[Link, ...]] = {}
-        self._completed_height: Dict[Tuple[_Node, bool], int] = {}
+        self._resolved_line_ids: Dict[Tuple[str, str, str], Optional[int]] = {}
+        self._memo: Dict[Tuple[_Node, bool, Optional[str]], _Memo] = {}
         self._indeterminate: Optional[_Outcome] = None
 
     def _record_indeterminate(self, evidence: EvidenceState, reason: str,
@@ -244,7 +355,7 @@ class _EntryEvaluator:
             return None, self._record_indeterminate(
                 EvidenceState.MISSING, "evidence_unavailable", depth)
 
-        if not isinstance(doc, Document) or not isinstance(doc.location, Location):
+        if not isinstance(doc, Document) or not _valid_location(doc.location):
             return None, self._record_indeterminate(
                 EvidenceState.MISSING, "evidence_unavailable", depth)
         loc = doc.location
@@ -256,7 +367,7 @@ class _EntryEvaluator:
                 EvidenceState.MISSING, "evidence_unavailable", depth)
         if (doc.cut or doc.truncated or doc.next_lines is not None
                 or len(doc.text) > self._limits.max_note_chars
-                or (loc.lines is not None and (not _valid_span(loc.lines) or loc.lines[0] != 1))
+                or (loc.lines is not None and loc.lines[0] != 1)
                 or not valid_checksum(loc.checksum)):
             return None, self._record_indeterminate(
                 EvidenceState.PARTIAL, "partial_evidence", depth)
@@ -269,7 +380,7 @@ class _EntryEvaluator:
                     or type(item.line) is not int
                     or not (1 <= item.line <= line_count)
                     or type(item.by) is not tuple
-                    or any(not isinstance(rep, Location) for rep in item.by)):
+                    or any(not _valid_location(rep) for rep in item.by)):
                 return None, self._record_indeterminate(
                     EvidenceState.MISSING, "evidence_unavailable", depth)
 
@@ -311,8 +422,10 @@ class _EntryEvaluator:
                     EvidenceState.PARTIAL, "partial_evidence", depth)
             for link in page.links:
                 if (not isinstance(link, Link)
-                        or not isinstance(link.source, Location)
-                        or not isinstance(link.target, Location)
+                        or type(link.kind) is not str
+                        or (link.name is not None and type(link.name) is not str)
+                        or not _valid_location(link.source)
+                        or not _valid_location(link.target)
                         or type(link.depth) is not int or link.depth < 1):
                     return None, self._record_indeterminate(
                         EvidenceState.MISSING, "evidence_unavailable", depth)
@@ -331,77 +444,171 @@ class _EntryEvaluator:
         return None, self._record_indeterminate(
             EvidenceState.PARTIAL, "partial_evidence", depth)
 
+    def _resolve_line_id(
+        self,
+        cur: _Node,
+        doc: Document,
+        line_count: int,
+        depth: int,
+    ) -> Tuple[Optional[int], Optional[_Outcome]]:
+        """Authoritatively verify `cur.line_id`; fail closed if unverifiable."""
+        assert cur.line_id is not None
+        if doc.location.line_id == cur.line_id:
+            if doc.location.lines is not None and doc.location.lines[0] == doc.location.lines[1]:
+                line_num = doc.location.lines[0]
+                if not (1 <= line_num <= line_count):
+                    return None, self._record_indeterminate(
+                        EvidenceState.MISSING, "evidence_unavailable", depth)
+                return line_num, None
+            return None, None
+
+        cache_key = (cur.vault, cur.note, cur.line_id)
+        if cache_key in self._resolved_line_ids:
+            line_num = self._resolved_line_ids[cache_key]
+            if line_num is None:
+                return None, self._record_indeterminate(
+                    EvidenceState.PARTIAL, "partial_evidence", depth)
+            return line_num, None
+
+        resolver = getattr(self._evidence, "resolve_line_id", None)
+        if not callable(resolver):
+            self._resolved_line_ids[cache_key] = None
+            return None, self._record_indeterminate(
+                EvidenceState.PARTIAL, "partial_evidence", depth)
+
+        if self.calls_used >= self._limits.max_calls:
+            return None, self._record_indeterminate(EvidenceState.PARTIAL, "call_limit", depth)
+        self.calls_used += 1
+        try:
+            line_num = resolver(cur.vault, cur.note, cur.line_id)
+        except NotFound:
+            reason = "target_line_missing" if depth == 0 else "support_changed"
+            return None, self._fail_invalidated(reason, depth)
+        except (Denied, PermissionError):
+            reason = "target_inaccessible" if depth == 0 else "support_inaccessible"
+            return None, self._fail_invalidated(reason, depth)
+        except AuthenticationError:
+            return None, self._record_indeterminate(
+                EvidenceState.MISSING, "authentication_failed", depth)
+        except (ClientError, Exception):
+            return None, self._record_indeterminate(
+                EvidenceState.MISSING, "evidence_unavailable", depth)
+
+        if line_num is None:
+            self._resolved_line_ids[cache_key] = None
+            return None, self._record_indeterminate(
+                EvidenceState.PARTIAL, "partial_evidence", depth)
+        if type(line_num) is not int or not (1 <= line_num <= line_count):
+            return None, self._record_indeterminate(
+                EvidenceState.MISSING, "evidence_unavailable", depth)
+
+        self._resolved_line_ids[cache_key] = line_num
+        return line_num, None
+
     def _extract_edges(
         self,
         cur: _Node,
         doc: Document,
         links: Tuple[Link, ...],
+        line_count: int,
         depth: int,
-    ) -> Tuple[List[Tuple[Span, Location]], List[Location], Set[int], bool, Optional[_Outcome]]:
-        """Return (dependencies, replacements, superseded_lines, whole_superseded, error)."""
-        dependencies: List[Tuple[Span, Location]] = []
-        replacements: List[Location] = []
-        superseded_lines: Set[int] = set()
+    ) -> Tuple[
+        List[Tuple[_Node, Location]],
+        List[Tuple[_Node, Location]],
+        List[Tuple[int, int]],
+        Set[str],
+        bool,
+        Optional[_Outcome],
+    ]:
+        """Return (dependencies, replacements, merged_sup_spans, sup_line_ids, whole_sup, error)."""
+        dependencies: List[Tuple[_Node, Location]] = []
+        replacements: List[Tuple[_Node, Location]] = []
+        sup_spans: List[Tuple[int, int]] = []
+        sup_line_ids: Set[str] = set()
         whole_superseded = False
 
         # 1. Check Document.superseded entries affecting `cur`.
         for item in doc.superseded:
             item_span = (item.line, item.line)
             if cur.span is None or _spans_overlap(cur.span, item_span):
-                superseded_lines.add(item.line)
+                sup_spans.append(item_span)
                 if not item.by:
-                    # Bare retraction with no replacement target.
-                    if depth == 0:
-                        return [], [], set(), False, self._fail_invalidated(
-                            "target_superseded", depth)
-                    return [], [], set(), False, self._fail_invalidated(
-                        "support_superseded", depth)
-                replacements.extend(item.by)
+                    reason = "target_superseded" if depth == 0 else "support_superseded"
+                    return [], [], [], set(), False, self._fail_invalidated(reason, depth)
+                sup_node = _Node(cur.vault, cur.note, span=item_span, line_id=None)
+                for rep_loc in item.by:
+                    replacements.append((sup_node, rep_loc))
 
         # 2. Check incident links (depth 1).
         for link in links:
             if link.depth != 1:
                 continue
             role = _classify_link(link, self._policy)
+            if role == "conflict":
+                return [], [], [], set(), False, self._record_indeterminate(
+                    EvidenceState.PARTIAL, "partial_evidence", depth)
             if role == "replacement":
-                matched, malformed = _location_matches_node(link.target, cur)
+                matched, malformed = _location_matches_node(link.target, cur, line_count)
                 if malformed:
-                    return [], [], set(), False, self._record_indeterminate(
+                    return [], [], [], set(), False, self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
                 if matched:
-                    if link.target.lines is None:
-                        whole_superseded = True
+                    if link.target.lines is not None:
+                        sup_spans.append(link.target.lines)
+                    elif link.target.line_id is not None:
+                        sup_line_ids.add(link.target.line_id)
                     else:
-                        for num in range(link.target.lines[0], link.target.lines[1] + 1):
-                            superseded_lines.add(num)
-                    replacements.append(link.source)
+                        whole_superseded = True
+                    sup_node = _Node(
+                        link.target.vault, link.target.note,
+                        span=link.target.lines, line_id=link.target.line_id,
+                    )
+                    replacements.append((sup_node, link.source))
             elif role == "inverse_replacement":
-                matched, malformed = _location_matches_node(link.source, cur)
+                matched, malformed = _location_matches_node(link.source, cur, line_count)
                 if malformed:
-                    return [], [], set(), False, self._record_indeterminate(
+                    return [], [], [], set(), False, self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
                 if matched:
-                    if link.source.lines is None:
-                        whole_superseded = True
+                    if link.source.lines is not None:
+                        sup_spans.append(link.source.lines)
+                    elif link.source.line_id is not None:
+                        sup_line_ids.add(link.source.line_id)
                     else:
-                        for num in range(link.source.lines[0], link.source.lines[1] + 1):
-                            superseded_lines.add(num)
-                    replacements.append(link.target)
+                        whole_superseded = True
+                    sup_node = _Node(
+                        link.source.vault, link.source.note,
+                        span=link.source.lines, line_id=link.source.line_id,
+                    )
+                    replacements.append((sup_node, link.target))
             elif role == "dependency":
-                matched, malformed = _location_matches_node(link.source, cur)
+                matched, malformed = _location_matches_node(link.source, cur, line_count)
                 if malformed:
-                    return [], [], set(), False, self._record_indeterminate(
+                    return [], [], [], set(), False, self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
                 if matched:
-                    dependencies.append((link.source.lines, link.target))
+                    src_node = _Node(
+                        link.source.vault, link.source.note,
+                        span=link.source.lines, line_id=link.source.line_id,
+                    )
+                    dependencies.append((src_node, link.target))
 
-        dependencies.sort(key=lambda pair: (
-            pair[0][0] if pair[0] else 0,
-            pair[0][1] if pair[0] else 0,
-            _sort_key_location(pair[1]),
-        ))
-        replacements.sort(key=_sort_key_location)
-        return dependencies, replacements, superseded_lines, whole_superseded, None
+        dependencies.sort(key=lambda pair: (_sort_key_node(pair[0]), _sort_key_location(pair[1])))
+        replacements.sort(key=lambda pair: (_sort_key_node(pair[0]), _sort_key_location(pair[1])))
+        return (
+            dependencies,
+            replacements,
+            _merge_intervals(sup_spans),
+            sup_line_ids,
+            whole_superseded,
+            None,
+        )
+
+    def _consume_edge_visit(self, depth: int) -> Optional[_Outcome]:
+        if self.edge_visits >= self._limits.max_edge_visits:
+            return self._record_indeterminate(EvidenceState.PARTIAL, "traversal_limit", depth)
+        self.edge_visits += 1
+        return None
 
     def _visit(
         self,
@@ -411,30 +618,34 @@ class _EntryEvaluator:
         *,
         expected_checksum: Optional[str] = None,
         is_accepted_replacement: bool = False,
-    ) -> Tuple[Optional[_Outcome], int]:
+    ) -> Tuple[Optional[_Outcome], int, Set[int], Set[SupportEdge]]:
         # Access boundary check BEFORE any evidence call.
         if not self._scope.allows_note(cur.vault, cur.note, self._authorized_vaults):
-            return self._fail_invalidated("out_of_scope", depth), 0
+            return self._fail_invalidated("out_of_scope", depth), 0, set(), set()
 
-        cache_key = (cur, is_accepted_replacement)
-        if cache_key in self._completed_height and expected_checksum is None:
-            height = self._completed_height[cache_key]
-            if depth + height > self._limits.max_depth:
+        cache_key = (cur, is_accepted_replacement, expected_checksum)
+        if cache_key in self._memo:
+            memo = self._memo[cache_key]
+            if depth + memo.height > self._limits.max_depth:
                 return (
                     self._record_indeterminate(
                         EvidenceState.PARTIAL, "depth_limit", self._limits.max_depth + 1),
-                    height,
+                    memo.height,
+                    set(),
+                    set(),
                 )
-            if depth + height > self.max_depth_reached:
-                self.max_depth_reached = depth + height
-            return None, height
+            if depth + memo.height > self.max_depth_reached:
+                self.max_depth_reached = depth + memo.height
+            self.used_accepted.update(memo.used_accepted)
+            self.observed_edges.update(memo.edges)
+            return None, memo.height, set(memo.used_accepted), set(memo.edges)
 
         key = cur.note_key()
         if key not in self.checked_notes:
             if len(self.checked_notes) >= self._limits.max_nodes:
                 return (
                     self._record_indeterminate(EvidenceState.PARTIAL, "node_limit", depth),
-                    0,
+                    0, set(), set(),
                 )
             self.checked_notes.add(key)
         if depth > self.max_depth_reached:
@@ -442,96 +653,123 @@ class _EntryEvaluator:
 
         doc, error = self._read_note_cached(cur.vault, cur.note, depth)
         if error is not None:
-            return error, 0
+            return error, 0, set(), set()
 
-        # Verify line existence if this reference pins a line span.
-        if cur.span is not None:
-            line_count = len(doc.text.split("\n"))
-            if doc.text == "" or cur.span[1] > line_count:
+        line_count = len(doc.text.split("\n"))
+        effective = cur
+
+        # Verify line_id existence authoritatively when pinned.
+        if cur.line_id is not None:
+            resolved_line, err_lid = self._resolve_line_id(cur, doc, line_count, depth)
+            if err_lid is not None:
+                return err_lid, 0, set(), set()
+            if resolved_line is not None:
+                if cur.span is not None and not (cur.span[0] <= resolved_line <= cur.span[1]):
+                    reason = "target_line_missing" if depth == 0 else "support_changed"
+                    return self._fail_invalidated(reason, depth), 0, set(), set()
+                if cur.span is None:
+                    effective = _Node(cur.vault, cur.note, (resolved_line, resolved_line), cur.line_id)
+
+        # Verify numeric line existence when pinned.
+        if effective.span is not None:
+            if doc.text == "" or effective.span[1] > line_count:
                 reason = "target_line_missing" if depth == 0 else "support_changed"
-                return self._fail_invalidated(reason, depth), 0
+                return self._fail_invalidated(reason, depth), 0, set(), set()
 
         # Verify checksum pins.
         actual_checksum = doc.location.checksum
         if expected_checksum is not None and actual_checksum != expected_checksum:
             reason = "target_changed" if depth == 0 else "support_changed"
-            return self._fail_invalidated(reason, depth), 0
-        if (not self._capture_mode and depth >= 1 and self._pins
+            return self._fail_invalidated(reason, depth), 0, set(), set()
+        if (not self._capture_mode and depth >= 1 and self._pins is not None
                 and not is_accepted_replacement):
             pinned = self._pins.get(key)
             if pinned is None or pinned != actual_checksum:
-                return self._fail_invalidated("support_changed", depth), 0
+                return self._fail_invalidated("support_changed", depth), 0, set(), set()
 
         links, error = self._read_links_cached(cur.vault, cur.note, depth)
         if error is not None:
-            return error, 0
+            return error, 0, set(), set()
 
-        dependencies, replacements, superseded_lines, whole_superseded, error = (
-            self._extract_edges(cur, doc, links, depth))
+        (dependencies, replacements, merged_sup_spans,
+         sup_line_ids, whole_superseded, error) = self._extract_edges(
+            effective, doc, links, line_count, depth)
         if error is not None:
-            return error, 0
+            return error, 0, set(), set()
 
         had_indeterminate = False
         max_child_height = 0
-        active_path.append(cur)
+        local_used_accepted: Set[int] = set()
+        local_edges: Set[SupportEdge] = set()
+        active_path.append(effective)
         try:
-            # 1. Check replacements/retractions on `cur`.
+            # 1. Check replacements/retractions on `effective`.
             if replacements:
                 if depth == 0:
-                    return self._fail_invalidated("target_superseded", depth), 0
-                if self._capture_mode:
-                    return self._fail_invalidated("support_superseded", depth), 0
+                    return self._fail_invalidated("target_superseded", depth), 0, set(), set()
+                if self._capture_mode and not self._accepted:
+                    return self._fail_invalidated("support_superseded", depth), 0, set(), set()
 
-                seen_rep_nodes: Set[_Node] = set()
+                seen_rep_keys: Set[Tuple[_Node, str]] = set()
                 accepted_targets: List[Tuple[_Node, str]] = []
-                for loc in replacements:
-                    rep_node, bad = _location_to_node(loc)
+                for sup_node, rep_loc in replacements:
+                    rep_node, bad = _location_to_node(rep_loc)
                     if bad is not None or rep_node is None:
-                        return self._fail_invalidated("support_superseded", depth), 0
-                    matched_acc = next(
-                        (acc for acc in self._accepted
-                         if _matches_accepted(acc, cur, rep_node)),
-                        None,
-                    )
-                    if matched_acc is None:
-                        return self._fail_invalidated("support_superseded", depth), 0
-                    if rep_node not in seen_rep_nodes:
-                        seen_rep_nodes.add(rep_node)
-                        accepted_targets.append((rep_node, matched_acc.replacement.checksum))
+                        return self._fail_invalidated("support_superseded", depth), 0, set(), set()
+                    matched_idx = None
+                    matched_acc = None
+                    for idx, acc in enumerate(self._accepted):
+                        if _matches_accepted(acc, sup_node, rep_node):
+                            matched_idx = idx
+                            matched_acc = acc
+                            break
+                    if matched_acc is None or matched_idx is None:
+                        return self._fail_invalidated("support_superseded", depth), 0, set(), set()
+                    local_used_accepted.add(matched_idx)
+                    self.used_accepted.add(matched_idx)
+                    pair_key = (rep_node, matched_acc.replacement.checksum)
+                    if pair_key not in seen_rep_keys:
+                        seen_rep_keys.add(pair_key)
+                        accepted_targets.append(pair_key)
 
                 # Validate every accepted replacement itself (scope, checksum,
                 # acyclicity, and its own replacements/dependencies).
                 for rep_node, rep_checksum in accepted_targets:
+                    step_err = self._consume_edge_visit(depth + 1)
+                    if step_err is not None:
+                        return step_err, 0, set(), set()
                     if any(_nodes_overlap(rep_node, ancestor) for ancestor in active_path):
-                        return self._fail_invalidated("support_cyclic", depth + 1), 0
+                        return self._fail_invalidated("support_cyclic", depth + 1), 0, set(), set()
                     if depth + 1 > self._limits.max_depth:
                         had_indeterminate = True
                         self._record_indeterminate(
                             EvidenceState.PARTIAL, "depth_limit", depth + 1)
                         continue
-                    outcome, child_h = self._visit(
+                    outcome, child_h, child_used, child_edges = self._visit(
                         rep_node, depth + 1, active_path,
                         expected_checksum=rep_checksum,
                         is_accepted_replacement=True,
                     )
+                    local_used_accepted.update(child_used)
+                    local_edges.update(child_edges)
                     if child_h + 1 > max_child_height:
                         max_child_height = child_h + 1
                     if outcome is not None:
                         if outcome.status is Eligibility.INVALIDATED:
-                            return outcome, 0
+                            return outcome, 0, set(), set()
                         had_indeterminate = True
-                        if outcome.reason in ("call_limit", "node_limit"):
-                            return outcome, 0
+                        if outcome.reason in _ABORT_REASONS:
+                            return outcome, 0, set(), set()
 
             # 2. Traverse outgoing dependencies that remain live.
             if not whole_superseded:
-                seen_deps: Set[_Node] = set()
-                for src_span, dep_loc in dependencies:
-                    # Skip dependencies belonging exclusively to a superseded line
-                    # that was already replaced and verified above.
-                    if (src_span is not None and superseded_lines
-                            and all(n in superseded_lines
-                                    for n in range(src_span[0], src_span[1] + 1))):
+                seen_deps: Set[Tuple[_Node, _Node]] = set()
+                for src_node, dep_loc in dependencies:
+                    # Skip dependencies belonging exclusively to a line span or
+                    # line_id that was superseded and covered by an accepted replacement.
+                    if src_node.span is not None and _interval_covered(src_node.span, merged_sup_spans):
+                        continue
+                    if src_node.line_id is not None and src_node.line_id in sup_line_ids:
                         continue
 
                     dep_node, bad = _location_to_node(dep_loc)
@@ -539,7 +777,7 @@ class _EntryEvaluator:
                         if (dep_loc.repo is not None
                                 and self._scope.repositories is not None
                                 and dep_loc.repo not in self._scope.repositories):
-                            return self._fail_invalidated("out_of_scope", depth + 1), 0
+                            return self._fail_invalidated("out_of_scope", depth + 1), 0, set(), set()
                         had_indeterminate = True
                         self._record_indeterminate(
                             EvidenceState.PARTIAL, "partial_evidence", depth + 1)
@@ -549,35 +787,52 @@ class _EntryEvaluator:
                         self._record_indeterminate(
                             EvidenceState.PARTIAL, "partial_evidence", depth + 1)
                         continue
-                    if dep_node in seen_deps:
+
+                    edge_pair = (src_node, dep_node)
+                    if edge_pair in seen_deps:
                         continue
-                    seen_deps.add(dep_node)
+                    seen_deps.add(edge_pair)
+
+                    step_err = self._consume_edge_visit(depth + 1)
+                    if step_err is not None:
+                        return step_err, 0, set(), set()
+
+                    edge_obj = SupportEdge(src_node.to_ref(), dep_node.to_ref())
+                    local_edges.add(edge_obj)
+                    self.observed_edges.add(edge_obj)
 
                     # Detect cycles BEFORE checking depth_limit so a cycle at the
-                    # depth boundary is still reported as cyclic_support.
+                    # depth boundary is still reported as support_cyclic.
                     if any(_nodes_overlap(dep_node, ancestor) for ancestor in active_path):
-                        return self._fail_invalidated("support_cyclic", depth + 1), 0
+                        return self._fail_invalidated("support_cyclic", depth + 1), 0, set(), set()
                     if depth + 1 > self._limits.max_depth:
                         had_indeterminate = True
                         self._record_indeterminate(
                             EvidenceState.PARTIAL, "depth_limit", depth + 1)
                         continue
 
-                    outcome, child_h = self._visit(dep_node, depth + 1, active_path)
+                    outcome, child_h, child_used, child_edges = self._visit(
+                        dep_node, depth + 1, active_path)
+                    local_used_accepted.update(child_used)
+                    local_edges.update(child_edges)
                     if child_h + 1 > max_child_height:
                         max_child_height = child_h + 1
                     if outcome is not None:
                         if outcome.status is Eligibility.INVALIDATED:
-                            return outcome, 0
+                            return outcome, 0, set(), set()
                         had_indeterminate = True
-                        if outcome.reason in ("call_limit", "node_limit"):
-                            return outcome, 0
+                        if outcome.reason in _ABORT_REASONS:
+                            return outcome, 0, set(), set()
         finally:
             active_path.pop()
 
         if not had_indeterminate:
-            self._completed_height[cache_key] = max_child_height
-        return None, max_child_height
+            self._memo[cache_key] = _Memo(
+                height=max_child_height,
+                used_accepted=frozenset(local_used_accepted),
+                edges=frozenset(local_edges),
+            )
+        return None, max_child_height, local_used_accepted, local_edges
 
     def run_entry(self, entry: ApprovedEntry, now: Optional[int]) -> EntryResult:
         if entry.revoked:
@@ -592,17 +847,28 @@ class _EntryEvaluator:
                 return self._result(entry.entry_id, self._fail_invalidated("review_expired", 0))
 
         target_node = _node_from_ref(entry.target.as_ref())
-        outcome, _ = self._visit(
+        outcome, _, _, _ = self._visit(
             target_node, 0, [], expected_checksum=entry.target.checksum)
         if outcome is not None:
             return self._result(entry.entry_id, outcome)
         if self._indeterminate is not None:
             return self._result(entry.entry_id, self._indeterminate)
 
-        # If support_pins were recorded at review time, ensure none disappeared silently.
-        if self._pins:
+        # Every operator-accepted replacement must still be observed and verified.
+        if len(self.used_accepted) != len(self._accepted):
+            return self._result(entry.entry_id, self._fail_invalidated("support_changed", 1))
+
+        # If support_pins were recorded at review time (including empty `()`),
+        # ensure none disappeared silently.
+        if self._pins is not None:
             expected_keys = set(self._pins) - {entry.target.note_key()}
             if not expected_keys <= self.checked_notes:
+                return self._result(entry.entry_id, self._fail_invalidated("support_changed", 1))
+
+        # If support_edges were recorded at review time (including empty `()`),
+        # verify exact live dependency edges and line scopes match.
+        if self._expected_edges is not None:
+            if self.observed_edges != self._expected_edges:
                 return self._result(entry.entry_id, self._fail_invalidated("support_changed", 1))
 
         return self._result(
@@ -612,8 +878,10 @@ class _EntryEvaluator:
 
     def run_capture(self, target: NoteRef) -> SupportCapture:
         target_node = _node_from_ref(target)
-        outcome, _ = self._visit(target_node, 0, [])
+        outcome, _, _, _ = self._visit(target_node, 0, [])
         final = outcome or self._indeterminate
+        if final is None and len(self.used_accepted) != len(self._accepted):
+            final = self._fail_invalidated("support_changed", 1)
         if final is not None:
             return SupportCapture(
                 ok=False,
@@ -633,11 +901,18 @@ class _EntryEvaluator:
             checksum=self.observed_checksums[target_key],
             line=target.line,
             line_id=target.line_id,
+            end_line=target.end_line,
         )
         pins = tuple(
             PinnedNote(vault=vault, note=note, checksum=checksum)
             for (vault, note), checksum in sorted(self.observed_checksums.items())
             if (vault, note) != target_key
+        )
+        edges = tuple(
+            sorted(
+                self.observed_edges,
+                key=lambda edge: (_sort_key_ref(edge.source), _sort_key_ref(edge.target)),
+            )
         )
         return SupportCapture(
             ok=True,
@@ -646,6 +921,7 @@ class _EntryEvaluator:
             reason="ok",
             target=pinned_target,
             support_pins=pins,
+            support_edges=edges,
             checked_nodes=len(self.checked_notes),
             max_depth_reached=self.max_depth_reached,
             failure_depth=None,
@@ -697,8 +973,8 @@ def check_entries(
 ) -> CheckReport:
     """Validate approved briefing entries against current scoped evidence.
 
-    Each entry is evaluated independently so stale, cyclic, partial or
-    inaccessible support on one entry never blocks unrelated entries.
+    Each entry is evaluated independently so stale, cyclic, partial, malformed
+    or inaccessible support on one entry never blocks unrelated entries.
     """
     _validate_common(scope, limits, link_policy, now, enabled)
     if isinstance(entries, (str, bytes, dict)):
@@ -762,7 +1038,24 @@ def check_entries(
     for item in items:
         evaluator = _EntryEvaluator(
             evidence, scope, authorized_vaults, limits, link_policy, entry=item)
-        results.append(evaluator.run_entry(item, now))
+        try:
+            results.append(evaluator.run_entry(item, now))
+        except Exception:
+            results.append(
+                EntryResult(
+                    entry_id=item.entry_id,
+                    eligible=False,
+                    status=Eligibility.INDETERMINATE,
+                    evidence=EvidenceState.MISSING,
+                    reason="evidence_unavailable",
+                    reapproval_required=False,
+                    reapproval_reason=None,
+                    checked_nodes=len(evaluator.checked_notes),
+                    max_depth_reached=evaluator.max_depth_reached,
+                    failure_depth=None,
+                    calls_used=evaluator.calls_used,
+                )
+            )
     return CheckReport(enabled=True, results=tuple(results))
 
 
@@ -791,6 +1084,7 @@ def capture_support(
     *,
     limits: TraversalLimits = TraversalLimits(),
     link_policy: LinkPolicy = LinkPolicy(),
+    accepted_replacements: Tuple[AcceptedReplacement, ...] = (),
 ) -> SupportCapture:
     """Inspect a note's current scoped support so an operator can review and pin it.
 
@@ -798,6 +1092,10 @@ def capture_support(
     """
     if not isinstance(target, NoteRef):
         raise ValueError("target must be a NoteRef")
+    if (type(accepted_replacements) is not tuple
+            or any(not isinstance(acc, AcceptedReplacement)
+                   for acc in accepted_replacements)):
+        raise ValueError("accepted_replacements must be a tuple of AcceptedReplacement")
     _validate_common(scope, limits, link_policy, None, True)
     authorized_vaults, status_error = _resolve_status(evidence, scope)
     if status_error is not None or authorized_vaults is None:
@@ -808,5 +1106,7 @@ def capture_support(
             reason=status_error or "evidence_unavailable",
         )
     evaluator = _EntryEvaluator(
-        evidence, scope, authorized_vaults, limits, link_policy, capture_mode=True)
+        evidence, scope, authorized_vaults, limits, link_policy,
+        capture_mode=True, capture_accepted=accepted_replacements,
+    )
     return evaluator.run_capture(target)

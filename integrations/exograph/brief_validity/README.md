@@ -31,8 +31,9 @@ python3 -m integrations.exograph.brief_validity
 The CLI runs five synthetic scenarios (`baseline`,
 `grandparent_corrected_elsewhere`, `loss_of_scope`,
 `mixed_failures_and_independent`, and `restored_after_review`) and prints only
-minimal per-entry JSON diagnostics (fixed status/reason labels, boolean flags,
-and numeric counters — never note text, vault names, paths, or checksums).
+minimal per-entry JSON diagnostics (opaque `entry_id`, fixed status/reason
+labels, boolean flags, and numeric counters — never note text, vault names,
+paths, or checksums).
 
 ## Using from the existing workflow
 
@@ -49,7 +50,7 @@ from integrations.exograph.brief_validity import (
 )
 from workers.assignment_evidence import prepare
 
-entry = entry_from_assignment_review("handoff:7", review)
+entry = entry_from_assignment_review("handoff-7", review)
 scope = Scope(vaults=frozenset({vault}), identity=worker_identity)
 verdict = check_entry(entry, HostedClientEvidence(client), scope, now=now)
 
@@ -85,27 +86,42 @@ scope = Scope(
 )
 evidence = HostedClientEvidence(client)  # Already-open HostedClient
 
-# Optional at operator review time: capture current support checksums to pin.
-# Read-only; never approves or releases an entry by itself.
+# Optional at operator review time: capture current support checksums and edges
+# (including line scopes) to pin. Read-only; never approves or releases an entry.
+entries = []
 snapshot = capture_support(NoteRef("team/sample", "briefs/top.md"), evidence, scope)
 if snapshot.ok:
-    entry = ApprovedEntry(
-        entry_id="brief-top",
-        target=snapshot.target,
-        support_pins=snapshot.support_pins,
+    entries.append(
+        ApprovedEntry(
+            entry_id="brief-top",
+            target=snapshot.target,
+            support_pins=snapshot.support_pins,
+            support_edges=snapshot.support_edges,
+        )
     )
+else:
+    # Capture did not complete cleanly (snapshot.status / snapshot.reason);
+    # do not approve until current scoped support is complete and un-superseded.
+    ...
 
 # Before releasing a briefing batch to a worker:
 report = check_entries(entries, evidence, scope, now=now, limits=TraversalLimits())
 eligible = set(report.eligible_ids)
-diagnostics = report.summary()  # Safe fixed labels and counts only.
+diagnostics = report.summary()  # Opaque IDs, fixed labels, and counts only.
 ```
 
 - Pass `enabled=False` to skip all I/O and return `status="disabled"` with
   `eligible=False` for every entry.
-- Each entry is evaluated independently with its own node/call budget, so a
-  stale, cyclic, partial, or inaccessible support chain on one entry never
-  blocks unrelated entries in the same batch.
+- `support_pins=None` (default) skips pin-set comparison while still traversing
+  dependencies for replacements, cycles, scope, and completeness.
+  `support_pins=()` pins an explicitly empty support set so any newly added
+  dependency invalidates the entry (`support_changed`). `support_edges`
+  similarly distinguishes `None` (unpinned) from `()` (explicitly zero edges)
+  and detects line-scope shifts even when note checksums are unchanged.
+- Each entry is evaluated independently with its own node, call, depth, and
+  edge-visit budgets (`TraversalLimits`), so stale, cyclic, partial, malformed,
+  or inaccessible support on one entry never blocks unrelated entries in the
+  same batch.
 - Evidence remains untrusted data and grants no permissions
   (`EntryResult.permissions == ()`).
 
@@ -117,16 +133,19 @@ with `status="invalidated"`, `reason="support_superseded"`, and
 exist, both requiring explicit operator action:
 
 1. **Update and re-approve the chain:** update the citing note so it cites the
-   replacement directly, capture the updated checksums, and issue a fresh
-   `ApprovedEntry`.
+   replacement directly, capture the updated checksums and edges, and issue a
+   fresh `ApprovedEntry`.
 2. **Re-approve the unchanged top note against the specific replacement:**
    attach an `AcceptedReplacement(superseded=NoteRef(...), replacement=PinnedNote(...))`
-   to the re-approved `ApprovedEntry`. The checker still verifies the
-   replacement note's scope, exact pinned checksum, completeness, acyclicity,
-   and its own dependencies and replacements. If the replacement later changes
-   or is itself superseded, the entry is withheld again. Bare retractions with
-   no replacement target (`Superseded(line, by=())`) and direct supersession
-   of the top note itself cannot be bypassed with `AcceptedReplacement`.
+   to the re-approved `ApprovedEntry`. The checker requires the approval to
+   cover the exact superseded line/scope, requires every accepted replacement
+   to remain observable and verified (if the correction or supersession later
+   disappears or loses scope, the entry is invalidated as `support_changed`),
+   and traverses the replacement note itself for scope, exact pinned checksum,
+   completeness, acyclicity, and its own dependencies and replacements. Bare
+   retractions with no replacement target (`Superseded(line, by=())`) and
+   direct supersession of the top note itself cannot be bypassed with
+   `AcceptedReplacement`.
 
 ## Distinguishing missing data from negative results
 
@@ -137,7 +156,7 @@ separating confirmed invalidation from missing or incomplete data:
 | --- | --- | --- | --- |
 | `eligible` | `complete` | `False` | All checks completed within bounds; target and support are current, acyclic, and in scope |
 | `invalidated` | `complete` | `True` | Confirmed negative result with an explicit `reapproval_reason` (`target_changed`, `target_superseded`, `target_line_missing`, `target_inaccessible`, `support_changed`, `support_superseded`, `support_cyclic`, `support_inaccessible`, `out_of_scope`, `review_expired`, `review_revoked`) |
-| `indeterminate` | `partial` | `False` | Incomplete evidence (`partial_evidence`, `depth_limit`, `node_limit`, `call_limit`); withheld fail-closed without claiming retraction |
+| `indeterminate` | `partial` | `False` | Incomplete evidence or bound hit (`partial_evidence`, `depth_limit`, `node_limit`, `call_limit`, `traversal_limit`); withheld fail-closed without claiming retraction |
 | `indeterminate` | `missing` | `False` | Missing evidence or verification input (`evidence_unavailable`, `authentication_failed`, `missing_clock`); retry when evidence is available |
 | `disabled` | `skipped` | `False` | Check turned off (`enabled=False`); no I/O performed |
 
@@ -151,13 +170,14 @@ separating confirmed invalidation from missing or incomplete data:
   `identity_trust == "credential"` and `chain == (scope.identity,)`; otherwise
   no notes are read and every entry returns `indeterminate` /
   `authentication_failed`.
-- Links omitting `vault` on a note location fail closed as `partial_evidence`
-  rather than guessing a vault.
-- `EntryResult.diagnostic()` and `CheckReport.summary()` emit only validated
-  `entry_id`, fixed vocabulary codes, booleans, and numeric counters
-  (`checked_nodes`, `max_depth_reached`, `failure_depth`, `calls_used`). Note
-  text, vault names, note paths, checksums, and raw exception strings never
-  appear in diagnostics or `repr()`.
+- Links omitting `vault` on a note location, or carrying conflicting `kind` and
+  `name` classifications, fail closed as `partial_evidence`.
+- `entry_id` is a caller-supplied opaque label restricted to
+  `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` (excluding `/`, `.`, `:`, `@`, whitespace,
+  and 32–64 char hex digests) and echoed in diagnostics; callers must still
+  avoid encoding sensitive words in `entry_id`. Note text, vault names, note
+  paths, checksums, and raw exception strings never appear in diagnostics or
+  `repr()` of quiet model types.
 
 ## Limitations
 
@@ -165,17 +185,22 @@ separating confirmed invalidation from missing or incomplete data:
   `not_found` for both deleted notes and notes outside a worker's ACL so it
   does not leak existence. Both map to `support_inaccessible` (or
   `target_inaccessible`) without revealing which occurred.
-- **Link taxonomy coverage:** Only configured dependency relations
-  (`LinkPolicy.dependency_names` / `dependency_kinds`) and replacement
-  relations (`replacement_names` / `replacement_kinds` /
-  `inverse_replacement_names`) are followed. Prose mentions without typed
+- **Line-ID verification over `HostedClient`:** `HostedClient.read(note=...)`
+  returns raw note text without a per-line `line_id` map. Entries or
+  dependencies pinning `line_id` fail closed as `indeterminate` /
+  `partial_evidence` unless `Document.location.line_id` matches directly or the
+  `EvidenceSource` implements `resolve_line_id(vault, note, line_id)`.
+- **Link taxonomy coverage:** Both `Link.kind` and `Link.name` are checked
+  against `LinkPolicy` (`dependency_names`, `dependency_kinds`,
+  `replacement_names`, `replacement_kinds`, `inverse_replacement_names`), and
+  conflicting classifications fail closed. Prose mentions without typed
   Exograph links or `Document.superseded` entries are not parsed.
-- **In-place edits without pins:** If `ApprovedEntry.support_pins` is empty,
-  the checker detects supersessions, retractions, cycles, scope loss, and
-  partial reads, but cannot detect a silent in-place edit to an ancestor that
-  neither marks the note superseded nor adds a replacement link. Use
-  `capture_support` at review time to populate `support_pins` when silent
-  in-place edits must also invalidate.
+- **In-place edits and edge shifts without pins:** If `ApprovedEntry.support_pins`
+  and `support_edges` are `None`, the checker detects supersessions,
+  retractions, cycles, scope loss, and partial reads, but cannot detect a
+  silent in-place edit or external citation-line move that leaves no
+  supersession marker. Use `capture_support` at review time to populate both
+  `support_pins` and `support_edges`.
 - **Non-note dependencies:** Dependency links pointing to a repository location
   (`Location(repo=..., note=None)`) check `Scope.repositories` if configured,
   then fail closed as `partial_evidence` because git commit validity is outside

@@ -20,6 +20,7 @@ from .models import (
     REASONS,
     Scope,
     SupportCapture,
+    SupportEdge,
     TraversalLimits,
     entry_from_assignment_review,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "REASONS",
     "Scope",
     "SupportCapture",
+    "SupportEdge",
     "TraversalLimits",
     "capture_support",
     "check_entries",

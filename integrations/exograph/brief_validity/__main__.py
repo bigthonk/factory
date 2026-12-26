@@ -85,11 +85,13 @@ def run_demo() -> dict:
         entry_id="brief-top",
         target=cap_top.target,
         support_pins=cap_top.support_pins,
+        support_edges=cap_top.support_edges,
     )
     entry_ind = ApprovedEntry(
         entry_id="brief-independent",
         target=cap_ind.target,
         support_pins=cap_ind.support_pins,
+        support_edges=cap_ind.support_edges,
     )
 
     scenarios = {}
@@ -163,18 +165,27 @@ def run_demo() -> dict:
     ).summary()
 
     # 5. Restoration after operator re-review acknowledging the correction.
-    reapproved_top = ApprovedEntry(
-        entry_id="brief-top",
-        target=cap_top.target,
-        support_pins=cap_top.support_pins,
-        accepted_replacements=(
-            AcceptedReplacement(
-                superseded=NoteRef(VAULT, "notes/grandparent.md"),
-                replacement=PinnedNote(
-                    VAULT, "notes/correction.md", correction.location.checksum
-                ),
+    accepted = (
+        AcceptedReplacement(
+            superseded=NoteRef(VAULT, "notes/grandparent.md"),
+            replacement=PinnedNote(
+                VAULT, "notes/correction.md", correction.location.checksum
             ),
         ),
+    )
+    cap_restored = capture_support(
+        NoteRef(VAULT, "brief/top.md"),
+        corrected_store,
+        scope,
+        accepted_replacements=accepted,
+    )
+    assert cap_restored.ok
+    reapproved_top = ApprovedEntry(
+        entry_id="brief-top",
+        target=cap_restored.target,
+        support_pins=cap_restored.support_pins,
+        support_edges=cap_restored.support_edges,
+        accepted_replacements=accepted,
     )
     scenarios["restored_after_review"] = check_entries(
         (reapproved_top, entry_ind), corrected_store, scope

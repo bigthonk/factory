@@ -19,6 +19,7 @@ from integrations.exograph.brief_validity import (
     NoteRef,
     PinnedNote,
     Scope,
+    SupportEdge,
     TraversalLimits,
     capture_support,
     check_entries,
@@ -29,7 +30,6 @@ from integrations.exograph.brief_validity.__main__ import run_demo
 from integrations.exograph.client.fixture_server import VAULT as FIXTURE_VAULT, FixtureServer, failure
 from integrations.exograph.client.hosted import ClientConfig, HostedClient
 from integrations.exograph.client.model import (
-    AuthenticationError,
     Denied,
     Document,
     Link,
@@ -57,12 +57,12 @@ ERR_CANARY = "CANARY-SECRET-SERVER-EXCEPTION-TEXT"
 
 
 def make_doc(vault: str, note: str, text: str, *, superseded=(), truncated=False,
-             cut=False, next_lines=None, checksum=None, lines=None) -> Document:
+             cut=False, next_lines=None, checksum=None, lines=None, line_id=None) -> Document:
     digest = checksum if checksum is not None else (
         "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     )
     return Document(
-        location=Location(note=note, vault=vault, checksum=digest, lines=lines),
+        location=Location(note=note, vault=vault, checksum=digest, lines=lines, line_id=line_id),
         text=text,
         truncated=truncated,
         next_lines=next_lines,
@@ -72,7 +72,7 @@ def make_doc(vault: str, note: str, text: str, *, superseded=(), truncated=False
 
 
 def make_link(src_vault: str, src_note: str, dst_vault: str, dst_note: str,
-              name: str, *, kind: str = "relation", src_lines=None, dst_lines=None,
+              name=None, *, kind: str = "relation", src_lines=None, dst_lines=None,
               src_line_id=None, dst_line_id=None, depth: int = 1) -> Link:
     return Link(
         kind=kind,
@@ -153,11 +153,17 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertTrue(cap_top.ok)
         self.assertTrue(cap_ind.ok)
         self.entry_top_pinned = ApprovedEntry(
-            "brief-top", cap_top.target, support_pins=cap_top.support_pins,
+            "brief-top",
+            cap_top.target,
+            support_pins=cap_top.support_pins,
+            support_edges=cap_top.support_edges,
         )
         self.entry_top_unpinned = ApprovedEntry("brief-top-unpinned", cap_top.target)
         self.entry_ind = ApprovedEntry(
-            "brief-ind", cap_ind.target, support_pins=cap_ind.support_pins,
+            "brief-ind",
+            cap_ind.target,
+            support_pins=cap_ind.support_pins,
+            support_edges=cap_ind.support_edges,
         )
 
     def test_baseline_eligible(self):
@@ -177,8 +183,6 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual(top_res.permissions, ())
 
     def test_grandparent_corrected_elsewhere_withholds_unchanged_top_note(self):
-        # Top note, parent note, AND grandparent file checksum all stay identical;
-        # a separate note retracts/corrects the grandparent via an incoming link.
         docs = dict(self.docs)
         docs[(VAULT, "notes/correction.md")] = self.correction
         for relation in ("supersedes", "replaces", "retracts", "corrects", "contradicts"):
@@ -203,8 +207,51 @@ class CoreInvalidationTests(unittest.TestCase):
                     self.assertEqual(res.reapproval_reason, "support_replaced_or_retracted")
                     self.assertEqual(res.failure_depth, 2)
 
+    def test_recognized_kinds_honored_with_custom_names_and_conflicts_fail_closed(self):
+        # Blocker 5 regression: kind="correction" with unfamiliar name must still invalidate;
+        # kind="citation" with unfamiliar name must still traverse; conflicting kind/name fails closed.
+        docs = dict(self.docs)
+        docs[(VAULT, "notes/correction.md")] = self.correction
+
+        links_kind_rep = dict(self.links)
+        links_kind_rep[(VAULT, "notes/grandparent.md")] = (
+            make_link(VAULT, "notes/correction.md", VAULT, "notes/grandparent.md",
+                      name="measurement_update", kind="correction"),
+        )
+        res_rep = check_entry(
+            self.entry_top_unpinned, InMemoryEvidence(docs, links_kind_rep), self.scope,
+        )
+        self.assertEqual((res_rep.status, res_rep.reason, res_rep.failure_depth),
+                         (Eligibility.INVALIDATED, "support_superseded", 2))
+
+        # kind="citation" with custom name must traverse into retracted target.
+        bad_leaf = make_doc(VAULT, "notes/bad-leaf.md", "Bad.", superseded=(Superseded(1, ()),))
+        docs_cit = dict(self.docs)
+        docs_cit[(VAULT, "notes/bad-leaf.md")] = bad_leaf
+        links_cit = dict(self.links)
+        links_cit[(VAULT, "notes/grandparent.md")] = (
+            make_link(VAULT, "notes/grandparent.md", VAULT, "notes/bad-leaf.md",
+                      name="primary_source", kind="citation"),
+        )
+        res_cit = check_entry(
+            self.entry_top_unpinned, InMemoryEvidence(docs_cit, links_cit), self.scope,
+        )
+        self.assertEqual((res_cit.status, res_cit.reason, res_cit.failure_depth),
+                         (Eligibility.INVALIDATED, "support_superseded", 3))
+
+        # Conflicting kind="citation" + name="supersedes" fails closed as partial_evidence.
+        links_conflict = dict(self.links)
+        links_conflict[(VAULT, "notes/grandparent.md")] = (
+            make_link(VAULT, "notes/correction.md", VAULT, "notes/grandparent.md",
+                      name="supersedes", kind="citation"),
+        )
+        res_conf = check_entry(
+            self.entry_top_unpinned, InMemoryEvidence(docs, links_conflict), self.scope,
+        )
+        self.assertEqual((res_conf.status, res_conf.evidence, res_conf.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
     def test_grandparent_superseded_in_document_metadata_and_inverse_link(self):
-        # Via Document.superseded (even with no incoming replacement link).
         docs = dict(self.docs)
         docs[(VAULT, "notes/correction.md")] = self.correction
         docs[(VAULT, "notes/grandparent.md")] = replace(
@@ -216,7 +263,6 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual(res.reason, "support_superseded")
         self.assertEqual(res.failure_depth, 2)
 
-        # Via outgoing inverse link (grandparent --superseded_by--> correction).
         links = dict(self.links)
         links[(VAULT, "notes/grandparent.md")] = (
             make_link(VAULT, "notes/grandparent.md", VAULT, "notes/correction.md", "superseded_by"),
@@ -240,7 +286,7 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual(res.reapproval_reason, "support_changed")
         self.assertEqual(res.failure_depth, 2)
 
-    def test_support_graph_addition_and_removal_detected_with_pins(self):
+    def test_support_graph_addition_removal_empty_pin_and_line_shift(self):
         # New unpinned dependency added to parent.
         extra = make_doc(VAULT, "notes/extra.md", "Extra note.")
         docs = dict(self.docs)
@@ -263,8 +309,68 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertIs(res_drop.status, Eligibility.INVALIDATED)
         self.assertEqual(res_drop.reason, "support_changed")
 
+        # Finding 6a: explicitly pinned empty support graph detects first added dependency.
+        leaf = make_doc(VAULT, "briefs/leaf.md", "Standalone note.")
+        leaf_store = InMemoryEvidence({(VAULT, "briefs/leaf.md"): leaf})
+        cap_leaf = capture_support(NoteRef(VAULT, "briefs/leaf.md"), leaf_store, self.scope)
+        self.assertTrue(cap_leaf.ok)
+        self.assertEqual(cap_leaf.support_pins, ())
+        self.assertEqual(cap_leaf.support_edges, ())
+        entry_leaf = ApprovedEntry(
+            "brief-leaf",
+            cap_leaf.target,
+            support_pins=cap_leaf.support_pins,
+            support_edges=cap_leaf.support_edges,
+        )
+        self.assertTrue(check_entry(entry_leaf, leaf_store, self.scope).eligible)
+        leaf_with_dep = InMemoryEvidence(
+            {(VAULT, "briefs/leaf.md"): leaf, (VAULT, "notes/extra.md"): extra},
+            {(VAULT, "briefs/leaf.md"): (
+                make_link(VAULT, "briefs/leaf.md", VAULT, "notes/extra.md", "cites"),
+            )},
+        )
+        res_leaf = check_entry(entry_leaf, leaf_with_dep, self.scope)
+        self.assertEqual((res_leaf.status, res_leaf.reason),
+                         (Eligibility.INVALIDATED, "support_changed"))
+
+        # Finding 6b: citation moves from grandparent line 1 to line 2 (while line 1 is retracted,
+        # all checksums unchanged) -> detected via captured support_edges!
+        gp_two = make_doc(VAULT, "notes/gp2.md", "Line 1 original.\nLine 2 alternate.")
+        docs_shift = {
+            (VAULT, "briefs/top.md"): self.top,
+            (VAULT, "notes/parent.md"): self.parent,
+            (VAULT, "notes/gp2.md"): gp_two,
+        }
+        links_l1 = {
+            (VAULT, "briefs/top.md"): (
+                make_link(VAULT, "briefs/top.md", VAULT, "notes/parent.md", "cites"),
+            ),
+            (VAULT, "notes/parent.md"): (
+                make_link(VAULT, "notes/parent.md", VAULT, "notes/gp2.md", "cites",
+                          dst_lines=(1, 1)),
+            ),
+        }
+        store_l1 = InMemoryEvidence(docs_shift, links_l1)
+        cap_l1 = capture_support(NoteRef(VAULT, "briefs/top.md"), store_l1, self.scope)
+        self.assertTrue(cap_l1.ok)
+        entry_l1 = ApprovedEntry(
+            "brief-l1", cap_l1.target,
+            support_pins=cap_l1.support_pins, support_edges=cap_l1.support_edges,
+        )
+        self.assertTrue(check_entry(entry_l1, store_l1, self.scope).eligible)
+
+        docs_l2 = dict(docs_shift)
+        docs_l2[(VAULT, "notes/gp2.md")] = replace(gp_two, superseded=(Superseded(1, ()),))
+        links_l2 = dict(links_l1)
+        links_l2[(VAULT, "notes/parent.md")] = (
+            make_link(VAULT, "notes/parent.md", VAULT, "notes/gp2.md", "cites",
+                      dst_lines=(2, 2)),
+        )
+        res_shift = check_entry(entry_l1, InMemoryEvidence(docs_l2, links_l2), self.scope)
+        self.assertEqual((res_shift.status, res_shift.reason),
+                         (Eligibility.INVALIDATED, "support_changed"))
+
     def test_independent_evidence_and_non_dependency_relations_stay_eligible(self):
-        # An unrelated note and a loose `relates_to` note are retracted; top stays eligible.
         loose = make_doc(
             VAULT, "notes/loose.md", "Loose note.",
             superseded=(Superseded(1, ()),),
@@ -279,14 +385,12 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertTrue(res.eligible)
 
     def test_target_changed_superseded_missing_line_expired_revoked(self):
-        # Target checksum changed.
         docs = dict(self.docs)
         docs[(VAULT, "briefs/top.md")] = make_doc(VAULT, "briefs/top.md", "Modified top.")
         res = check_entry(self.entry_top_pinned, InMemoryEvidence(docs, self.links), self.scope)
         self.assertEqual((res.status, res.reason, res.failure_depth),
                          (Eligibility.INVALIDATED, "target_changed", 0))
 
-        # Target superseded directly (cannot be bypassed by accepted_replacements).
         docs_sup = dict(self.docs)
         docs_sup[(VAULT, "notes/correction.md")] = self.correction
         docs_sup[(VAULT, "briefs/top.md")] = replace(
@@ -307,7 +411,6 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual((res_sup.status, res_sup.reason, res_sup.failure_depth),
                          (Eligibility.INVALIDATED, "target_superseded", 0))
 
-        # Target line missing.
         entry_line = ApprovedEntry(
             "brief-line",
             PinnedNote(VAULT, "briefs/top.md", self.top.location.checksum, line=5),
@@ -316,7 +419,6 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual((res_line.status, res_line.reason, res_line.failure_depth),
                          (Eligibility.INVALIDATED, "target_line_missing", 0))
 
-        # Expiry (exclusive boundary) and missing clock.
         entry_exp = ApprovedEntry(
             "brief-exp", self.entry_top_pinned.target, expires_at=100,
         )
@@ -329,10 +431,47 @@ class CoreInvalidationTests(unittest.TestCase):
                          (Eligibility.INDETERMINATE, EvidenceState.MISSING, "missing_clock"))
         self.assertFalse(res_no_clock.reapproval_required)
 
-        # Revoked.
         entry_rev = ApprovedEntry("brief-rev", self.entry_top_pinned.target, revoked=True)
         res_rev = check_entry(entry_rev, self.store, self.scope, now=50)
         self.assertEqual((res_rev.status, res_rev.reason), (Eligibility.INVALIDATED, "review_revoked"))
+
+    def test_pinned_line_ids_require_authoritative_verification(self):
+        # Finding 7 regression: pinned line_id cannot silently pass without authoritative proof.
+        note = make_doc(VAULT, "briefs/obs.md", "# Header\nObs one.\nObs two.")
+        entry_missing = ApprovedEntry(
+            "obs-missing",
+            PinnedNote(VAULT, "briefs/obs.md", note.location.checksum, line_id="missing-obs"),
+        )
+        entry_ok = ApprovedEntry(
+            "obs-ok",
+            PinnedNote(VAULT, "briefs/obs.md", note.location.checksum, line_id="obs-2"),
+        )
+
+        # Without line_id resolution support -> fails closed as indeterminate/partial.
+        no_resolver = InMemoryEvidence({(VAULT, "briefs/obs.md"): note})
+        res_unverified = check_entry(entry_missing, no_resolver, self.scope)
+        self.assertEqual((res_unverified.status, res_unverified.evidence, res_unverified.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        # With authoritative line_id resolution -> valid line_id passes, missing invalidates.
+        with_resolver = InMemoryEvidence(
+            {(VAULT, "briefs/obs.md"): note},
+            line_ids={(VAULT, "briefs/obs.md"): {"obs-2": 2}},
+        )
+        self.assertTrue(check_entry(entry_ok, with_resolver, self.scope).eligible)
+        res_absent = check_entry(entry_missing, with_resolver, self.scope)
+        self.assertEqual((res_absent.status, res_absent.reason),
+                         (Eligibility.INVALIDATED, "target_line_missing"))
+
+        # Resolved line_id also honors line-specific Document.superseded!
+        sup_note = replace(note, superseded=(Superseded(2, ()),))
+        sup_store = InMemoryEvidence(
+            {(VAULT, "briefs/obs.md"): sup_note},
+            line_ids={(VAULT, "briefs/obs.md"): {"obs-2": 2}},
+        )
+        res_sup = check_entry(entry_ok, sup_store, self.scope)
+        self.assertEqual((res_sup.status, res_sup.reason),
+                         (Eligibility.INVALIDATED, "target_superseded"))
 
     def test_line_scoped_entries_isolate_unrelated_superseded_line(self):
         multi = make_doc(
@@ -350,8 +489,7 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual(report.by_id("line-3").reason, "target_superseded")
         self.assertEqual(report.by_id("whole").reason, "target_superseded")
 
-    def test_restoration_after_review_updated_chain_and_accepted_replacement(self):
-        # Set up grandparent corrected by notes/correction.md.
+    def test_restoration_after_review_and_disappeared_replacement_invalidation(self):
         docs = dict(self.docs)
         docs[(VAULT, "notes/correction.md")] = self.correction
         docs[(VAULT, "notes/grandparent.md")] = replace(
@@ -362,39 +500,50 @@ class CoreInvalidationTests(unittest.TestCase):
         links[(VAULT, "notes/grandparent.md")] = (
             make_link(VAULT, "notes/correction.md", VAULT, "notes/grandparent.md", "supersedes"),
         )
-        # Note: correction has an outgoing supersedes link back to grandparent;
-        # this must NOT be mistaken for a dependency cycle.
         links[(VAULT, "notes/correction.md")] = (
             make_link(VAULT, "notes/correction.md", VAULT, "notes/grandparent.md", "supersedes"),
         )
         corrected_store = InMemoryEvidence(docs, links)
 
-        # Still withheld under original approval.
         self.assertEqual(
             check_entry(self.entry_top_pinned, corrected_store, self.scope).reason,
             "support_superseded",
         )
 
         # Path A: Re-approve unchanged top note acknowledging correction@checksum.
+        accepted = (
+            AcceptedReplacement(
+                superseded=NoteRef(VAULT, "notes/grandparent.md"),
+                replacement=PinnedNote(
+                    VAULT, "notes/correction.md", self.correction.location.checksum,
+                ),
+            ),
+        )
         reapproved = ApprovedEntry(
             "brief-top",
             self.entry_top_pinned.target,
             support_pins=self.entry_top_pinned.support_pins,
-            accepted_replacements=(
-                AcceptedReplacement(
-                    superseded=NoteRef(VAULT, "notes/grandparent.md"),
-                    replacement=PinnedNote(
-                        VAULT, "notes/correction.md", self.correction.location.checksum,
-                    ),
-                ),
-            ),
+            accepted_replacements=accepted,
         )
         restored = check_entry(reapproved, corrected_store, self.scope)
         self.assertTrue(restored.eligible)
         self.assertEqual(restored.checked_nodes, 4)
         self.assertEqual(restored.max_depth_reached, 3)
 
-        # If the accepted replacement itself is later edited -> withheld again!
+        # Blocker 1 regression: if the correction / supersession disappears, reapproved
+        # entry MUST be invalidated (not silently eligible against the old store)!
+        res_disappeared = check_entry(reapproved, self.store, self.scope)
+        self.assertEqual((res_disappeared.status, res_disappeared.reason),
+                         (Eligibility.INVALIDATED, "support_changed"))
+
+        # Also invalidated if the correction note loses visibility/access.
+        docs_lost_corr = dict(docs)
+        docs_lost_corr[(VAULT, "notes/correction.md")] = Denied("refused", "read")
+        res_lost = check_entry(reapproved, InMemoryEvidence(docs_lost_corr, links), self.scope)
+        self.assertEqual((res_lost.status, res_lost.reason, res_lost.failure_depth),
+                         (Eligibility.INVALIDATED, "support_inaccessible", 3))
+
+        # If the accepted replacement itself is later edited -> withheld again.
         docs_edited = dict(docs)
         docs_edited[(VAULT, "notes/correction.md")] = make_doc(
             VAULT, "notes/correction.md", "Correction edited again.",
@@ -403,7 +552,7 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual((res_edit.status, res_edit.reason, res_edit.failure_depth),
                          (Eligibility.INVALIDATED, "support_changed", 3))
 
-        # If a newer note supersedes the accepted replacement -> withheld again!
+        # If a newer note supersedes the accepted replacement -> withheld again.
         corr2 = make_doc(VAULT, "notes/correction-2.md", "Second correction.")
         docs_sup2 = dict(docs)
         docs_sup2[(VAULT, "notes/correction-2.md")] = corr2
@@ -415,7 +564,7 @@ class CoreInvalidationTests(unittest.TestCase):
         self.assertEqual((res_sup2.status, res_sup2.reason, res_sup2.failure_depth),
                          (Eligibility.INVALIDATED, "support_superseded", 3))
 
-        # If a second unreviewed replacement also targets grandparent -> withheld!
+        # If a second unreviewed replacement also targets grandparent -> withheld.
         links_two = dict(links)
         links_two[(VAULT, "notes/grandparent.md")] = links[(VAULT, "notes/grandparent.md")] + (
             make_link(VAULT, "notes/correction-2.md", VAULT, "notes/grandparent.md", "corrects"),
@@ -446,12 +595,101 @@ class CoreInvalidationTests(unittest.TestCase):
         store_v2 = InMemoryEvidence(docs_v2, links_v2)
         cap_v2 = capture_support(NoteRef(VAULT, "briefs/top.md"), store_v2, self.scope)
         self.assertTrue(cap_v2.ok)
-        entry_v2 = ApprovedEntry("brief-top", cap_v2.target, support_pins=cap_v2.support_pins)
+        entry_v2 = ApprovedEntry(
+            "brief-top", cap_v2.target,
+            support_pins=cap_v2.support_pins, support_edges=cap_v2.support_edges,
+        )
         self.assertTrue(check_entry(entry_v2, store_v2, self.scope).eligible)
 
+    def test_line_specific_approval_cannot_authorize_different_superseded_line(self):
+        # Blocker 2 regression: approving correction C for line 1 must NOT authorize Superseded(2, (C,)).
+        gp = make_doc(
+            VAULT, "notes/grandparent.md", "Line 1.\nLine 2.",
+            superseded=(Superseded(2, (Location(note="notes/correction.md", vault=VAULT),)),),
+        )
+        docs = dict(self.docs)
+        docs[(VAULT, "notes/grandparent.md")] = gp
+        docs[(VAULT, "notes/correction.md")] = self.correction
+        entry_line1_approved = ApprovedEntry(
+            "brief-top",
+            self.entry_top_unpinned.target,
+            accepted_replacements=(
+                AcceptedReplacement(
+                    superseded=NoteRef(VAULT, "notes/grandparent.md", line=1),
+                    replacement=PinnedNote(
+                        VAULT, "notes/correction.md", self.correction.location.checksum,
+                    ),
+                ),
+            ),
+        )
+        res = check_entry(entry_line1_approved, InMemoryEvidence(docs, self.links), self.scope)
+        self.assertEqual((res.status, res.reason, res.failure_depth),
+                         (Eligibility.INVALIDATED, "support_superseded", 2))
+
+        # Approving line 2 specifically DOES match Superseded(2, (C,)).
+        entry_line2_approved = ApprovedEntry(
+            "brief-top",
+            self.entry_top_unpinned.target,
+            accepted_replacements=(
+                AcceptedReplacement(
+                    superseded=NoteRef(VAULT, "notes/grandparent.md", line=2),
+                    replacement=PinnedNote(
+                        VAULT, "notes/correction.md", self.correction.location.checksum,
+                    ),
+                ),
+            ),
+        )
+        self.assertTrue(
+            check_entry(entry_line2_approved, InMemoryEvidence(docs, self.links), self.scope).eligible
+        )
+
+    def test_line_id_replacement_does_not_suppress_unrelated_live_dependencies(self):
+        # Blocker 3 regression: accepted correction targeting obs-1 by line_id must NOT
+        # skip obs-2's dependency on a newly retracted source.
+        gp = make_doc(VAULT, "notes/grandparent.md", "Obs 1.\nObs 2.")
+        live_retracted = make_doc(
+            VAULT, "notes/live.md", "Retracted source.", superseded=(Superseded(1, ()),),
+        )
+        docs = {
+            (VAULT, "briefs/top.md"): self.top,
+            (VAULT, "notes/parent.md"): self.parent,
+            (VAULT, "notes/grandparent.md"): gp,
+            (VAULT, "notes/correction.md"): self.correction,
+            (VAULT, "notes/live.md"): live_retracted,
+        }
+        links = {
+            (VAULT, "briefs/top.md"): (
+                make_link(VAULT, "briefs/top.md", VAULT, "notes/parent.md", "cites"),
+            ),
+            (VAULT, "notes/parent.md"): (
+                make_link(VAULT, "notes/parent.md", VAULT, "notes/grandparent.md", "cites"),
+            ),
+            (VAULT, "notes/grandparent.md"): (
+                make_link(VAULT, "notes/correction.md", VAULT, "notes/grandparent.md",
+                          "supersedes", dst_line_id="obs-1"),
+                make_link(VAULT, "notes/grandparent.md", VAULT, "notes/live.md",
+                          "cites", src_line_id="obs-2"),
+            ),
+            (VAULT, "notes/correction.md"): (),
+            (VAULT, "notes/live.md"): (),
+        }
+        entry = ApprovedEntry(
+            "brief-top",
+            self.entry_top_unpinned.target,
+            accepted_replacements=(
+                AcceptedReplacement(
+                    superseded=NoteRef(VAULT, "notes/grandparent.md", line_id="obs-1"),
+                    replacement=PinnedNote(
+                        VAULT, "notes/correction.md", self.correction.location.checksum,
+                    ),
+                ),
+            ),
+        )
+        res = check_entry(entry, InMemoryEvidence(docs, links), self.scope)
+        self.assertEqual((res.status, res.reason, res.failure_depth),
+                         (Eligibility.INVALIDATED, "support_superseded", 3))
+
     def test_line_level_accepted_replacement_still_checks_other_live_lines(self):
-        # Grandparent has two lines: line 1 superseded by correction (accepted),
-        # line 2 cites `notes/live.md` which is later retracted!
         gp = make_doc(
             VAULT, "notes/grandparent.md", "Line 1 old.\nLine 2 cites live.",
             superseded=(Superseded(1, (Location(note="notes/correction.md", vault=VAULT),)),),
@@ -508,7 +746,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         c = make_doc(VAULT, "g/c.md", "Node C.")
         d = make_doc(VAULT, "g/d.md", "Node D.")
 
-        # Diamond DAG: A -> B -> D and A -> C -> D.
         diamond_store = TrackingEvidence(
             {(VAULT, f"g/{n}.md"): doc for n, doc in (("a", a), ("b", b), ("c", c), ("d", d))},
             {
@@ -525,10 +762,8 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         res_diamond = check_entry(entry_a, diamond_store, self.scope)
         self.assertTrue(res_diamond.eligible)
         self.assertEqual(res_diamond.checked_nodes, 4)
-        # D was only read once despite two paths.
         self.assertEqual(diamond_store.calls.count(("read", VAULT, "g/d.md")), 1)
 
-        # Direct self-cycle: A -> A.
         self_store = InMemoryEvidence(
             {(VAULT, "g/a.md"): a},
             {(VAULT, "g/a.md"): (make_link(VAULT, "g/a.md", VAULT, "g/a.md", "cites"),)},
@@ -537,8 +772,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_self.status, res_self.reason),
                          (Eligibility.INVALIDATED, "support_cyclic"))
 
-        # Cycle at depth boundary (A -> B -> C -> A with max_depth=2): must report
-        # support_cyclic rather than depth_limit!
         cycle_store = InMemoryEvidence(
             {(VAULT, "g/a.md"): a, (VAULT, "g/b.md"): b, (VAULT, "g/c.md"): c},
             {
@@ -553,7 +786,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_cycle.status, res_cycle.reason, res_cycle.reapproval_reason),
                          (Eligibility.INVALIDATED, "support_cyclic", "support_cycle_detected"))
 
-        # Cycle through an AcceptedReplacement (B superseded by C, C cites A).
         docs_rc = {
             (VAULT, "g/a.md"): a,
             (VAULT, "g/b.md"): replace(
@@ -579,10 +811,126 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_rc.status, res_rc.reason),
                          (Eligibility.INVALIDATED, "support_cyclic"))
 
+    def test_layered_replacement_dag_is_memoized_and_edge_bounded(self):
+        # Finding 10 regression: 7 successive replacement layers of 8 shared notes each
+        # would cause 8^7 visits without memoizing accepted replacements.
+        top = make_doc(VAULT, "dag/top.md", "Top.")
+        root = make_doc(VAULT, "dag/root.md", "Root.")
+        docs = {(VAULT, "dag/top.md"): top, (VAULT, "dag/root.md"): root}
+        links = {
+            (VAULT, "dag/top.md"): (make_link(VAULT, "dag/top.md", VAULT, "dag/root.md", "cites"),),
+        }
+        accepted = []
+        layers = []
+        for layer in range(7):
+            nodes = []
+            for idx in range(8):
+                name = f"dag/l{layer}_{idx}.md"
+                doc = make_doc(VAULT, name, f"Layer {layer} node {idx}.")
+                docs[(VAULT, name)] = doc
+                nodes.append((name, doc))
+            layers.append(nodes)
+
+        # Root superseded by all 8 nodes of layer 0.
+        links[(VAULT, "dag/root.md")] = tuple(
+            make_link(VAULT, name, VAULT, "dag/root.md", "supersedes")
+            for name, _ in layers[0]
+        )
+        for name, doc in layers[0]:
+            accepted.append(AcceptedReplacement(
+                NoteRef(VAULT, "dag/root.md"),
+                PinnedNote(VAULT, name, doc.location.checksum),
+            ))
+
+        # Each node in layer i superseded by all 8 nodes in layer i+1.
+        for layer in range(6):
+            for src_name, _ in layers[layer]:
+                links[(VAULT, src_name)] = tuple(
+                    make_link(VAULT, dst_name, VAULT, src_name, "supersedes")
+                    for dst_name, _ in layers[layer + 1]
+                )
+                for dst_name, dst_doc in layers[layer + 1]:
+                    accepted.append(AcceptedReplacement(
+                        NoteRef(VAULT, src_name),
+                        PinnedNote(VAULT, dst_name, dst_doc.location.checksum),
+                    ))
+        for dst_name, _ in layers[-1]:
+            links[(VAULT, dst_name)] = ()
+
+        entry = ApprovedEntry(
+            "layered-dag",
+            PinnedNote(VAULT, "dag/top.md", top.location.checksum),
+            accepted_replacements=tuple(accepted),
+        )
+        store = InMemoryEvidence(docs, links)
+        res = check_entry(entry, store, self.scope)
+        self.assertTrue(res.eligible)
+        self.assertEqual(res.checked_nodes, 58)
+        self.assertEqual(res.max_depth_reached, 8)
+
+        # Tight max_edge_visits cleanly reports traversal_limit without hanging.
+        res_lim = check_entry(entry, store, self.scope,
+                              limits=TraversalLimits(max_edge_visits=20))
+        self.assertEqual((res_lim.status, res_lim.evidence, res_lim.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "traversal_limit"))
+
+    def test_huge_span_and_malformed_locations_do_not_exhaust_memory_or_abort_batch(self):
+        # Blocker 4 + Finding 8 regression: huge span (1, 2**31 - 1) and malformed Location
+        # fields fail closed for that entry while unrelated batch entries still succeed.
+        top1 = make_doc(VAULT, "m/top1.md", "Single line.")
+        top2 = make_doc(VAULT, "m/top2.md", "Single line 2.")
+        top3 = make_doc(VAULT, "m/top3.md", "Single line 3.")
+        good = make_doc(VAULT, "m/good.md", "Clean independent note.")
+        corr = make_doc(VAULT, "m/corr.md", "Correction.")
+
+        huge_span_link = make_link(
+            VAULT, "m/corr.md", VAULT, "m/top1.md", "supersedes",
+            dst_lines=(1, 2147483647),
+        )
+        bad_tuple_link = Link(
+            kind="relation",
+            source=Location(note="m/top2.md", vault=VAULT),
+            target=Location(note="m/corr.md", vault=VAULT, lines=(1,)),
+            depth=1,
+            name="cites",
+            actor="agent:synthetic",
+        )
+        bad_type_link = Link(
+            kind="relation",
+            source=Location(note="m/top3.md", vault=VAULT),
+            target=Location(note=123, vault=VAULT),
+            depth=1,
+            name="cites",
+            actor="agent:synthetic",
+        )
+        store = InMemoryEvidence(
+            {
+                (VAULT, "m/top1.md"): top1,
+                (VAULT, "m/top2.md"): top2,
+                (VAULT, "m/top3.md"): top3,
+                (VAULT, "m/good.md"): good,
+                (VAULT, "m/corr.md"): corr,
+            },
+            {
+                (VAULT, "m/top1.md"): (huge_span_link,),
+                (VAULT, "m/top2.md"): (bad_tuple_link,),
+                (VAULT, "m/top3.md"): (bad_type_link,),
+                (VAULT, "m/good.md"): (),
+            },
+        )
+        entries = (
+            ApprovedEntry("huge-span", PinnedNote(VAULT, "m/top1.md", top1.location.checksum)),
+            ApprovedEntry("bad-tuple", PinnedNote(VAULT, "m/top2.md", top2.location.checksum)),
+            ApprovedEntry("bad-type", PinnedNote(VAULT, "m/top3.md", top3.location.checksum)),
+            ApprovedEntry("good-ind", PinnedNote(VAULT, "m/good.md", good.location.checksum)),
+        )
+        report = check_entries(entries, store, self.scope)
+        self.assertEqual(report.eligible_ids, ("good-ind",))
+        self.assertEqual(report.by_id("huge-span").reason, "partial_evidence")
+        self.assertEqual(report.by_id("bad-tuple").reason, "evidence_unavailable")
+        self.assertEqual(report.by_id("bad-type").reason, "evidence_unavailable")
+
     def test_depth_limit_is_order_independent_on_shared_dag_nodes(self):
-        # A -> D -> E (depth 2) AND A -> B -> D -> E (depth 3).
-        # Regardless of whether the shorter or longer path is explored first,
-        # max_depth=2 must consistently report depth_limit.
         for short_name, long_name in (("a_short", "z_long"), ("z_short", "a_long")):
             with self.subTest(short_name=short_name, long_name=long_name):
                 top = make_doc(VAULT, "d/top.md", "Top")
@@ -628,7 +976,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual(cap.support_pins, ())
         self.assertEqual(cap.reason, "support_superseded")
 
-        # Non-note repository dependency respects Scope.repositories and fails closed.
         repo_link = Link(
             kind="relation",
             source=Location(note="c/a.md", vault=VAULT),
@@ -640,12 +987,14 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         repo_store = InMemoryEvidence({(VAULT, "c/a.md"): a}, {(VAULT, "c/a.md"): (repo_link,)})
         entry = ApprovedEntry("repo-dep", PinnedNote(VAULT, "c/a.md", a.location.checksum))
         res_out = check_entry(
-            entry, repo_store, Scope(vaults=frozenset({VAULT}), repositories=frozenset({"sample/allowed"})),
+            entry, repo_store,
+            Scope(vaults=frozenset({VAULT}), repositories=frozenset({"sample/allowed"})),
         )
         self.assertEqual((res_out.status, res_out.reason),
                          (Eligibility.INVALIDATED, "out_of_scope"))
         res_in = check_entry(
-            entry, repo_store, Scope(vaults=frozenset({VAULT}), repositories=frozenset({"sample/other"})),
+            entry, repo_store,
+            Scope(vaults=frozenset({VAULT}), repositories=frozenset({"sample/other"})),
         )
         self.assertEqual((res_in.status, res_in.evidence, res_in.reason),
                          (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
@@ -657,7 +1006,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         d = make_doc(VAULT, "p/d.md", "D")
         entry_a = ApprovedEntry("e-a", PinnedNote(VAULT, "p/a.md", a.location.checksum))
 
-        # Truncated or cut support document -> INDETERMINATE / PARTIAL.
         for bad_b in (
             make_doc(VAULT, "p/b.md", "B", truncated=True),
             make_doc(VAULT, "p/b.md", "B", cut=True),
@@ -676,7 +1024,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
             self.assertFalse(res.reapproval_required)
             self.assertIsNone(res.reapproval_reason)
 
-        # Cut link page, missing cursor, cursor loop, and exceeding max_link_pages.
         l_ab = make_link(VAULT, "p/a.md", VAULT, "p/b.md", "cites")
         for pages in (
             (LinkPage(links=(l_ab,), more=False, cursor=None, cut=True),),
@@ -697,7 +1044,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
             self.assertEqual((res.status, res.evidence, res.reason),
                              (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
 
-        # Multi-page links within max_link_pages succeed.
         good_pages = (
             LinkPage(links=(), more=True, cursor="p1", cut=False),
             LinkPage(links=(l_ab,), more=False, cursor=None, cut=False),
@@ -706,7 +1052,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
                                     {(VAULT, "p/a.md"): good_pages})
         self.assertTrue(check_entry(entry_a, ok_store, self.scope).eligible)
 
-        # Depth, node and call limits.
         chain_store = InMemoryEvidence(
             {(VAULT, f"p/{n}.md"): doc for n, doc in (("a", a), ("b", b), ("c", c), ("d", d))},
             {
@@ -731,7 +1076,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_calls.status, res_calls.evidence, res_calls.reason),
                          (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "call_limit"))
 
-        # Unavailable service -> INDETERMINATE / MISSING (never leaks raw exception).
         unavail_store = InMemoryEvidence(
             {(VAULT, "p/a.md"): a, (VAULT, "p/b.md"): RuntimeError(ERR_CANARY)},
             {(VAULT, "p/a.md"): (make_link(VAULT, "p/a.md", VAULT, "p/b.md", "cites"),)},
@@ -741,7 +1085,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
                          (Eligibility.INDETERMINATE, EvidenceState.MISSING, "evidence_unavailable"))
         self.assertNotIn(ERR_CANARY, json.dumps(res_unavail.diagnostic()))
 
-        # Confirmed negative result beats partial sibling.
         bad_c = replace(c, superseded=(Superseded(1, ()),))
         mixed_sib = InMemoryEvidence(
             {
@@ -765,7 +1108,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         secret_gp = make_doc(OTHER_VAULT, "secret/gp.md", f"Secret {TEXT_CANARY}")
         ind = make_doc(VAULT, "team/eng/ind.md", "Independent")
 
-        # Cross-vault dependency outside Scope.vaults is NEVER fetched.
         store = TrackingEvidence(
             {
                 (VAULT, "team/eng/top.md"): top,
@@ -789,14 +1131,12 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertNotIn(("read", OTHER_VAULT, "secret/gp.md"), store.calls)
         self.assertNotIn(("links", OTHER_VAULT, "secret/gp.md"), store.calls)
 
-        # Scope restored when OTHER_VAULT is authorized.
         wide_scope = Scope(vaults=frozenset({VAULT, OTHER_VAULT}))
         self.assertEqual(
             check_entries((e_top, e_ind), store, wide_scope).eligible_ids,
             ("e-top", "e-ind"),
         )
 
-        # Prefix boundary: "team/eng" must NOT match "team/engineering/leak.md".
         sibling_prefix = make_doc(VAULT, "team/engineering/leak.md", "Out of prefix")
         prefix_store = TrackingEvidence(
             {
@@ -814,7 +1154,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual(res_prefix.reason, "out_of_scope")
         self.assertNotIn(("read", VAULT, "team/engineering/leak.md"), prefix_store.calls)
 
-        # Server Status removes OTHER_VAULT -> out_of_scope without reading OTHER_VAULT.
         narrow_status = make_status([VAULT], identity="agent:worker-a")
         status_store = TrackingEvidence(
             {
@@ -836,7 +1175,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual(rep_status.by_id("e-top").reason, "out_of_scope")
         self.assertNotIn(("read", OTHER_VAULT, "secret/gp.md"), status_store.calls)
 
-        # Identity mismatch or missing status when identity is required -> INDETERMINATE.
         wrong_id_store = TrackingEvidence(
             {(VAULT, "team/eng/ind.md"): ind}, {}, status=make_status([VAULT], identity="agent:other"),
         )
@@ -850,7 +1188,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_no_st.status, res_no_st.reason),
                          (Eligibility.INDETERMINATE, "authentication_failed"))
 
-        # Denied / NotFound on support note -> support_inaccessible.
         for err in (Denied("refused", "read"), NotFound("not_found", "read")):
             err_store = InMemoryEvidence(
                 {(VAULT, "team/eng/top.md"): top, (VAULT, "team/eng/gp.md"): err},
@@ -862,7 +1199,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
             self.assertEqual((res_err.status, res_err.reason, res_err.failure_depth),
                              (Eligibility.INVALIDATED, "support_inaccessible", 1))
 
-        # Link with missing vault fails closed as partial_evidence.
         missing_vault_link = Link(
             kind="relation",
             source=Location(note="team/eng/top.md", vault=VAULT),
@@ -879,7 +1215,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_mv.status, res_mv.evidence, res_mv.reason),
                          (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
 
-        # Disabled skips all I/O.
         dis_store = TrackingEvidence({(VAULT, "team/eng/ind.md"): ind}, {})
         rep_dis = check_entries((e_ind,), dis_store, self.scope, enabled=False)
         self.assertFalse(rep_dis.enabled)
@@ -911,10 +1246,6 @@ class GraphScopeAndPartialTests(unittest.TestCase):
 
 class WorkflowAndLoopbackTests(unittest.TestCase):
     def test_gates_workers_assignment_evidence_when_grandparent_is_corrected(self):
-        # Demonstrates the exact missing behavior in workers.assignment_evidence:
-        # `prepare()` only checks the top handoff note checksum, so when the top
-        # note is unchanged and its grandparent is corrected elsewhere, `prepare()`
-        # alone still releases the evidence; gating with `brief_validity` withholds it.
         task = make_assignment("trial-1", 9, "abstain")
         top_note = ASSIGN_DOC.location.note
         top_vault = ASSIGN_DOC.location.vault
@@ -938,9 +1269,8 @@ class WorkflowAndLoopbackTests(unittest.TestCase):
             (top_vault, "notes/calibration.md"): (),
         }
         scope = Scope(vaults=frozenset({top_vault}))
-        entry = entry_from_assignment_review("handoff:7", ASSIGN_REVIEW)
+        entry = entry_from_assignment_review("handoff-7", ASSIGN_REVIEW)
 
-        # 1. Baseline: valid -> release through assignment_evidence.prepare().
         base_check = check_entry(entry, InMemoryEvidence(base_docs, base_links), scope, now=ASSIGN_NOW)
         self.assertTrue(base_check.eligible)
         released = prepare_assignment(
@@ -949,7 +1279,6 @@ class WorkflowAndLoopbackTests(unittest.TestCase):
         )
         self.assertIn("memory_brief", dict(released.request.untrusted))
 
-        # 2. Grandparent corrected elsewhere; top handoff note is completely unchanged!
         retracted_docs = dict(base_docs)
         retracted_docs[(top_vault, "notes/calibration-v2.md")] = correction
         retracted_links = dict(base_links)
@@ -957,14 +1286,12 @@ class WorkflowAndLoopbackTests(unittest.TestCase):
             make_link(top_vault, "notes/calibration-v2.md",
                       top_vault, "notes/calibration.md", "corrects"),
         )
-        # Without brief_validity, prepare() alone still releases the unchanged top note:
         unguarded = prepare_assignment(
             task, ASSIGN_QUERY, vault=top_vault, document=ASSIGN_DOC,
             catalog=ASSIGN_CATALOG, review=ASSIGN_REVIEW, now=ASSIGN_NOW,
         )
         self.assertIn("memory_brief", dict(unguarded.request.untrusted))
 
-        # With brief_validity gating, the entry is withheld!
         gated = check_entry(
             entry, InMemoryEvidence(retracted_docs, retracted_links), scope, now=ASSIGN_NOW,
         )
@@ -973,9 +1300,8 @@ class WorkflowAndLoopbackTests(unittest.TestCase):
         self.assertEqual(gated.reapproval_reason, "support_replaced_or_retracted")
         self.assertEqual(gated.failure_depth, 2)
 
-        # 3. Restored after operator re-review acknowledging calibration-v2.
         reapproved = entry_from_assignment_review(
-            "handoff:7",
+            "handoff-7",
             ASSIGN_REVIEW,
             accepted_replacements=(
                 AcceptedReplacement(
@@ -992,7 +1318,6 @@ class WorkflowAndLoopbackTests(unittest.TestCase):
         self.assertTrue(restored.eligible)
 
     def test_loopback_hosted_client_end_to_end(self):
-        # Exercises real HostedClient + HostedClientEvidence over loopback MCP HTTP.
         state = {"corrected": False, "vaults": [FIXTURE_VAULT]}
 
         def loc(server, note, vault=FIXTURE_VAULT):
@@ -1065,37 +1390,46 @@ class WorkflowAndLoopbackTests(unittest.TestCase):
                 cap_top = capture_support(NoteRef(FIXTURE_VAULT, "briefs/top.md"), evidence, scope)
                 cap_ind = capture_support(NoteRef(FIXTURE_VAULT, "briefs/ind.md"), evidence, scope)
                 self.assertTrue(cap_top.ok and cap_ind.ok)
-                e_top = ApprovedEntry("top", cap_top.target, support_pins=cap_top.support_pins)
-                e_ind = ApprovedEntry("ind", cap_ind.target, support_pins=cap_ind.support_pins)
+                e_top = ApprovedEntry(
+                    "top", cap_top.target,
+                    support_pins=cap_top.support_pins, support_edges=cap_top.support_edges,
+                )
+                e_ind = ApprovedEntry(
+                    "ind", cap_ind.target,
+                    support_pins=cap_ind.support_pins, support_edges=cap_ind.support_edges,
+                )
 
-                # 1. Baseline over loopback MCP.
                 rep1 = check_entries((e_top, e_ind), evidence, scope)
                 self.assertEqual(rep1.eligible_ids, ("top", "ind"))
 
-                # 2. Grandparent corrected elsewhere; top note untouched.
                 state["corrected"] = True
                 rep2 = check_entries((e_top, e_ind), evidence, scope)
                 self.assertEqual(rep2.eligible_ids, ("ind",))
                 self.assertEqual(rep2.by_id("top").reason, "support_superseded")
                 self.assertEqual(rep2.by_id("top").failure_depth, 2)
 
-                # 3. Restored after review acknowledging notes/corr.md.
                 corr_checksum = server.memory.location("notes/corr.md")["checksum"]
+                accepted = (
+                    AcceptedReplacement(
+                        NoteRef(FIXTURE_VAULT, "notes/gp.md"),
+                        PinnedNote(FIXTURE_VAULT, "notes/corr.md", corr_checksum),
+                    ),
+                )
+                cap_reapproved = capture_support(
+                    NoteRef(FIXTURE_VAULT, "briefs/top.md"), evidence, scope,
+                    accepted_replacements=accepted,
+                )
+                self.assertTrue(cap_reapproved.ok)
                 e_top_reapproved = ApprovedEntry(
                     "top",
-                    cap_top.target,
-                    support_pins=cap_top.support_pins,
-                    accepted_replacements=(
-                        AcceptedReplacement(
-                            NoteRef(FIXTURE_VAULT, "notes/gp.md"),
-                            PinnedNote(FIXTURE_VAULT, "notes/corr.md", corr_checksum),
-                        ),
-                    ),
+                    cap_reapproved.target,
+                    support_pins=cap_reapproved.support_pins,
+                    support_edges=cap_reapproved.support_edges,
+                    accepted_replacements=accepted,
                 )
                 rep3 = check_entries((e_top_reapproved, e_ind), evidence, scope)
                 self.assertEqual(rep3.eligible_ids, ("top", "ind"))
 
-                # 4. Loss of scope via server status.
                 state["vaults"] = []
                 rep4 = check_entries((e_top_reapproved, e_ind), evidence, scope)
                 self.assertEqual(rep4.eligible_ids, ())
@@ -1151,11 +1485,20 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(line=bad_line), self.assertRaises(ValueError):
                 NoteRef(VAULT, "a.md", line=bad_line)
         with self.assertRaises(ValueError):
+            NoteRef(VAULT, "a.md", line=5, end_line=3)
+        with self.assertRaises(ValueError):
+            NoteRef(VAULT, "a.md", end_line=3)
+        with self.assertRaises(ValueError):
             PinnedNote(VAULT, "a.md", "bad checksum with space")
         with self.assertRaises(ValueError):
             AcceptedReplacement(NoteRef(VAULT, "a.md"), PinnedNote(VAULT, "a.md", "sha256:1"))
-        with self.assertRaises(ValueError):
-            ApprovedEntry("bad id with spaces", PinnedNote(VAULT, "a.md", "sha256:1"))
+
+        # Finding 9 regression: entry_id rejects paths, vaults, checksums, identities, hex digests.
+        for bad_eid in ("bad id", "private/top-secret.md", "team/sample",
+                        "sha256:abcdef", "agent:worker-a", "a" * 64, "note.md"):
+            with self.subTest(entry_id=bad_eid), self.assertRaises(ValueError):
+                ApprovedEntry(bad_eid, PinnedNote(VAULT, "a.md", "sha256:1"))
+
         with self.assertRaises(ValueError):
             ApprovedEntry("ok", PinnedNote(VAULT, "a.md", "sha256:1"), revoked="no")
         with self.assertRaises(ValueError):
@@ -1182,13 +1525,32 @@ class ValidationTests(unittest.TestCase):
                 ),
             )
         with self.assertRaises(ValueError):
-            Scope(vaults=[VAULT])  # Must be frozenset.
+            ApprovedEntry(
+                "ok",
+                PinnedNote(VAULT, "a.md", "sha256:1"),
+                accepted_replacements=(
+                    AcceptedReplacement(
+                        NoteRef(VAULT, "c.md"),
+                        PinnedNote(VAULT, "b.md", "sha256:2"),
+                    ),
+                    AcceptedReplacement(
+                        NoteRef(VAULT, "c.md"),
+                        PinnedNote(VAULT, "b.md", "sha256:2"),
+                    ),
+                ),
+            )
+        with self.assertRaises(ValueError):
+            SupportEdge("not-a-ref", NoteRef(VAULT, "a.md"))
+        with self.assertRaises(ValueError):
+            Scope(vaults=[VAULT])
         with self.assertRaises(ValueError):
             Scope(vaults=frozenset({VAULT}), note_prefixes=())
         with self.assertRaises(ValueError):
             TraversalLimits(max_depth=-1)
         with self.assertRaises(ValueError):
             TraversalLimits(max_nodes=0)
+        with self.assertRaises(ValueError):
+            TraversalLimits(max_edge_visits=0)
         with self.assertRaises(ValueError):
             LinkPolicy(dependency_names=frozenset({"supersedes"}))
 
