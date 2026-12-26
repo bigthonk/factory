@@ -102,6 +102,31 @@ class Refill(unittest.TestCase):
         self.assertEqual((stock["ambiguous"], stock["ready"]), (3, 27))
         self.assertEqual(stock["excluded"]["work-29"]["reasons"], ["missing_task"])
 
+    def test_claim_conflict_blocks_even_with_unknown_estimate(self):
+        snapshot = self.berry["dispatcher"]
+        snapshot.update(budget_remaining=30, claims=[dict(issue="active", reads=[],
+                                                          writes=["parts/0"])])
+        snapshot["tasks"][0]["estimate"] = None
+        excluded = self.berry_report()["inventory"]["excluded"]["work-00"]
+        self.assertEqual(excluded, dict(category="blocked",
+                                        reasons=["conflicts_with_claim", "unknown_estimate"]))
+
+    def test_completion_between_exports_only_affects_one_project(self):
+        self.berry["observed"]["queue"] = 59
+        snapshot = self.berry["dispatcher"]
+        snapshot["completed"].append(snapshot["tasks"].pop()["issue"])
+        reports = preview(self.data, 60)["projects"]
+        self.assertEqual(reports["demo/apple"]["deficit"], 18)
+        self.assertEqual(reports["demo/berry"]["unknown"], {"queue": "open_and_completed"})
+        self.assertIsNone(reports["demo/berry"]["deficit"])
+
+    def test_long_forecast_in_plain_minutes(self):
+        now = 4_000_000
+        self.data["history"]["observed"] = now
+        self.berry["observed"].update(queue=now, dispatcher=now)
+        lines = list(render(preview(self.data, now)))
+        self.assertIn("~1000000 min (800000–1333333.33 min)", lines[1])
+
     def test_stale_future_or_missing_observations_never_healthy(self):
         for source in ("queue", "dispatcher"):
             for minute, reason in [(56, "stale"), (61, "future"), (None, "missing")]:

@@ -107,7 +107,8 @@ def inventory(queue, snapshot, unknown):
     if unknown:
         return None
     if set(queue) & completed:
-        raise ValueError("open issue also completed")
+        unknown["queue"] = "open_and_completed"
+        return None
     if any(not (claim["reads"] or claim["writes"]) for claim in claims.values()):
         unknown["claims"] = "missing_scope"
         return None
@@ -137,7 +138,7 @@ def inventory(queue, snapshot, unknown):
         reasons = [r["code"] for r in row["reasons"]
                    if r["code"] not in ("no_capacity", "held_for_waiting_task")]
         if reasons:
-            category = "ambiguous" if "unknown_estimate" in reasons else "blocked"
+            category = "ambiguous" if set(reasons) == {"unknown_estimate"} else "blocked"
             excluded[row["issue"]] = dict(category=category, reasons=sorted(set(reasons)))
     ready = [i for i in candidates if i not in excluded]
     # Only approved candidates may reserve paths or spend budget.

@@ -71,7 +71,9 @@ three because it also limits starts by available slots.
 ## Interpreting the warning
 
 1. Claimed issues take precedence over queue dispositions. Missing task
-   declarations and empty scopes are ambiguous. A zero-slot dispatcher
+   declarations and empty scopes are ambiguous. An unknown estimate under
+   a budget is ambiguous unless a known blocker also applies. Both reasons
+   appear for a claim conflict with an unknown estimate. A zero-slot dispatcher
    probe measures individual readiness against prerequisites, claims and
    the full remaining budget, ignoring artificial slot and wait holds.
 2. A second preview lets every candidate have a slot. The dispatcher
@@ -94,8 +96,9 @@ Use `null` for denied, partial or unavailable exports or observation times.
 An explicit `null` in `claims`, `tasks` or `completed` also marks the inventory
 unknown. Keep all required keys. Reserve `{}` and `[]` for verified empty
 collections. Missing, future or
-more than three minutes old inventory, or a claim with empty scopes, yields
-`unknown` with null counts and deficit. Missing or out-of-date history
+more than three minutes old inventory, a claim with empty scopes, or an
+open queue entry marked complete in the dispatcher yields `unknown` with
+null counts and deficit for that project. Missing or out-of-date history
 suppresses a rate projection, as do zero starts and samples below three
 distinct starts. Current inventory can still establish a deficit.
 Silent omissions, stale timestamps presented as current and inconsistent

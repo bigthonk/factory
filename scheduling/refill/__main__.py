@@ -8,6 +8,10 @@ from .example import example
 from .report import preview
 
 
+def minutes(value):
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
 def render(report):
     for name, row in report["projects"].items():
         stock, forecast = row["inventory"], row["forecast"]
@@ -20,8 +24,9 @@ def render(report):
         elif forecast["minutes"] is None:
             action = f"refill time unknown ({forecast['basis']})"
         else:
-            action = (f"refill in ~{forecast['minutes']:g} min "
-                      f"({forecast['faster_minutes']:g}–{forecast['slower_minutes']:g} min)")
+            action = (f"refill in ~{minutes(forecast['minutes'])} min "
+                      f"({minutes(forecast['faster_minutes'])}–"
+                      f"{minutes(forecast['slower_minutes'])} min)")
         history = forecast["sample_problem"] or f"age {forecast['sample_age']} min"
         yield (f"{name}  {stock['open']} open, {stock['ready']} ready, "
                f"{stock['independent']}/{row['target']} independent  "
