@@ -165,6 +165,13 @@ class PressureTests(unittest.TestCase):
         self.analyze()
         self.assertEqual(self.jobs[5]["useful_overlap_s"], 240)
 
+    def test_blank_conclusions_preserve_pending_status(self):
+        for blank in (None, "", "   "):
+            with self.subTest(blank=blank):
+                self.raw[12].update(conclusion=blank, status="queued", completed_at=None)
+                self.analyze()
+                self.assertEqual(self.heads[4]["gates"][0]["result"], "queued")
+
     def test_pages_deduplicate_or_fail_closed(self):
         expected = self.analyze()
         pages = self.data["attempts"][3]["pages"]

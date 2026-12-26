@@ -123,9 +123,9 @@ def read_jobs(data, heads, warnings):
                 role = "required" if check in required else "optional"
 
             result = raw.get("conclusion")
-            if not result:
+            if not isinstance(result, str) or not result.strip():
                 status = raw.get("status")
-                result = status if status in PENDING else "unknown"
+                result = status if isinstance(status, str) and status in PENDING else "unknown"
             queue, interval, never, finish = measure(raw, lambda _: None)
             # One missing endpoint must not hide a reversal in the other two.
             created = optional_time(raw.get("created_at"))
