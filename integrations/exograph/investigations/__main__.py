@@ -5,6 +5,7 @@ that a request was held or denied. 2 means that the input or an operator file is
 """
 import argparse
 import json
+import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -111,8 +112,12 @@ def main(arguments=None):
             answer = Desk(options.state).export(options.request_id, options.directory)
         else:
             answer = verify(options.directory)
-    except (OSError, ValueError) as error:
-        reason = str(error) if isinstance(error, ValueError) else "cannot read or write a file"
+    except (OSError, ValueError, sqlite3.Error) as error:
+        reason = "cannot read or write a file"
+        if isinstance(error, ValueError):
+            reason = str(error)
+        elif isinstance(error, sqlite3.Error):
+            reason = "the state directory's journal is busy or damaged"
         print(json.dumps(dict(status="unusable", reasons=[reason])))
         return 2
     print(json.dumps(answer, indent=2))

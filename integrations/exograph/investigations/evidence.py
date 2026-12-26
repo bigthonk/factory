@@ -8,33 +8,39 @@ SCOPE = ("synthetic_fixture: One injected fault on a disposable local note. "
 
 
 def observe_retry(trace, saved):
-    """Return (observation, None), or (None, gap) when the evidence cannot answer."""
-    def seen(event, start=0, **details):
-        wanted = dict(event=event, **details)
-        for index in range(start, len(trace)):
-            if wanted.items() <= trace[index].items():
-                return index + 1
-        return None
+    """Return (observation, None), or (None, gap) when the evidence cannot answer.
 
+    Only two histories count. Both save once and lose that acknowledgement. The second delivery
+    then either confirms the saved record or saves another.
+    """
     if trace is None:
         return None, "trace_missing: The test left no readable trace."
-    first = next((row for row in trace if row.get("event") == "deliver"), {})
-    record = first.get("record")
-    step = seen("deliver", number=1, record=record) if type(record) is str else None
-    step = step and seen("saved", step, record=record)
-    step = step and seen("ack", step, state="lost")
-    if not step:
-        return None, "fault_not_observed: No acknowledgement was lost after a save."
-    step = seen("deliver", step, number=2, record=record)
-    if not step or not seen("delivered", step, number=2):
+    steps = [row for row in trace if row.get("event") != "read"]
+    record = steps[0].get("record") if steps else None
+    if type(record) is not str or steps[:3] != [
+            dict(event="deliver", number=1, record=record), dict(event="saved", record=record),
+            dict(event="ack", state="lost")]:
+        return None, "fault_not_observed: The trace does not show one save and a lost reply to it."
+    again = dict(event="deliver", number=2, record=record)
+    ends = [dict(row, status=None) for row in steps[3:4] + steps[-1:]]
+    if steps[4:5] != [again] or ends != [dict(event="delivered", number=number, status=None)
+                                         for number in (1, 2)]:
         return None, "retry_not_observed: The second delivery did not finish."
+    status, extra = steps[-1].get("status"), steps[5:-1]
+    if status not in ("verified", "saved"):
+        return None, "retry_unconfirmed: The second delivery did not confirm a saved record."
+    if not any(row.get("event") == "read" for row in trace[trace.index(again):]):
+        return None, "retry_not_observed: The second delivery never looked at the note."
     if not saved:
         return None, "saved_records_missing: The saved records could not be read back."
     if any(row.get("attempt") != record or row != saved[0] for row in saved):
         return None, "saved_records_unexpected: The note holds something other than this decision."
-    if sum(row.get("event") == "saved" for row in trace) != len(saved):
-        return None, "evidence_inconsistent: The trace and the saved records disagree."
-    return ("single_save" if len(saved) == 1 else "duplicate_save"), None
+    if not extra and status == "verified" and len(saved) == 1:
+        return "single_save", None
+    if len(saved) == 2 and extra == [dict(event="saved", record=record),
+                                     dict(event="ack", state="received")]:
+        return "duplicate_save", None
+    return None, "evidence_inconsistent: The trace and the saved records disagree."
 
 
 @dataclass(frozen=True)

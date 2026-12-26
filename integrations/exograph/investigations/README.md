@@ -88,7 +88,7 @@ The first delivery assigns the request to one queue item. Later deliveries retur
 
 An open request reserves its `max_attempts` from the quota. A finished one counts only the attempts it made. If any matching decision is a rejection, it wins.
 
-Neither status is a result. A held or denied request has no attempt, and `export` refuses to produce one.
+Neither status is a result, and neither starts an attempt. `export` refuses a request that has never been attempted. Attempts made before a later hold or denial stay in the history and can still be exported.
 
 ## Request and result
 
@@ -104,14 +104,14 @@ Both use the shared JSON v1 fields. These readings are local proposals where the
 | Outcome | Meaning |
 | --- | --- |
 | `supported`, `refuted` | The test made an observation and the request's own rule gives this outcome |
-| `inconclusive` | The test ended normally, but its evidence cannot answer the question (`no_observation`), the request has no rule for what it observed (`no_rule`), or its rule says so |
+| `inconclusive` | The test ended normally, but its evidence is missing, contradictory or unconfirmed (`no_observation`), the request has no rule for what it observed (`no_rule`), or its rule says so |
 | `failed` | The attempt broke: `timeout`, `test_error` or `interrupted` |
 
 `no_observation` marks missing data in either of the last two. Never read it as "no duplicate was found". Only an attempt without an observation can be retried, so nobody can repeat a test until it gives a preferred answer.
 
 ## Check a result yourself
 
-`verify` recomputes the observation, outcome, limitations and approval digest for every attempt. To check without this code, hash the evidence file and compare its name, find the lost `ack` between two `deliver` events in `trace`, count the rows in `saved`, and look that observation up in `request.outcome_rules`. `sources` has the digest of the test, the coordinator and the evidence rules that ran. With the same sources, the same request and approval give the same evidence bytes for any test that finishes.
+`verify` recomputes the observation, outcome, limitations and approval digest for every attempt. To check without this code, hash the bytes of the evidence file and compare its name, find the lost `ack` between two `deliver` events in `trace`, see whether another `saved` event follows the second one, count the rows in `saved`, and look that observation up in `request.outcome_rules`. Verify an export with a checkout that registers the same test and source files. `sources` has the digest of the test, the coordinator and the evidence rules that ran. With the same sources, the same request and approval give the same evidence bytes for any test that finishes.
 
 Digests show that an export is consistent. They do not show who made it. Receive exports over a channel you already trust.
 
@@ -120,7 +120,7 @@ Digests show that an export is consistent. They do not show who made it. Receive
 - One fault on one local note says nothing about a live Exograph service, concurrent writers or a lost request.
 - The test runs as a separate process with an empty home, no inherited environment and a time limit. It receives the variant name and time limit, and no request text. This is not a sandbox. Safety comes from running only tests registered in [evidence.py](evidence.py) and reviewed like any other code.
 - A test that calls intake or run is refused through an environment marker. This catches accidents, not hostile code.
-- One attempt runs at a time per `STATE`. A killed runner's attempt is recorded as `interrupted` at the next `run` and counts toward the limit.
+- One attempt runs at a time per `STATE`. If a runner is killed, its test stops too. The next `run` records that attempt as `interrupted`, removes its disposable home and counts it toward the limit.
 - The dispatcher only plans, so it cannot reserve the queue item. Do not give the item to another worker. If its snapshot shows a claim on the item, intake and new attempts are held.
 - Text in a request may be sensitive and is copied into `STATE` and the export. New directories for both are readable only by the current user. An existing `STATE` directory keeps its permissions. Approver names stay out of evidence.
 - Exporting to Exograph itself is not implemented. Someone delivers the directory.

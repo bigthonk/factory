@@ -30,8 +30,7 @@ def _refuse(literal):
     raise ValueError("not a JSON number")
 
 
-def load_json(path, limit=LIMIT):
-    """Refuse oversized files, repeated keys and NaN. Do not quote the content on failure."""
+def read_file(path, limit=LIMIT):
     try:
         with Path(path).open("rb") as file:
             data = file.read(limit + 1)
@@ -39,6 +38,12 @@ def load_json(path, limit=LIMIT):
         raise ValueError(f"cannot read {Path(path).name}") from None
     if len(data) > limit:
         raise ValueError(f"{Path(path).name} is larger than {limit} bytes")
+    return data
+
+
+def load_json(path, limit=LIMIT):
+    """Refuse oversized files, repeated keys and NaN. Do not quote the content on failure."""
+    data = read_file(path, limit)
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=_refuse)
     except (ValueError, RecursionError):
@@ -53,23 +58,24 @@ def _count(value, most):
     return type(value) is int and 1 <= value <= most
 
 
-def _text(value, most=1000):
+def is_text(value, most=1000):
     return type(value) is str and bool(value.strip()) and len(value) <= most
 
 
 def _texts(value, least, most=1000):
-    return type(value) is list and least <= len(value) <= 32 and all(_text(v, most) for v in value)
+    return (type(value) is list and least <= len(value) <= 32
+            and all(is_text(v, most) for v in value))
 
 
 def _rules(value):
-    return (type(value) is dict and 1 <= len(value) <= 32 and all(_text(key, 100) for key in value)
+    return (type(value) is dict and 1 <= len(value) <= 32 and all(is_text(k, 100) for k in value)
             and all(type(v) is str and v in OUTCOMES for v in value.values()))
 
 
 REQUEST = {
     "version": lambda v: type(v) is int and v == 1,
     "id": is_id,
-    "question": _text,
+    "question": is_text,
     "decision_refs": lambda v: _texts(v, 0, 256),
     "evidence_refs": lambda v: _texts(v, 0, 256),
     "hypotheses": lambda v: _texts(v, 1),
@@ -109,22 +115,26 @@ def _fields(row, names, where):
         raise ValueError(f"{where}: expected exactly {sorted(names)}")
 
 
+def check_test(name, settings):
+    if name not in TESTS:
+        raise ValueError("test is not registered in this checkout")
+    _fields(settings, ("subject", "timeout_seconds"), "test")
+    if settings["subject"] not in TESTS[name].subjects:
+        raise ValueError("unknown test subject")
+    if not _count(settings["timeout_seconds"], 600):
+        raise ValueError("timeout_seconds must be 1 to 600")
+
+
 def _policy(policy):
     _fields(policy, ("version", "project", "approvers", "attempt_quota", "max_attempts", "tests"),
             "policy")
     if not (type(policy["version"]) is int and policy["version"] == 1
-            and _text(policy["project"], 128) and _texts(policy["approvers"], 0, 128)
+            and is_text(policy["project"], 128) and _texts(policy["approvers"], 0, 128)
             and type(policy["attempt_quota"]) is int and policy["attempt_quota"] >= 0
             and _count(policy["max_attempts"], MAX_ATTEMPTS) and type(policy["tests"]) is dict):
         raise ValueError("policy: invalid value")
     for name, settings in policy["tests"].items():
-        if name not in TESTS:
-            raise ValueError("policy: a listed test is not registered in this checkout")
-        _fields(settings, ("subject", "timeout_seconds"), "policy test")
-        if settings["subject"] not in TESTS[name].subjects:
-            raise ValueError("policy: unknown test subject")
-        if not _count(settings["timeout_seconds"], 600):
-            raise ValueError("policy: timeout_seconds must be 1 to 600")
+        check_test(name, settings)
 
 
 def _approvals(approvals):
@@ -134,8 +144,8 @@ def _approvals(approvals):
         _fields(row, ("version", "id", "request_id", "queue_item", "approver", "decision",
                       "digest"), "approval")
         if not (type(row["version"]) is int and row["version"] == 1 and is_id(row["id"])
-                and is_id(row["request_id"]) and _text(row["queue_item"], 256)
-                and _text(row["approver"], 128) and row["decision"] in ("approve", "reject")
+                and is_id(row["request_id"]) and is_text(row["queue_item"], 256)
+                and is_text(row["approver"], 128) and row["decision"] in ("approve", "reject")
                 and type(row["digest"]) is str and re.fullmatch("[0-9a-f]{64}", row["digest"])):
             raise ValueError("approval: invalid value")
     if len({row["id"] for row in approvals}) != len(approvals):

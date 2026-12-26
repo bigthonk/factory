@@ -318,9 +318,28 @@ class RunTests(Case):
         evidence = self.attempts()[0]
         trace, saved = evidence["trace"], evidence["saved"]
         self.assertEqual(observe_retry(trace, saved), ("single_save", None))
-        for damaged in ((None, saved), ([], saved), (trace[:-1], saved), (trace, None),
-                        (trace, []), (trace, [dict(saved[0], attempt="other")]),
-                        (trace, saved * 2), ([{}], saved), ([dict(event=1)], saved)):
+        steps = [row for row in trace if row["event"] != "read"]
+        self.assertEqual([row["event"] for row in steps],
+                         ["deliver", "saved", "ack", "delivered", "deliver", "delivered"])
+        again = [steps[1], dict(event="ack", state="received")]
+        read = [dict(event="read", records=1)]
+        end = dict(steps[-1], status="saved")
+        self.assertEqual(observe_retry(steps[:5] + read + again + [end], saved * 2),
+                         ("duplicate_save", None))
+        damaged_evidence = [
+            (None, saved), ([], saved), (trace[:-1], saved), (trace, None), (trace, []),
+            (trace, [dict(saved[0], attempt="other")]), (trace, saved * 2), ([{}], saved),
+            ([dict(event=1)], saved), (steps, saved),
+            (trace[:-1] + [dict(steps[-1], status="review")], saved),
+            (trace[:-1] + [dict(steps[-1], status="denied")], saved),
+            (trace[:-1] + [end], saved),
+            # Both saves came before the retry, or the retry saved twice.
+            (steps[:2] + steps[1:5] + read + [end], saved * 2),
+            (steps[:5] + read + again * 2 + [end], saved * 3),
+            (steps[:5] + read + again + [end], saved),
+            (steps[:5] + read + again + [end], saved * 3),
+        ]
+        for damaged in damaged_evidence:
             with self.subTest(damaged=damaged):
                 observation, gap = observe_retry(*damaged)
                 self.assertIsNone(observation)
@@ -359,7 +378,9 @@ class RunTests(Case):
         self.assertFalse((self.root / "export").exists())
 
     def test_a_killed_runner_leaves_an_interrupted_attempt(self):
-        config = self.use("stalled", timeout_seconds=10)
+        config = self.use("stalled", timeout_seconds=600)
+        bystander = self.state / "attempt-archive"
+        bystander.mkdir()
         directory = self.root / "config"
         directory.mkdir()
         for name in ("policy", "approvals", "queue"):
@@ -376,14 +397,45 @@ class RunTests(Case):
         self.assertRefused(self.run_once(config), "held", "runner_busy")
         with self.assertRaisesRegex(ValueError, "running or was interrupted"):
             self.attempts()
+        test = subprocess.run(["pgrep", "-P", str(runner.pid)], capture_output=True, text=True,
+                              check=True).stdout.strip()
         os.kill(runner.pid, signal.SIGKILL)
         runner.wait()
+        deadline = time.monotonic() + 20
+        # The test shares the lock, so a new attempt has to wait until it is gone.
+        while self.run_once(replace(config, approvals=[]))["reasons"] == ["runner_busy"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        state = subprocess.run(["ps", "-o", "stat=", "-p", test], capture_output=True, text=True)
+        self.assertIn(state.stdout.strip()[:1], ("", "Z"))
+        self.assertEqual(list(self.state.glob("attempt-*")), [bystander])
         with patch.object(Desk, "_execute", return_value=("completed", None, None)):
             answer = self.run_once(config)
         self.assertEqual(answer["attempt_id"], f"{NAME}:2")
         first = self.attempts()[0]
         self.assertEqual((first["execution"], first["outcome"]), ("interrupted", "failed"))
         self.assertEqual(verify(self.export()[0])["attempts"], ["failed", "inconclusive"])
+
+    def test_a_new_attempt_waits_for_an_orphaned_test(self):
+        self.intake()
+        with Desk(self.state)._runner() as lock:
+            orphan = subprocess.Popen(["sleep", "30"], pass_fds=(lock.fileno(),))
+        try:
+            self.assertRefused(self.run_once(), "held", "runner_busy")
+        finally:
+            orphan.kill()
+            orphan.wait()
+        self.assertEqual(self.run_once()["outcome"], "refuted")
+
+    def test_runs_leave_unrelated_files_alone(self):
+        self.intake()
+        archive = self.state / "attempt-archive"
+        archive.mkdir()
+        (archive / "keep").write_text("mine")
+        self.assertRefused(self.run_once(name="unknown"), "denied", "request_unknown")
+        self.assertEqual(self.run_once()["outcome"], "refuted")
+        self.assertEqual(list(self.state.glob("attempt-*")), [archive])
+        self.assertEqual((archive / "keep").read_text(), "mine")
 
     def test_request_text_is_data(self):
         marker = self.root / "marker"
@@ -433,15 +485,21 @@ class RunTests(Case):
 
         cases = [dict(outcome="supported"), dict(observation="single_save"),
                  dict(queue_item="export-guide"), dict(previous=None), dict(attempt=3),
-                 dict(request=dict(self.request, question="Another?")), dict(trace="none")]
+                 dict(request=dict(self.request, question="Another?")), dict(trace="none"),
+                 dict(sources={}), dict(sources=dict.fromkeys(evidence["sources"], "0")),
+                 dict(approval=dict(digest=evidence["approval"]["digest"])), dict(previous=""),
+                 dict(attempt=1), dict(attempt=1, previous=""), dict(attempt=2.0),
+                 dict(execution="skipped"), dict(version=True), dict(extra=1)]
         for changes in cases:
             with self.subTest(changes):
                 forge(**changes)
                 self.assertRaises(ValueError, verify, directory)
         (directory / "result.json").write_text(original)
         self.assertEqual(verify(directory)["attempts"], ["inconclusive", "inconclusive"])
-        path.write_text(path.read_text().replace("ack_kept", "reconcile"))
-        self.assertRaises(ValueError, verify, directory)
+        text = path.read_text()
+        for altered in (text + "\n", text.replace("ack_kept", "reconcile")):
+            path.write_text(altered)
+            self.assertRaises(ValueError, verify, directory)
 
 
 class CommandTests(Case):
@@ -484,6 +542,11 @@ class CommandTests(Case):
     def test_unusable_input(self):
         with patch("builtins.print"):
             self.assertEqual(main(["verify", str(self.root / "missing")]), 2)
+            damaged = self.root / "damaged"
+            damaged.mkdir()
+            (damaged / "journal.sqlite").write_text("not a database, only some text\n" * 40)
+            self.assertEqual(main(["run", NAME, "--config", str(FIXTURES),
+                                   "--state", str(damaged)]), 2)
             self.assertEqual(main(["run", "../x", "--config", str(FIXTURES),
                                    "--state", str(self.state)]), 2)
 

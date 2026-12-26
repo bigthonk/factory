@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -70,9 +71,15 @@ def append_again(note):
     return "saved"
 
 
+def exit_with_runner():
+    """The runner holds the other end of standard input, which closes when it dies."""
+    os.read(0, 1)
+    os._exit(1)
+
+
 def main(subject, seconds):
-    # The runner stops a slow test. This also stops one whose runner was killed.
-    signal.alarm(seconds + 5)
+    signal.alarm(seconds + 5)  # A second limit, in case the runner cannot enforce its own.
+    threading.Thread(target=exit_with_runner, daemon=True).start()
     deliver = append_again if subject == "append_again" else reconcile
     note = SavedNote(lose_first=subject != "ack_kept")
     for number in (1, 2):

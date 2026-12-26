@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -10,13 +11,13 @@ import subprocess
 import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from dispatcher.plan import plan
 from integrations.exograph.investigations.evidence import HERE, TESTS, result, seal
 from integrations.exograph.investigations.request import (
-    LIMIT, RequestError, canonical, content, digest, is_id, load_config, load_json,
-    parse_request,
+    LIMIT, RequestError, canonical, check_test, content, digest, is_id, is_text, load_config,
+    load_json, parse_request, read_file,
 )
 
 MARKER = "FACTORY_INVESTIGATION"
@@ -78,7 +79,7 @@ class Desk:
                 id TEXT PRIMARY KEY, content TEXT NOT NULL, queue_item TEXT NOT NULL UNIQUE)""")
             db.execute("""CREATE TABLE IF NOT EXISTS attempts (
                 request_id TEXT NOT NULL REFERENCES requests (id), number INTEGER NOT NULL,
-                running INTEGER NOT NULL, evidence TEXT NOT NULL,
+                running INTEGER NOT NULL, home TEXT NOT NULL, evidence TEXT NOT NULL,
                 PRIMARY KEY (request_id, number))""")
 
     @contextmanager
@@ -89,14 +90,14 @@ class Desk:
 
     @contextmanager
     def _runner(self):
-        """Yield True to the only runner. The lock ends with its process."""
+        """Yield the lock to the only runner, or None. The test process holds it too."""
         with (self.state / "runner.lock").open("w") as file:
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                yield False
+                yield None
             else:
-                yield True
+                yield file
 
     @staticmethod
     def _accepted(db, request_id):
@@ -159,13 +160,13 @@ class Desk:
         """Make at most one attempt. Return its result, or a decision that nothing ran."""
         if MARKER in os.environ:
             return decision("denied", request_id, ["recursive_request"])
-        with self._runner() as alone:
-            if not alone:
+        with self._runner() as lock:
+            if lock is None:
                 return decision("held", request_id, ["runner_busy"])
-            for abandoned in self.state.glob("attempt-*"):
-                shutil.rmtree(abandoned, ignore_errors=True)
             with self._transaction() as db:
                 # Nobody else holds the lock, so an attempt still marked running was abandoned.
+                for (home,) in db.execute("SELECT home FROM attempts WHERE running").fetchall():
+                    shutil.rmtree(self.state / home, ignore_errors=True)
                 db.execute("UPDATE attempts SET running = 0")
                 saved = self._accepted(db, request_id)
                 if not saved:
@@ -180,30 +181,36 @@ class Desk:
                     held.append("approval_mismatch")
                 if denied or held:
                     return decision("denied" if denied else "held", request_id, denied + held)
-                number = len(attempts) + 1
+                number, home = len(attempts) + 1, f"attempt-{uuid4().hex}"
                 known = (saved, dict(id=approval["id"], digest=approval["digest"]), number,
                          f"sha256:{digest(attempts[-1])}" if attempts else None,
                          _source_digests(saved["test"]["id"]))
                 # Assume the worst first, so a crash leaves an honest record of this attempt.
-                db.execute("INSERT INTO attempts VALUES (?, ?, 1, ?)", (
-                    request_id, number, canonical(seal(*known, "interrupted", None, None))))
-            evidence = seal(*known, *self._execute(saved["test"]))
+                db.execute("INSERT INTO attempts VALUES (?, ?, 1, ?, ?)", (
+                    request_id, number, home, canonical(seal(*known, "interrupted", None, None))))
+            evidence = seal(*known, *self._execute(saved["test"], self.state / home, lock))
             with self._transaction() as db:
                 db.execute("""UPDATE attempts SET running = 0, evidence = ?
                               WHERE request_id = ? AND number = ?""",
                            (canonical(evidence), request_id, number))
             return result(evidence, digest(evidence))
 
-    def _execute(self, test):
-        """Run the registered script in an empty home. It never sees any request text."""
+    @staticmethod
+    def _execute(test, home, lock):
+        """Run the registered script in an empty home. It never sees any request text.
+
+        The script exits when its standard input closes, so it cannot outlive this process for
+        long. Until it exits it shares the lock, so no other attempt can start.
+        """
         seconds = test["timeout_seconds"]
-        with TemporaryDirectory(dir=self.state, prefix="attempt-") as home:
+        home.mkdir(mode=0o700)
+        try:
             child = subprocess.Popen(
                 [sys.executable, "-I", "-B", str(TESTS[test["id"]].script), test["subject"],
                  str(seconds)],
-                cwd=home, env={"HOME": home, "PATH": os.defpath, MARKER: "1"},
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True)
+                cwd=home, env={"HOME": str(home), "PATH": os.defpath, MARKER: "1"},
+                pass_fds=(lock.fileno(),), start_new_session=True,
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 status = "completed" if child.wait(timeout=seconds) == 0 else "error"
             except subprocess.TimeoutExpired:
@@ -212,7 +219,10 @@ class Desk:
                 if child.returncode is None:
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
-            return status, _rows(Path(home, "trace.jsonl")), _rows(Path(home, "saved.jsonl"))
+                child.stdin.close()
+            return status, _rows(home / "trace.jsonl"), _rows(home / "saved.jsonl")
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
 
     def history(self, request_id):
         """Return the evidence for every attempt, oldest first."""
@@ -255,42 +265,67 @@ def _rows(path):
     return rows if len(data) <= LIMIT and all(type(row) is dict for row in rows) else None
 
 
+def _check_evidence(raw):
+    """Validate the fields that others are derived from, then recompute the whole file."""
+    evidence = json.loads(raw.decode("ascii"))
+    request, test, approval = (dict(evidence[key]) for key in ("request", "test", "approval"))
+    parse_request(request)
+    if test.pop("id") != request["test_id"]:
+        raise ValueError("evidence is for a different test")
+    check_test(request["test_id"], test)
+    agreed = content(evidence["project"], evidence["queue_item"], request, test)
+    if not is_text(agreed["project"]) or not is_text(agreed["queue_item"]):
+        raise ValueError("evidence names no project or queue item")
+    if set(approval) != {"id", "digest"} or not is_id(approval["id"]):
+        raise ValueError("evidence names no approval")
+    if approval["digest"] != digest(agreed):
+        raise ValueError("the approval covers different content")
+    number, previous = evidence["attempt"], evidence["previous"]
+    if type(number) is not int or not 1 <= number <= request["max_attempts"]:
+        raise ValueError("invalid attempt number")
+    if (previous is None) != (number == 1):
+        raise ValueError("the attempt history is incomplete")
+    sources = evidence["sources"]
+    if set(sources) != set(_source_digests(request["test_id"])) or not all(map(_is_hash,
+                                                                               sources.values())):
+        raise ValueError("evidence does not identify its sources")
+    trace, saved = evidence["trace"], evidence["saved"]
+    if not all(rows is None or type(rows) is list and all(type(row) is dict for row in rows)
+               for rows in (trace, saved)):
+        raise ValueError("invalid trace or saved records")
+    rebuilt = seal(agreed, approval, number, previous, sources, evidence["execution"], trace, saved)
+    if raw != canonical(rebuilt).encode("ascii"):
+        raise ValueError("the outcome does not follow from the evidence")
+    return evidence, agreed
+
+
+def _is_hash(value):
+    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
 def verify(directory):
     """Recompute an exported result from its evidence alone, back to the first attempt."""
     directory = Path(directory)
     latest = load_json(directory / "result.json")
     try:
         reference, later, outcomes = latest["result_refs"][0], None, []
-        while reference:
+        while reference is not None:
             name = reference[len("sha256:"):]
-            if reference != f"sha256:{name}" or len(name) != 64 or not name.isalnum():
+            if reference != f"sha256:{name}" or not _is_hash(name):
                 raise ValueError("invalid reference")
-            evidence = load_json(directory / "evidence" / f"{name}.json", EVIDENCE_LIMIT)
-            if digest(evidence) != name:
+            raw = read_file(directory / "evidence" / f"{name}.json", EVIDENCE_LIMIT)
+            if hashlib.sha256(raw).hexdigest() != name:
                 raise ValueError("evidence does not match its reference")
-            request, test = parse_request(evidence["request"]), dict(evidence["test"])
-            if test.pop("id") != request["test_id"] or set(test) != {"subject", "timeout_seconds"}:
-                raise ValueError("evidence is for a different test")
-            agreed = content(evidence["project"], evidence["queue_item"], request, test)
-            if evidence["approval"]["digest"] != digest(agreed):
-                raise ValueError("the approval covers different content")
-            rebuilt = seal(agreed, *(evidence[key] for key in (
-                "approval", "attempt", "previous", "sources", "execution", "trace", "saved")))
-            if evidence != rebuilt:
-                raise ValueError("the outcome does not follow from the evidence")
+            evidence, agreed = _check_evidence(raw)
             if later is None:
-                if (latest != result(evidence, name)
-                        or not 1 <= evidence["attempt"] <= request["max_attempts"]):
+                if canonical(latest) != canonical(result(evidence, name)):
                     raise ValueError("the result does not match its evidence")
-            elif (evidence["attempt"] != later["attempt"] - 1 or evidence["request"] != request
-                    or agreed != {key: later[key] for key in agreed}
+            elif (evidence["attempt"] != later[0]["attempt"] - 1 or agreed != later[1]
                     or evidence["observation"] is not None):
                 raise ValueError("the attempt history is inconsistent")
             outcomes.insert(0, evidence["outcome"])
-            reference, later = evidence["previous"], evidence
-        if later["attempt"] != 1:
-            raise ValueError("the attempt history is incomplete")
-    except (KeyError, IndexError, TypeError, AttributeError):
+            reference, later = evidence["previous"], (evidence, agreed)
+    except (KeyError, IndexError, TypeError, AttributeError, UnicodeError, RecursionError):
         raise ValueError("malformed export") from None
     return dict(verified=True, request_id=latest["request_id"], outcome=latest["outcome"],
                 attempts=outcomes)
