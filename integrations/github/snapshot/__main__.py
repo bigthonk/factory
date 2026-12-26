@@ -7,6 +7,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from integrations.github.reader import Unreadable
+
 from .collect import Run, repository
 from .github import Gh
 from .replay import SAMPLE, Replay, load
@@ -45,8 +47,8 @@ def main(arguments=None):
         run = Run(transport, options.state or scratch, clock, origin, options.max_requests)
         try:
             reports = run.collect(names)
-        except OSError:
-            print("cannot write the state directory", file=sys.stderr)
+        except (OSError, Unreadable):
+            print("the state directory cannot be used", file=sys.stderr)
             return 1
     snapshot = build(reports, int(clock()), options.max_age, origin)
     print(json.dumps(counts(snapshot) if options.counts else snapshot, indent=2))

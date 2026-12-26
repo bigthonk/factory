@@ -70,13 +70,15 @@ class Replay:
     def _pull(self, identity):
         """Look up the other end of a link. A pull request elsewhere is written out in `elsewhere`."""
         own, number = identity.rsplit("#", 1)
+        default = self.repositories.get(own, {}).get("default_branch", "main")
         for row in self.repositories.get(own, {"pulls": []})["pulls"]:
             if row["number"] == int(number):
                 break
         else:
             row = next(held["elsewhere"][identity] for held in self.repositories.values()
                        if identity in held.get("elsewhere", {}))
-        return {"__typename": "PullRequest", "number": int(number), "repository": {"nameWithOwner": own},
+        return {"__typename": "PullRequest", "number": int(number), "base": row["base"],
+                "repository": {"nameWithOwner": own, "defaultBranchRef": {"name": default}},
                 "state": row["state"], "draft": row.get("draft", False),
                 "updated_at": row["updated_at"], "merged_at": row.get("merged_at")}
 

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from integrations.github.outcomes import _verdict
 
 VERSION = 1
+_GONE = ("not_found", "refused", "renamed")
 
 
 def _iso(seconds):
@@ -27,12 +28,12 @@ def _coverage(name, source, held, now, max_age):
     age = entry and now - entry["started"]
     if entry is None:
         status = "missing"
-    elif held["retained"]:
-        status = "stale"
-    elif held["reason"] or not entry["whole"]:
+    elif not held["finished"] or not entry["whole"]:
         status = "partial"
-    else:  # A read that starts in the future says the clock moved, so its age means nothing.
-        status = "complete" if 0 <= age <= max_age else "stale"
+    elif not 0 <= age <= max_age:  # A read that starts in the future has no known age.
+        status = "stale"
+    else:  # GitHub no longer offers this repository, so what it said before no longer holds.
+        status = "stale" if (held["reason"] or "").startswith(_GONE) else "complete"
     items = entry["items"].values() if entry else ()
     return {
         "repository": name, "source": source, "status": status, "reason": held["reason"],
@@ -98,8 +99,11 @@ def _links(identity, item, pulls, closers):
         add(pull, "github" if summary["declared"] else "mention", summary)
     closers_seen = (item["last_close"] or {"pulls": {}})["pulls"]
     for pull, summary in closers_seen.items():
+        # A commit proves a pull request closed the issue only if no other holds it and it had merged.
         sole = len(closers_seen) == 1 and "last_close" not in item["unknown"]
-        add(pull, "closed_it" if sole else "mention", summary)  # Several may hold the commit.
+        merged = summary["merged_at"] and summary["merged_at"] <= item["last_close"]["at"]
+        proven = item["last_close"]["by"] == "pull" or (sole and merged)
+        add(pull, "closed_it" if proven else "mention", summary)
     result = []
     for pull in sorted(found, key=_order):
         basis = found[pull]["basis"]
@@ -111,11 +115,12 @@ def _links(identity, item, pulls, closers):
             "pull": pull, "relation": "closes" if firm else "mentions", "basis": sorted(firm or basis),
             "state": summary["state"], "draft": summary["draft"],
             "updated_at": summary["updated_at"], "merged_at": summary["merged_at"],
+            "into_default": summary["into_default"],
         })
     return result
 
 
-def _work(item, links, started, reads):
+def _work(item, links, started, reads, settled):
     """Say what GitHub shows about work on an issue, and why. It never speaks about a worker."""
     if item["state"] != "open":
         return "closed", None
@@ -133,6 +138,10 @@ def _work(item, links, started, reads):
         return "unknown", "a pull request merged during the read"
     if since:
         return "merged_issue_open", None
+    if any(link["merged_at"] and link["merged_at"] > (item["reopened_at"] or "")
+           and not link["into_default"] and link["pull"] not in settled for link in links):
+        # GitHub ignores closing keywords there, so only the description can tell.
+        return "unknown", "a merged pull request that mentions this issue was not read in full"
     if any(link["state"] == "open" for link in links):
         return "mentioned_by_open_pull", None
     return "no_pull_seen", None
@@ -148,13 +157,16 @@ def build(reports, now, max_age, origin):
             pulls[identity] = _pull(identity, item, entry["default_branch"])
             for row in pulls[identity]["closes"]:
                 closers.setdefault(row["issue"], []).append(identity)
+    whole = {row["repository"] for row in coverage if (row["source"], row["status"]) == ("pulls", "complete")}
+    settled = {identity for identity, row in pulls.items()
+               if identity.split("#")[0] in whole and "closes" not in row["unknown"]}
     for name, report in reports:
         entry = report["issues"]["entry"]
         reads = {row["source"]: row["status"] for row in coverage if row["repository"] == name}
         for number, item in (entry["items"] if entry else {}).items():
             identity = "%s#%s" % (name, number)
             links = _links(identity, item, pulls, closers)
-            work, reason = _work(item, links, entry["started"], reads)
+            work, reason = _work(item, links, entry["started"], reads, settled)
             closed = item["last_close"]
             issues.append({
                 "id": identity, "state": item["state"], "state_reason": item["state_reason"],

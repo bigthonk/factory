@@ -14,7 +14,7 @@ from integrations.github.reader import Interrupted, Response
 TIMEOUT = 60  # Seconds before a request counts as lost.
 
 _PULL = ("... on PullRequest{number state draft:isDraft updated_at:updatedAt merged_at:mergedAt "
-         "repository{nameWithOwner}}")
+         "base:baseRefName repository{nameWithOwner defaultBranchRef{name}}}")
 _PAGE = "pageInfo{hasNextPage endCursor}"
 
 # Lists inside one issue or pull request. %s takes the cursor when a list needs another page.

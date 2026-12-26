@@ -1,4 +1,6 @@
 """Read issues and pull requests page by page into one checkpoint file per repository."""
+import hashlib
+import json
 import re
 import time
 from pathlib import Path
@@ -9,6 +11,7 @@ from integrations.github.reader import Checkpoint, Interrupted, Response, Unread
 from .github import PARTS, NoAccess
 
 SOURCES = ("issues", "pulls")
+FORMAT = 1  # Raise this when the shape of the saved state changes.
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}/(?!\.{1,2}$)[a-z0-9_.-]{1,100}")
 
 
@@ -18,6 +21,32 @@ class Stopped(Exception):
     def __init__(self, reason, everything=False, resume_after=None):
         super().__init__(reason)
         self.reason, self.everything, self.resume_after = reason, everything, resume_after
+
+
+class State(Checkpoint):
+    """A checkpoint that is used only if this version of this module wrote it, unchanged since."""
+
+    def __init__(self, path, name, origin):
+        super().__init__(path, name)
+        self.format = "%s snapshot %d" % (origin, FORMAT)
+
+    def _digest(self, state):
+        kept = {key: value for key, value in state.items() if key != "digest"}
+        return hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
+
+    def load(self):
+        try:
+            state = super().load()
+        except (KeyError, OSError) as error:
+            raise Unreadable("checkpoint cannot be used") from error
+        if not self.path.exists():
+            return dict(state, snapshot={}, format=self.format)
+        if state.get("format") != self.format or state.get("digest") != self._digest(state):
+            raise Unreadable("checkpoint was not written by this version, or was changed")
+        return state
+
+    def save(self, state):
+        super().save(dict(state, digest=self._digest(state)))
 
 
 def repository(name):
@@ -37,8 +66,10 @@ def stamp(value, optional=False):
 
 def _summary(raw):
     """What a link says about the pull request at its other end."""
+    default = raw["repository"]["defaultBranchRef"]
     return {"state": raw["state"].lower(), "draft": raw["draft"], "updated_at": stamp(raw["updated_at"]),
-            "merged_at": stamp(raw["merged_at"], optional=True)}
+            "merged_at": stamp(raw["merged_at"], optional=True),
+            "into_default": raw["base"] == default["name"] if default else None}
 
 
 def keywords(body, own):
@@ -96,6 +127,17 @@ _ROWS = {"labels": _label, "links": _link, "references": _reference,
          "closing": _closing, "reviews": _review, "checks": _check}
 
 
+def _advance(place, page):
+    """Move to the next page. A position seen before means that the pages go round."""
+    if not page["hasNextPage"]:
+        place["next"] = None
+        return
+    if not page["endCursor"] or page["endCursor"] in place["seen"]:
+        raise Unreadable("pages loop")
+    place["next"] = page["endCursor"]
+    place["seen"].append(page["endCursor"])
+
+
 def _add(part, name, raw, head):
     """Merge one page of a nested list. A row that GitHub withheld leaves the part not whole."""
     if raw is None:
@@ -125,10 +167,7 @@ def _add(part, name, raw, head):
             value = dict(max(old, value, key=lambda row: row["updated_at"]),
                          declared=old["declared"] or value["declared"])
         part["rows"][key] = value
-    following = raw["pageInfo"]["endCursor"] if raw["pageInfo"]["hasNextPage"] else None
-    if raw["pageInfo"]["hasNextPage"] and (not following or following == part["next"]):
-        raise Unreadable("pages loop")
-    part["next"] = following
+    _advance(part, raw["pageInfo"])
 
 
 # One issue or pull request ------------------------------------------------------------------
@@ -184,7 +223,7 @@ def _item(source, raw, damaged, own):
         }
     parts = {}
     for name in PARTS[source]:
-        parts[name] = {"rows": {}, "next": None, "whole": name not in damaged}
+        parts[name] = {"rows": {}, "next": None, "seen": [], "whole": name not in damaged}
         _add(parts[name], name, raw[name], raw.get("head"))
     aliases = {"closed": "last_close", "reopened": "reopens", "body": "keywords"}
     unknown |= {aliases.get(name, name) for name in damaged if name not in parts}
@@ -221,10 +260,8 @@ def _store_list(source, entry, body, own):
         if old is None or old["updated_at"] < item["updated_at"]:
             entry["items"][key] = item
     entry["expected"] = page["totalCount"]
-    following = page["pageInfo"]["endCursor"] if page["pageInfo"]["hasNextPage"] else None
-    if page["pageInfo"]["hasNextPage"] and (not following or following == entry["next"]):
-        raise Unreadable("pages loop")
-    entry.update(next=following, listed=following is None)
+    _advance(entry, page["pageInfo"])
+    entry["listed"] = entry["next"] is None
     if entry["listed"] and len(entry["items"]) < entry["expected"]:
         entry["whole"] = False
 
@@ -275,9 +312,12 @@ class Run:
         return body
 
     def _read(self, source, own, state, save):
-        """Continue the read of one source, saving every page with the position after it."""
+        """Continue the read of one source, saving every page with the position after it.
+
+        Return the finished read. It replaces the saved one unless only the saved one is whole.
+        """
         entry = state["reading"].setdefault(source, {
-            "started": self.clock(), "items": {}, "next": None, "listed": False, "whole": True,
+            "started": self.clock(), "items": {}, "next": None, "seen": [], "listed": False, "whole": True,
             "expected": None, "default_branch": None})
         try:
             while not entry["listed"]:
@@ -295,50 +335,51 @@ class Run:
             del state["reading"][source]  # These pages cannot be continued. Start over next time.
             save()
             raise Stopped("unexpected_response")
-        state["snapshot"][source] = state["reading"].pop(source)
+        del state["reading"][source]
+        saved = state["snapshot"].get(source)
+        if entry["whole"] or not saved or not saved["whole"]:
+            state["snapshot"][source] = entry
         save()
+        return entry
 
     def collect(self, names):
         """Return one report per repository, in name order."""
         names = sorted({repository(name) for name in names})
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        opened, reports = {}, []
+        # One login has one limit, so the wait belongs to the directory and not to a repository.
+        shared = State(self.directory / (self.origin + ".json"), "every repository", self.origin)
+        common = shared.load()
+        turns = common.setdefault("turns", {})
+        opened, reports = {}, {own: {} for own in names}
         for own in names:
-            checkpoint = Checkpoint(self.directory / (own + ".json"), own)
+            checkpoint = State(self.directory / (own + ".json"), own, self.origin)
             try:
-                state = checkpoint.load()
-                if state["snapshot"] is None and not state["reading"]:
-                    state.update(snapshot={}, format=self.origin)
-                if state.get("format") != self.origin:
-                    raise Unreadable("state of another kind")
-                opened[own] = checkpoint, state
-            except (Unreadable, KeyError, OSError):
-                opened[own] = None
-        # One login has one limit, so a wait that any repository met holds for all of them.
-        resume = max([held[1]["resume_after"] for held in opened.values() if held], default=0)
-        halted = Stopped("rate_limited", True, resume) if self.clock() < resume else None
-        for own in names:
-            if opened[own] is None:
-                failed = dict(reason="state_unreadable", resume_after=None, entry=None, retained=False)
-                reports.append((own, {source: failed for source in SOURCES}))
-                continue
+                opened[own] = checkpoint, checkpoint.load()
+            except Unreadable:
+                reports[own] = {source: dict(reason="state_unreadable", resume_after=None, entry=None, finished=False)
+                                for source in SOURCES}
+        halted = None
+        if self.clock() < common["resume_after"]:
+            halted = Stopped("rate_limited", True, common["resume_after"])
+        # Whatever was read longest ago goes first, so that short runs reach every source in turn.
+        queue = [(own, source) for own in opened for source in SOURCES]
+        for own, source in sorted(queue, key=lambda row: turns.get(" ".join(row), 0)):
             checkpoint, state = opened[own]
-            report = {}
-            for source in SOURCES:
-                stop = halted
-                if stop is None:
-                    try:
-                        self._read(source, own, state, lambda: checkpoint.save(state))
-                    except Stopped as error:
-                        stop = error
-                        if stop.everything:
-                            halted = stop
-                        if stop.resume_after:
-                            state["resume_after"] = stop.resume_after
-                            checkpoint.save(state)
-                whole = state["snapshot"].get(source)
-                report[source] = {
-                    "reason": stop and stop.reason, "resume_after": stop and stop.resume_after,
-                    "entry": whole or state["reading"].get(source), "retained": bool(stop and whole)}
-            reports.append((own, report))
-        return reports
+            stop, entry = halted, None
+            if stop is None:
+                try:
+                    entry = self._read(source, own, state, lambda: checkpoint.save(state))
+                except Stopped as error:
+                    stop = error
+                    if stop.everything:
+                        halted = stop
+                    if stop.resume_after:
+                        common["resume_after"] = stop.resume_after
+                if halted is None:  # A source that was cut short keeps its turn.
+                    turns[" ".join((own, source))] = max(turns.values(), default=0) + 1
+                shared.save(common)
+            finished = entry or state["snapshot"].get(source)
+            reports[own][source] = {
+                "reason": stop and stop.reason, "resume_after": stop and stop.resume_after,
+                "entry": finished or state["reading"].get(source), "finished": bool(finished)}
+        return [(own, {source: reports[own][source] for source in SOURCES}) for own in names]

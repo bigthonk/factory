@@ -135,6 +135,16 @@ class CleanTests(SnapshotCase):
         issue = self.find(self.clean()[0], "example/widgets#9")
         self.assertEqual({link["relation"] for link in issue["links"]}, {"mentions"})
 
+    def test_a_commit_proves_nothing_about_a_pull_request_that_had_not_merged(self):
+        issue = self.row("issues", WIDGETS, 5)
+        issue.update(links=[], references=[])
+        issue["last_close"]["closer"] = {"commit": "c", "pulls": ["example/widgets#12"]}
+        self.row("pulls", WIDGETS, 15).update(body="", closing=[])
+        five = self.find(self.clean()[0], "example/widgets#5")
+        self.assertEqual((five["work"], five["links"][0]["relation"]), ("mentioned_by_open_pull", "mentions"))
+        self.row("pulls", WIDGETS, 12).update(state="MERGED", merged_at="2026-01-05T00:00:01Z")
+        self.assertEqual(self.find(self.clean()[0], "example/widgets#5")["links"][0]["relation"], "mentions")
+
     def test_reopened(self):
         issue = self.find(self.clean()[0], "example/widgets#5")
         self.assertEqual((issue["reopens"], issue["reopened_at"]), (1, "2026-01-08T00:00:00Z"))
@@ -170,6 +180,27 @@ class PageTests(SnapshotCase):
 
         snapshot = self.read(Replay(self.data, page_size=100, faults={1: short}))
         self.assertEqual(self.status(snapshot)[GADGETS, "issues"], ("partial", None))
+
+    def test_pages_that_go_round_are_dropped(self):
+        def cursor(value, more=True):
+            def change(body):
+                body["data"]["repository"]["items"]["pageInfo"] = {"hasNextPage": more, "endCursor": value}
+            return change
+
+        def nested(value):
+            def change(body):
+                body["data"]["node"]["labels"]["pageInfo"] = {"hasNextPage": True, "endCursor": value}
+            return change
+
+        wide = {"page_size": 100, "part_size": 1}
+        for number, (options, faults) in enumerate((
+                ({}, {1: cursor("3"), 2: cursor("6"), 3: cursor("3")}),
+                (wide, {2: nested("2"), 3: nested("1")}))):
+            with self.subTest(number=number):
+                self.state = self.state.with_name("round-%d" % number)
+                snapshot = self.read(Replay(self.data, faults=faults, **options), names=[WIDGETS], max_requests=50)
+                self.assertEqual(self.status(snapshot)[WIDGETS, "issues"], ("missing", "unexpected_response"))
+                self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("complete", None))
 
     def test_looping_pages_are_dropped(self):
         def loop(body):
@@ -212,6 +243,31 @@ class RestartTests(SnapshotCase):
         self.read(second, names=[WIDGETS])
         self.assertEqual([variables["after"] for _, variables in asked], [None, "3", "6"])
         self.assertEqual(second.requests[0][1]["after"], "6")
+
+    def test_the_same_short_run_repeated_finishes_everything(self):
+        expected, total = self.clean()
+        for budget in (1, 2, 5):
+            with self.subTest(budget=budget):
+                self.state = self.state.with_name("budget-%d" % budget)
+                for count in range(1, total + 1):
+                    snapshot = self.read(max_requests=budget)
+                    if {status for status, _ in self.status(snapshot).values()} == {"complete"}:
+                        break
+                self.assertLessEqual((count - 1) * budget, total)
+                self.assertEqual((snapshot["issues"], snapshot["pulls"]), (expected["issues"], expected["pulls"]))
+
+    def test_a_source_that_always_fails_does_not_hold_up_the_rest(self):
+        failed = Response(200, {}, {"data": None, "errors": [{"message": "Something went wrong"}]})
+
+        class Broken(Replay):
+            def ask(self, name, variables):
+                response = super().ask(name, variables)
+                return failed if variables.get("name") == "gadgets" and name == "issues" else response
+
+        for _ in range(40):
+            snapshot = self.read(Broken(self.data), max_requests=1)
+        self.assertEqual(self.status(snapshot)[GADGETS, "issues"][0], "missing")
+        self.assertEqual({row["status"] for row in snapshot["coverage"][1:]}, {"complete"})
 
     def test_crash_before_every_write(self):
         expected, _ = self.clean()
@@ -264,7 +320,8 @@ class ThrottleTests(SnapshotCase):
                     (WIDGETS, "issues"): ("missing", "rate_limited"), (WIDGETS, "pulls"): ("missing", "rate_limited")})
                 self.assertEqual(snapshot["coverage"][-1]["resume_after"], resume)
                 early = Replay(self.data)
-                self.read(early, names=[GADGETS, WIDGETS])
+                self.read(early)
+                self.read(early, names=[GADGETS])  # The limit was met while reading the other one.
                 self.assertEqual(early.requests, [])
                 self.now = NOW + 90
                 self.assertEqual({status for status, _ in self.status(self.read()).values()}, {"complete"})
@@ -345,12 +402,50 @@ class PartialTests(SnapshotCase):
         path = self.state / (GADGETS + ".json")
         path.parent.mkdir(parents=True)
         legacy = {"version": 1, "repository": GADGETS, "resume_after": 0, "reading": {}, "snapshot": {"": {}}}
-        for text in ("{", "[]", '{"version": 1}', json.dumps(legacy), json.dumps(dict(legacy, format="github"))):
+        for text in ("{", "[]", '{"version": 1}', json.dumps(legacy), json.dumps(dict(legacy, format="github")),
+                     json.dumps(dict(legacy, format="replay snapshot 1", snapshot={})), self.edited()):
             path.write_text(text)
             snapshot = self.read()
             self.assertEqual(self.status(snapshot)[GADGETS, "pulls"], ("missing", "state_unreadable"))
             self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("complete", None))
             self.assertEqual(path.read_text(), text)
+
+
+    def edited(self):
+        """Return a checkpoint this module wrote, with one value changed since."""
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            Run(Replay(self.data), directory, lambda: self.now, "replay").collect([GADGETS])
+            return (Path(directory) / (GADGETS + ".json")).read_text().replace('"resume_after": 0', '"resume_after": 1')
+
+    def test_unread_keywords_make_absence_unknown(self):
+        """A merged pull request into another branch counts only through its description."""
+        def hide(body):
+            node = next(row for row in body["data"]["repository"]["items"]["nodes"] if row["number"] == 14)
+            node["closing"]["nodes"] = [None]
+
+        self.row("pulls", WIDGETS, 14).update(body="", closing=["example/widgets#4"])
+        whole = {"page_size": 100, "part_size": 100}
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "merged_issue_open")
+        snapshot = self.read(Replay(self.data, faults={2: hide}, **whole), names=[WIDGETS])
+        self.assertEqual(self.find(snapshot, "example/widgets#14", "pulls")["unknown"], ["closes"])
+        self.assertEqual(self.find(snapshot, "example/widgets#4")["work"], "unknown")
+
+    def test_a_failed_read_elsewhere_hides_no_merge(self):
+        self.data["repositories"][GADGETS]["issues"].append(
+            {"number": 5, "state": "OPEN", "updated_at": "2026-01-17T00:00:00Z", "references": [{"pull": "example/widgets#14"}]})
+        merged = self.row("pulls", WIDGETS, 14)
+        merged["body"] = "Closes example/gadgets#5"
+        self.assertEqual(self.find(self.clean()[0], "example/gadgets#5")["work"], "merged_issue_open")
+        whole = {"page_size": 100, "part_size": 100}
+        lost = Replay(self.data, faults={4: Interrupted("lost")}, **whole)
+        snapshot = self.read(lost)
+        self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("missing", "interrupted"))
+        self.assertEqual(self.find(snapshot, "example/gadgets#5")["work"], "unknown")
+        # GitHub itself answers for a merge into the default branch, so that one is no gap.
+        merged.update(base="main", body="")
+        self.state = self.state.with_name("default")
+        snapshot = self.read(Replay(self.data, faults={4: Interrupted("lost")}, **whole))
+        self.assertEqual(self.find(snapshot, "example/gadgets#5")["work"], "no_pull_seen")
 
 
 class StaleTests(SnapshotCase):
@@ -359,12 +454,32 @@ class StaleTests(SnapshotCase):
         self.now += 60
         self.row("issues", WIDGETS, 7)["state"] = "CLOSED"
         snapshot = self.read(Replay(self.data, faults={3: Interrupted("lost")}))
-        self.assertEqual(self.status(snapshot)[WIDGETS, "issues"], ("stale", "interrupted"))
+        self.assertEqual(self.status(snapshot)[WIDGETS, "issues"], ("complete", "interrupted"))
         self.assertEqual(snapshot["coverage"][2]["age_seconds"], 60)
+        snapshot = self.read(Replay(self.data, faults={3: Interrupted("lost")}), max_age=59)
+        self.assertEqual(self.status(snapshot)[WIDGETS, "issues"], ("stale", "interrupted"))
         seven = self.find(snapshot, "example/widgets#7")
         self.assertEqual((seven["state"], seven["work"]), ("open", "unknown"))
         self.assertEqual(len(snapshot["issues"]), len(first["issues"]))
         self.assertEqual(self.find(self.read(), "example/widgets#7")["state"], "closed")
+
+    def test_a_partial_read_does_not_replace_a_whole_one(self):
+        def withhold(body):
+            body["data"]["repository"]["items"]["nodes"][6] = None
+
+        whole = {"page_size": 100, "part_size": 100}
+        self.read(names=[WIDGETS])
+        partial = self.read(Replay(self.data, faults={1: withhold}, **whole), names=[WIDGETS])
+        self.assertEqual((self.status(partial)[WIDGETS, "issues"], len(partial["issues"])), (("partial", None), 8))
+        snapshot = self.read(Replay(self.data, faults={1: Interrupted("lost")}, **whole), names=[WIDGETS])
+        self.assertEqual((self.status(snapshot)[WIDGETS, "issues"], len(snapshot["issues"])), (("complete", "interrupted"), 9))
+
+    def test_a_repository_that_is_gone_is_stale_at_once(self):
+        self.read()
+        del self.data["repositories"][GADGETS]
+        snapshot = self.read()
+        self.assertEqual(self.status(snapshot)[GADGETS, "issues"], ("stale", "not_found"))
+        self.assertEqual(len(snapshot["issues"]), 12)
 
     def test_age_counts_from_the_first_page(self):
         self.read(max_requests=1, names=[WIDGETS])
@@ -379,9 +494,13 @@ class StaleTests(SnapshotCase):
         self.assertEqual(self.status(self.read(names=[WIDGETS]))[WIDGETS, "issues"][0], "stale")
 
     def test_later_copy_of_a_pull_request_wins(self):
-        # The issue is read first and still shows the pull request as open.
-        self.row("pulls", WIDGETS, 12).update(state="MERGED", merged_at="2026-01-20T12:00:01Z", updated_at="2026-01-20T12:00:01Z")
-        merged = self.find(self.clean()[0], "example/widgets#2")
+        def merge(body):
+            node = next(row for row in body["data"]["repository"]["items"]["nodes"] if row["number"] == 12)
+            node.update(state="MERGED", merged_at="2026-01-20T12:00:01Z", updated_at="2026-01-20T12:00:01Z")
+
+        # The issue was read just before, when the pull request was still open.
+        snapshot = self.read(Replay(self.data, page_size=100, part_size=100, faults={2: merge}), names=[WIDGETS])
+        merged = self.find(snapshot, "example/widgets#2")
         self.assertEqual(merged["links"][0]["state"], "merged")
         self.assertEqual((merged["work"], merged["work_reason"]), ("unknown", "a pull request merged during the read"))
 
@@ -541,7 +660,12 @@ class CommandTests(SnapshotCase):
         self.assertEqual(rows["queue"], ["example/widgets#7"])
         self.assertEqual(rows["look_first"], ["example/widgets#4", "example/widgets#5", "example/widgets#6"])
         self.assertEqual(rows["observed"], {"queue": NOW // 60, "prs": NOW // 60})
-        snapshot["coverage"][1]["status"] = "stale"
+        for row in snapshot["coverage"]:
+            row["status"] = "stale"  # Either source alone is enough to doubt both answers.
+            self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": None, "prs": None})
+            row["status"] = "complete"
+        pull = self.find(snapshot, "example/widgets#17", "pulls")
+        pull["unknown"] = ["closes"]
         self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": NOW // 60, "prs": None})
 
 

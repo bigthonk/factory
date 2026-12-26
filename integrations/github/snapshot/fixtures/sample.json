@@ -5,7 +5,7 @@
     "example/gadgets": {
       "default_branch": "trunk",
       "elsewhere": {
-        "example/site#7": {"state": "OPEN", "updated_at": "2026-01-18T00:00:00Z"}
+        "example/site#7": {"state": "OPEN", "updated_at": "2026-01-18T00:00:00Z", "base": "main"}
       },
       "issues": [
         {"number": 1, "state": "OPEN", "updated_at": "2026-01-19T00:00:00Z", "labels": ["enhancement"],
