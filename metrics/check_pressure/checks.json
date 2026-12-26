@@ -1,0 +1,69 @@
+{
+  "heads": [
+    {
+      "repository": "sample/widget",
+      "pr": 1,
+      "head_sha": "alpha",
+      "required": [
+        {"workflow":"ci","name":"native"},
+        {"workflow":"ci","name":"lint"}
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "pr": 2,
+      "head_sha": "beta",
+      "required": [
+        {"workflow":"ci","name":"native"},
+        {"workflow":"ci","name":"lint"},
+        {"workflow":"ci","name":"test"}
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "pr": 3,
+      "head_sha": "gamma",
+      "required": [
+        {"workflow":"ci","name":"matrix (a)"},
+        {"workflow":"ci","name":"matrix (b)"},
+        {"workflow":"ci","name":"matrix (c)"},
+        {"workflow":"ci","name":"matrix (d)"}
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "pr": 4,
+      "head_sha": "delta",
+      "required": [
+        {"workflow":"ci","name":"package"}
+      ]
+    }
+  ],
+  "pools": [
+    {
+      "labels": [
+        "native"
+      ],
+      "slots": 1
+    },
+    {
+      "labels": [
+        "general"
+      ],
+      "slots": 4
+    },
+    {
+      "labels": [
+        "special"
+      ],
+      "slots": 1
+    }
+  ],
+  "duplicates": [
+    {
+      "repository": "sample/widget",
+      "defer": 4,
+      "keep": 2
+    }
+  ]
+}
