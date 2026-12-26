@@ -130,6 +130,34 @@ class PressureTests(unittest.TestCase):
         self.assertIsNone(self.heads[2]["gates"])
         self.assertEqual(self.heads[3]["gates"], [])
         self.assertEqual(self.heads[3]["status"], "none_required")
+        self.assertEqual(self.jobs[10]["useful_overlap_s"], 0)
+
+    def test_duplicate_evidence_is_independent_of_required_policy(self):
+        self.config["heads"][0]["required"] = None
+        self.analyze()
+        self.assertIsNone(self.heads[1]["checks"])
+        self.assertEqual(self.jobs[4]["duplicate_of"], 2)
+        self.assertEqual(self.pools["native",]["savings"][0]["defer_duplicates_s"], 240)
+        self.config["heads"].pop(0)
+        with self.assertRaises(ExportError):
+            self.analyze()
+
+    def test_missing_start_on_retained_job_still_identifies_duplicate(self):
+        self.raw[2]["started_at"] = None
+        self.analyze()
+        self.assertEqual(self.jobs[4]["duplicate_of"], 2)
+        self.assertEqual(self.pools["native",]["reason"], "missing timing")
+        self.assertIsNone(self.heads[1]["critical_queue_s"])
+
+    def test_unsettled_outcomes_make_other_wait_overlap_unknown(self):
+        self.raw[6]["conclusion"] = None
+        self.raw[3].update(conclusion=None, status="in_progress", completed_at=None)
+        self.analyze()
+        self.assertIsNone(self.jobs[5]["useful_overlap_s"])
+        self.assertIsNone(self.jobs[2]["useful_overlap_s"])
+        self.raw[6]["conclusion"] = "failure"
+        self.analyze()
+        self.assertEqual(self.jobs[5]["useful_overlap_s"], 240)
 
     def test_pages_deduplicate_or_fail_closed(self):
         expected = self.analyze()
@@ -163,6 +191,16 @@ class PressureTests(unittest.TestCase):
         self.assertIsNone(self.heads[1]["critical_queue_s"])
         self.assertIsNone(self.pools["general",]["savings"])
 
+    def test_completion_must_follow_each_available_endpoint(self):
+        early = "2025-01-01T00:05:00Z"
+        late = "2025-01-01T00:15:00Z"
+        for created, start in [(None, late), (late, None), (late, early)]:
+            with self.subTest(created=created, start=start):
+                self.raw[12].update(created_at=created, started_at=start)
+                self.analyze()
+                self.assertIsNone(self.heads[4]["gates"])
+                self.assertIsNone(self.jobs[12]["runner_s"])
+
     def test_exact_label_set_and_unknown_pool(self):
         self.raw[6]["labels"] = ["b", "a"]
         self.raw[7]["labels"] = ["a", "b"]
@@ -171,6 +209,10 @@ class PressureTests(unittest.TestCase):
         del self.raw[6]["labels"]
         self.analyze()
         self.assertIsNone(self.pools["native",]["savings"])
+        for invalid in ("", 0, {}):
+            self.raw[6]["labels"] = invalid
+            with self.assertRaises(ExportError):
+                self.analyze()
 
     def test_cli_in_empty_home(self):
         with tempfile.TemporaryDirectory() as home:

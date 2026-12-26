@@ -14,6 +14,15 @@ from metrics.ci_usage.ci_usage import (
     number, timestamp,
 )
 
+PENDING = {"queued", "in_progress", "waiting", "pending", "requested"}
+
+
+def optional_time(value):
+    try:
+        return timestamp(value)
+    except ExportError:
+        return None
+
 
 def labels(values):
     if not isinstance(values, list):
@@ -116,39 +125,39 @@ def read_jobs(data, heads, warnings):
             result = raw.get("conclusion")
             if not result:
                 status = raw.get("status")
-                pending = ("queued", "in_progress", "waiting", "pending", "requested")
-                result = status if status in pending else "unknown"
+                result = status if status in PENDING else "unknown"
             queue, interval, never, finish = measure(raw, lambda _: None)
+            # One missing endpoint must not hide a reversal in the other two.
+            created = optional_time(raw.get("created_at"))
+            start = optional_time(raw.get("started_at"))
             duration = 0 if never else None
-            start = created = None
             if interval:
-                start, finish = interval
                 duration = int((finish - start).total_seconds())
-            if queue is not None:
-                created = timestamp(raw["created_at"])
+            if finish and ((start and finish < start) or (created and finish < created)):
+                finish = None
                 if not never:
-                    start = timestamp(raw["started_at"])
+                    duration = None
             if result == "skipped":
                 # A skipped check's lifecycle timestamps do not measure runner use.
                 queue = duration = None
                 start = created = None
-            if finish and ((start and finish < start) or (created and finish < created)):
-                finish = None
+            pool = raw.get("labels")
             job = Job(repo, pr, sha, run, attempt, check, jid,
-                      labels(raw.get("labels") or []), role, label(result),
+                      labels([] if pool is None else pool), role, label(result),
                       created, start, finish, queue, duration, never)
             jobs[job.key] = job
     return jobs
 
 
-def mark_duplicates(jobs, pairs):
+def mark_duplicates(jobs, pairs, heads):
     """Require explicit equivalence evidence, never deduce it from a name."""
     retained = set()
     for pair in pairs:
         repo = label(pair["repository"])
         copy = jobs.get((repo, number(pair["defer"])))
         keep = jobs.get((repo, number(pair["keep"])))
-        if (not copy or not keep or copy.role not in ("required", "optional")
+        if (not copy or not keep or copy.head not in heads
+                or heads[copy.head][0] != copy.head_sha
                 or copy.head != keep.head or copy.head_sha != keep.head_sha
                 or copy.check != keep.check or copy.pool != keep.pool
                 or copy.run_id == keep.run_id or copy.attempt != 1 or keep.attempt != 1
@@ -212,17 +221,15 @@ def head_report(key, sha, required, jobs, complete):
 
     if not complete:
         return row, []
-    if not required:
-        row.update(status="none_required", gates=[], critical_queue_s=0)
-        return row, []
-
-    useful = [j for j in selected if j.result == "success"]
     for job in jobs:
         if job.head_sha != sha or job.queue_s is None:
             continue
         if len(selected) < len(required):
             continue
-        others = [j for j in useful if j is not job]
+        if any(j is not job and (j.result == "unknown" or j.result in PENDING)
+               for j in selected):
+            continue
+        others = [j for j in selected if j is not job and j.result == "success"]
         if any(j.runner_s is None for j in others):
             continue
         until = job.created + timedelta(seconds=job.queue_s)
@@ -230,6 +237,9 @@ def head_report(key, sha, required, jobs, complete):
             (max(job.created, j.start), min(until, j.end)) for j in others
             if j.start < until and j.end > job.created)
 
+    if not required:
+        row.update(status="none_required", gates=[], critical_queue_s=0)
+        return row, []
     unresolved = [c for c in row["checks"]
                   if c["result"] not in ("success", "neutral", "skipped")]
     if unresolved:
@@ -301,7 +311,7 @@ def report(data, config):
     if duplicates is not None:
         if not isinstance(duplicates, list):
             raise ExportError("expected a duplicate pair array")
-        mark_duplicates(jobs, duplicates)
+        mark_duplicates(jobs, duplicates, heads)
     by_head, by_pool = defaultdict(list), defaultdict(list)
     for job in jobs.values():
         by_head[job.head].append(job)

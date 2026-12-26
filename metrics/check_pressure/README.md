@@ -20,7 +20,7 @@ savings. The JSON uses seconds. These **synthetic** results use minutes.
 
 The single native slot runs an obsolete job from minute 0 to 4, PR 1 from 4
 to 8, a confirmed duplicate from 8 to 12, then PR 2 from 12 to 18.
-The required-name group waited 4 + 7 + 10 = 21 job-minutes and consumed
+The required `native` group waited 4 + 7 + 10 = 21 job-minutes and consumed
 4 + 4 + 6 = 14 runner-minutes. The obsolete job consumed another 4.
 These totals answer different questions from elapsed time to the last check.
 
@@ -90,7 +90,8 @@ is identifiable, while queue delay and the special pool estimate are unknown.
 - For each current job, `useful_overlap_s` intersects its wait with the union
   of other selected successful required executions on the same head. This
   narrow definition excludes other PRs and unobserved local work. Missing
-  checks or missing intervals for those executions leave overlap unknown.
+  checks, pending or unknown outcomes on other required checks, or missing
+  intervals for those executions leave overlap unknown.
 - Each pool replays first come, first served from job creation, breaking ties
   by observed start then repository and ID. Slots begin idle. Skipped and
   confirmed never-started jobs stay out. All other jobs keep fixed durations,
