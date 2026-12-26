@@ -51,6 +51,9 @@ pair result. The `subsets` array records each extra trial, including incomplete
 ones. `--max-subsets` caps all extra trials combined (default 8, range 0–20).
 A null pair leaves attribution open. Inspect `diagnosis` and the individual
 results for budget exhaustion, a failing single or a higher-order interaction.
+If the conflicting branch fails alone, diagnosis stops there. An
+`incomplete trials` diagnosis means a subset was inconclusive and no pair
+was established. Budget exhaustion takes precedence.
 Even a reproduced status does not prove the same root cause.
 
 Keep reports within the access boundary of the original repository. Attach
@@ -79,7 +82,9 @@ approval and triggers no workflow action.
   All selected history is in each trial's pack, even for subsets.
 - `--timeout` limits each check separately (default 60 seconds, range 1–3600).
   Git commands have a separate 60-second limit each. The runner kills the
-  process group on timeout. There is no overall time or disk quota. Use
+  process group on timeout. Terminating the runner externally (for example,
+  with SIGTERM) may leave child processes and temporary files behind.
+  There is no overall time or disk quota. Use
   small batches and allow space for the history pack, a copy and a checkout.
 
 ## Verify offline

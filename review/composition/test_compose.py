@@ -101,6 +101,7 @@ class CompositionTests(unittest.TestCase):
 import os, subprocess, sys
 from pathlib import Path
 assert 'EXAMPLE_SENTINEL' not in os.environ
+assert os.environ['GIT_ATTR_NOSYSTEM'] == '1'
 assert Path.home() == Path.cwd().parent
 assert not Path('draft').exists()
 assert Path('notes.txt').read_text().strip() == 'new'
@@ -158,6 +159,10 @@ print('private output')
         self.assertEqual(report["at"], "alternate")
         self.assertEqual(report["pair"], ["producer", "alternate"])
         self.assertEqual(len(report["subsets"]), 3)
+        report = self.check("conflict", "notes", "alternate", base="producer")
+        self.assertEqual(report["diagnosis"], "conflicting branch not clean alone")
+        self.assertEqual(len(report["subsets"]), 1)
+        self.assertIsNone(report["pair"])
         report = self.check("conflict", "producer", "alternate", options=["--max-subsets", "0"],
                             command=[sys.executable, "-c", "raise SystemExit(3)"])
         self.assertEqual(report["subsets"], [])
@@ -189,13 +194,28 @@ if Path("notes.txt").exists():
         self.assertIsNone(report["pair"])
         self.assertEqual(report["subsets"][0]["status"], "failed")
 
+    def test_interrupted_single_leaves_pair_unresolved(self):
+        script = """
+import os, signal
+from api import emit
+from client import accept
+if emit() == 2 and accept(2):
+    os.kill(os.getpid(), signal.SIGTERM)
+assert accept(emit())
+"""
+        report = self.check("failed", "producer", "consumer",
+                            command=[sys.executable, "-c", script])
+        self.assertEqual(report["subsets"][0]["status"], "inconclusive")
+        self.assertEqual(report["diagnosis"], "incomplete trials")
+        self.assertIsNone(report["pair"])
+
     def test_timeout_stops_child_and_removes_checkout(self):
         marker = self.root / "survived"
         started = self.root / "started"
         script = """
 import pathlib, subprocess, sys, time
 subprocess.Popen([sys.executable, '-c',
-    'import sys,time,pathlib; time.sleep(3.3); pathlib.Path(sys.argv[1]).touch()', sys.argv[1]])
+    'import sys,time,pathlib; time.sleep(4); pathlib.Path(sys.argv[1]).touch()', sys.argv[1]])
 pathlib.Path(sys.argv[2]).touch()
 time.sleep(10)
 """
@@ -204,7 +224,7 @@ time.sleep(10)
         self.assertEqual(report["reason"], "check timed out")
         self.assertEqual(report["subsets"], [])
         self.assertTrue(started.exists())
-        time.sleep(0.6)
+        time.sleep(2)
         self.assertFalse(marker.exists())
 
     def test_unavailable_input_does_not_run_check(self):

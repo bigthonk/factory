@@ -23,6 +23,7 @@ def environment(home):
         "HOME": str(home),
         "TMPDIR": str(home),
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_TERMINAL_PROMPT": "0",
@@ -131,19 +132,23 @@ def trial(root, tips, args, branches):
 def diagnose(branches, check, budget, report):
     """Only name a pair when both members passed separately on this base."""
     singles = {}
-    if report["status"] == "conflict":
+    at = report.get("at")
+    if at:
         # Try the last merge against its immediate predecessors first.
-        at = report["at"]
         pairs = ((name, at) for name in reversed(branches[:branches.index(at)]))
     else:
         pairs = itertools.combinations(branches, 2)
     for pair in pairs:
-        for name in pair:
+        for name in reversed(pair) if at else pair:
             if name not in singles:
                 if len(report["subsets"]) >= budget:
                     return "budget exhausted"
                 singles[name] = check([name])
                 report["subsets"].append(singles[name])
+                if name == at and singles[name]["status"] != "clean":
+                    if singles[name]["status"] == "inconclusive":
+                        return "incomplete trials"
+                    return "conflicting branch not clean alone"
         if any(singles[name]["status"] != "clean" for name in pair):
             continue
         if len(branches) == 2:
@@ -156,6 +161,8 @@ def diagnose(branches, check, budget, report):
         if result["status"] == report["status"]:
             report["pair"] = list(pair)
             return "reproduced"
+    if any(result["status"] == "inconclusive" for result in report["subsets"]):
+        return "incomplete trials"
     return "no pair established"
 
 
