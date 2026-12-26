@@ -1,4 +1,5 @@
 """Generate fictional launches and boundary receipts without a server."""
+import argparse
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ from integrations.exograph.worker_read.snapshot import note_path
 from providers.contract import Budget, Request
 
 from . import job, report
+from .incidents import launch, summary
 
 
 def runtime(attempt, at, lookup=Lookup.OK, *, version="1.2.0", age=0, received=True):
@@ -57,8 +59,48 @@ def fixture(jobs, receipts):
                                     minute=at // 60, evidence="format", writer="prior", delivered=True)
 
 
+def incident_fixture(folder):
+    """Replay an incomplete assignment, overlapping failures and partial recovery."""
+    files = {name: folder / name for name in ("jobs", "launches", "providers", "receipts")}
+
+    def append(name, row):
+        with files[name].open("a", encoding="ascii") as stream:
+            print(json.dumps(row), file=stream)
+
+    for hour, case in enumerate(("quota", "expired", "old", "missing", "empty", "stopped")):
+        at = hour * 3600 + 120
+        attempt = f"run-{hour}"
+        worker = None
+        if case not in ("expired", "stopped"):
+            lookup = Lookup.NO_HITS if case == "empty" else Lookup.OK
+            worker = runtime(attempt, at, lookup, age=90 if case == "old" else 0)
+        observation = dict(project="p0", client="c1", issue="A", attempt=attempt, at=at,
+                           enabled=True, cached=False, runtime=worker,
+                           failure="credentials" if case == "expired" else None)
+        start = launch(**observation, preflight="not_reached" if case == "stopped" else "reached")
+        append("launches", start)
+        if case == "stopped":
+            continue
+        if case != "quota":
+            append("jobs", job(**observation, passed=True))
+        if case in ("quota", "old"):
+            record_delivery(files["receipts"], project="p0", issue="A", attempt=attempt,
+                            minute=at // 60, evidence="format", writer="prior", delivered=True)
+        identity = {k: start[k] for k in ("project", "client", "issue", "attempt")}
+        status = "quota_exhausted" if hour < 2 else "succeeded"
+        append("providers", dict(identity, at=at + 5, status=status))
+    return files
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--summary", action="store_true", help="replay overlapping incidents")
+    args = parser.parse_args()
     with TemporaryDirectory() as folder:
-        jobs, receipts = Path(folder) / "jobs.jsonl", Path(folder) / "delivery.jsonl"
-        fixture(jobs, receipts)
-        print(json.dumps(report(project="p0", jobs=jobs, receipts=receipts), indent=2))
+        if args.summary:
+            result = summary(project="p0", minimum=1, **incident_fixture(Path(folder)))
+        else:
+            jobs, receipts = Path(folder) / "jobs.jsonl", Path(folder) / "delivery.jsonl"
+            fixture(jobs, receipts)
+            result = report(project="p0", jobs=jobs, receipts=receipts)
+        print(json.dumps(result, indent=2))
