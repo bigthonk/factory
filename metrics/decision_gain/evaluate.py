@@ -2,7 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 import json
-from math import comb, sqrt
+from math import comb, floor, log10, sqrt
 from pathlib import Path
 import re
 import sys
@@ -106,10 +106,15 @@ MISSING_REASONS = (
 
 SMALL_SAMPLE_THRESHOLD = 20
 Z_95 = 1.959963984540054
+LOG10_0_05 = log10(0.05)
+LOG10_2 = log10(2.0)
+FLOAT_UNDERFLOW_LOG10 = -307.0
 MAX_INT = 2**53 - 1
 SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+#:-]*(?:/[A-Za-z0-9][A-Za-z0-9._+#:-]*)*$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 IMPOSSIBLE_DELIVERY_STATUSES = frozenset(("no_hits", "timeout", "unavailable"))
+INELIGIBLE_DELIVERY_STATUSES = frozenset(("stale", "degraded", "denied"))
+NON_OK_TREATMENT_STATUSES = frozenset(("stale", "degraded", "denied", "no_hits", "timeout", "unavailable"))
 
 
 class InputError(ValueError):
@@ -270,10 +275,11 @@ def _format_budget(budget):
 
 
 def _index_cross_pair_contamination(pairs):
-    """Detect cross-pair session reuse and same-(worker, task_digest) exposure."""
+    """Detect cross-pair session reuse and worker/writer/assessor exposure on a task digest."""
     pairs_by_session = defaultdict(set)
     pairs_by_worker_digest = defaultdict(set)
     writers_by_digest = defaultdict(set)
+    assessors_by_digest = defaultdict(set)
 
     for idx, pair in enumerate(pairs):
         writer = pair["briefing_writer_id"]
@@ -284,11 +290,16 @@ def _index_cross_pair_contamination(pairs):
             if sid is not None:
                 pairs_by_session[sid].add(idx)
             wid = arm["worker_id"]
+            aid = arm["assessor_id"]
             digest = arm["task_input_digest"]
-            if wid is not None and digest is not None:
+            if digest is None:
+                continue
+            if wid is not None:
                 pairs_by_worker_digest[(wid, digest)].add(idx)
-            if writer is not None and digest is not None:
+            if writer is not None:
                 writers_by_digest[digest].add((writer, idx))
+            if aid is not None:
+                assessors_by_digest[digest].add((aid, idx))
 
     reused_session_pairs = set()
     for pair_indices in pairs_by_session.values():
@@ -305,10 +316,22 @@ def _index_cross_pair_contamination(pairs):
             if arm is None:
                 continue
             wid = arm["worker_id"]
+            aid = arm["assessor_id"]
             digest = arm["task_input_digest"]
-            if wid is not None and digest is not None:
+            if digest is None:
+                continue
+            if wid is not None:
                 for writer_id, writer_pair_idx in writers_by_digest.get(digest, ()):
                     if wid == writer_id and writer_pair_idx != idx:
+                        cross_exposed_pairs.add(idx)
+                        cross_exposed_pairs.add(writer_pair_idx)
+                for assessor_id, assessor_pair_idx in assessors_by_digest.get(digest, ()):
+                    if wid == assessor_id and assessor_pair_idx != idx:
+                        cross_exposed_pairs.add(idx)
+                        cross_exposed_pairs.add(assessor_pair_idx)
+            if aid is not None:
+                for writer_id, writer_pair_idx in writers_by_digest.get(digest, ()):
+                    if aid == writer_id and writer_pair_idx != idx:
                         cross_exposed_pairs.add(idx)
                         cross_exposed_pairs.add(writer_pair_idx)
 
@@ -374,7 +397,7 @@ def classify_pair(pair, alias, *, cross_session_reuse=False, cross_pair_exposed=
             contamination.add("treatment_answer_leak")
         if treatment["briefing_delivered"] is True and (
             treatment["briefing_access_authorized"] is False
-            or treatment["lookup_status"] == "denied"
+            or treatment["lookup_status"] in INELIGIBLE_DELIVERY_STATUSES
         ):
             contamination.add("access_boundary_violation")
         elif (
@@ -382,10 +405,11 @@ def classify_pair(pair, alias, *, cross_session_reuse=False, cross_pair_exposed=
             and treatment["briefing_access_authorized"] is None
         ):
             missing.add("missing_access_authorization")
-        if treatment["cited"] is True and treatment["briefing_delivered"] is False:
-            contamination.add("citation_without_delivery")
+        if treatment["cited"] is True:
+            if treatment["briefing_delivered"] is False:
+                contamination.add("citation_without_delivery")
             if (
-                treatment["lookup_status"] == "denied"
+                treatment["lookup_status"] in NON_OK_TREATMENT_STATUSES
                 or treatment["briefing_access_authorized"] is False
             ):
                 contamination.add("access_boundary_violation")
@@ -465,7 +489,11 @@ def classify_pair(pair, alias, *, cross_session_reuse=False, cross_pair_exposed=
         ):
             missing.add("missing_restraint_assessment")
 
-    if "prior_exposure" in contamination or "cross_pair_exposure" in contamination:
+    if (
+        "prior_exposure" in contamination
+        or "cross_pair_exposure" in contamination
+        or "shared_worker_or_session" in contamination
+    ):
         prior_exposure_state = "exposed"
     elif (
         control is None
@@ -563,8 +591,21 @@ def newcombe_paired_ci(both_yes, treat_only, ctrl_only, neither, z=Z_95):
     return [max(-1.0, diff - d_low), min(1.0, diff + d_high)]
 
 
+def exact_two_sided_binomial_log10_p(a, b):
+    """Exact log10 two-sided binomial p-value for discordant counts (a, b) under p=0.5."""
+    total = a + b
+    if total == 0:
+        return 0.0
+    smaller = min(a, b)
+    numerator = 2 * sum(comb(total, k) for k in range(smaller + 1))
+    denominator = 1 << total
+    if numerator >= denominator:
+        return 0.0
+    return log10(numerator) - total * LOG10_2
+
+
 def exact_two_sided_binomial_p(a, b):
-    """Exact two-sided binomial p-value for discordant counts (a, b) under p=0.5."""
+    """Exact two-sided binomial p-value, returning None instead of 0.0 on float64 underflow."""
     total = a + b
     if total == 0:
         return 1.0
@@ -573,7 +614,12 @@ def exact_two_sided_binomial_p(a, b):
     denominator = 1 << total
     if numerator >= denominator:
         return 1.0
-    return numerator / denominator
+    log10_p = log10(numerator) - total * LOG10_2
+    if log10_p < FLOAT_UNDERFLOW_LOG10:
+        return None
+    if total <= 1020:
+        return numerator / denominator
+    return 10.0**log10_p
 
 
 def _rate_block(count, total):
@@ -588,12 +634,16 @@ def _rate_block(count, total):
 
 def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
     total = both_yes + improved + regressed + neither
+    log10_key = f"{p_key}_log10"
+    underflow_key = f"{p_key}_underflow"
     if total == 0:
         return {
             "status": "missing_data",
             "estimate": None,
             "newcombe_95": None,
             p_key: None,
+            log10_key: None,
+            underflow_key: False,
             "discordant_pairs": 0,
             "improved_count": 0,
             "regressed_count": 0,
@@ -610,7 +660,9 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
         status = "zero"
     estimate = delta / total
     ci = newcombe_paired_ci(both_yes, improved, regressed, neither)
+    log10_p = exact_two_sided_binomial_log10_p(improved, regressed)
     p_value = exact_two_sided_binomial_p(improved, regressed)
+    underflow = p_value is None
     includes_zero = ci[0] <= 0.0 <= ci[1]
     small_sample = total < SMALL_SAMPLE_THRESHOLD
 
@@ -619,7 +671,7 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
         flags.append("small_sample")
     if includes_zero:
         flags.append("ci_includes_zero")
-    if p_value >= 0.05:
+    if log10_p >= LOG10_0_05:
         flags.append("exact_p_ge_0.05")
 
     return {
@@ -627,6 +679,8 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
         "estimate": estimate,
         "newcombe_95": ci,
         p_key: p_value,
+        log10_key: log10_p,
+        underflow_key: underflow,
         "discordant_pairs": improved + regressed,
         "improved_count": improved,
         "regressed_count": regressed,
@@ -810,20 +864,22 @@ def _fmt_ci(ci, signed=False):
     return f"[{fmt(ci[0])}, {fmt(ci[1])}]"
 
 
-def _fmt_p(value):
-    if value is None:
+def _fmt_p_block(block, p_key, *, short=False):
+    value = block[p_key]
+    log10_p = block[f"{p_key}_log10"]
+    if log10_p is None:
         return "n/a"
-    if value < 0.0001:
-        return f"{value:.2e}"
-    return f"{value:.4f}"
-
-
-def _fmt_p_short(value):
     if value is None:
-        return "n/a"
-    if value < 0.001:
+        exp = floor(log10_p)
+        mantissa = 10.0 ** (log10_p - exp)
+        if mantissa >= 9.995:
+            mantissa = 1.0
+            exp += 1
+        return f"{mantissa:.2f}e{exp}"
+    threshold = 0.001 if short else 0.0001
+    if value < threshold:
         return f"{value:.2e}"
-    return f"{value:.3f}"
+    return f"{value:.3f}" if short else f"{value:.4f}"
 
 
 def _fmt_map(mapping):
@@ -866,7 +922,7 @@ def _fmt_gain_cell(block, p_key):
     return (
         f"{_fmt_signed_pct(block['estimate'])} "
         f"{_fmt_ci(block['newcombe_95'], signed=True)}, "
-        f"p={_fmt_p_short(block[p_key])} ({block['status']})"
+        f"p={_fmt_p_block(block, p_key, short=True)} ({block['status']})"
     )
 
 
@@ -898,11 +954,11 @@ def format_markdown(report):
         f"(95% Wilson {_fmt_ci(overall['metrics']['treatment_correct']['wilson_95'])})",
         f"- Net correct gain: {_fmt_signed_pct(net_c['estimate'])} "
         f"(status: {net_c['status']}; 95% Newcombe {_fmt_ci(net_c['newcombe_95'], signed=True)}; "
-        f"exact McNemar p={_fmt_p(net_c['mcnemar_exact_p'])})",
+        f"exact McNemar p={_fmt_p_block(net_c, 'mcnemar_exact_p')})",
         f"- Net directional gain (correct changes + supported restraint - regressions): "
         f"{_fmt_signed_pct(net_d['estimate'])} (status: {net_d['status']}; "
         f"95% Newcombe {_fmt_ci(net_d['newcombe_95'], signed=True)}; "
-        f"exact sign p={_fmt_p(net_d['sign_test_exact_p'])})",
+        f"exact sign p={_fmt_p_block(net_d, 'sign_test_exact_p')})",
         f"- Cited on unchanged-correct pairs: {vis['cited_on_unchanged_correct']}",
         f"- Uncertainty (net correct gain): "
         f"{_fmt_uncertainty_flags(net_c['uncertainty_flags'], pc['scored'], threshold)}",

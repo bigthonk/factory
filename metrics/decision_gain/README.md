@@ -86,26 +86,30 @@ Every pair belongs to exactly one bucket so pair counts satisfy
      `lookup_status: "disabled"`.
    - `treatment_answer_leak`: treatment arm had an out-of-band answer leak.
    - `access_boundary_violation`: a briefing was delivered to treatment despite
-     `briefing_access_authorized: false` or `lookup_status: "denied"`, or
-     treatment cited memory despite a denied/unauthorized lookup without
-     delivery. (A `denied` lookup or rejected review that delivers nothing and
-     is not cited preserves the access boundary and stays in the
-     intent-to-treat scored set.)
+     `briefing_access_authorized: false` or an ineligible `lookup_status`
+     (`stale`, `degraded`, `denied`), OR treatment cited memory despite a
+     non-`ok` lookup or `briefing_access_authorized: false` (even if delivery
+     status is `null`). Only `ok`, authorized briefings may cross the worker
+     boundary; an undelivered and uncited `denied`, `stale`, or `degraded`
+     lookup preserves the access boundary and stays in the intent-to-treat
+     scored set.
    - `citation_without_delivery`: treatment cited a memory record even though
      `briefing_delivered` is `false`.
    - `prior_exposure`: either arm had `prior_exposure: true` or ran under the
      same `worker_id` as `briefing_writer_id`.
-   - `cross_pair_exposure`: the same `(worker_id, task_input_digest)` appears
-     across multiple pairs, or a recorded briefing writer for a task digest
-     appears as a worker on another pair with that digest. Because pair order
-     is not a causal timeline, all affected pairs are excluded.
+   - `cross_pair_exposure`: on the same `task_input_digest` across different
+     pairs, the same `worker_id` reappears, a recorded `briefing_writer_id`
+     appears as a worker or assessor, or a recorded `assessor_id` appears as a
+     worker. Because pair order is not a causal timeline, all affected pairs
+     are excluded and marked `prior_exposure: "exposed"`.
    - `shared_worker_or_session`: control and treatment shared `worker_id` or
-     `session_id`, or any `session_id` was reused across pairs.
+     `session_id`, or any `session_id` was reused across pairs (affected pairs
+     are also marked `prior_exposure: "exposed"`).
    - `task_input_mismatch`: control and treatment had different
      `task_input_digest` values.
    - `non_evidence_difference`: differences in `policy`, `permission`,
-     `output_mode`, total budget caps, unverified memory fields, or non-empty
-     `non_evidence_diffs`.
+     `output_mode`, total budget caps, prepared-request mismatches, unverified
+     memory fields, or non-empty `non_evidence_diffs`.
    - `model_mismatch`: control and treatment used different `model` labels.
    - `tool_budget_mismatch`: control and treatment differed on `tool_calls`,
      `attempt_seconds`, or `attempt_tokens`.
@@ -143,8 +147,9 @@ Reports are broken down by `task_family` and overall, keeping `model`,
   with a **95% Newcombe paired interval** and **exact two-sided sign test
   p-value**.
 - Full floating-point precision is retained through inference and JSON output;
-  rounding is applied only for Markdown display (using scientific notation for
-  small probabilities so nonzero exact p-values never print as `0.0000`).
+  exact p-values are accompanied by exact `*_log10` and `*_underflow` fields so
+  probabilities beyond float64 range (`log10(p) < -307`, such as `n = 1076`)
+  never underflow to `0.0` in JSON or `0.00e+00` in Markdown.
 - Per-metric and per-family uncertainty flags list only the conditions that
   actually hold: `small_sample` (`scored < 20`), `ci_includes_zero`,
   `exact_p_ge_0.05`, or `missing_data`. At very small `n` (such as `n = 2`),
@@ -169,6 +174,7 @@ treat_prep = prepare(treat_req, query, vault=vault, document=doc,
 
 # Run both requests in isolated workers, audit for out-of-band leaks,
 # and grade outcomes (plus restraint_supported when relevant) independently.
+# Leak flags: False when audit found no leak, True if a leak occurred, None if unaudited.
 pair = pair_from_requests(
     pair_id="pair-1",
     task_family="pool_selection",
@@ -197,8 +203,8 @@ pair = pair_from_requests(
     control_cited=ctrl_cited,
     treatment_cited=treat_cited,
     treatment_briefing_access_authorized=review_was_authorized,
-    control_leaked_answer=ctrl_leak_checked_clean,
-    treatment_leaked_answer=treat_leak_checked_clean,
+    control_leaked_answer=ctrl_leak_detected,
+    treatment_leaked_answer=treat_leak_detected,
 )
 report = evaluate_pairs([pair], aggregate=True)
 ```
@@ -206,13 +212,17 @@ report = evaluate_pairs([pair], aggregate=True)
 `pair_from_requests` enforces the `workers.assignment_evidence.prepare` review
 boundary:
 
-- Hashes non-memory `Request` fields into a `sha256:` `task_input_digest`.
+- Requires the trusted `Prepared` object for the exact treatment assignment and
+  verifies that `treatment_request` matches `treatment_prepared.request` in
+  base assignment fields (issue, attempt ID, policy, instructions, budget,
+  permission, output, exclude_providers, non-memory untrusted data).
 - Accepts treatment memory fields as verified delivery only when
-  `treatment_brief.status is Status.OK`, `treatment_brief.warnings` is empty,
-  and both `memory_brief` and `memory_review` match the trusted preparation
-  result (`treatment_prepared.request` or an explicit valid review JSON).
-  Stale, degraded, warning-bearing, missing-review, or modified memory fields
-  are flagged as `unverified_memory_field` (`non_evidence_difference`).
+  `treatment_request == treatment_prepared.request`, `treatment_brief.status`
+  is `Status.OK` with zero warnings and nonempty text, `memory_brief` matches
+  `treatment_brief.text`, and `memory_review` is valid scope JSON. Copying
+  another issue's prepared memory fields or modifying either field triggers
+  `prepared_request_mismatch` / `unverified_memory_field`
+  (`non_evidence_difference`).
 - Flags any `memory_brief`/`memory_review` present on the control request as a
   control leak.
 - Defaults `control_leaked_answer` and `treatment_leaked_answer` to `None` so
@@ -249,11 +259,11 @@ across 5 task families (**10 scored, 5 contaminated, 4 incomplete**):
 
 | Family | Total | Scored | Contaminated | Incomplete | Story |
 | --- | --- | --- | --- | --- | --- |
-| `pool_selection` | 6 | 4 | 1 | 1 | 2 `correct_change` (`abstain->correct`, `incorrect->correct`), 1 lucky guess (`correct->correct`, cited without gain), 1 misleading stale note (`correct->incorrect`), 1 `control_memory_leak`, 1 `missing_treatment_outcome`. |
+| `pool_selection` | 6 | 4 | 1 | 1 | 2 `correct_change` (`abstain->correct`, `incorrect->correct`), 1 lucky guess (`correct->correct`, cited without gain), 1 misleading authorized note (`lookup_status: "ok"`, `correct->incorrect`), 1 `control_memory_leak`, 1 `missing_treatment_outcome`. |
 | `deploy_guard` | 5 | 3 | 2 | 0 | 2 `supported_restraint` (`incorrect->abstain`, `restraint_supported: true`), 1 misleading note breaking restraint (`abstain->incorrect`), 1 `prior_exposure`, 1 `access_boundary_violation`. |
-| `stale_routing` | 2 | 2 | 0 | 0 | 2 regressions (`correct->incorrect`, `abstain->incorrect`): explicit negative result (`-50.0%` correct, `-100.0%` directional, exact sign `p=0.500`, flagged small sample and `p >= 0.05`). |
+| `misleading_routing` | 2 | 2 | 0 | 0 | 2 regressions from authorized current briefings whose claims proved wrong (`correct->incorrect`, `abstain->incorrect`): explicit negative result (`-50.0%` correct, `-100.0%` directional, exact sign `p=0.500`, flagged small sample and `p >= 0.05`). |
 | `cohort_confounder` | 5 | 1 | 2 | 2 | 1 clean denied-lookup pair (`abstain->abstain`, boundary preserved), 1 `model_mismatch` + `tool_budget_mismatch`, 1 `non_independent_outcome`, 1 control-only and 1 treatment-only unpaired trial. |
-| `unobserved_family` | 1 | 0 | 0 | 1 | Missing `prior_exposure` and treatment outcome: reported as `missing data`, distinct from `stale_routing`'s negative result. |
+| `unobserved_family` | 1 | 0 | 0 | 1 | Missing `prior_exposure` and treatment outcome: reported as `missing data`, distinct from `misleading_routing`'s negative result. |
 
 Overall across the 10 scored pairs: `control_correct = 3/10`,
 `treatment_correct = 3/10`, `correct_change = 2`, `supported_restraint = 2`,

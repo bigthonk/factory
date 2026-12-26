@@ -45,6 +45,17 @@ def _valid_review_json(text):
     )
 
 
+def _same_base_assignment(left: Request, right: Request) -> bool:
+    return (
+        left.id == right.id
+        and left.policy == right.policy
+        and left.permission == right.permission
+        and left.output == right.output
+        and left.budget == right.budget
+        and task_input_digest(left) == task_input_digest(right)
+    )
+
+
 def task_input_digest(request: Request) -> str:
     """Compute a canonical SHA-256 digest of non-memory task inputs without leaking prose."""
     if not isinstance(request, Request):
@@ -66,9 +77,7 @@ def pair_from_requests(
     control_request: Request,
     treatment_request: Request,
     control_brief: Brief,
-    treatment_brief: Brief = None,
-    treatment_prepared: Prepared = None,
-    expected_memory_review=None,
+    treatment_prepared: Prepared,
     control_model,
     treatment_model,
     control_tool_calls,
@@ -96,37 +105,28 @@ def pair_from_requests(
     treatment_memory_enabled=True,
     extra_non_evidence_diffs=(),
 ):
-    """Build a privacy-preserving trial pair record from two Factory Request/Brief arms.
+    """Build a privacy-preserving trial pair record from Factory Request/Prepared arms.
 
-    Enforces the workers.assignment_evidence review boundary: treatment memory fields
-    are accepted as verified delivery only when the preflight Brief is OK with no
-    warnings and both memory_brief and memory_review match the trusted preparation
-    result. Leak checks default to None (unverified -> missing_leak_check) unless
-    explicitly supplied or directly observed via leaked memory fields on control.
-    Raw instructions, untrusted payloads, and brief text are never copied into output.
+    Enforces the workers.assignment_evidence.prepare review boundary:
+    - Requires the trusted Prepared object produced for this exact treatment assignment.
+    - Accepts treatment memory fields as verified delivery only when treatment_request
+      equals treatment_prepared.request identically, the Brief is OK with no warnings
+      and nonempty text, memory_brief matches Brief.text, and memory_review is valid
+      scope JSON.
+    - Leak checks default to None (unverified -> missing_leak_check) unless explicitly
+      supplied or directly observed via leaked memory fields on control.
+    - Raw instructions, untrusted payloads, and brief text are never copied into output.
     """
     if not isinstance(control_request, Request) or not isinstance(treatment_request, Request):
         raise TypeError("control_request and treatment_request must be Request instances")
     if not isinstance(control_brief, Brief):
         raise TypeError("control_brief must be a Brief instance")
-
-    expected_prep_mem = None
-    if treatment_prepared is not None:
-        if not isinstance(treatment_prepared, Prepared):
-            raise TypeError("treatment_prepared must be a Prepared instance")
-        if treatment_brief is None:
-            treatment_brief = treatment_prepared.brief
-        elif treatment_brief != treatment_prepared.brief:
-            raise ValueError("treatment_brief does not match treatment_prepared.brief")
-        expected_prep_mem = _memory_fields(treatment_prepared.request)
-        if expected_memory_review is None:
-            expected_memory_review = expected_prep_mem.get("memory_review")
-
-    if not isinstance(treatment_brief, Brief):
-        raise TypeError("provide treatment_brief or treatment_prepared")
+    if not isinstance(treatment_prepared, Prepared):
+        raise TypeError("treatment_prepared must be a workers.assignment_evidence.Prepared instance")
     if control_request.id == treatment_request.id:
         raise ValueError("control and treatment requests must have distinct attempt IDs")
 
+    treatment_brief = treatment_prepared.brief
     non_evidence_diffs = list(extra_non_evidence_diffs)
     if control_request.issue != treatment_request.issue:
         non_evidence_diffs.append("issue_changed")
@@ -143,6 +143,10 @@ def pair_from_requests(
     ):
         non_evidence_diffs.append("budget_total_changed")
 
+    base_matches_prepared = _same_base_assignment(treatment_request, treatment_prepared.request)
+    if not base_matches_prepared:
+        non_evidence_diffs.append("prepared_request_mismatch")
+
     control_mem = _memory_fields(control_request)
     control_has_memory = bool(control_mem)
     effective_control_delivered = control_has_memory
@@ -152,20 +156,15 @@ def pair_from_requests(
     if not treatment_mem:
         treatment_delivered = False
     else:
-        review_matches = (
-            expected_memory_review is not None
-            and _valid_review_json(expected_memory_review)
-            and treatment_mem.get("memory_review") == expected_memory_review
-        )
-        prepared_matches = expected_prep_mem is None or treatment_mem == expected_prep_mem
         if (
-            set(treatment_mem) == set(RESERVED_MEMORY_KEYS)
+            base_matches_prepared
+            and treatment_request == treatment_prepared.request
+            and set(treatment_mem) == set(RESERVED_MEMORY_KEYS)
             and treatment_brief.status is LookupStatus.OK
             and not treatment_brief.warnings
             and bool(treatment_brief.text)
             and treatment_mem.get("memory_brief") == treatment_brief.text
-            and review_matches
-            and prepared_matches
+            and _valid_review_json(treatment_mem.get("memory_review"))
         ):
             treatment_delivered = True
         else:

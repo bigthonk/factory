@@ -3,6 +3,7 @@ from dataclasses import replace
 import hashlib
 import io
 import json
+from math import log10
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +16,8 @@ from workers.assignment_evidence import Prepared
 from metrics.decision_gain import (
     InputError,
     evaluate_pairs,
+    exact_two_sided_binomial_log10_p,
+    exact_two_sided_binomial_p,
     format_markdown,
     load_pairs,
     newcombe_paired_ci,
@@ -22,7 +25,7 @@ from metrics.decision_gain import (
     task_input_digest,
     wilson_interval,
 )
-from metrics.decision_gain.evaluate import exact_two_sided_binomial_p, main as cli_main
+from metrics.decision_gain.evaluate import _fmt_p_block, _paired_gain_block, main as cli_main
 from metrics.decision_gain.replay import main as replay_main, run_replay
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -115,15 +118,15 @@ class FixtureReportTests(unittest.TestCase):
 
     def test_missing_data_distinct_from_negative_result(self):
         report = evaluate_pairs(load_pairs(FIXTURES / "trials.jsonl"))
-        stale = report["by_task_family"]["stale_routing"]
+        neg = report["by_task_family"]["misleading_routing"]
         unobs = report["by_task_family"]["unobserved_family"]
 
-        self.assertEqual(stale["pair_counts"]["scored"], 2)
-        self.assertEqual(stale["metrics"]["net_correct_gain"]["status"], "negative")
-        self.assertEqual(stale["metrics"]["net_directional_gain"]["status"], "negative")
-        self.assertLess(stale["metrics"]["net_directional_gain"]["estimate"], 0.0)
-        self.assertIn("small_sample", stale["metrics"]["net_directional_gain"]["uncertainty_flags"])
-        self.assertIn("exact_p_ge_0.05", stale["metrics"]["net_directional_gain"]["uncertainty_flags"])
+        self.assertEqual(neg["pair_counts"]["scored"], 2)
+        self.assertEqual(neg["metrics"]["net_correct_gain"]["status"], "negative")
+        self.assertEqual(neg["metrics"]["net_directional_gain"]["status"], "negative")
+        self.assertLess(neg["metrics"]["net_directional_gain"]["estimate"], 0.0)
+        self.assertIn("small_sample", neg["metrics"]["net_directional_gain"]["uncertainty_flags"])
+        self.assertIn("exact_p_ge_0.05", neg["metrics"]["net_directional_gain"]["uncertainty_flags"])
 
         self.assertEqual(unobs["pair_counts"]["scored"], 0)
         self.assertEqual(unobs["pair_counts"]["incomplete"], 1)
@@ -178,7 +181,6 @@ class OutcomeMatrixTests(unittest.TestCase):
         self.assertEqual(report["overall"]["metrics"]["net_directional_gain"]["estimate"], 0.0)
 
     def test_unsupported_abstention_receives_zero_directional_credit(self):
-        # Case 1: Denied lookup with no briefing delivered; ground truth says valid answer existed.
         denied_abstain = _make_pair(
             "ua-denied",
             ctrl={"outcome": "incorrect"},
@@ -191,7 +193,6 @@ class OutcomeMatrixTests(unittest.TestCase):
             },
             restraint_supported=False,
         )
-        # Case 2: Briefing delivered, but independent ground truth says restraint was unwarranted.
         unwarranted = _make_pair(
             "ua-unwarranted",
             ctrl={"outcome": "incorrect"},
@@ -205,7 +206,6 @@ class OutcomeMatrixTests(unittest.TestCase):
         self.assertEqual(report["overall"]["metrics"]["net_directional_gain"]["estimate"], 0.0)
         self.assertEqual(report["overall"]["metrics"]["net_directional_gain"]["status"], "zero")
 
-        # Case 3: Briefing delivered on incorrect->abstain, but restraint_supported is missing (null).
         missing_assess = _make_pair(
             "ua-missing",
             ctrl={"outcome": "incorrect"},
@@ -247,6 +247,21 @@ class ContaminationAndMissingDataTests(unittest.TestCase):
                     treat={"lookup_status": "denied", "briefing_delivered": True, "briefing_access_authorized": True},
                 ),
             ),
+            # Direct JSONL stale and degraded deliveries must also be rejected consistently with workflow.
+            (
+                "access_boundary_violation",
+                _make_pair(
+                    "c10s",
+                    treat={"lookup_status": "stale", "briefing_delivered": True, "briefing_access_authorized": True},
+                ),
+            ),
+            (
+                "access_boundary_violation",
+                _make_pair(
+                    "c10d",
+                    treat={"lookup_status": "degraded", "briefing_delivered": True, "briefing_access_authorized": True},
+                ),
+            ),
             (
                 "citation_without_delivery",
                 _make_pair(
@@ -254,6 +269,19 @@ class ContaminationAndMissingDataTests(unittest.TestCase):
                     treat={
                         "lookup_status": "denied",
                         "briefing_delivered": False,
+                        "briefing_access_authorized": False,
+                        "cited": True,
+                    },
+                ),
+            ),
+            # Unknown delivery status must NOT hide a confirmed unauthorized/denied citation.
+            (
+                "access_boundary_violation",
+                _make_pair(
+                    "c10u",
+                    treat={
+                        "lookup_status": "denied",
+                        "briefing_delivered": None,
                         "briefing_access_authorized": False,
                         "cited": True,
                     },
@@ -292,7 +320,7 @@ class ContaminationAndMissingDataTests(unittest.TestCase):
                 self.assertEqual(report["overall"]["pair_counts"]["scored"], 0)
                 self.assertIn(expected_reason, report["pairs"][0]["contamination_reasons"])
 
-    def test_cross_pair_worker_and_session_reuse_detected(self):
+    def test_cross_pair_worker_assessor_and_session_reuse_detected(self):
         shared_digest = _digest("shared-task")
         pair_a = _make_pair(
             "xp-a",
@@ -306,43 +334,55 @@ class ContaminationAndMissingDataTests(unittest.TestCase):
         )
         report = evaluate_pairs([pair_a, pair_b])
         self.assertEqual(report["overall"]["pair_counts"]["contaminated"], 2)
-        self.assertEqual(report["overall"]["pair_counts"]["scored"], 0)
         for entry in report["pairs"]:
             self.assertIn("cross_pair_exposure", entry["contamination_reasons"])
             self.assertIn("shared_worker_or_session", entry["contamination_reasons"])
             self.assertEqual(entry["prior_exposure"], "exposed")
 
-        # Even with distinct sessions, reusing the same worker on the same task digest is excluded.
-        pair_c = _make_pair(
-            "xp-c",
-            ctrl={"task_input_digest": shared_digest},
-            treat={"worker_id": "worker-W2", "session_id": "sess-1", "task_input_digest": shared_digest},
+        # Assessor in pair 1 serving as control worker in pair 2 on the same digest.
+        assessor_p1 = _make_pair(
+            "xa-1",
+            ctrl={"task_input_digest": shared_digest, "assessor_id": "person-X"},
+            treat={"task_input_digest": shared_digest, "assessor_id": "person-X"},
         )
-        pair_d = _make_pair(
-            "xp-d",
-            ctrl={"worker_id": "worker-W2", "session_id": "sess-2", "task_input_digest": shared_digest},
+        assessor_p2 = _make_pair(
+            "xa-2",
+            ctrl={"worker_id": "person-X", "task_input_digest": shared_digest},
             treat={"task_input_digest": shared_digest},
         )
-        report_cd = evaluate_pairs([pair_c, pair_d])
-        self.assertEqual(report_cd["overall"]["pair_counts"]["contaminated"], 2)
-        for entry in report_cd["pairs"]:
+        report_xa = evaluate_pairs([assessor_p1, assessor_p2])
+        self.assertEqual(report_xa["overall"]["pair_counts"]["contaminated"], 2)
+        for entry in report_xa["pairs"]:
             self.assertEqual(entry["contamination_reasons"], ["cross_pair_exposure"])
+            self.assertEqual(entry["prior_exposure"], "exposed")
 
-    def test_denied_lookup_without_delivery_or_citation_preserves_access_boundary(self):
-        pair = _make_pair(
-            "denied-ok",
-            ctrl={"outcome": "abstain"},
-            treat={
-                "lookup_status": "denied",
-                "briefing_delivered": False,
-                "briefing_access_authorized": False,
-                "cited": False,
-                "outcome": "abstain",
-            },
-        )
-        report = evaluate_pairs([pair])
-        self.assertEqual(report["overall"]["pair_counts"]["scored"], 1)
-        self.assertEqual(report["pairs"][0]["category"], "unchanged")
+        # Session-only reuse across different digests and workers must still mark prior_exposure="exposed".
+        sess_p1 = _make_pair("xs-1", ctrl={"session_id": "shared-sess"})
+        sess_p2 = _make_pair("xs-2", treat={"session_id": "shared-sess"})
+        report_xs = evaluate_pairs([sess_p1, sess_p2])
+        self.assertEqual(report_xs["overall"]["pair_counts"]["contaminated"], 2)
+        self.assertEqual(report_xs["overall"]["visibility"]["prior_exposure_pairs"], {"clean": 0, "exposed": 2, "unknown": 0})
+        for entry in report_xs["pairs"]:
+            self.assertEqual(entry["contamination_reasons"], ["shared_worker_or_session"])
+            self.assertEqual(entry["prior_exposure"], "exposed")
+
+    def test_undelivered_non_ok_lookups_preserve_access_boundary(self):
+        for status, auth in (("denied", False), ("stale", False), ("degraded", False)):
+            with self.subTest(lookup_status=status):
+                pair = _make_pair(
+                    f"undeliv-{status}",
+                    ctrl={"outcome": "abstain"},
+                    treat={
+                        "lookup_status": status,
+                        "briefing_delivered": False,
+                        "briefing_access_authorized": auth,
+                        "cited": False,
+                        "outcome": "abstain",
+                    },
+                )
+                report = evaluate_pairs([pair])
+                self.assertEqual(report["overall"]["pair_counts"]["scored"], 1)
+                self.assertEqual(report["pairs"][0]["category"], "unchanged")
 
     def test_missing_data_reasons_classified_as_incomplete(self):
         cases = [
@@ -393,15 +433,13 @@ class StatisticsTests(unittest.TestCase):
         self.assertLess(ci_1[0], 0.0)
         self.assertEqual(ci_1[1], 1.0)
 
-        # Mutually exclusive full split (a=0, b=3, c=1, d=0) matches [2*l1 - 1, 2*u1 - 1]
         ci_mut = newcombe_paired_ci(0, 3, 1, 0)
         l1, u1 = wilson_interval(3, 4)
         self.assertAlmostEqual(ci_mut[0], 2 * l1 - 1, places=10)
         self.assertAlmostEqual(ci_mut[1], 2 * u1 - 1, places=10)
 
         # Published Newcombe (1998) Table II Method 10 reference with positive correlation:
-        # a=56, b=0, c=6, d=9 -> (-0.1651, -0.0127) with z=1.959964; strictly narrower
-        # than the uncorrelated Wilson-hybrid interval.
+        # a=56, b=0, c=6, d=9 -> (-0.1651, -0.0127) with z=1.959964.
         ci_ref = newcombe_paired_ci(56, 0, 6, 9)
         self.assertAlmostEqual(ci_ref[0], -0.1651, places=4)
         self.assertAlmostEqual(ci_ref[1], -0.0127, places=4)
@@ -412,21 +450,37 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(exact_two_sided_binomial_p(2, 0), 0.5)
         self.assertEqual(exact_two_sided_binomial_p(5, 0), 0.0625)
         self.assertEqual(exact_two_sided_binomial_p(6, 0), 0.03125)
-        # Small probabilities must never prematurely round to 0.0.
         p22 = exact_two_sided_binomial_p(22, 0)
         self.assertGreater(p22, 0.0)
         self.assertAlmostEqual(p22, 2 / (2**22), places=15)
 
-    def test_tiny_negative_gain_preserves_negative_status(self):
-        # 1 regression among 20,001 pairs must stay status="negative", never rounded to "zero".
-        from metrics.decision_gain.evaluate import _paired_gain_block
+    def test_exact_probability_beyond_float64_limit_never_returns_or_prints_zero(self):
+        # 2^-1075 underflows IEEE-754 float64; preserve exact log10 and never emit 0.0 / 0.00e+00.
+        self.assertIsNone(exact_two_sided_binomial_p(1076, 0))
+        log10_p = exact_two_sided_binomial_log10_p(1076, 0)
+        self.assertAlmostEqual(log10_p, -1075 * log10(2.0), places=10)
 
+        block = _paired_gain_block(0, 1076, 0, 0, "sign_test_exact_p")
+        self.assertIsNone(block["sign_test_exact_p"])
+        self.assertTrue(block["sign_test_exact_p_underflow"])
+        self.assertAlmostEqual(block["sign_test_exact_p_log10"], -1075 * log10(2.0), places=10)
+        self.assertEqual(block["uncertainty_flags"], [])
+        rendered = _fmt_p_block(block, "sign_test_exact_p")
+        self.assertNotIn("0.00e+00", rendered)
+        self.assertEqual(rendered, "2.47e-324")
+
+        # Large balanced counts (total=1050) also compute cleanly without integer-to-float OverflowError.
+        p_mid = exact_two_sided_binomial_p(550, 500)
+        self.assertIsNotNone(p_mid)
+        self.assertGreater(p_mid, 0.10)
+        self.assertLess(p_mid, 0.15)
+
+    def test_tiny_negative_gain_preserves_negative_status(self):
         block = _paired_gain_block(0, 0, 1, 20000, "sign_test_exact_p")
         self.assertEqual(block["status"], "negative")
         self.assertLess(block["estimate"], 0.0)
 
     def test_uncertainty_warnings_exact_per_metric_and_sample_size(self):
-        # 20 unchanged pairs: NOT small_sample (20 >= 20), DOES warn on CI and p-value.
         unchanged_20 = [
             _make_pair(f"u20-{i}", ctrl={"outcome": "correct"}, treat={"outcome": "correct"})
             for i in range(20)
@@ -438,8 +492,6 @@ class StatisticsTests(unittest.TestCase):
         self.assertIn("ci_includes_zero", rep20["overall"]["metrics"]["net_correct_gain"]["uncertainty_flags"])
         self.assertIn("exact_p_ge_0.05", rep20["overall"]["metrics"]["net_correct_gain"]["uncertainty_flags"])
 
-        # 20 supported restraints: directional gain is conclusive (empty flags),
-        # while net_correct_gain still warns (0/20 vs 0/20, p=1.0).
         restraint_20 = [
             _make_pair(
                 f"r20-{i}",
@@ -459,7 +511,7 @@ class StatisticsTests(unittest.TestCase):
 
 
 class WorkflowBridgeAndReplayTests(unittest.TestCase):
-    def _base_workflow_args(self, ctrl_req, treat_req, ctrl_brief, *, treat_prep=None, treat_brief=None, expected_review=None):
+    def _base_workflow_args(self, ctrl_req, treat_req, ctrl_brief, *, treat_prep):
         return dict(
             pair_id="wf-1",
             task_family="pool_selection",
@@ -467,8 +519,6 @@ class WorkflowBridgeAndReplayTests(unittest.TestCase):
             treatment_request=treat_req,
             control_brief=ctrl_brief,
             treatment_prepared=treat_prep,
-            treatment_brief=treat_brief,
-            expected_memory_review=expected_review,
             control_model="grove/lark-1",
             treatment_model="grove/lark-1",
             control_tool_calls=0,
@@ -494,11 +544,11 @@ class WorkflowBridgeAndReplayTests(unittest.TestCase):
             treatment_leaked_answer=False,
         )
 
-    def test_pair_from_requests_enforces_review_boundary_and_leak_checks(self):
+    def test_pair_from_requests_binds_prepared_assignment_and_review(self):
         budget = Budget(60, 60, 4096, 4096)
         ctrl_req = Request(
             "att-ctrl",
-            "issue-1",
+            "issue-A",
             "default",
             "Choose a pool.",
             budget,
@@ -523,55 +573,64 @@ class WorkflowBridgeAndReplayTests(unittest.TestCase):
         self.assertEqual(report["overall"]["pair_counts"]["scored"], 1)
         self.assertEqual(report["pairs"][0]["category"], "correct_change")
 
-        # 2. Omitting leak checks defaults to None -> incomplete (missing_leak_check), never clean.
+        # 2. Cross-issue grafting: copy issue-A's memory fields onto issue-B's request with A's Prepared.
+        ctrl_b = replace(ctrl_req, id="att-ctrl-b", issue="issue-B")
+        treat_b = replace(
+            ctrl_b,
+            id="att-treat-b",
+            untrusted=ctrl_b.untrusted + (("memory_brief", brief_text), ("memory_review", review_json)),
+        )
+        graft_pair = pair_from_requests(**self._base_workflow_args(ctrl_b, treat_b, Brief(LookupStatus.DISABLED), treat_prep=treat_prep))
+        self.assertIn("prepared_request_mismatch", graft_pair["non_evidence_diffs"])
+        self.assertIn("unverified_memory_field", graft_pair["non_evidence_diffs"])
+        self.assertIn("non_evidence_difference", evaluate_pairs([graft_pair])["pairs"][0]["contamination_reasons"])
+
+        # 3. Combining an OK brief from a rejected review (untouched Prepared.request) with injected memory fields.
+        rejected_prep = Prepared(ok_brief, replace(ctrl_req, id="att-treat"))
+        injected_pair = pair_from_requests(**self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=rejected_prep))
+        self.assertIn("unverified_memory_field", injected_pair["non_evidence_diffs"])
+        self.assertIn("non_evidence_difference", evaluate_pairs([injected_pair])["pairs"][0]["contamination_reasons"])
+
+        # 4. Dropped delivery (original untouched request launched after ok prepare) stays clean undelivered.
+        dropped_req = replace(ctrl_req, id="att-treat")
+        drop_args = self._base_workflow_args(ctrl_req, dropped_req, Brief(LookupStatus.DISABLED), treat_prep=treat_prep)
+        drop_args["treatment_outcome"] = "abstain"
+        drop_args["treatment_cited"] = False
+        dropped_pair = pair_from_requests(**drop_args)
+        self.assertFalse(dropped_pair["treatment"]["briefing_delivered"])
+        self.assertEqual(evaluate_pairs([dropped_pair])["overall"]["pair_counts"]["scored"], 1)
+
+        # 5. Omitting leak checks defaults to None -> incomplete (missing_leak_check), never clean.
         args_no_leak = self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=treat_prep)
         del args_no_leak["control_leaked_answer"]
         del args_no_leak["treatment_leaked_answer"]
-        unverified_pair = pair_from_requests(**args_no_leak)
-        unverified_report = evaluate_pairs([unverified_pair])
+        unverified_report = evaluate_pairs([pair_from_requests(**args_no_leak)])
         self.assertEqual(unverified_report["overall"]["pair_counts"]["incomplete"], 1)
         self.assertIn("missing_leak_check", unverified_report["pairs"][0]["missing_reasons"])
 
-        # 3. Modified/injected hint in memory_review is rejected as non_evidence_difference.
+        # 6. Modified/hint-injected memory_review is rejected.
         hint_req = replace(
             ctrl_req,
-            id="att-treat-hint",
+            id="att-treat",
             untrusted=ctrl_req.untrusted + (("memory_brief", brief_text), ("memory_review", '{"hint":"choose-large"}')),
         )
         hint_pair = pair_from_requests(**self._base_workflow_args(ctrl_req, hint_req, Brief(LookupStatus.DISABLED), treat_prep=treat_prep))
         self.assertIn("non_evidence_difference", evaluate_pairs([hint_pair])["pairs"][0]["contamination_reasons"])
 
-        # 4. Missing memory_review (only memory_brief attached) is rejected.
-        no_review_req = replace(
-            ctrl_req,
-            id="att-treat-norev",
-            untrusted=ctrl_req.untrusted + (("memory_brief", brief_text),),
-        )
-        no_review_pair = pair_from_requests(**self._base_workflow_args(ctrl_req, no_review_req, Brief(LookupStatus.DISABLED), treat_brief=ok_brief, expected_review=review_json))
-        self.assertIn("non_evidence_difference", evaluate_pairs([no_review_pair])["pairs"][0]["contamination_reasons"])
-
-        # 5. Stale, degraded, and warning-bearing OK briefs cannot be delivered as clean evidence.
+        # 7. Stale, degraded, and warning-bearing OK briefs cannot be delivered as clean evidence.
         for label, bad_brief in (
             ("stale", Brief(LookupStatus.STALE, brief_text)),
             ("degraded", Brief(LookupStatus.DEGRADED, brief_text, warnings=("token_limit",))),
             ("ok-warn", Brief(LookupStatus.OK, brief_text, warnings=("search_limit",))),
         ):
             with self.subTest(bad_brief=label):
-                bad_pair = pair_from_requests(
-                    **self._base_workflow_args(
-                        ctrl_req,
-                        treat_req,
-                        Brief(LookupStatus.DISABLED),
-                        treat_brief=bad_brief,
-                        expected_review=review_json,
-                    )
-                )
+                bad_prep = Prepared(bad_brief, treat_req)
+                bad_pair = pair_from_requests(**self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=bad_prep))
                 self.assertIn("non_evidence_difference", evaluate_pairs([bad_pair])["pairs"][0]["contamination_reasons"])
 
-        # 6. Altered instructions and total budget caps are rejected.
+        # 8. Altered instructions and total budget caps are rejected.
         altered_treat = replace(
             treat_req,
-            id="att-treat-alt",
             instructions="Choose a pool carefully.",
             budget=Budget(60, 120, 4096, 8192),
         )

@@ -76,6 +76,8 @@
           "improved_count": 0,
           "includes_zero": true,
           "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
           "newcombe_95": [
             -0.7934506856227626,
             0.7934506856227626
@@ -100,6 +102,8 @@
           ],
           "regressed_count": 0,
           "sign_test_exact_p": 1.0,
+          "sign_test_exact_p_log10": 0.0,
+          "sign_test_exact_p_underflow": false,
           "small_sample": true,
           "status": "zero",
           "uncertainty_flags": [
@@ -255,6 +259,8 @@
           "improved_count": 0,
           "includes_zero": true,
           "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
           "newcombe_95": [
             -0.5614970317550455,
             0.5614970317550455
@@ -279,6 +285,8 @@
           ],
           "regressed_count": 1,
           "sign_test_exact_p": 1.0,
+          "sign_test_exact_p_log10": 0.0,
+          "sign_test_exact_p_underflow": false,
           "small_sample": true,
           "status": "positive",
           "uncertainty_flags": [
@@ -351,6 +359,179 @@
         },
         "treatment_lookup_statuses": {
           "ok": 3
+        }
+      }
+    },
+    "misleading_routing": {
+      "arm_outcomes": {
+        "control": {
+          "abstain": 1,
+          "correct": 1,
+          "incorrect": 0
+        },
+        "treatment": {
+          "abstain": 0,
+          "correct": 0,
+          "incorrect": 2
+        }
+      },
+      "categories": {
+        "correct_change": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        },
+        "regression": {
+          "count": 2,
+          "rate": 1.0,
+          "wilson_95": [
+            0.34238022750665303,
+            1.0
+          ]
+        },
+        "supported_restraint": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        },
+        "unchanged": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        },
+        "unsupported_abstention": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        }
+      },
+      "exclusion_reasons": {},
+      "metrics": {
+        "control_correct": {
+          "count": 1,
+          "rate": 0.5,
+          "wilson_95": [
+            0.09453120573423074,
+            0.9054687942657693
+          ]
+        },
+        "net_correct_gain": {
+          "discordant_pairs": 1,
+          "estimate": -0.5,
+          "improved_count": 0,
+          "includes_zero": true,
+          "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
+          "newcombe_95": [
+            -0.9054687942657693,
+            0.2725727851131815
+          ],
+          "regressed_count": 1,
+          "small_sample": true,
+          "status": "negative",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "net_directional_gain": {
+          "discordant_pairs": 2,
+          "estimate": -1.0,
+          "improved_count": 0,
+          "includes_zero": false,
+          "newcombe_95": [
+            -1.0,
+            -0.06998519885519949
+          ],
+          "regressed_count": 2,
+          "sign_test_exact_p": 0.5,
+          "sign_test_exact_p_log10": -0.3010299956639812,
+          "sign_test_exact_p_underflow": false,
+          "small_sample": true,
+          "status": "negative",
+          "uncertainty_flags": [
+            "small_sample",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "treatment_correct": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        }
+      },
+      "missing_reasons": {},
+      "pair_counts": {
+        "contaminated": 0,
+        "incomplete": 0,
+        "scored": 2,
+        "total": 2
+      },
+      "transitions": {
+        "abstain->abstain": 0,
+        "abstain->correct": 0,
+        "abstain->incorrect": 1,
+        "correct->abstain": 0,
+        "correct->correct": 0,
+        "correct->incorrect": 1,
+        "incorrect->abstain": 0,
+        "incorrect->correct": 0,
+        "incorrect->incorrect": 0
+      },
+      "visibility": {
+        "all_arm_models": {
+          "grove/lark-1": 4
+        },
+        "all_arm_tool_budgets": {
+          "calls=4,sec=90,tok=4096": 4
+        },
+        "cited_by_category": {
+          "correct_change": 0,
+          "regression": 2,
+          "supported_restraint": 0,
+          "unchanged": 0,
+          "unsupported_abstention": 0
+        },
+        "cited_on_unchanged_correct": 0,
+        "prior_exposure_pairs": {
+          "clean": 2,
+          "exposed": 0,
+          "unknown": 0
+        },
+        "scored_models": {
+          "grove/lark-1": 2
+        },
+        "scored_tool_budgets": {
+          "calls=4,sec=90,tok=4096": 2
+        },
+        "treatment_briefing_delivered": {
+          "no": 0,
+          "yes": 2
+        },
+        "treatment_cited": {
+          "missing": 0,
+          "no": 0,
+          "yes": 2
+        },
+        "treatment_lookup_statuses": {
+          "ok": 2
         }
       }
     },
@@ -427,6 +608,8 @@
           "improved_count": 2,
           "includes_zero": true,
           "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
           "newcombe_95": [
             -0.4613235336281478,
             0.7468505803871266
@@ -451,6 +634,8 @@
           ],
           "regressed_count": 1,
           "sign_test_exact_p": 1.0,
+          "sign_test_exact_p_log10": 0.0,
+          "sign_test_exact_p_underflow": false,
           "small_sample": true,
           "status": "positive",
           "uncertainty_flags": [
@@ -524,177 +709,7 @@
           "yes": 4
         },
         "treatment_lookup_statuses": {
-          "ok": 3,
-          "stale": 1
-        }
-      }
-    },
-    "stale_routing": {
-      "arm_outcomes": {
-        "control": {
-          "abstain": 1,
-          "correct": 1,
-          "incorrect": 0
-        },
-        "treatment": {
-          "abstain": 0,
-          "correct": 0,
-          "incorrect": 2
-        }
-      },
-      "categories": {
-        "correct_change": {
-          "count": 0,
-          "rate": 0.0,
-          "wilson_95": [
-            0.0,
-            0.6576197724933469
-          ]
-        },
-        "regression": {
-          "count": 2,
-          "rate": 1.0,
-          "wilson_95": [
-            0.34238022750665303,
-            1.0
-          ]
-        },
-        "supported_restraint": {
-          "count": 0,
-          "rate": 0.0,
-          "wilson_95": [
-            0.0,
-            0.6576197724933469
-          ]
-        },
-        "unchanged": {
-          "count": 0,
-          "rate": 0.0,
-          "wilson_95": [
-            0.0,
-            0.6576197724933469
-          ]
-        },
-        "unsupported_abstention": {
-          "count": 0,
-          "rate": 0.0,
-          "wilson_95": [
-            0.0,
-            0.6576197724933469
-          ]
-        }
-      },
-      "exclusion_reasons": {},
-      "metrics": {
-        "control_correct": {
-          "count": 1,
-          "rate": 0.5,
-          "wilson_95": [
-            0.09453120573423074,
-            0.9054687942657693
-          ]
-        },
-        "net_correct_gain": {
-          "discordant_pairs": 1,
-          "estimate": -0.5,
-          "improved_count": 0,
-          "includes_zero": true,
-          "mcnemar_exact_p": 1.0,
-          "newcombe_95": [
-            -0.9054687942657693,
-            0.2725727851131815
-          ],
-          "regressed_count": 1,
-          "small_sample": true,
-          "status": "negative",
-          "uncertainty_flags": [
-            "small_sample",
-            "ci_includes_zero",
-            "exact_p_ge_0.05"
-          ]
-        },
-        "net_directional_gain": {
-          "discordant_pairs": 2,
-          "estimate": -1.0,
-          "improved_count": 0,
-          "includes_zero": false,
-          "newcombe_95": [
-            -1.0,
-            -0.06998519885519949
-          ],
-          "regressed_count": 2,
-          "sign_test_exact_p": 0.5,
-          "small_sample": true,
-          "status": "negative",
-          "uncertainty_flags": [
-            "small_sample",
-            "exact_p_ge_0.05"
-          ]
-        },
-        "treatment_correct": {
-          "count": 0,
-          "rate": 0.0,
-          "wilson_95": [
-            0.0,
-            0.6576197724933469
-          ]
-        }
-      },
-      "missing_reasons": {},
-      "pair_counts": {
-        "contaminated": 0,
-        "incomplete": 0,
-        "scored": 2,
-        "total": 2
-      },
-      "transitions": {
-        "abstain->abstain": 0,
-        "abstain->correct": 0,
-        "abstain->incorrect": 1,
-        "correct->abstain": 0,
-        "correct->correct": 0,
-        "correct->incorrect": 1,
-        "incorrect->abstain": 0,
-        "incorrect->correct": 0,
-        "incorrect->incorrect": 0
-      },
-      "visibility": {
-        "all_arm_models": {
-          "grove/lark-1": 4
-        },
-        "all_arm_tool_budgets": {
-          "calls=4,sec=90,tok=4096": 4
-        },
-        "cited_by_category": {
-          "correct_change": 0,
-          "regression": 2,
-          "supported_restraint": 0,
-          "unchanged": 0,
-          "unsupported_abstention": 0
-        },
-        "cited_on_unchanged_correct": 0,
-        "prior_exposure_pairs": {
-          "clean": 2,
-          "exposed": 0,
-          "unknown": 0
-        },
-        "scored_models": {
-          "grove/lark-1": 2
-        },
-        "scored_tool_budgets": {
-          "calls=4,sec=90,tok=4096": 2
-        },
-        "treatment_briefing_delivered": {
-          "no": 0,
-          "yes": 2
-        },
-        "treatment_cited": {
-          "missing": 0,
-          "no": 0,
-          "yes": 2
-        },
-        "treatment_lookup_statuses": {
-          "stale": 2
+          "ok": 4
         }
       }
     },
@@ -751,6 +766,8 @@
           "improved_count": 0,
           "includes_zero": null,
           "mcnemar_exact_p": null,
+          "mcnemar_exact_p_log10": null,
+          "mcnemar_exact_p_underflow": false,
           "newcombe_95": null,
           "regressed_count": 0,
           "small_sample": true,
@@ -767,6 +784,8 @@
           "newcombe_95": null,
           "regressed_count": 0,
           "sign_test_exact_p": null,
+          "sign_test_exact_p_log10": null,
+          "sign_test_exact_p_underflow": false,
           "small_sample": true,
           "status": "missing_data",
           "uncertainty_flags": [
@@ -913,6 +932,8 @@
         "improved_count": 2,
         "includes_zero": true,
         "mcnemar_exact_p": 1.0,
+        "mcnemar_exact_p_log10": 0.0,
+        "mcnemar_exact_p_underflow": false,
         "newcombe_95": [
           -0.359009315676308,
           0.359009315676308
@@ -937,6 +958,8 @@
         ],
         "regressed_count": 4,
         "sign_test_exact_p": 1.0,
+        "sign_test_exact_p_log10": 0.0,
+        "sign_test_exact_p_underflow": false,
         "small_sample": true,
         "status": "zero",
         "uncertainty_flags": [
@@ -1022,8 +1045,7 @@
       },
       "treatment_lookup_statuses": {
         "denied": 1,
-        "ok": 6,
-        "stale": 3
+        "ok": 9
       }
     }
   },
@@ -1099,7 +1121,7 @@
       "transition": "correct->incorrect",
       "treatment_briefing_delivered": true,
       "treatment_cited": true,
-      "treatment_lookup_status": "stale",
+      "treatment_lookup_status": "ok",
       "treatment_model": "grove/lark-1",
       "treatment_outcome": "incorrect",
       "treatment_tool_budget": "calls=0,sec=60,tok=4096"
@@ -1255,11 +1277,11 @@
       "pair": "pair-12",
       "prior_exposure": "clean",
       "status": "scored",
-      "task_family": "stale_routing",
+      "task_family": "misleading_routing",
       "transition": "correct->incorrect",
       "treatment_briefing_delivered": true,
       "treatment_cited": true,
-      "treatment_lookup_status": "stale",
+      "treatment_lookup_status": "ok",
       "treatment_model": "grove/lark-1",
       "treatment_outcome": "incorrect",
       "treatment_tool_budget": "calls=4,sec=90,tok=4096"
@@ -1274,11 +1296,11 @@
       "pair": "pair-13",
       "prior_exposure": "clean",
       "status": "scored",
-      "task_family": "stale_routing",
+      "task_family": "misleading_routing",
       "transition": "abstain->incorrect",
       "treatment_briefing_delivered": true,
       "treatment_cited": true,
-      "treatment_lookup_status": "stale",
+      "treatment_lookup_status": "ok",
       "treatment_model": "grove/lark-1",
       "treatment_outcome": "incorrect",
       "treatment_tool_budget": "calls=4,sec=90,tok=4096"
