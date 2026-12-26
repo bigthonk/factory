@@ -127,6 +127,24 @@ class CalibrationTests(unittest.TestCase):
         polls[1] = Poll(297, [dict(polls[1].snapshots[0], funding="credits")])
         self.assertEqual(run(polls)["windows"][0]["forecast_gap"], "missing")
 
+    def test_null_cadence_uses_fixed_default_and_unknown_labels_fail(self):
+        polls = trace()
+        polls[1].snapshots[0]["cadence"] = None
+        self.assertEqual(run(polls), run(trace()))
+        for invalid in ("", "other", False):
+            polls[1].snapshots[0]["cadence"] = invalid
+            with self.assertRaisesRegex(ValueError, "invalid cadence"):
+                run(polls)
+
+    def test_only_scoped_readings_establish_staleness(self):
+        for change in (dict(pool=None), dict(window=None), dict(window="other")):
+            polls = trace()
+            old = dict(polls[1].snapshots[0], observed_at=stamp(290))
+            polls[1].snapshots.append(dict(old, **change))
+            self.assertEqual(run(polls)["windows"][0]["forecast_gap"], "unverified")
+            polls[1].snapshots.append(old)
+            self.assertEqual(run(polls)["windows"][0]["forecast_gap"], "stale")
+
     def test_holdout_error_cannot_set_discount_and_new_plan_starts_fresh(self):
         polls = []
         windows = []

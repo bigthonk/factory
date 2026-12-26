@@ -58,7 +58,7 @@ def _replay(planner, polls):
             pool = text(row, "pool", False)
             if provider not in planner.permitted or (pool and planner.permitted[provider] != pool):
                 raise ValueError("snapshot outside permitted pool")
-            if row.get("cadence", "fixed") not in ("fixed", "rolling"):
+            if row.get("cadence") not in (None, "fixed", "rolling"):
                 raise ValueError("invalid cadence")
             text(row, "plan", False)
         tasks = {task.key: task for task in poll.tasks}
@@ -161,6 +161,10 @@ def _reading(frames, window, minute, *, forecast=False):
         if not rows:
             return None, "missing"
         for row in rows:
+            # Runway dates ambiguous signals at the poll itself. Only a
+            # reading tied to this limit can establish its age.
+            if row.get("pool") != window.pool or row.get("window") != window.name:
+                continue
             observed = instant(row, "observed_at", False)
             if observed and observed < EPOCH + timedelta(minutes=minute - MAX_AGE):
                 return None, "stale"
