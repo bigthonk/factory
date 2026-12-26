@@ -62,20 +62,28 @@ def validate(row):
         require(name not in row or scorecard.is_name(row[name]))
 
 
-def stream(rows, validator, as_of):
+class RowError(ValueError):
+    """Public diagnostic restricted to the array and position."""
+
+
+def stream(project, label, validator, as_of):
     """Order by occurrence, with original array order breaking ties."""
+    rows = project.get(label, [])
     require(isinstance(rows, list))
     seen, result = {}, []
     for number, raw in enumerate(rows, 1):
-        require(isinstance(raw, dict))
-        event = raw.copy()
-        minute = event["minute"]
-        captured = event.pop("captured", minute)
-        require(memory.is_count(minute) and memory.is_count(captured) and captured >= minute)
-        validator(event)
-        if event["id"] in seen:
-            require(raw == seen[event["id"]])
-            continue
+        try:
+            require(isinstance(raw, dict))
+            event = raw.copy()
+            minute = event["minute"]
+            captured = event.pop("captured", minute)
+            require(memory.is_count(minute) and memory.is_count(captured) and captured >= minute)
+            validator(event)
+            if event["id"] in seen:
+                require(raw == seen[event["id"]])
+                continue
+        except (ValueError, TypeError, KeyError):
+            raise RowError(f"Invalid {label} row {number}.") from None
         seen[event["id"]] = raw
         if captured <= as_of:
             result.append((number, event))

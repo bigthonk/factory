@@ -145,6 +145,37 @@ class Evidence(unittest.TestCase):
         self.action["change"] = "abandoned"
         self.assertFalse(pair(self.data)["verified"])
 
+    def test_stack_membership_follows_landing_order(self):
+        events = self.data["events"]
+        child = dict(id="child", minute=9, issue="other", kind="landed",
+                     change="child", into="replacement")
+        events.insert(6, child)
+        self.action["change"] = "child"
+        self.assertTrue(pair(self.data)["verified"])
+        events[6], events[7] = events[7], events[6]
+        self.assertFalse(pair(self.data)["verified"])
+
+    def test_unnamed_acceptance_leaves_membership_unknown(self):
+        for e in self.data["events"]:
+            e.pop("change", None)
+            e.pop("changes", None)
+        self.assertIsNone(pair(self.data)["verified"])
+
+    def test_unknown_status_cannot_support_a_negative(self):
+        self.mem[-1]["evidence"] = []
+        self.assertFalse(pair(self.data)["stale_after_read"])
+        self.facts["actions"].append(dict(id="extra", minute=5, change="replacement"))
+        self.assertIsNone(pair(self.data)["stale_after_read"])
+        self.assertTrue(pair(self.data)["stale_action"])
+
+    def test_post_acceptance_action_does_not_change_delivery(self):
+        self.data["events"][5]["minute"] = 12
+        self.facts["minute"] = 12
+        self.action.pop("check")
+        self.action["minute"] = 11
+        self.assertFalse(pair(self.data)["used"])
+        self.assertFalse(pair(self.data)["stale_action"])
+
     def test_after_start_and_missing_reads(self):
         self.mem[1]["minute"] = 4
         self.mem[3]["minute"] = 9
@@ -168,6 +199,10 @@ class Evidence(unittest.TestCase):
         self.facts["delivered"] = False
         self.assertIsNone(pair(self.data)["delivery_miss"])
         self.assertIsNone(pair(self.data)["never_asked"])
+        self.mem.extend([dict(self.mem[0], id="first-assignment", minute=0, attempt="first"),
+                         dict(self.mem[2], id="other", minute=1, captured=1, attempt="first")])
+        self.facts["request"] = "other"
+        self.assertIsNone(pair(self.data)["delivery_miss"])
 
     def test_every_failure_has_a_replay(self):
         for k in (*PROBLEMS, *LOSSES, "failed_checks", "reopened"):
@@ -207,6 +242,10 @@ class Command(unittest.TestCase):
         self.assertNotIn("50000", json.dumps(counts))
         replay = self.run_cli(payload, "--regression", "stale_after_read")
         self.assertIn("stale_after_read", report(json.loads(replay.stdout)["demo"])["examples"])
+
+    def test_invalid_row_location_is_safe(self):
+        result = self.run_cli('{"private":{"events":[{"id":"private"}]}}')
+        self.assertEqual(result.stderr, "Invalid events row 1.\n")
 
     def test_fail_closed(self):
         for payload in ('{"private": {}, "private": {}}', '{"private":{"events":[{"id":"private"}]}}',

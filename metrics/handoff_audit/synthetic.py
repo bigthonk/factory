@@ -27,7 +27,7 @@ def scenario(failure):
     recorded = failure != "writer_omission"
     add(memory, 3, "available", evidence=["old"] if recorded else [])
     status = {"access_denied": "denied", "lookup_outage": "timeout",
-              "retrieval_miss": "no_hits"}.get(failure, "ok")
+              "retrieval_miss": "no_hits", "degraded_lookup": "degraded"}.get(failure, "ok")
     requested = recorded and failure not in ("never_asked", "connection_failed")
     delivered = requested and status == "ok" and failure != "delivery_miss"
     opened = delivered and failure != "unopened"

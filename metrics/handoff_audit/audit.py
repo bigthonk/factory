@@ -8,7 +8,7 @@ from .inputs import fields, first_acceptances, key, require, stream, validate
 STAGES = ("available", "delivered", "opened", "cited", "used", "verified")
 LOSSES = ("writer_omission", "never_asked", "retrieval_miss", "delivery_miss",
           "unopened", "unused", "stale_action", "stale_after_read")
-PROBLEMS = ("connection_failed", "access_denied", "lookup_outage", "failed",
+PROBLEMS = ("connection_failed", "access_denied", "lookup_outage", "degraded_lookup", "failed",
             "repeat_questions", "repeat_investigations", "review_rework")
 COSTS = ("actual", "estimated")
 
@@ -36,7 +36,9 @@ def action_results(facts, reads, authors, accepted, changes, landings):
     for action in facts["actions"]:
         old = action.get("superseded")
         stale.append(None if old is None else bool(old))
-        if old:
+        if old is None:
+            ignored.append(None)
+        elif old:
             # Cross-stream minute ties cannot prove the worker saw it first.
             opened = [e["minute"] for _, e in reads
                       if e["kind"] == "read" and old["correction"] in e["evidence"]]
@@ -48,7 +50,9 @@ def action_results(facts, reads, authors, accepted, changes, landings):
                 ignored.append(False)
         check = action.get("check")
         change = action["change"]
-        if change not in changes:
+        if changes is None:
+            verified.append(None)
+        elif change not in changes:
             verified.append(False)
         elif (check and check["by"] not in authors and check["minute"] >= accepted
               and action["minute"] <= landings[change]):
@@ -108,6 +112,7 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
         connection_failed=when(connected is not None, not connected),
         access_denied=when(statuses, "denied" in statuses),
         lookup_outage=when(statuses, any(s in ("unavailable", "timeout") for s in statuses)),
+        degraded_lookup=when(statuses, "degraded" in statuses),
         failed=outcome.get("failed"), review_rework=outcome.get("review_rework"),
         repeat_questions=outcome.get("repeat_questions"),
         repeat_investigations=outcome.get("repeat_investigations"),
@@ -132,8 +137,10 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
             continue
         if facts.get("recorded") is False:
             require(name not in (snapshot or set()) and not earlier)
-        for action in facts.get("actions", []):
-            require(start <= action["minute"] <= end)
+        if "actions" in facts:
+            for action in facts["actions"]:
+                require(start <= action["minute"] and (stop is None or action["minute"] <= stop))
+            facts = dict(facts, actions=[a for a in facts["actions"] if a["minute"] <= accepted])
         authors = sources | {worker} | {who for _, _, who in writers[name]}
         values = handoff(name, facts, rows, snapshot, authors, accepted, changes, landings)
         result["handoffs"].append(dict(
@@ -200,9 +207,9 @@ def compare(groups):
 def build(project, start, end, as_of):
     require(all(map(memory.is_count, (start, end, as_of))) and start < end <= as_of)
     fields(project, ("events",), ("memory", "audit"))
-    events = stream(project["events"], scorecard.validate, as_of)
-    mem = stream(project.get("memory", []), memory.validate, as_of)
-    audit = stream(project.get("audit", []), validate, as_of)
+    events = stream(project, "events", scorecard.validate, as_of)
+    mem = stream(project, "memory", memory.validate, as_of)
+    audit = stream(project, "audit", validate, as_of)
     raw, _, _, _, _, _ = scorecard.collect([e for _, e in events])
     ran = {(i, a) for i, r in raw.items() for a, span in r["attempts"].items() if scorecard.has_run(span)}
     assignments = {key(e) for _, e in mem if e["kind"] == "assigned"}
@@ -211,11 +218,17 @@ def build(project, start, end, as_of):
     sidecar = memory.collect(linked, ran)
     histories, records = defaultdict(list), defaultdict(list)
     extras, writers = defaultdict(list), defaultdict(list)
-    landings = {}
+    landings, contents = {}, defaultdict(set)
     for position, (n, e) in enumerate(events):
         histories[e["issue"]].append((position, n, e))
         if e["kind"] == "landed":
-            landings[e.get("change", e["issue"] + " unnamed")] = e["minute"]
+            change = e.get("change", e["issue"] + " unnamed")
+            landings[change] = e["minute"]
+            contents[change].add(change)
+            # Freeze each stack when its parent lands. A later child did
+            # not travel with that landing, even within the same minute.
+            if "into" in e and e["into"] not in landings:
+                contents[e["into"]].update(contents[change])
     for n, e in linked:
         records[key(e)].append((n, e))
         if e["kind"] == "wrote":
@@ -228,6 +241,9 @@ def build(project, start, end, as_of):
         accepted = events[position][1]["minute"]
         if not start <= accepted < end:
             continue
+        accepted_content = None
+        if name + " unnamed" not in changes:
+            accepted_content = set().union(*(contents[c] for c in changes))
         history = histories[name]
         before = [e for p, _, e in history if p <= position]
         delivery = scorecard.collect(before)[0][name]
@@ -241,7 +257,7 @@ def build(project, start, end, as_of):
             # Include final bills and stops for these attempts, even if recorded later.
             full = raw[name]["attempts"][a]
             attempt = attempt_report(full, sidecar.attempts.get(k), records[k], extras[k],
-                                     writers, accepted, changes, landings)
+                                     writers, accepted, accepted_content, landings)
             attempt["event_rows"] = [n for _, n, e in history if e.get("attempt", name + " unnamed") == a
                                      and e["kind"] in ("started", "stopped", "cost")]
             attempts.append(attempt)

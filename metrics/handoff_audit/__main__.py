@@ -3,7 +3,7 @@ import argparse
 import json
 
 from .audit import aggregate, build
-from .inputs import load, require
+from .inputs import RowError, load, require
 from .synthetic import scenario
 
 
@@ -32,6 +32,8 @@ def main():
             require(args.regression in report["examples"])
             report = scenario(args.regression)
         print(json.dumps(report, indent=2, allow_nan=False))
+    except RowError as error:
+        parser.exit(2, f"{error}\n")
     except (ValueError, TypeError, KeyError, OSError, RecursionError, OverflowError):
         parser.error("invalid input")
 
