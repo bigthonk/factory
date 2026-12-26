@@ -393,20 +393,32 @@ class HeldChange(Change):
     def check_verification(self):
         event = self.verification
         if event["revision"] != self.head or event.get("repair") != self.repair["id"]:
-            raise ValueError("verification must identify the repair and current head")
-        if identity(event, "verifier") in self.authors:
-            raise ValueError("an author cannot verify the repair")
-        if event.get("scope_only") is not True or "findings" not in event:
-            raise ValueError("expected confirmation of scope and an explicit findings list")
+            self.problems.append("verification must identify the repair and current head")
+        try:
+            if identity(event, "verifier") in self.authors:
+                self.problems.append("an author cannot verify the repair")
+        except ValueError as error:
+            self.problems.append(str(error))
+        if event.get("scope_only") is not True:
+            self.problems.append("expected confirmation of scope")
+        if "findings" not in event:
+            self.problems.append("expected an explicit findings list")
         results = {item["id"]: item for item in entries(event, "results")}
         if results.keys() != self.plan.keys():
-            raise ValueError("expected a result for exactly every planned finding")
-        for key, spec in self.plan.items():
-            item = results[key]
-            if proof(item, required=True)["command"] != spec["command"]:
-                raise ValueError(f"wrong verification command for {key}")
-            if choice(item, "result", ("passed", "failed")) == "failed":
-                self.problems.append(f"verification failed for {key}")
+            self.problems.append("expected a result for exactly every planned finding")
+        # A bad command or missing proof must not mask a reported failure.
+        for key, item in results.items():
+            try:
+                if choice(item, "result", ("passed", "failed")) == "failed":
+                    self.problems.append(f"verification failed for {key}")
+            except ValueError as error:
+                self.problems.append(f"{key}: {error}")
+            try:
+                command = proof(item, required=True)["command"]
+                if key in self.plan and command != self.plan[key]["command"]:
+                    self.problems.append(f"wrong verification command for {key}")
+            except ValueError as error:
+                self.problems.append(f"{key}: {error}")
 
     def summary(self):
         if self.landed:

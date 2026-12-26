@@ -430,6 +430,25 @@ class HeldTests(unittest.TestCase):
         self.assertIn("verification failed for lost", row["reason"])
         self.assertEqual(ids(row["unresolved"]), ["lost"])
 
+    def journal_with_retry(self):
+        events = journal()
+        events[1]["findings"].append(finding("retry"))
+        events[6]["decisions"].append(decision("retry", evidence=RAN, paths=["retry.py"],
+                                               command=FIXED["command"]))
+        events[7]["changes"].append({"id": "retry", "paths": ["retry.py"]})
+        return events
+
+    def test_multiple_verification_problems_are_reported_together(self):
+        events = self.journal_with_retry()
+        events[8]["scope_only"] = False
+        events[8]["results"][0]["evidence"]["command"] = "other"
+        events[8]["results"].append({"id": "retry", "result": "failed"})
+        row = self.row(events)
+        self.assertEqual(row["recommendation"], "escalate")
+        for message in ("confirmation of scope", "wrong verification command for lost",
+                        "verification failed for retry", "retry: expected nonempty text"):
+            self.assertIn(message, row["reason"])
+
     def test_missing_evidence_is_distinct_from_failure(self):
         for index, key in ((6, "decisions"), (8, "results")):
             events = journal()
@@ -455,11 +474,7 @@ class HeldTests(unittest.TestCase):
         self.assertIn("failed checks", self.row(events)["reason"])
 
     def test_exact_paths_for_each_upheld_id(self):
-        events = journal()
-        events[1]["findings"].append(finding("retry"))
-        events[6]["decisions"].append(decision("retry", evidence=RAN, paths=["retry.py"],
-                                               command=FIXED["command"]))
-        events[7]["changes"].append({"id": "retry", "paths": ["retry.py"]})
+        events = self.journal_with_retry()
         self.assertIn("expected a result", self.row(events)["reason"])
         events[8]["results"].append({"id": "retry", "result": "passed", "evidence": FIXED})
         self.assertEqual(self.row(events)["recommendation"], "operator decision")
