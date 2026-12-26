@@ -731,7 +731,8 @@ class SafetyAndSignalBoundaryTests(unittest.TestCase):
         self.assertEqual(row["active_blocked_slot_minutes"], 45)
         self.assertEqual(row["recovered_blocked_slot_minutes"], 10)
         self.assertEqual(report["summary"]["blocked_slot_minutes"], 55)
-        self.assertEqual(report["summary"]["overlap_deducted_minutes"], 25)
+        # Raw intervals on slot-1: active [15,60)=45, orphaned A [5,40)=35, resolved overlap [10,40)=30 -> 110-55=55 deducted.
+        self.assertEqual(report["summary"]["overlap_deducted_minutes"], 55)
 
     def test_recovered_live_stall_persists_in_historical_blocked_time(self):
         # Regression for S4: completing demo/alpha#13 at 62 turns its 17m live stall into recovered time.
@@ -1044,6 +1045,306 @@ class SafetyAndSignalBoundaryTests(unittest.TestCase):
         self.assertEqual(row["classification"], "missing_pr_link")
         self.assertEqual(row["age_since_useful_work_minutes"], 2)
         self.assertEqual(row["last_useful_work_kind"], "pr_updated_unlinked")
+
+    def test_premature_explicit_expiry_contradicting_live_deadline_blocks_reclaim(self):
+        # Regression for Round 3 B1.
+        data = _empty_export(now=6, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 4, "kind": "heartbeat",
+             "attempt": "att-1", "worker": "w1", "expires_minute": 9},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "ambiguous_ownership")
+        self.assertEqual(row["intervention"], "reconcile_ownership")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_work_at_exact_expiry_minute_suppresses_reclaim(self):
+        # Regression for Round 3 B2 (progress, attributed check, and ambiguous check at expiry minute).
+        base = _empty_export(now=6, repos=("demo/alpha",))
+        base["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+        ]
+        base["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        # Progress edit at exact minute 5.
+        d_prog = copy.deepcopy(base)
+        d_prog["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 5, "attempt": "att-1",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        r_prog = analyze(d_prog)
+        self.assertEqual(r_prog["issues"]["demo/alpha#1"]["intervention"], "inspect_live_worker")
+        self.assertFalse(r_prog["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+        # Attributed check at exact minute 5.
+        d_chk = copy.deepcopy(base)
+        d_chk["checks"] = [
+            {"id": "c1", "issue": "demo/alpha#1", "minute": 5, "attempt": "att-1",
+             "name": "unit", "kind": "passed"},
+        ]
+        r_chk = analyze(d_chk)
+        self.assertEqual(r_chk["issues"]["demo/alpha#1"]["intervention"], "inspect_live_worker")
+        self.assertFalse(r_chk["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+        # Ambiguous attempt-less check at exact expiry minute 5 across two attempts.
+        d_amb = copy.deepcopy(base)
+        d_amb["assignments"].append(
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 5, "kind": "reassigned",
+             "attempt": "att-2", "from_attempt": "att-1", "worker": "w2", "slot": "slot-2"}
+        )
+        d_amb["leases"].extend([
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 5, "kind": "claimed",
+             "attempt": "att-2", "worker": "w2", "expires_minute": 6},
+            {"id": "l4", "issue": "demo/alpha#1", "minute": 6, "kind": "expired",
+             "attempt": "att-2", "worker": "w2"},
+        ])
+        d_amb["checks"] = [
+            {"id": "c2", "issue": "demo/alpha#1", "minute": 5, "name": "unit", "kind": "passed"},
+        ]
+        r_amb = analyze(d_amb)
+        self.assertEqual(r_amb["issues"]["demo/alpha#1"]["intervention"], "inspect_live_worker")
+        self.assertFalse(r_amb["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+    def test_concurrent_builds_and_duplicate_checks_use_execution_counts(self):
+        # Regression for Round 3 B3.
+        base = _empty_export(now=6, repos=("demo/alpha",))
+        base["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+        ]
+        base["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        # Two builds started, only one finished -> second still open!
+        d_build = copy.deepcopy(base)
+        d_build["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 2, "attempt": "att-1",
+             "stage": "building", "kind": "build_started"},
+            {"id": "p2", "issue": "demo/alpha#1", "minute": 3, "attempt": "att-1",
+             "stage": "building", "kind": "build_started"},
+            {"id": "p3", "issue": "demo/alpha#1", "minute": 4, "attempt": "att-1",
+             "stage": "building", "kind": "build_finished", "outcome": "passed"},
+        ]
+        r_build = analyze(d_build)
+        self.assertTrue(r_build["issues"]["demo/alpha#1"]["active_build_or_check"])
+        self.assertFalse(r_build["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+        # Two checks started with identical name & revision, only one passed!
+        d_chk = copy.deepcopy(base)
+        d_chk["checks"] = [
+            {"id": "c1", "issue": "demo/alpha#1", "minute": 2, "attempt": "att-1",
+             "name": "unit", "revision": "rev-1", "kind": "started"},
+            {"id": "c2", "issue": "demo/alpha#1", "minute": 3, "attempt": "att-1",
+             "name": "unit", "revision": "rev-1", "kind": "started"},
+            {"id": "c3", "issue": "demo/alpha#1", "minute": 4, "attempt": "att-1",
+             "name": "unit", "revision": "rev-1", "kind": "passed"},
+        ]
+        r_chk = analyze(d_chk)
+        self.assertTrue(r_chk["issues"]["demo/alpha#1"]["active_build_or_check"])
+        self.assertFalse(r_chk["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+    def test_reclaim_checks_superseded_expiry_horizon_and_current_minute_snapshot(self):
+        # Regression for Round 3 B4: superseded attempt A expires at 19, B expires at 15,
+        # other sources observed at 16 -> lagging A's expiry horizon!
+        b4 = _empty_export(now=20, repos=("demo/alpha",))
+        b4["observed"] = {
+            "assignments": 16, "leases": 20, "progress": 16, "checks": 16, "prs": 16,
+        }
+        b4["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "reassigned",
+             "attempt": "att-B", "from_attempt": "att-A", "worker": "w2", "slot": "slot-2"},
+        ]
+        b4["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1", "expires_minute": 19},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2"},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 15, "kind": "expired",
+             "attempt": "att-B", "worker": "w2"},
+        ]
+        r4 = analyze(b4)
+        self.assertEqual(r4["issues"]["demo/alpha#1"]["classification"], "signal_unknown")
+        self.assertEqual(r4["issues"]["demo/alpha#1"]["intervention"], "refresh_signals")
+        self.assertFalse(r4["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+        # Regression for Round 3 B7: minute-6 export analyzed with now_override=7 cannot certify
+        # safe_to_reclaim (a replacement could have been claimed at minute 7!).
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Leases(root)
+            first = store.claim("demo/alpha#1")
+            store.advance(6)  # clock=6, first expired at 5
+            obs6, lease_ev6 = from_leases_db(root / "leases.sqlite", repo="demo/alpha")
+            self.assertEqual(obs6, 6)
+            # At minute 7, a replacement claims the issue in the live lease store.
+            store.advance(1)
+            replacement = store.claim("demo/alpha#1")
+            self.assertIsNotNone(replacement)
+
+            export = _empty_export(now=6, repos=("demo/alpha",))
+            export["assignments"] = [
+                {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+                 "attempt": first.attempt_id, "worker": f"attempt-{first.attempt_id}", "slot": "slot-1"},
+            ]
+            export["leases"] = lease_ev6
+            # Analyzing minute-6 export at now=7 must NOT say safe_to_reclaim!
+            r7 = analyze(export, now_override=7)
+            self.assertEqual(r7["issues"]["demo/alpha#1"]["classification"], "signal_unknown")
+            self.assertEqual(r7["issues"]["demo/alpha#1"]["intervention"], "refresh_signals")
+            self.assertFalse(r7["issues"]["demo/alpha#1"]["safe_to_reclaim"])
+
+    def test_recovered_stall_does_not_become_active_after_expiry(self):
+        # Regression for Round 3 S1: stall [20,30) recovered by edit at 30, orphan [45,50) active.
+        data = _empty_export(now=50, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1", "expires_minute": 45},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 30, "attempt": "att-1",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "orphaned_claim")
+        self.assertEqual(row["active_blocked_slot_minutes"], 5)
+        self.assertEqual(row["recovered_blocked_slot_minutes"], 10)
+        self.assertEqual(row["blocked_slot_minutes"], 15)
+
+    def test_resolved_duplicate_ownership_when_earlier_assignment_closes(self):
+        # Regression for Round 3 S2: release earlier attempt A at 20 while B stays open.
+        data = _empty_export(now=20, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "assigned",
+             "attempt": "att-B", "worker": "w2", "slot": "slot-2"},
+            {"id": "a3", "issue": "demo/alpha#1", "minute": 20, "kind": "released",
+             "attempt": "att-A", "reason": "cancelled"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1", "expires_minute": 30},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2", "expires_minute": 30},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 20, "kind": "cancelled",
+             "attempt": "att-A", "worker": "w1"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["active_blocked_slot_minutes"], 0)
+        self.assertEqual(row["recovered_blocked_slot_minutes"], 10)
+        self.assertEqual(row["blocked_slot_minutes"], 10)
+
+    def test_resolved_cross_issue_slot_conflict_persists_as_recovered(self):
+        # Regression for Round 3 S3.
+        base = _empty_export(now=19, repos=("demo/alpha",))
+        base["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-shared"},
+            {"id": "a2", "issue": "demo/alpha#2", "minute": 10, "kind": "assigned",
+             "attempt": "att-2", "worker": "w2", "slot": "slot-shared"},
+        ]
+        base["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1", "expires_minute": 30},
+            {"id": "l2", "issue": "demo/alpha#2", "minute": 10, "kind": "claimed",
+             "attempt": "att-2", "worker": "w2", "expires_minute": 30},
+        ]
+        r19 = analyze(base)
+        self.assertEqual(r19["summary"]["active_blocked_slot_minutes"], 9)
+
+        resolved = copy.deepcopy(base)
+        resolved["now_minute"] = 20
+        resolved["observed"] = {src: 20 for src in resolved["observed"]}
+        resolved["assignments"].append(
+            {"id": "a3", "issue": "demo/alpha#2", "minute": 20, "kind": "released",
+             "attempt": "att-2", "reason": "cancelled"}
+        )
+        resolved["leases"].append(
+            {"id": "l3", "issue": "demo/alpha#2", "minute": 20, "kind": "cancelled",
+             "attempt": "att-2", "worker": "w2"}
+        )
+        r20 = analyze(resolved)
+        self.assertEqual(r20["summary"]["active_blocked_slot_minutes"], 0)
+        self.assertEqual(r20["summary"]["recovered_blocked_slot_minutes"], 10)
+        self.assertEqual(r20["summary"]["blocked_slot_minutes"], 10)
+
+    def test_opening_pr_without_releasing_assignment_preserves_prior_live_stall(self):
+        # Regression for Round 3 S4.
+        data = copy.deepcopy(parse_json(SAMPLE.read_text(encoding="utf-8")))
+        data["prs"].append(
+            {"id": "pr-a13", "repo": "demo/alpha", "pr": 42, "minute": 62, "kind": "opened",
+             "issue": "demo/alpha#13", "link_strength": "stated", "attempt": "att-a13-1"}
+        )
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#13"]
+        self.assertEqual(row["classification"], "pr_opened")
+        self.assertEqual(row["active_blocked_slot_minutes"], 0)
+        self.assertEqual(row["recovered_blocked_slot_minutes"], 17)
+        self.assertEqual(row["blocked_slot_minutes"], 17)
+
+    def test_denied_checks_or_progress_surfaces_check_access_boundary_even_for_queued_issue(self):
+        # Regression for Round 3 S5.
+        data = _empty_export(now=60, repos=("demo/alpha",))
+        data["observed"]["checks"] = "denied"
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "queued"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "signal_unknown")
+        self.assertEqual(row["intervention"], "check_access_boundary")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_released_assignment_with_unfinished_build_is_not_stalled_intake(self):
+        # Regression for Round 3 S6.
+        data = _empty_export(now=30, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a0", "issue": "demo/alpha#1", "minute": 0, "kind": "queued"},
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 1, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 7, "kind": "released",
+             "attempt": "att-1", "reason": "abandoned"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 1, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 6, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 4, "attempt": "att-1",
+             "stage": "building", "kind": "build_started"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "live_stalled")
+        self.assertEqual(row["intervention"], "inspect_live_worker")
+        self.assertFalse(row["safe_to_reclaim"])
 
 
 class AdapterIntegrationTests(unittest.TestCase):
@@ -1446,6 +1747,124 @@ class AdapterIntegrationTests(unittest.TestCase):
             self.assertEqual(row["intervention"], "none")
             self.assertFalse(row["safe_to_reclaim"])
             self.assertEqual(row["blocked_slot_minutes"], 0)
+
+    def test_github_mixed_associations_pending_check_with_failure_and_reopened_issue(self):
+        # Regressions for Round 3 B5, B6, and S7.
+        snapshot = {
+            "": {"complete": True, "items": {"default_branch": "main"}},
+            "issues": {
+                "complete": True,
+                "items": {
+                    "1": {"number": 1, "state": "open", "state_reason": None},
+                    "2": {"number": 2, "state": "open", "state_reason": None},
+                    "3": {"number": 3, "state": "open", "state_reason": None},
+                    "4": {"number": 4, "state": "open", "state_reason": "reopened"},
+                },
+            },
+            "issues/events": {
+                "complete": True,
+                "items": {
+                    "1": {"event": "closed", "issue": 4, "at": "2026-01-09T00:05:00Z", "commit": "merge-14"},
+                    "2": {"event": "reopened", "issue": 4, "at": "2026-01-09T00:10:00Z", "commit": None},
+                },
+            },
+            "pulls": {
+                "complete": True,
+                "items": {
+                    # B5: PR #11 closes #1 AND mentions #2.
+                    "11": {
+                        "number": 11, "state": "open", "base": "main", "head": "head-11",
+                        "created_at": "2026-01-09T00:10:00Z", "merged_at": None,
+                        "merge_commit": None, "closes": [1], "mentions": [2], "replaces": [],
+                    },
+                    # B6: closed PR #12 for #3 has one failed check AND one still-running check.
+                    "12": {
+                        "number": 12, "state": "closed", "base": "main", "head": "head-12",
+                        "created_at": "2026-01-09T00:05:00Z", "merged_at": None,
+                        "merge_commit": None, "closes": [3], "mentions": [], "replaces": [],
+                    },
+                    # S7: merged PR #14 closed #4 at minute 5, before #4 reopened at minute 10.
+                    "14": {
+                        "number": 14, "state": "merged", "base": "main", "head": "head-14",
+                        "created_at": "2026-01-09T00:01:00Z", "merged_at": "2026-01-09T00:05:00Z",
+                        "merge_commit": "merge-14", "closes": [4], "mentions": [], "replaces": [],
+                    },
+                },
+            },
+            "pulls/11/commits": {"complete": True, "items": {"head-11": {}}},
+            "pulls/12/commits": {"complete": True, "items": {"head-12": {}}},
+            "pulls/14/commits": {"complete": True, "items": {"head-14": {}}},
+            "commits": {"complete": True, "items": {"root": {}, "merge-14": {}}},
+            "commits/head-11/check-runs": {"complete": True, "items": {}},
+            "commits/head-12/check-runs": {
+                "complete": True,
+                "items": {
+                    "1": {"id": 1, "suite": 1, "name": "lint", "revision": "head-12",
+                          "status": "completed", "conclusion": "failure"},
+                    "2": {"id": 2, "suite": 1, "name": "tests", "revision": "head-12",
+                          "status": "in_progress", "conclusion": None},
+                },
+            },
+            "commits/head-14/check-runs": {"complete": True, "items": {}},
+        }
+        gh = from_github_snapshot(snapshot, "example/widgets", 40, epoch_iso="2026-01-09T00:00:00Z")
+        self.assertIn("example/widgets#4", gh["reopened_issues"])
+
+        export = _empty_export(now=40, repos=("example/widgets",))
+        export["assignments"] = [
+            {"id": "a2", "issue": "example/widgets#2", "minute": 0, "kind": "assigned",
+             "attempt": "att-2", "worker": "w2", "slot": "slot-2"},
+            {"id": "a3", "issue": "example/widgets#3", "minute": 0, "kind": "assigned",
+             "attempt": "att-3", "worker": "w3", "slot": "slot-3"},
+            {"id": "a4r", "issue": "example/widgets#4", "minute": 10, "kind": "reopened"},
+            {"id": "a4", "issue": "example/widgets#4", "minute": 12, "kind": "assigned",
+             "attempt": "att-4", "worker": "w4", "slot": "slot-4"},
+        ]
+        export["leases"] = [
+            {"id": "l2", "issue": "example/widgets#2", "minute": 0, "kind": "claimed",
+             "attempt": "att-2", "worker": "w2"},
+            {"id": "l2e", "issue": "example/widgets#2", "minute": 5, "kind": "expired",
+             "attempt": "att-2", "worker": "w2"},
+            {"id": "l3", "issue": "example/widgets#3", "minute": 0, "kind": "claimed",
+             "attempt": "att-3", "worker": "w3"},
+            {"id": "l3e", "issue": "example/widgets#3", "minute": 5, "kind": "expired",
+             "attempt": "att-3", "worker": "w3"},
+            {"id": "l4", "issue": "example/widgets#4", "minute": 12, "kind": "claimed",
+             "attempt": "att-4", "worker": "w4"},
+            {"id": "l4e", "issue": "example/widgets#4", "minute": 17, "kind": "expired",
+             "attempt": "att-4", "worker": "w4"},
+        ]
+        export["prs"] = gh["prs"]
+        export["checks"] = gh["checks"]
+        report = analyze(export)
+
+        # B5: #1 is pr_opened, AND #2 keeps its uncertain mention -> missing_pr_link (NOT reclaimable).
+        self.assertEqual(report["issues"]["example/widgets#1"]["classification"], "pr_opened")
+        self.assertEqual(report["issues"]["example/widgets#2"]["classification"], "missing_pr_link")
+        self.assertFalse(report["issues"]["example/widgets#2"]["safe_to_reclaim"])
+
+        # B6: #3 has a pending check alongside a failed check on closed PR #12 -> inspect, NOT reclaimable!
+        self.assertTrue(report["issues"]["example/widgets#3"]["active_build_or_check"])
+        self.assertEqual(report["issues"]["example/widgets#3"]["intervention"], "inspect_live_worker")
+        self.assertFalse(report["issues"]["example/widgets#3"]["safe_to_reclaim"])
+
+        # S7: #4 was reopened after PR #14 merged -> NOT hidden as pr_opened; surfaces orphaned_claim!
+        self.assertEqual(report["issues"]["example/widgets#4"]["classification"], "orphaned_claim")
+
+    def test_from_scorecard_events_handles_stopped_without_started_end_to_end(self):
+        # Regression for Round 3 S8.
+        sc_events = [
+            {"id": "e1", "issue": "demo/alpha#1", "minute": 10, "kind": "stopped", "attempt": "att-missing"},
+        ]
+        assignments, checks = from_scorecard_events(sc_events, repo="demo/alpha")
+        export = _empty_export(now=20, repos=("demo/alpha",))
+        export["assignments"] = assignments
+        export["checks"] = checks
+        report = analyze(export)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "signal_unknown")
+        self.assertEqual(row["intervention"], "refresh_signals")
+        self.assertFalse(row["safe_to_reclaim"])
 
     def test_from_scorecard_events_alone_shows_missing_lease_signal(self):
         sc_events = [

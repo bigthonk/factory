@@ -64,8 +64,10 @@ existing interfaces read-only:
 
 - `metrics.scorecard.scorecard.covered_minutes` unions overlapping blocked
   intervals per slot so no slot can be double-counted.
-- `dispatcher.plan` validation primitives (`unique`, `fields`, `integer`) enforce
-  strict schema hygiene.
+- `dispatcher.plan` validation primitives (`unique`, `integer`) enforce strict
+  JSON duplicate-key rejection and nonnegative integer checks, alongside a
+  local redacted `require_fields` validator that never echoes repository names
+  or raw payloads in stderr diagnostics.
 - `metrics/pre_pr/adapters.py` provides read-only adapters from existing
   Factory components into pre-PR streams:
   - `from_leases_db(db_path, repo=..., worker_map=...)` opens a
@@ -80,18 +82,24 @@ existing interfaces read-only:
     calls `integrations.github.outcomes.reconstruct(snapshot)` and returns a
     structured dict (`prs`, `checks`, `observed_prs`, `observed_checks`,
     `prs_complete`, `checks_complete`, `incomplete_sources`,
-    `unidentified_links`). Incomplete pull/issue/event pages yield `prs = None`
-    (never a verified empty list), unknown check verdicts yield `checks = None`,
-    issues with `unidentified_links` or `unidentified_commits` emit
-    `unidentified_link` PR records suppressing reclaim, closed unmerged PRs
-    never reuse `created_at` as a closing timestamp, and entries without an
-    explicit `epoch_iso` mapping carry `time_known: false` so repeated polls
-    do not reset useful-work age.
+    `unidentified_links`, `reopened_issues`). Incomplete pull/issue/event pages
+    yield `prs = None` (never a verified empty list), unknown or incomplete
+    check-run pages yield `checks = None`, individual head check runs are
+    emitted so a failed check never hides a still-running check, uncertain
+    mentions on a PR that also closes another issue are preserved, issues with
+    `unidentified_links` or `unidentified_commits` emit `unidentified_link` PR
+    records suppressing reclaim, earlier merged PRs on `reopened` issues are
+    emitted as historical `closed` PRs so reopened work is never hidden, closed
+    unmerged PRs never reuse `created_at` as a closing timestamp, and entries
+    without an explicit `epoch_iso` mapping carry `time_known: false` so
+    repeated polls do not reset useful-work age.
   - `from_scorecard_events(events, repo=..., worker_map=..., slot_map=...)`
     returns `(assignments, checks)` validated via `scorecard.collect` and
     `scorecard.score_issue` so completion is emitted only for verified,
-    un-reopened acceptances that reached the default branch. Callers
-    assembling a pre-PR export from scorecard events alone must explicitly pass
+    un-reopened acceptances that reached the default branch. Reopened issues
+    emit `"reopened"`, and `stopped` events without a preceding `started`
+    preserve missing-start status cleanly in the analyzer. Callers assembling
+    a pre-PR export from scorecard events alone must explicitly pass
     `leases: None`, `progress: None`, and `prs: None` (with `null` observation
     timestamps) so absent signals remain visible. Both `from_leases_db` and
     `from_scorecard_events` default to attempt-scoped identities
@@ -128,7 +136,7 @@ No shared repository schema is modified. The local export object has:
 | `now_minute` | yes | Nonnegative integer observation clock (overridable via `--minute`). |
 | `repos` | yes | Nonempty list of authorized lowercase `owner/repo` names. Events outside this list are rejected. |
 | `observed` | yes | Object with all five keys (`assignments`, `leases`, `progress`, `checks`, `prs`). Each value is an integer minute, `null` (missing), `"denied"` (access refused), or a per-repo map covering every repo in `repos`. |
-| `assignments` | yes | List of assignment events (`queued`, `assigned`, `reassigned`, `released`, `completed`) or `null` when unavailable. |
+| `assignments` | yes | List of assignment events (`queued`, `reopened`, `assigned`, `reassigned`, `released`, `completed`) or `null` when unavailable. |
 | `leases` | yes | List of lease events (`claimed`, `heartbeat`, `expired`, `released`, `completed`, `cancelled`, optional `time_known` boolean defaulting to `true`) or `null`. |
 | `progress` | yes | List of worker stage/work events (`stage_entered`, `edit`, `commit`, `build_started`, `build_finished`, `branch_pushed`, `status_ping`) or `null`. |
 | `checks` | yes | List of check events (`started`, `passed`, `failed`, `cancelled`, optional `attempt`, `name`, `revision`, `time_known` boolean defaulting to `true`) or `null`. |
@@ -198,18 +206,23 @@ not reset useful work):
 | `live_stalled` | Lease is still live (or work occurred after lease expiry), but useful work exceeded stage stall baseline | `inspect_live_worker` | **no** |
 | `ambiguous_ownership` | Concurrent assignments/leases, worker mismatch, shared-slot collision, unassigned active lease, or ambiguous unlinked PR | `reconcile_ownership` | **no** |
 | `signal_unknown` | Missing, stale, future, or access-denied signal blocks a safe decision | `refresh_signals` or `check_access_boundary` | **no** |
-| `orphaned_claim` | All 5 signals fresh with `assignments`, `progress`, `checks`, and `prs` observed at or after the lease expiry minute; single open dispatcher assignment whose lease is strictly `expired` before `observed.leases`; no live, unconfirmed, or conflicting lease, post-expiry work, or unfinished build/check (including superseded attempts and ambiguous attempt-less checks) on the issue; unambiguous ownership; and no linked, candidate, or unidentified PR | `reclaim_and_requeue` | **yes** |
+| `orphaned_claim` | All 5 signals current (`observed == now_minute`) and covering the latest lease expiry across all attempts on the issue; single open dispatcher assignment whose lease is strictly `expired` with `expires <= observed.leases` (matching `workers.leases.Leases.advance()`); no live, unconfirmed, or conflicting lease, activity at or after expiry (`minute >= lease_ended_at`), or unfinished build/check (tracked by open-execution counts across all attempts and ambiguous attempt-less checks); unambiguous ownership; and no linked, candidate, or unidentified PR | `reclaim_and_requeue` | **yes** |
 
 **Live-task invariant:** `reclaim_and_requeue` is never recommended for any
-live lease, heartbeat/claim after terminal lease event, contradictory terminal
-lease sequence, lease predating its assignment, unconfirmed expiry or
-post-expiry work on any attempt, unfinished running build or check (tracked by
+live lease, premature explicit expiry contradicting a live deadline,
+heartbeat/claim after terminal lease event, contradictory terminal lease
+sequence, lease predating its assignment, unconfirmed expiry, activity at or
+after the expiry boundary (`minute >= lease_ended_at`) on any attempt,
+unfinished concurrent build or check (tracked by execution count and
 `(name, revision)` across all attempts and ambiguous attempt-less checks),
 completed/cancelled/released lease with an open assignment, unassigned expired
 lease, unleased worker activity, ambiguous ownership (including cross-repo
 shared-slot conflicts from open assignments or live leases under `--repo`),
-candidate/unidentified PR link, observation preceding the expiry minute, or
-missing/stale/denied signal.
+candidate/mentioned/unidentified PR link, snapshot lagging `now_minute` or any
+attempt's expiry horizon, or missing/stale/denied signal. Because analysis is
+point-in-time and read-only, `safe_to_reclaim: true` certifies only the
+observed snapshot; live reclamation must still revalidate lease state
+atomically against the authoritative lease store immediately before acting.
 
 ## Blocked slot-hours and no double counting
 
@@ -220,10 +233,12 @@ missing/stale/denied signal.
   without overlap (`total = union(active ∪ recovered)`,
   `recovered = total - active`), so `active + recovered == total` and no slot
   can ever exceed 1.0 blocked slot-hour per wall-clock hour.
-- Pre-expiry live stalls carry seamlessly into orphaned-claim active time when a
-  stalled lease expires without recovery, and recovered blocked slot-hours
-  preserve historical orphaned claims, stalled assigned-intake waits, resolved
-  concurrent-assignment overlaps, and recovered live-stall gaps. Unassigned
+- Only an uninterrupted live stall continuing into expiry carries into active
+  orphaned-claim time; earlier recovered stalls remain in recovered time.
+  Recovered blocked slot-hours preserve historical orphaned claims, stalled
+  assigned-intake waits, resolved same-issue and cross-issue slot overlaps
+  (regardless of which holder closed first), pre-PR stalls after a PR opens
+  without releasing the assignment, and recovered live-stall gaps. Unassigned
   queued items (`stalled_intake` before assignment) hold zero slots and
   contribute `0.00h`.
 

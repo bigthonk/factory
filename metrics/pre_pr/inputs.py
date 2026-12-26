@@ -24,6 +24,7 @@ ISSUE_RE = re.compile(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*#[1-9][0-9]*")
 
 ASSIGNMENT_KINDS = {
     "queued": ((), ()),
+    "reopened": ((), ()),
     "assigned": (("attempt", "worker"), ("slot", "reason")),
     "reassigned": (("attempt", "worker"), ("from_attempt", "slot", "reason")),
     "released": (("attempt",), ("reason",)),
