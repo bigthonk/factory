@@ -46,8 +46,9 @@ def run_worker(server, attempt, at, project=PROJECT):
     received = None
     if brief.status is Status.OK:
         # The synthetic worker consumes the citation before confirming receipt.
-        evidence = json.loads(dict(request.untrusted)["memory_brief"])
-        if evidence["source"] == "handoff:2" and evidence["revision"] == "current":
+        lines = dict(request.untrusted)["memory_brief"].splitlines()
+        if any(row["source"] == "handoff:2" and row["revision"] == "current"
+               for row in map(json.loads, lines)):
             received = request
     return capture(READER, config.endpoint, attempt, at, status=info,
                    document=doc, brief=brief, received=received)

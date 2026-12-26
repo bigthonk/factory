@@ -84,7 +84,8 @@ def capture(worker: str, endpoint: str, attempt: str, at: int, *,
     document = document if isinstance(document, Document) else None
     version = _release(status.version) if status else None
     identity = scope = None
-    if status and status.identity_trust == "credential" and len(status.chain) == 1:
+    if (status and status.identity_trust == "credential" and len(status.chain) == 1
+            and _name(status.chain[0])):
         identity = status.chain[0]
     if document:
         loc = document.location

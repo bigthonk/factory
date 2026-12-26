@@ -140,6 +140,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(stale["state"], "stale")
         self.assertIsNone(stale["last_successful_lookup"])
 
+    def test_worker_finds_citation_in_multiline_brief(self):
+        self.server.memory.notes[note_path(PROJECT)].append(RECORD.replace("2 B", "1 B"))
+        self.assertEqual(self.row(run_worker(self.server, "new", 98))["state"], "current")
+
+    def test_blank_identity_is_unverified(self):
+        for name in ("", "   "):
+            row = self.row(self.receipt(status=replace(self.info, chain=(name,))))
+            self.assertEqual(row["state"], "reachable_unverified")
+            self.assertIsNone(row["last_successful_lookup"])
+
     def test_delivery_requires_exact_request(self):
         for request in (None, replace(self.request, id="other"),
                         replace(self.request, untrusted=()),

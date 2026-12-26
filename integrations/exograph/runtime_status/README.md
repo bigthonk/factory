@@ -19,7 +19,7 @@ in its received request. Times are synthetic Unix seconds.
 | Snapshot | Local executable | Expected | Server | Last lookup | Receipt age (s) | State |
 | --- | --- | --- | --- | --- | --- | --- |
 | before | 1.10.0 | 1.10.0 | 1.9.0 | 100 | 5 | stale |
-| pending | 1.10.0 | 1.10.0 | unknown | unknown | unknown | unknown |
+| pending | 1.10.0 | 1.10.0 | null | null | null | unknown |
 | after | 1.10.0 | 1.10.0 | 1.10.0 | 115 | 5 | current |
 
 ## Opt in at the worker boundary
