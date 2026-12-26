@@ -20,14 +20,15 @@ def observations(project, now):
         problem = report.problem(report.age(now, observed[name]))
         if type(source["complete"]) is not bool:
             raise ValueError("expected boolean coverage")
+        # Validate and retain supplied observations even with incomplete coverage.
+        if source["data"] is not None:
+            data[name] = source["data"]
         if not source["complete"]:
             problems[name] = "partial"
         elif source["data"] is None:
             problems[name] = "missing"
-        else:
-            data[name] = source["data"]
-            if problem:
-                problems[name] = problem
+        elif problem:
+            problems[name] = problem
     return data, observed, problems
 
 
@@ -99,7 +100,9 @@ def export(bundle, now):
         queue = data.get("queue")
         if queue is not None and not isinstance(queue, dict):
             raise ValueError("expected queue map")
-        holds = {i: state for i, state in (queue or {}).items() if state in ("blocked", "umbrella")}
+        # Validate dispositions before withholding an unusable queue from preview.
+        report.inventory(queue, None, {})
+        holds = {i: state for i, state in (queue or {}).items() if state in report.HOLDS}
         # A minimum alone could hide a future timestamp behind a current one.
         times = [observed[key] for key in ("dispatcher", "assignments", "prs")]
         oldest = min(times) if None not in times else None

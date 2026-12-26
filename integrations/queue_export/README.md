@@ -70,17 +70,18 @@ oldest of the other three minutes. Each issue reserves the union of all
 active read and write scopes. Conflicting evidence stays visible in
 `claims`. An assignment with `expires <= minute` goes to `expired` and
 cannot cancel an independent dispatcher claim, another lease or an open PR.
-`holds` retains blocked and umbrella dispositions even when a claim takes
-precedence. `assigned_without_open_pr` lists active dispatcher or lease
-claims without an observed open PR. It cannot establish that a PR never
-existed.
+`holds` retains all explicit refill holds, including blocked and umbrella
+issues, even when a claim takes precedence. `assigned_without_open_pr`
+lists active dispatcher or lease claims without an observed open PR.
+It cannot establish that a PR never existed.
 
 Check `problems` for source gaps and `unknown` for the planner's reasons.
 Missing, partial, future or more than three minute old observations, a
 missing active scope or a claim against a verified completion prevent a
-deficit for that repository. Affected planner inputs are null. Treat
-claim records as partial evidence in that case. The no-PR list is null
-when inventory is unknown and empty only after a complete negative check.
+deficit for that repository. Affected planner inputs are null. Supplied
+rows still undergo validation and the audit retains active claims as
+partial evidence. The no-PR list is null when inventory is unknown and
+empty only after a complete negative check.
 Unknown reports exit 0. Invalid input or an unavailable audit destination
 exits 2 without a planner export.
 

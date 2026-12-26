@@ -124,6 +124,35 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(preview(result, 61)["projects"][APPLE]["deficit"], 15)
         self.assertIsNone(preview(result, 62)["projects"][APPLE]["deficit"])
 
+    def test_invalid_disposition_even_when_queue_is_unusable(self):
+        queue = self.apple["queue"]
+        queue["data"]["work-00"] = "unknown"
+        for minute in (56, 61, None):
+            queue["observed"] = minute
+            with self.subTest(minute=minute), self.assertRaises(ValueError):
+                export(self.bundle, 60)
+
+    def test_partial_sources_preserve_witnesses_and_validate_scopes(self):
+        self.apple["assignments"]["complete"] = False
+        self.apple["prs"]["complete"] = False
+        result, audit = export(self.bundle, 60)
+        self.assertIsNone(result["projects"][APPLE]["dispatcher"])
+        evidence = audit["projects"][APPLE]
+        self.assertEqual(evidence["problems"], dict(assignments="partial", prs="partial"))
+        self.assertEqual(evidence["claims"]["work-00"],
+                         [dict(self.assignments[0], source="assignments"),
+                          dict(self.prs[0], source="prs")])
+        self.prs[0]["writes"] = ["../outside"]
+        with self.assertRaises(ValueError):
+            export(self.bundle, 60)
+
+    def test_claims_do_not_hide_other_holds_in_the_audit(self):
+        self.apple["queue"]["data"]["work-00"] = "approval_required"
+        result, audit = export(self.bundle, 60)
+        excluded = preview(result, 60)["projects"][APPLE]["inventory"]["excluded"]
+        self.assertEqual(excluded["work-00"]["category"], "claimed")
+        self.assertEqual(audit["projects"][APPLE]["holds"]["work-00"], "approval_required")
+
     def test_gaps_stay_unknown_even_with_another_witness(self):
         self.prs[0]["writes"] = []
         self.check_unknown("prs", "missing_scope")
