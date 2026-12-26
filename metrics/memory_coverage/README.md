@@ -73,7 +73,8 @@ The job helper uses the audit writer's project-scoped digests. The join
 requires matching project, issue, attempt and boundary minute. Exact job
 replays and repeated item receipts count once. Conflicts, orphan receipts,
 mixed projects, wrong minutes, extra fields and invalid inputs exit 2.
-Omit `--receipts` if unavailable. No input jobs yields an empty timeline.
+Omit `--receipts` if unavailable. An empty jobs file yields an empty
+timeline. A missing jobs file is an error.
 
 ## Read the timeline
 

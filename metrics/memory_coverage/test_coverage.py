@@ -73,6 +73,20 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(row["outcomes"]["opted_out"], 2)
         self.assertIsNone(row["event"])
 
+    def test_missing_inventory_is_not_an_empty_project(self):
+        with self.assertRaises(ValueError):
+            report(project="p1", jobs=None)
+
+    def test_capture_limit_rejects_overflow_instead_of_dropping_delivery(self):
+        self.add("a")
+        self.deliver("a", captured=2**53 - 1)
+        self.assertEqual(self.read()["timeline"][0]["outcomes"], dict(fresh=1))
+        row = json.loads(self.receipts.read_text())
+        row["captured"] += 1
+        self.receipts.write_text(json.dumps(row))
+        with self.assertRaises(ValueError):
+            self.read()
+
     def test_hour_boundary_client_isolation_and_second_incident(self):
         self.add("a", 3599, Status.UNAVAILABLE)
         self.add("b", 3600, client="c2")

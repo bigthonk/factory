@@ -97,6 +97,7 @@ def classify(row, delivery):
 
 
 def inventory(path, project):
+    require(path is not None)
     jobs = {}
     for row in rows(path, "jobs", project):
         row["project"] = project
