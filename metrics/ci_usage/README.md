@@ -45,7 +45,7 @@ gh api "repos/$repo/actions/runs/$run/attempts/1" --jq '{id,workflow_id,head_sha
 gh api --paginate "repos/$repo/actions/runs/$run/attempts/1/jobs" --jq '{total_count,jobs:[.jobs[] | {id,name,status,conclusion,created_at,started_at,completed_at}]}'
 ```
 
-Map `id` to `run_id` and first-attempt `created_at` to `requested_at`. Collect each jobs response as one page. Repeat for the authorized inventory, including attempts that never started. Keep exports outside the repository. The CLI only reads local files. It cannot establish authorization, detect entirely omitted runs or recover annotations from a workflow title.
+Set `repository` to the repository label and `workflow` to the string form of `workflow_id`. Map `id` to `run_id` and first-attempt `created_at` to `requested_at`. Collect each jobs response as one page. Repeat for the authorized inventory, including attempts that never started. Keep exports outside the repository. The CLI only reads local files. It cannot establish authorization, detect entirely omitted runs or recover annotations from a workflow title.
 
 ### Interpret the comparison
 

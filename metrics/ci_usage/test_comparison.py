@@ -144,6 +144,19 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "both windows"):
             self.groups()
 
+    def test_replayed_job_lists_are_order_independent_but_must_agree(self):
+        self.editorial["required_checks"].append("classify")
+        self.editorial["classifier_jobs"].append("gate")
+        expected = self.groups()
+        duplicate = copy.deepcopy(self.editorial)
+        duplicate["required_checks"].reverse()
+        duplicate["classifier_jobs"].reverse()
+        self.after["attempts"].append(duplicate)
+        self.assertEqual(self.groups(), expected)
+        duplicate["classifier_jobs"].clear()
+        with self.assertRaisesRegex(ValueError, "conflicting comparison"):
+            self.groups()
+
     def test_disjoint_half_open_windows(self):
         self.after["start"] = self.before["start"]
         with self.assertRaisesRegex(ValueError, "non-overlapping"):
@@ -163,6 +176,9 @@ class ComparisonTests(unittest.TestCase):
         home = os.environ["HOME"]
         output = subprocess.check_output(command, cwd=home, text=True)
         self.assertIn("net -20.00", output)
+        self.assertIn("Modeled net total (s): 1770.00", output)
+        self.assertIn(self.before["start"], output)
+        self.assertIn(self.after["end"], output)
         self.assertIn("Savings unavailable", output)
         output = subprocess.check_output(command + ["--json"], cwd=home, text=True)
         self.assertEqual(json.loads(output)["groups"], self.groups())

@@ -297,12 +297,17 @@ def report(data):
 MATCH = ("repository", "workflow", "workflow_version", "route", "change_class")
 
 
-def job_names(value):
-    if value is None:
-        return set()
-    if not isinstance(value, list):
-        raise ExportError("expected list of job names")
-    return {label(name) for name in value}
+def comparison_metadata(item):
+    """Check and classifier lists are unordered, including across page replays."""
+    fields = MATCH + ("run_id", "run_attempt", "status", "conclusion")
+    result = {key: item.get(key) for key in fields}
+    for key in ("required_checks", "classifier_jobs"):
+        names = item.get(key)
+        if names is not None:
+            if not isinstance(names, list):
+                raise ExportError("expected list of job names")
+            result[key] = {label(name) for name in names}
+    return result
 
 
 def observe(item, requested, jobs, reasons):
@@ -316,9 +321,9 @@ def observe(item, requested, jobs, reasons):
         reasons.add("pending" if pending else "no successful run conclusion")
     if item["run_attempt"] != 1:
         reasons.add("retry")
-    required = job_names(item.get("required_checks"))
-    classifiers = job_names(item.get("classifier_jobs"))
-    known_classifiers = item.get("classifier_jobs") is not None
+    required = item.get("required_checks", set())
+    classifiers = item.get("classifier_jobs", set())
+    known_classifiers = "classifier_jobs" in item
     if not required or not known_classifiers:
         reasons.add("missing check or classifier inventory")
 
@@ -369,11 +374,10 @@ def observe(item, requested, jobs, reasons):
 def cohorts(data, bounds, seen_jobs, seen_attempts):
     _, attempts = index_export(data)
     items = {}
-    fields = MATCH + ("status", "conclusion", "required_checks", "classifier_jobs")
     for item in data["attempts"]:
         key = item["repository"], item["run_id"], item["run_attempt"]
-        saved = items.setdefault(key, item)
-        if any(saved.get(field) != item.get(field) for field in fields):
+        metadata = comparison_metadata(item)
+        if items.setdefault(key, metadata) != metadata:
             raise ExportError("conflicting comparison metadata")
 
     groups = defaultdict(list)
@@ -426,10 +430,14 @@ def compare(before, after):
                          net_per_run_s=net, net_total_s=net * new["eligible"],
                          required_saved_per_run_s=a["required_s"] - b["required_s"])
         groups.append(dict(zip(MATCH, key), before=old, after=new, modeled=model))
-    return {"groups": groups}
+    return {"before": [before["start"], before["end"]],
+            "after": [after["start"], after["end"]], "groups": groups}
 
 
 def print_comparison(result):
+    for side in ("before", "after"):
+        start, end = result[side]
+        print(f"{side} requests in [{start}, {end})")
     if not result["groups"]:
         print("No attempts in either window. Savings unavailable.")
     for row in result["groups"]:
@@ -452,6 +460,7 @@ def print_comparison(result):
             print("  Modeled savings per run (s): gross {gross_per_run_s:.2f}, "
                   "classifier delta {classifier_delta_s:.2f}, net {net_per_run_s:.2f}, "
                   "required {required_saved_per_run_s:.2f}".format(**row["modeled"]))
+            print("  Modeled net total (s): {net_total_s:.2f}".format(**row["modeled"]))
 
 
 def print_summary(result):
