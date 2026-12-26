@@ -121,6 +121,38 @@ class Operations(unittest.TestCase):
         self.assertIn("adjudicate · 5 rounds · 1 unresolved", build.render(self.view()))
         self.assertTrue(any("unknown (stale)" in x for x in self.view()["capacity"]))
 
+    def test_each_configured_ownership_source_must_be_complete(self):
+        self.write("queue.json", queue(1))
+        self.project["leases"] = "leases.sqlite"
+        db = self.folder / "leases.sqlite"
+        for content in (None, b"", b"truncated"):
+            with self.subTest(content=content):
+                if content is not None:
+                    db.write_bytes(content)
+                store = self.store()
+                self.assertEqual(self.counts(store), [1, 0, 0, 0])
+                self.assertIn("Runnable", store["unknown"])
+                self.assertIn("Claimed · Unknown", build.render(self.view()))
+        db.unlink()
+        Leases(self.folder)
+        self.assertEqual(self.store()["unknown"], set())
+
+        snapshot = json.loads(plan.SAMPLE.read_text())
+        self.write("queue.json", plan.plan(snapshot))
+        self.assertEqual(self.store()["unknown"], {"Claimed"})
+        self.assertIn("Claimed · Unknown", build.render(self.view()))
+        self.write("queue.json", snapshot)
+        self.assertEqual(self.store()["unknown"], set())
+        self.assertEqual(self.store()["lanes"]["Claimed"][0].issue, "payments-api")
+        self.project["dispatcher"] = "missing"
+        self.assertIn("Claimed", self.store()["unknown"])
+
+    def test_unreadable_review_can_change_observed_assignments(self):
+        self.write("queue.json", queue(1))
+        self.project["reviews"] = "missing"
+        self.assertIn("Runnable", self.store()["unknown"])
+        self.assertIn("Awaiting review · Unknown", build.render(self.view()))
+
     def test_provider_freshness_is_recomputed(self):
         self.settings["quota"] = "observations.json"
         row = dict(provider="claude", pool="sample", source="fixture", funding="allowance",

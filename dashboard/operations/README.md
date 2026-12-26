@@ -124,11 +124,20 @@ even when stale. Refresh and rebuild to see changes. Optional `since` maps a lan
 heading and issue to the minute that wait began. Omit uncertain starts. The oldest
 age is unknown if any observed member lacks a start. Dispatch wait counts are
 passes, and lease deadlines can move with heartbeats. Neither gives a start time.
+Review event minutes measure source freshness only. For review age, set `since`
+to the start of the current wait. Later events can leave the recommendation
+unchanged, so the latest event need not mark the start of a wait.
 
 **Coverage.** A valid snapshot with no tasks shows an empty queue. A populated
 queue may have zero runnable issues. Missing, blank or unreadable sources are
 flagged and supply no negative evidence. A router export with an empty issues
 map records zero reported reviews. A blank events file leaves review unknown.
-Partial counts cover observed issues only. Source precedence does not recompute a
-plan, release slots or verify completeness. Divergent snapshots can disagree,
-so consult the underlying workflow before acting.
+Partial counts cover observed issues only. Claims require at least one ownership
+source and complete coverage from every configured dispatcher and lease source.
+A dry run alone cannot supply all claims, even alongside a valid lease copy.
+A failed lease copy also leaves runnable and blocked counts incomplete.
+If a configured review export fails, observed assignments and claims are marked
+partial because an unseen review could change their status. Omit an optional
+source only when it does not apply to that project. Source precedence does not
+recompute a plan, release slots or verify completeness. Divergent snapshots can
+disagree, so consult the underlying workflow before acting.

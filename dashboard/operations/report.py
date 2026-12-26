@@ -239,10 +239,17 @@ def project(folder, config, minute):
         unknown.update(("Runnable", "Blocked"))
     if "reviews" not in feeds:
         unknown.update(("Awaiting review", "Blocked"))
-    if not any(feeds[name].complete for name in ("leases", "dispatcher") if name in feeds):
+        if config.get("reviews") is not None:
+            # Missing review actions may supersede any observed assignment or claim.
+            unknown.update(lane for lane in ("Runnable", "Claimed") if lanes[lane])
+    owners = {name for name in ("dispatcher", "leases") if config.get(name) is not None}
+    incomplete = {name for name in owners if name not in feeds or not feeds[name].complete}
+    if not owners or incomplete:
         unknown.add("Claimed")
-    if "leases" in feeds and not feeds["leases"].complete:
-        unknown.update(("Claimed", "Runnable"))
+    if "leases" in incomplete:
+        unknown.add("Runnable")
+        if "leases" not in feeds:
+            unknown.add("Blocked")
     return dict(lanes=lanes, notes=notes, unknown=unknown, has_data=bool(feeds),
                 total=sum(map(len, lanes.values())))
 
