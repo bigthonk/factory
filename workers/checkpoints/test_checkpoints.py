@@ -37,7 +37,7 @@ def interrupted_save(root, attempt, request, ready):
         save(Leases(root), attempt, **request)
 
 
-class Checkpoints(unittest.TestCase):
+class CheckpointFixture(unittest.TestCase):
     def setUp(self):
         home = TemporaryDirectory()
         self.addCleanup(home.cleanup)
@@ -84,6 +84,22 @@ class Checkpoints(unittest.TestCase):
             input=data, capture_output=True,
         )
 
+    def interrupt(self, request):
+        ctx = multiprocessing.get_context("spawn")
+        ready = ctx.Event()
+        worker = ctx.Process(target=interrupted_save, args=(self.root, self.attempt, request, ready))
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(timeout=10))
+            self.assertTrue((self.root / (self.attempt + ".pending")).stat().st_size)
+        finally:
+            if worker.is_alive():
+                worker.kill()
+            worker.join(timeout=10)
+        self.assertEqual(worker.exitcode, -signal.SIGKILL)
+
+
+class Checkpoints(CheckpointFixture):
     def test_command_distinguishes_missing_from_failed_and_preserves_evidence(self):
         initial = json.loads(self.cli("handoff").stdout)
         self.assertEqual(initial["status"], "missing")
@@ -128,18 +144,7 @@ class Checkpoints(unittest.TestCase):
         original = self.read()
         request = self.request()
         request["progress"]["next"] = "later"
-        ctx = multiprocessing.get_context("spawn")
-        ready = ctx.Event()
-        worker = ctx.Process(target=interrupted_save, args=(self.root, self.attempt, request, ready))
-        worker.start()
-        try:
-            self.assertTrue(ready.wait(timeout=10))
-            self.assertTrue((self.root / (self.attempt + ".pending")).stat().st_size)
-        finally:
-            if worker.is_alive():
-                worker.kill()
-            worker.join(timeout=10)
-        self.assertEqual(worker.exitcode, -signal.SIGKILL)
+        self.interrupt(request)
         self.assertEqual(self.read(), original)
         self.assertEqual(original["status"], "reusable")
         self.git("branch", "-f", "main", "HEAD")

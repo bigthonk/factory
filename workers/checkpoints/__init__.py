@@ -6,7 +6,7 @@ import re
 import stat
 
 from workers.leases import Leases
-from .tree import observe, valid_tree
+from .tree import observe, valid_paths, valid_tree
 
 
 LIMIT = 65536
@@ -25,15 +25,26 @@ def _validate(progress):
             or not _label(progress["next"]) or progress["next"] in completed
             or type(checks) is not dict or len(checks) > 64):
         raise ValueError("invalid progress")
+    dependencies = set()
     for name, check in checks.items():
-        if (not _label(name) or type(check) is not dict or set(check) != {"result", "evidence"}
+        if (not _label(name) or type(check) is not dict
+                or not {"result", "evidence"} <= set(check)
                 or check["result"] not in ("pass", "fail")):
             raise ValueError("invalid check")
+        extra = set(check) - {"result", "evidence"}
+        if extra == {"kind", "inputs"} and check["kind"] == "observation":
+            if not check["inputs"] or not valid_paths(check["inputs"]):
+                raise ValueError("invalid inputs")
+            dependencies.update(check["inputs"])
+        elif extra and not (extra == {"kind"} and check["kind"] == "approval"):
+            raise ValueError("invalid check fields")
         evidence = check["evidence"]
         if evidence is not None and not (
             type(evidence) is str and re.fullmatch(r"evidence-[0-9]{1,10}", evidence)
         ):
             raise ValueError("invalid evidence reference")
+    if len(dependencies) > 128:
+        raise ValueError("too many dependencies")
 
 
 def _unique(pairs):
@@ -61,11 +72,15 @@ def _owner(db, attempt):
     return row[0]
 
 
-def _observe(leases, attempt, base):
-    # Don't probe another workspace or hold up heartbeats while Git runs.
-    info = leases.root.stat()
+def _private(root):
+    info = root.stat()
     if info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise PermissionError("expected a private lease root")
+
+
+def _observe(leases, attempt, base):
+    # Don't probe another workspace or hold up heartbeats while Git runs.
+    _private(leases.root)
     with leases._transaction() as db:
         _owner(db, attempt)
     return observe(leases.root / attempt, base)
@@ -128,24 +143,32 @@ def save(leases: Leases, attempt: str, *, version, tree, progress, base="main"):
     return version + 1
 
 
+def _latest(db, root, attempt):
+    issue = _owner(db, attempt)
+    candidates = db.execute(
+        """SELECT attempt_id FROM attempts WHERE issue = ?
+           AND (attempt_id = ? OR state = 'expired') ORDER BY retry DESC""",
+        (issue, attempt),
+    )
+    for (source,) in candidates:
+        if type(source) is not str or not re.fullmatch(r"[a-f0-9]{32}", source):
+            raise ValueError("invalid checkpoint source")
+        record = _read(root, source)
+        if record:
+            return record
+    return None
+
+
 def handoff(leases: Leases, attempt: str, *, base="main"):
     """Return the latest same-issue investigation, with explicit reuse status."""
     tree = _observe(leases, attempt, base)
     with leases._transaction() as db:
-        issue = _owner(db, attempt)
-        candidates = db.execute(
-            """SELECT attempt_id FROM attempts WHERE issue = ?
-               AND (attempt_id = ? OR state = 'expired') ORDER BY retry DESC""",
-            (issue, attempt),
-        )
-        for (source,) in candidates:
-            record = _read(leases.root, source)
-            if record:
-                break
-        else:
+        record = _latest(db, leases.root, attempt)
+        if record is None:
             return dict(status="missing", version=0, tree=tree, checkpoint=None, reasons=[])
 
     reasons = []
+    source = record["attempt"]
     saved = record["tree"]
     if source != attempt:
         reasons.append("expired_lease")
@@ -154,6 +177,8 @@ def handoff(leases: Leases, attempt: str, *, base="main"):
     if tree is None:
         reasons.append("tree_unavailable")
     else:
+        if tree.get("repository") != saved.get("repository"):
+            reasons.append("changed_repository")
         if tree["dirty"]:
             reasons.append("dirty_tree")
         if tree["base"] != saved["base"]:
