@@ -74,6 +74,22 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(row["outcomes"]["opted_out"], 2)
         self.assertIsNone(row["event"])
 
+    def test_known_outages_without_server_metadata_and_partial_lookup(self):
+        self.add("timeout", lookup=Status.TIMEOUT)
+        self.add("outage", lookup=Status.UNAVAILABLE)
+        self.add("partial", lookup=Status.DEGRADED)
+        self.add("absent", lookup=None)
+        for line in self.jobs.read_text(encoding="ascii").splitlines()[:2]:
+            worker = json.loads(line)["runtime"]
+            self.assertEqual(worker["state"], "unknown")
+            self.assertIsNone(worker["server_version"])
+            self.assertIsNone(worker["scope_id"])
+        row, = self.read()["timeline"]
+        self.assertEqual(row["outcomes"], dict(transport_failure=2, partial_lookup=1,
+                                              absent_telemetry=1))
+        self.assertEqual((row["failures"], row["observed"], row["eligible"]), (3, 3, 4))
+        self.assertEqual(row["event"], "warning")
+
     def test_missing_inventory_is_not_an_empty_project(self):
         with self.assertRaises(ValueError):
             report(project="p1", jobs=None)

@@ -18,6 +18,8 @@ def runtime(attempt, at, lookup=Lookup.OK, *, version="1.2.0", age=0, received=T
     status = Status(version, "reader", ("reader",), "credential", ("notes",), (), 0, 0, 0, 1, 1)
     document = Document(Location(note=note_path(target.repository), vault="notes", checksum="v1"),
                         "example", False, None, False, ())
+    if lookup in (Lookup.TIMEOUT, Lookup.UNAVAILABLE):
+        status = document = None  # No response, only the local preflight result.
     brief = Brief(lookup, "example" if lookup == Lookup.OK else "")
     request = Request(attempt, "A", "default", "Check format", Budget(1, 1, 10, 10),
                       untrusted=(("memory_brief", brief.text),))
