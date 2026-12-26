@@ -31,7 +31,7 @@ class CoverageTests(unittest.TestCase):
         worker = None if lookup is None else runtime(name, at, lookup, **options)
         row = job(project=project, issue="A", attempt=name, at=at, enabled=enabled,
                   passed=passed, runtime=worker, cached=cached, failure=failure, client=client)
-        with self.jobs.open("a") as stream:
+        with self.jobs.open("a", encoding="ascii") as stream:
             stream.write(json.dumps(row) + "\n")
 
     def deliver(self, name, minute=0, delivered=True, project="p1", evidence="item", **extra):
@@ -41,10 +41,11 @@ class CoverageTests(unittest.TestCase):
     def read(self, **kwargs):
         return report(project="p1", jobs=self.jobs, receipts=self.receipts, **kwargs)
 
-    def cli(self, *args):
+    def cli(self, *args, with_receipts=True):
+        source = ["--receipts", self.receipts] if with_receipts else []
         return subprocess.run([sys.executable, "-m", "metrics.memory_coverage", "--project", "p1",
-                               "--jobs", self.jobs, "--receipts", self.receipts, *args],
-                              capture_output=True, text=True)
+                               "--jobs", self.jobs, *source, *args],
+                              capture_output=True, encoding="utf-8")
 
     def test_green_outage_mixed_releases_cached_then_fresh(self):
         fixture(self.jobs, self.receipts)
@@ -77,13 +78,25 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report(project="p1", jobs=None)
 
+    def test_optional_audit_file(self):
+        self.add("a")
+        self.add("b", lookup=Status.NO_HITS)
+        self.receipts.unlink()
+        result = report(project="p1", jobs=self.jobs)
+        row, = result["timeline"]
+        self.assertEqual(row["outcomes"], dict(absent_telemetry=1, no_relevant_match=1))
+        self.assertEqual(row["audit"], dict(missing=2))
+        cli = self.cli(with_receipts=False)
+        self.assertEqual(cli.returncode, 0)
+        self.assertEqual(json.loads(cli.stdout), result)
+
     def test_capture_limit_rejects_overflow_instead_of_dropping_delivery(self):
         self.add("a")
         self.deliver("a", captured=2**53 - 1)
         self.assertEqual(self.read()["timeline"][0]["outcomes"], dict(fresh=1))
-        row = json.loads(self.receipts.read_text())
+        row = json.loads(self.receipts.read_text(encoding="ascii"))
         row["captured"] += 1
-        self.receipts.write_text(json.dumps(row))
+        self.receipts.write_text(json.dumps(row), encoding="ascii")
         with self.assertRaises(ValueError):
             self.read()
 
@@ -173,11 +186,11 @@ class CoverageTests(unittest.TestCase):
         self.deliver("other")
         with self.assertRaises(ValueError):
             self.read()
-        self.receipts.write_text("")
+        self.receipts.write_text("", encoding="ascii")
         self.deliver("a", project="p2")
         with self.assertRaises(ValueError):
             self.read()
-        self.receipts.write_text("")
+        self.receipts.write_text("", encoding="ascii")
         self.add("a", project="p2")
         with self.assertRaises(ValueError):
             self.read()
@@ -190,10 +203,10 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), self.read(minimum=1))
         self.assertNotIn("unshared", result.stdout)
         self.assertNotIn("attempt", result.stdout)
-        row = json.loads(self.jobs.read_text())
+        row = json.loads(self.jobs.read_text(encoding="ascii"))
         row["runtime"]["extra"] = "unshared"
         for bad in (json.dumps(row), '{"client":"c1","client":"unshared"}', "unshared"):
-            self.jobs.write_text(bad)
+            self.jobs.write_text(bad, encoding="ascii")
             error = self.cli()
             self.assertEqual(error.returncode, 2)
             self.assertEqual(error.stdout, "")
