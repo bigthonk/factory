@@ -76,9 +76,11 @@ These fields extend the workflow locally. No shared schema changes.
 
 An evaluated preview exits 0 even if empty. Holds distinguish `blocked`,
 `unknown` and `stale` in order of composition failure, mergeability, review,
-checks, dependencies and paths. Malformed JSON, duplicate keys, a supplied
-non-null inventory of the wrong type, missing or duplicate branch names,
-invalid head rows or invalid receipt structure exit 2 without a preview.
+checks, dependencies and paths. Missing or null snapshot fields give
+`unknown_snapshot`. Malformed JSON, duplicate keys or tips, a supplied
+non-null snapshot or inventory of the wrong type, missing or duplicate
+head names, invalid head rows or invalid receipt structure exit 2 without
+a preview.
 
 ## Ordering and cost model
 

@@ -64,6 +64,15 @@ class Replay(unittest.TestCase):
         self.assertEqual(estimate, dict(fifo_group=["notes", "api"], fifo_invalidated=2,
                                         proposed_invalidated=1, saved=1))
 
+    def test_returned_groups_are_independent_copies(self):
+        self.data["reports"] = [self.report("notes", "api")]
+        original = deepcopy(self.data)
+        result = plan(self.data)
+        result["next_group"].append("extra")
+        self.assertEqual(result["estimate"]["fifo_group"], ["notes", "api"])
+        result["estimate"]["fifo_group"].clear()
+        self.assertEqual(self.data, original)
+
     def test_same_file_and_ancestor_even_if_combined_check_passed(self):
         self.data["reports"] = [self.report("notes", "docs")]
         for path, expected in [("guide.md", ["notes"]), ("guide.md/file", ["notes"]),
@@ -189,6 +198,14 @@ class Replay(unittest.TestCase):
             self.assertNotIn("revisions", result)
             self.assertEqual(result["work"]["heads"], 0)
             self.assertEqual(result["work"]["trials"], 0)
+
+    def test_malformed_snapshot_vs_unavailable(self):
+        repeated = dict(self.pin["revisions"], api="m1")
+        for field in ("snapshot", "current"):
+            for value in ("bad", dict(self.pin, revisions=repeated), dict(self.pin, repo=[])):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    plan(dict(self.data, **{field: value}))
+            self.assertEqual(plan(dict(self.data, **{field: None}))["status"], "unknown_snapshot")
 
     def test_advancing_base_and_bounded_recomputation(self):
         self.current["revisions"]["main"] = "m2"

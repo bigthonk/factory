@@ -15,12 +15,19 @@ def valid_tips(tips):
             and len(set(tips.values())) == len(tips))
 
 
-def valid_pin(pin):
-    if not isinstance(pin, dict) or not all(map(label, (
-            pin.get("repo"), pin.get("base"), pin.get("generation")))):
+def complete_pin(pin):
+    if pin is None:
         return False
+    if not isinstance(pin, dict):
+        raise ValueError
+    for key in ("repo", "base", "generation"):
+        if pin.get(key) is not None and not label(pin[key]):
+            raise ValueError
     tips = pin.get("revisions")
-    return valid_tips(tips) and pin["base"] in tips
+    if tips is not None and not valid_tips(tips):
+        raise ValueError
+    return (tips is not None and pin.get("base") in tips
+            and pin.get("repo") is not None and pin.get("generation") is not None)
 
 
 def valid_path(path):
@@ -166,7 +173,7 @@ def choose(ready, clean):
         rank = (-len(group), [positions[name] for name in group])
         if rank < best_rank:
             best, best_rank = group, rank
-    return best, fifo
+    return best.copy(), fifo.copy()
 
 
 def plan(data):
@@ -178,7 +185,7 @@ def plan(data):
     if not isinstance(data, dict):
         raise ValueError
     pin, current = data.get("snapshot"), data.get("current")
-    if not valid_pin(pin) or not valid_pin(current):
+    if not all((complete_pin(pin), complete_pin(current))):
         return reject("unknown_snapshot")
     if pin["repo"] != current["repo"] or pin["base"] != current["base"]:
         return reject("scope_mismatch")
