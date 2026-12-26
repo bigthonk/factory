@@ -21,7 +21,8 @@ isolated temporary homes, and a controlled integer clock.
 
 Expect all four suites to end in `OK`, followed by one sanitized JSON report
 with `"state": "passed"`, `unique_assignments: 6`, `total_launches: 6`, and
-`writes: 0`. All results are synthetic.
+`writes: 0`. The CLI exits `0` only when `"state"` is `"passed"` and exits `1`
+for `"failed"` or `"unknown"` outcomes. All results are synthetic.
 
 ## Default rehearsal sequence
 
@@ -54,8 +55,9 @@ real trusted launcher:
    and after refresh or revocation events. Do not add an unverified or
    wrong-project candidate to the scope's coverage inventory.
 2. **Stage and verify before switching.** Open a fresh read-only client session
-   with the replacement credential. Check `identity_trust == "credential"`, a
-   distinct authenticated identity, `role == "reader"`, the exact target vault,
+   with the replacement credential. Reject any previously issued or revoked
+   credential value (tracked only by digest). Check `identity_trust == "credential"`,
+   a distinct authenticated identity, `role == "reader"`, the exact target vault,
    empty `write_vaults`, the expected server release, the exact project note
    path (`factory/<owner>/<project>/handoffs.md`), and a fresh current citation
    that was not present in prior reads. Never reuse a warm cache or old
@@ -63,15 +65,19 @@ real trusted launcher:
 3. **Cut over only at the assignment boundary.** Queue a verified replacement
    and apply it only before starting a new assignment, never mid-attempt:
    - re-check that the staged generation is still authorized under the renewal
-     monitor (not revoked, expired, or under unknown skew),
+     monitor (keep it pending if only waiting for skew-adjusted activation;
+     abandon it and exclude it from actionable coverage if revoked, expired, or
+     under unknown skew),
    - switch `MemoryConfig` to the new generation's `identity` and `secret_ref`,
    - invalidate any cached brief from the prior generation, and
    - call `supervisor.credentials_replaced()` so a latched refusal clears cleanly.
-4. **Retire and prove refusal of the old credential.** Withdraw the old grant
-   after cutover and probe it in a fresh session. Retain only sanitized refusal
-   metadata (generation alias, timestamp, HTTP 401 `credential_refused`) and
-   record the refusal in the renewal inventory. Clear retired secrets from
-   memory after probing.
+4. **Retire and prove refusal of the old credential.** Only after cutover
+   activates, withdraw the old grant and probe it in a fresh session. Retain
+   only sanitized refusal metadata (generation alias, timestamp, HTTP 401
+   `credential_refused`) and record the refusal in the renewal inventory. An
+   inconclusive outage probe (`state="unknown"`) may be retried within a small
+   probe bound until explicit refusal is confirmed; clear the retired secret
+   immediately on confirmation or bound exhaustion.
 5. **Keep workers isolated and able to run without memory.** Pass only
    `result.untrusted()` (`memory_brief`) to the child worker, keep provider
    direct memory access `disabled` per [provider isolation](../../providers/memory/README.md),
@@ -83,9 +89,11 @@ real trusted launcher:
 ## Access boundaries
 
 - **Read-only scope**: the launcher rejects any staged principal with non-empty
-  `write_vaults`, unexpected `vaults`, non-`reader` role, reused identity, or
-  wrong project note path. The fixture asserts `writes == 0` and only `status`
-  and `read` tool calls.
+  `write_vaults`, unexpected `vaults`, non-`reader` role, reused identity or
+  previously issued credential, or wrong project note path, and re-enforces
+  the same exact-vault, read-only, release, and note-location checks on every
+  fresh assignment read via `worker_read.preflight(..., project=...)`. The
+  fixture asserts `writes == 0` and only `status` and `read` tool calls.
 - **Authorization-bound cache**: cache receipts pin `(generation, MemoryConfig,
   checked, auth_until, sha256(bytes))` privately inside the launcher. Warm hits
   are refused if `now >= auth_until`, if the generation is revoked, if clock
@@ -105,7 +113,7 @@ real trusted launcher:
 | --- | --- | --- |
 | Renewal monitor (`renewal.report`) | `state="unknown"` (`unknown_skew`, `missing_inventory`, `missing_receipt`, `stale_receipt`, `ambiguous_receipt`, `cached`, `unavailable`, `clock_rollback`) | `state="uncovered"` (confirmed `expiry`, `early_expiry`, `revocation`, or broker `refused`) |
 | Worker preflight (`worker_read`) | `coverage="unknown"` (`not_found`, `unavailable`, `timeout`, `credentials`, `denied`, `cached`) or `coverage="partial"` (`partial`, `stale`) | `coverage="complete"` with `reason="no_hits"` (authorized project note was read completely and contained no matching records) |
-| Staged verification (`stage`) | `state="unknown"` (`validation_unavailable` on HTTP 503 or transport failure) | `state="failed"` (`wrong_project`, `wrong_access`, `wrong_version`, `stale_citation`, `citation_missing`, `no_hits`, `note_missing`, `reader_refused`, `credential_ineligible`) |
+| Staged verification (`stage`) | `state="unknown"` (`validation_unavailable` on HTTP 503 or transport failure) | `state="failed"` (`wrong_project`, `wrong_access`, `wrong_version`, `credential_reused`, `stale_citation`, `citation_missing`, `no_hits`, `note_missing`, `reader_refused`, `credential_ineligible`) |
 | Prior refusal probe (`retire_prior`) | `state="unknown"` (`probe_incomplete` on HTTP 503 or transport failure; never treated as refused) | `state="refused"` (explicit HTTP 401 `credential_refused`) vs `state="still_accepted"` (old grant still returned HTTP 200) |
 
 ## Limitations and unverified conditions

@@ -41,7 +41,12 @@ ALLOWED_DECISIONS = frozenset(claim.value for claim in CATALOG.values())
 RECOVERED = "- factory-v1 3 B r2 result.txt parquet"
 DEFAULT_LEADS = (300, 60)
 DEFAULT_MAX_AGE = 3600
+MAX_RETIRE_PROBES = 5
 WORKER_SCRIPT = Path(__file__).with_name("worker.py").resolve()
+
+
+def _token_digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8")).digest()
 
 
 @dataclass
@@ -58,6 +63,7 @@ class Grant:
     revoked: Optional[int] = None
     verified: bool = False
     verified_citation: Optional[str] = None
+    actionable: bool = True
 
 
 @dataclass(frozen=True)
@@ -137,6 +143,8 @@ class RotationRehearsal:
         self.validations: list[dict] = []
         self.refusal_evidence: list[dict] = []
         self._seen_citations: set[str] = set()
+        self._issued_digests: set[bytes] = set()
+        self._retire_probes: dict[int, int] = {}
         self._receipts: list[dict] = []
         self._grants: dict[int, Grant] = {}
         self._broker_vault: dict[int, Secret] = {}
@@ -154,12 +162,20 @@ class RotationRehearsal:
             verified=True,
         )
         self._grants[1] = baseline
-        # Store raw credential only in a non-serializable Secret container.
+        # Store raw credential only in a non-serializable Secret container and
+        # retain only its SHA-256 digest to block reuse across generations.
         self._broker_vault[1] = Secret(server.tokens["worker-b"], time.time() + 3600)
+        self._issued_digests.add(_token_digest(server.tokens["worker-b"]))
         self._record_receipt(1, "issued", expires, at=starts)
         self.active_id = 1
         self.config = self._config_for(baseline)
         self.restart()
+
+    def close(self):
+        """Clear all retained in-memory secret containers."""
+        for holder in self._broker_vault.values():
+            holder.clear()
+        self._broker_vault.clear()
 
     def _config_for(self, grant: Grant) -> MemoryConfig:
         return MemoryConfig(
@@ -196,8 +212,8 @@ class RotationRehearsal:
 
     def _snapshot(self, grant_ids=None) -> dict:
         if grant_ids is None:
-            grants = list(self._grants.values())
-            wanted = set(self._grants)
+            grants = [g for g in self._grants.values() if g.actionable]
+            wanted = {g.id for g in grants}
         else:
             wanted = set(grant_ids)
             grants = [g for g in self._grants.values() if g.id in wanted]
@@ -348,6 +364,11 @@ class RotationRehearsal:
         except ValueError:
             return record("failed", "credential_ineligible")
 
+        # Never allow a previously issued or revoked credential to be reintroduced.
+        if raw_token and _token_digest(raw_token) in self._issued_digests:
+            secret.clear()
+            return record("failed", "credential_reused")
+
         # Provision the candidate on the disposable loopback server only.
         self.principals[principal] = {
             "identity": identity,
@@ -457,6 +478,7 @@ class RotationRehearsal:
         )
         self._grants[gen_id] = grant
         self._broker_vault[gen_id] = Secret(raw_token, time.time() + 3600)
+        self._issued_digests.add(_token_digest(raw_token))
         self._seen_citations.add(fresh_citation)
         self._record_receipt(gen_id, "issued", expires)
         self.pending_cutover = gen_id
@@ -467,9 +489,9 @@ class RotationRehearsal:
         if self.pending_cutover is None:
             return None
         candidate_id = self.pending_cutover
-        self.pending_cutover = None
         candidate = self._grants.get(candidate_id)
         if candidate is None or not candidate.verified:
+            self.pending_cutover = None
             return None
         auth = self._grant_authorization(candidate_id)
         eligible = (
@@ -480,6 +502,35 @@ class RotationRehearsal:
             and (candidate.revoked is None or self.now < candidate.revoked)
         )
         if not eligible:
+            # Keep a valid candidate pending if renewal.report confirms a future
+            # guaranteed window (e.g. waiting for skew-adjusted activation);
+            # otherwise abandon it so it never claims renewal coverage.
+            reader_window = auth["readers"][0] if auth["readers"] else None
+            waiting_for_activation = (
+                self.skew is not None
+                and candidate.revoked is None
+                and reader_window is not None
+                and reader_window["start"] is not None
+                and reader_window["end"] is not None
+                and self.now < reader_window["start"] < reader_window["end"]
+            )
+            if waiting_for_activation:
+                event = {
+                    "from_generation": self.active_id,
+                    "to_generation": candidate_id,
+                    "at": self.now,
+                    "state": "deferred",
+                    "reason": "not_yet_active",
+                }
+                self.cutovers.append(event)
+                return event
+
+            self.pending_cutover = None
+            candidate.actionable = False
+            self.server.tokens.pop(candidate.principal, None)
+            holder = self._broker_vault.pop(candidate_id, None)
+            if holder is not None:
+                holder.clear()
             event = {
                 "from_generation": self.active_id,
                 "to_generation": candidate_id,
@@ -490,6 +541,7 @@ class RotationRehearsal:
             self.cutovers.append(event)
             return event
 
+        self.pending_cutover = None
         previous = self.active_id
         self.active_id = candidate_id
         self.config = self._config_for(candidate)
@@ -522,7 +574,12 @@ class RotationRehearsal:
                 self._invalidate_cache()
 
     def retire_prior(self, grant_id: int) -> dict:
-        """Withdraw an old credential, probe refusal in a fresh session and retain evidence."""
+        """Withdraw an old credential, probe refusal in a fresh session and retain evidence.
+
+        Clears the retained secret immediately on confirmed HTTP 401 refusal or
+        once MAX_RETIRE_PROBES is reached. Inconclusive outage probes may be
+        retried within that bound until explicit refusal is established.
+        """
         if grant_id == self.active_id:
             raise ValueError("cannot retire the active reader before cutover")
         grant = self._grants[grant_id]
@@ -530,10 +587,13 @@ class RotationRehearsal:
         if holder is None:
             raise ValueError("prior credential already retired")
         self.server.tokens.pop(grant.principal, None)
+        attempts = self._retire_probes.get(grant_id, 0) + 1
+        self._retire_probes[grant_id] = attempts
 
         client_config = ClientConfig(
             enabled=True, endpoint=self.server.url, timeout=1, allow_loopback_http=True
         )
+        outcome = None
         try:
             with HostedClient(client_config, holder.reveal) as client:
                 client.status()
@@ -576,11 +636,25 @@ class RotationRehearsal:
                 "reason": "still_accepted",
             }
         finally:
-            holder.clear()
-            self._broker_vault.pop(grant_id, None)
+            if (outcome is not None and outcome["state"] == "refused") or attempts >= MAX_RETIRE_PROBES:
+                holder.clear()
+                self._broker_vault.pop(grant_id, None)
 
         self.refusal_evidence.append(outcome)
         return outcome
+
+    def _verify_access(self, info, document) -> str:
+        """Trusted worker_read project callback enforcing read-only access on every read."""
+        if (info.identity_trust != "credential"
+                or info.chain != (self.config.identity,)
+                or info.role != "reader"
+                or info.vaults != (self.vault,)
+                or info.write_vaults
+                or info.version != RELEASE
+                or document.location.note != note_path(self.project)
+                or document.location.vault != self.vault):
+            raise PermissionError
+        return document.text
 
     def _cached(self):
         if self.receipt is None:
@@ -626,6 +700,7 @@ class RotationRehearsal:
             broker=self.broker,
             supervisor=self.supervisor,
             owns=owns,
+            project=self._verify_access,
         )
         if result.reason == "credentials" and len(self.server.seen) > requests_before:
             # The server explicitly refused this active generation with HTTP 401.
@@ -805,7 +880,16 @@ class RotationRehearsal:
         events.append(self.dispatch("post-cutover"))
 
         self.now = 356
-        prior_refusal = self.retire_prior(1)
+        if self.active_id != 1:
+            prior_refusal = self.retire_prior(1)
+        else:
+            prior_refusal = {
+                "generation": 1,
+                "at": self.now,
+                "state": "skipped",
+                "http_status": None,
+                "reason": "cutover_not_activated",
+            }
         renewal_after_retirement = self.monitor()
 
         self.now = 360
@@ -821,15 +905,63 @@ class RotationRehearsal:
         events.append(self.dispatch("after-old-deadline"))
 
         launched_rows = [row for row in events if row["launches"] > 0]
-        passed = (
-            staged["state"] == "verified"
-            and prior_refusal["state"] == "refused"
-            and len(launched_rows) == 6
+        unique_ids = {request.id for request in self.launched}
+        baseline, warm1, cutover, warm2, duplicate, disabled, after_old = events
+        builds_ok = (
+            len(launched_rows) == 6
+            and len(unique_ids) == 6
+            and len(self.launched) == 6
             and all(row["launches"] == 1 and row["build"] == "pass" for row in launched_rows)
+            and duplicate["reason"] == "duplicate"
+            and duplicate["launches"] == 0
+            and disabled["reason"] == "disabled"
+            and disabled["coverage"] == "disabled"
+            and not disabled["brief"]
+            and disabled["citation"] is None
             and self.server.memory.writes == 0
         )
+        evidence_ok = (
+            baseline["generation"] == 1
+            and baseline["reason"] == "ok"
+            and baseline["coverage"] == "complete"
+            and baseline["citation"] == "handoff:1"
+            and baseline["decision"] == "CSV"
+            and warm1["generation"] == 1
+            and warm1["cache"] == "warm"
+            and warm1["requests"] == 0
+            and warm1["citation"] == "handoff:1"
+            and warm1["decision"] == "CSV"
+            and cutover["generation"] == 2
+            and cutover["cutover"] == "1->2:activated"
+            and cutover["reason"] == "ok"
+            and cutover["coverage"] == "complete"
+            and cutover["citation"] == "handoff:2"
+            and cutover["decision"] == "JSON Lines"
+            and warm2["generation"] == 2
+            and warm2["cache"] == "warm"
+            and warm2["requests"] == 0
+            and warm2["citation"] == "handoff:2"
+            and warm2["decision"] == "JSON Lines"
+            and after_old["generation"] == 2
+            and after_old["reason"] == "ok"
+            and after_old["coverage"] == "complete"
+            and after_old["citation"] == "handoff:2"
+            and after_old["decision"] == "JSON Lines"
+        )
+        if (staged["state"] == "verified"
+                and staged["citation"] == "handoff:2"
+                and prior_refusal["state"] == "refused"
+                and prior_refusal["http_status"] == 401
+                and builds_ok
+                and evidence_ok):
+            state = "passed"
+        elif (builds_ok
+                and (staged["state"] == "unknown" or prior_refusal["state"] == "unknown")):
+            state = "unknown"
+        else:
+            state = "failed"
         return {
-            "state": "passed" if passed else "failed",
+            "state": state,
             "renewal": {
                 "baseline": renewal_before,
                 "before_stage": renewal_warning,
@@ -837,11 +969,12 @@ class RotationRehearsal:
                 "after_retirement": renewal_after_retirement,
             },
             "staged": staged,
+            "prior_refusal": prior_refusal,
             "cutovers": list(self.cutovers),
             "refusal_evidence": list(self.refusal_evidence),
             "events": events,
             "summary": {
-                "unique_assignments": len(self.launched),
+                "unique_assignments": len(unique_ids),
                 "total_launches": sum(row["launches"] for row in events),
                 "writes": self.server.memory.writes,
             },

@@ -7,11 +7,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from integrations.exograph.client.fixture_server import FixtureServer, VAULT, WORKERS
 from workers.outage_drill import AFTER, BEFORE, NOTE, TTL
 
 from examples.reader_rotation import RECOVERED, RotationRehearsal
+from examples.reader_rotation.__main__ import main as cli_main
 
 
 class RotationTests(unittest.TestCase):
@@ -31,6 +33,7 @@ class RotationTests(unittest.TestCase):
         self.addCleanup(self.server.__exit__)
         self.server.memory.notes[NOTE] = [BEFORE]
         self.launcher = RotationRehearsal(self.server, self.root)
+        self.addCleanup(self.launcher.close)
 
     def tearDown(self):
         self.assertEqual(self.server.memory.writes, 0)
@@ -380,7 +383,8 @@ class RotationTests(unittest.TestCase):
         self.launcher.stage(starts=350, expires=860, expected_citation=2)
         self.launcher.dispatch("cutover-to-2")
 
-        # Subcase 1: 503 outage during prior refusal probe -> unknown (NOT refused).
+        # Subcase 1: 503 outage during prior refusal probe -> unknown (NOT refused),
+        # and the inconclusive probe may be retried after recovery until refused.
         def outage(handler, message):
             self.server.reply(handler, 503)
             return True
@@ -389,6 +393,18 @@ class RotationTests(unittest.TestCase):
         unknown = self.launcher.retire_prior(1)
         self.assertEqual((unknown["state"], unknown["reason"]), ("unknown", "probe_incomplete"))
         self.server.intercept = None
+
+        retried = self.launcher.retire_prior(1)
+        self.assertEqual(retried, {
+            "generation": 1,
+            "at": 350,
+            "state": "refused",
+            "http_status": 401,
+            "reason": "credential_refused",
+        })
+        # Once explicit refusal is confirmed, the retained secret holder is cleared.
+        with self.assertRaises(ValueError):
+            self.launcher.retire_prior(1)
 
         # Subcase 2: old credential still accepted on server -> still_accepted (failed check).
         self.server.memory.notes[NOTE] = [RECOVERED]
@@ -403,6 +419,149 @@ class RotationTests(unittest.TestCase):
         still_open = self.launcher.retire_prior(2)
         self.assertEqual((still_open["state"], still_open["http_status"]), ("still_accepted", 200))
         self.server.intercept = None
+
+        # After removing the fault, retrying retirement confirms explicit refusal.
+        confirmed = self.launcher.retire_prior(2)
+        self.assertEqual((confirmed["state"], confirmed["http_status"]), ("refused", 401))
+
+    def test_revoked_credential_cannot_be_reintroduced_as_replacement(self):
+        original_token = self.server.tokens["worker-b"]
+        self.launcher.dispatch("base")
+        self.launcher.now = 120
+        self.launcher.revoke(1, server_only=False)
+        self.server.memory.notes[NOTE] = [AFTER]
+
+        reused = self.launcher.stage(
+            starts=120, expires=600, expected_citation=2, token=original_token
+        )
+        self.assertEqual((reused["state"], reused["reason"]), ("failed", "credential_reused"))
+        self.assertIsNone(self.launcher.pending_cutover)
+
+        # Fresh distinct replacement succeeds, and the original credential remains refused.
+        good = self.launcher.stage(starts=120, expires=600, expected_citation=2)
+        self.assertEqual(good["state"], "verified")
+        self.launcher.now = 121
+        row = self.launcher.dispatch("recovered-fresh")
+        self.assertEqual((row["generation"], row["citation"], row["build"]),
+                         (good["generation"], "handoff:2", "pass"))
+        refusal = self.launcher.retire_prior(1)
+        self.assertEqual((refusal["state"], refusal["http_status"]), ("refused", 401))
+
+    def test_post_staging_access_expansion_denied_at_assignment_read(self):
+        self.launcher.dispatch("base")
+        self.launcher.now = 350
+        self.server.memory.notes[NOTE] = [AFTER]
+        staged = self.launcher.stage(starts=350, expires=860, expected_citation=2)
+        self.assertEqual(staged["state"], "verified")
+        principal = self.launcher._grants[2].principal
+
+        # 1. Expand vaults between staging and cutover -> worker read denied, fallback succeeds.
+        self.launcher.principals[principal]["vaults"] = [VAULT, "team/private"]
+        self.launcher.now = 355
+        expanded = self.launcher.dispatch("expanded-vault")
+        self.assertEqual((expanded["generation"], expanded["cutover"], expanded["reason"],
+                          expanded["brief"], expanded["citation"], expanded["launches"],
+                          expanded["build"]),
+                         (2, "1->2:activated", "denied", False, None, 1, "pass"))
+
+        # 2. Grant write_vaults after cutover -> still denied on fresh assignment read.
+        self.launcher.principals[principal]["vaults"] = [VAULT]
+        self.launcher.principals[principal]["write_vaults"] = [VAULT]
+        self.launcher.now = 356
+        writable = self.launcher.dispatch("expanded-write")
+        self.assertEqual((writable["reason"], writable["brief"], writable["launches"], writable["build"]),
+                         ("denied", False, 1, "pass"))
+
+        # 3. Wrong server version after cutover -> denied; restoring read-only scope recovers.
+        self.launcher.principals[principal]["write_vaults"] = []
+        self.launcher.principals[principal]["version"] = "1.9.0"
+        self.launcher.now = 357
+        wrong_ver = self.launcher.dispatch("expanded-version")
+        self.assertEqual((wrong_ver["reason"], wrong_ver["brief"], wrong_ver["launches"], wrong_ver["build"]),
+                         ("denied", False, 1, "pass"))
+
+        self.launcher.principals[principal]["version"] = "1.10.0"
+        self.launcher.now = 358
+        clean = self.launcher.dispatch("restored-scope")
+        self.assertEqual((clean["reason"], clean["citation"], clean["decision"], clean["build"]),
+                         ("ok", "handoff:2", "JSON Lines", "pass"))
+
+    def test_skew_defers_pending_cutover_and_abandoned_candidate_claims_no_coverage(self):
+        # 1. With skew=1, staging at 350 has guaranteed window starting at 351.
+        # Dispatch at 350 defers (keeps pending_cutover) and dispatch at 351 activates cleanly.
+        self.launcher.skew = 1
+        self.launcher.now = 350
+        self.server.memory.notes[NOTE] = [AFTER]
+        staged = self.launcher.stage(starts=350, expires=860, expected_citation=2)
+        self.assertEqual(staged["state"], "verified")
+
+        deferred = self.launcher.dispatch("at-350")
+        self.assertEqual((deferred["generation"], deferred["cutover"], deferred["launches"],
+                          deferred["build"]),
+                         (1, "1->2:deferred", 1, "pass"))
+        self.assertEqual(self.launcher.pending_cutover, 2)
+
+        self.launcher.now = 351
+        activated = self.launcher.dispatch("at-351")
+        self.assertEqual((activated["generation"], activated["cutover"], activated["citation"],
+                          activated["launches"], activated["build"]),
+                         (2, "1->2:activated", "handoff:2", 1, "pass"))
+
+        # 2. If a pending candidate is abandoned (e.g. skipped under unknown skew),
+        # restoring skew later must NOT claim renewal coverage from the abandoned candidate.
+        self.server.memory.notes[NOTE] = [RECOVERED]
+        self.launcher.now = 360
+        staged3 = self.launcher.stage(starts=360, expires=960, expected_citation=3)
+        self.assertEqual(staged3["state"], "verified")
+        self.launcher.skew = None
+        skipped = self.launcher.dispatch("skip-unknown-skew")
+        self.assertEqual((skipped["generation"], skipped["cutover"], skipped["launches"],
+                          skipped["build"]),
+                         (2, "2->3:skipped", 1, "pass"))
+        self.assertIsNone(self.launcher.pending_cutover)
+
+        self.launcher.skew = 0
+        # Monitor reflects only active generation 2 (loss_at=800), not abandoned generation 3 (900).
+        self.assertEqual(self.launcher.monitor()["loss_at"], 800)
+
+    def test_rehearse_handles_failed_staging_without_crashing_and_rejects_empty_worker_evidence(self):
+        # 1. Inject HTTP 503 during staged verification only -> no crash, graceful fallback, state=unknown.
+        def outage_during_stage(handler, message):
+            if self.launcher.now == 350:
+                self.server.reply(handler, 503)
+                return True
+            return False
+
+        self.server.intercept = outage_during_stage
+        report = self.launcher.rehearse()
+        self.server.intercept = None
+        self.assertEqual(report["state"], "unknown")
+        self.assertEqual(report["staged"]["state"], "unknown")
+        self.assertEqual(report["prior_refusal"]["state"], "skipped")
+        self.assertEqual(report["summary"], {
+            "unique_assignments": 6,
+            "total_launches": 6,
+            "writes": 0,
+        })
+        self.assertTrue(all(
+            row["build"] == "pass" for row in report["events"] if row["launches"] > 0
+        ))
+
+        # 2. Workers exiting 0 with empty stdout (no verified evidence) must fail the rehearsal,
+        # and CLI main() must exit non-zero on a failed rehearsal.
+        fresh_server = FixtureServer()
+        fresh_server.__enter__()
+        self.addCleanup(fresh_server.__exit__)
+        silent_launcher = RotationRehearsal(fresh_server, self.root)
+        self.addCleanup(silent_launcher.close)
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="")):
+            silent_report = silent_launcher.rehearse()
+        self.assertEqual(silent_report["state"], "failed")
+        self.assertTrue(all(row["citation"] is None for row in silent_report["events"]))
+
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="")), \
+             patch("sys.stdout"):
+            self.assertEqual(cli_main(), 1)
 
     def test_missing_data_vs_negative_result_in_staging_and_worker(self):
         # Missing note -> staging fails with note_missing; worker sees coverage=unknown, reason=not_found.
@@ -475,30 +634,79 @@ class RotationTests(unittest.TestCase):
                          ("not_found", 1, "fail"))
 
     def test_no_token_or_private_data_ever_reaches_workers_or_observations(self):
-        initial_tokens = list(self.server.tokens.values())
-        self.server.memory.notes[NOTE] = [BEFORE, initial_tokens[0]]
+        # Directly exercise reads against notes contaminated with active token text and
+        # broker exceptions containing tokens, proving the contaminated note was read
+        # and zero secret material escaped into worker input, cache or observations.
+        token_1 = self.server.tokens["worker-b"]
+        self.server.memory.notes[NOTE] = [BEFORE, token_1, f"- factory-v1 9 B r2 result.txt {token_1}"]
+        read_texts = []
+        original_read = self.server.memory.tool_read
 
+        def capture_read(worker, given):
+            result = original_read(worker, given)
+            if "text" in result:
+                read_texts.append(result["text"])
+            return result
+
+        self.server.memory.tool_read = capture_read
         with patch("subprocess.run", wraps=subprocess.run) as launch:
-            report = self.launcher.rehearse()
-            all_tokens = set(initial_tokens) | set(self.server.tokens.values())
+            contaminated = self.launcher.dispatch("contaminated-note")
+            self.launcher.now = 105
+            self.server.memory.notes[NOTE] = [BEFORE, token_1]
+            clean_with_prose_token = self.launcher.dispatch("prose-token-note")
+            self.launcher.now = 120
+            with patch.object(self.launcher, "broker", side_effect=RuntimeError(token_1)):
+                broker_err = self.launcher.dispatch("broker-error")
+        self.server.memory.tool_read = original_read
 
-        for call in launch.call_args_list:
-            self.assertEqual(call.kwargs["env"], {"HOME": str(self.launcher.home)})
+        # Confirm the contaminated notes were genuinely read by the launcher.
+        self.assertTrue(any(token_1 in text for text in read_texts))
+        self.assertEqual((contaminated["reason"], contaminated["brief"], contaminated["build"]),
+                         ("partial", False, "pass"))
+        self.assertEqual((clean_with_prose_token["reason"], clean_with_prose_token["citation"],
+                          clean_with_prose_token["build"]),
+                         ("ok", "handoff:1", "pass"))
+        self.assertEqual((broker_err["reason"], broker_err["brief"], broker_err["build"]),
+                         ("denied", False, "pass"))
+
+        # Also check full rehearsal outputs, worker envs and cache for any private leak.
+        with patch("subprocess.run", wraps=subprocess.run) as rehearsal_launch:
+            fresh_server = FixtureServer()
+            fresh_server.__enter__()
+            self.addCleanup(fresh_server.__exit__)
+            fresh = RotationRehearsal(fresh_server, self.root)
+            self.addCleanup(fresh.close)
+            initial_tokens = list(fresh_server.tokens.values())
+            report = fresh.rehearse()
+            all_tokens = {token_1, *initial_tokens, *fresh_server.tokens.values()}
+
+        for call in (*launch.call_args_list, *rehearsal_launch.call_args_list):
+            self.assertEqual(set(call.kwargs["env"]), {"HOME"})
         self.assertTrue(all(req.permission == "read-only" for req in self.launcher.launched))
+        self.assertTrue(all(req.permission == "read-only" for req in fresh.launched))
 
-        cache_bytes = self.launcher.cache.read_bytes() if self.launcher.cache.exists() else b""
+        cache_bytes = b"".join(
+            p.read_bytes() for p in (self.launcher.cache, fresh.cache) if p.exists()
+        )
         exposed = str((
+            contaminated,
+            clean_with_prose_token,
+            broker_err,
             report,
             launch.call_args_list,
+            rehearsal_launch.call_args_list,
             self.launcher.launched,
-            self.launcher.validations,
-            self.launcher.cutovers,
-            self.launcher.refusal_evidence,
+            fresh.launched,
+            fresh.validations,
+            fresh.cutovers,
+            fresh.refusal_evidence,
             cache_bytes,
         ))
         private_values = (
             *all_tokens,
             self.server.url,
+            fresh_server.url,
+            urlsplit(self.server.url).hostname,
             "secret://sample/reader-1",
             "secret://sample/reader-2",
         )
@@ -525,7 +733,8 @@ class RotationTests(unittest.TestCase):
         })
         self.assertNotIn("fixture-", result.stdout)
         self.assertNotIn("secret://", result.stdout)
-        self.assertNotIn("127.0.0.1", result.stdout)
+        self.assertNotRegex(result.stdout, r"https?://")
+        self.assertNotRegex(result.stdout, r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
 if __name__ == "__main__":
