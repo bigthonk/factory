@@ -17,6 +17,7 @@ python3 -m unittest discover -s integrations/exograph/brief_candidates
 python3 -m unittest discover -s integrations/exograph/policy
 python3 -m unittest discover -s metrics/handoff_audit
 python3 -m integrations.exograph.brief_candidates
+python3 -m integrations.exograph.brief_candidates.export demo
 )
 ```
 
@@ -27,6 +28,128 @@ for the streaming capability on batch exports. Widening it to the whole
 project or changing the edit ID gives `pending/review_mismatch`. Reopening
 the issue gives `withheld/reopened`. A separate header requirement is proposed
 only for batch exports in its own project. The demo prints fixed labels only.
+
+The [export demo](export.py) extends that same synthetic finding through
+review, initial preview diff, local manifest write, idempotent replay,
+narrower audience preview, widened scope rejection, revision change,
+withdrawal, expiration and cross-project isolation in a temporary directory.
+
+## Export a revision-bound briefing manifest
+
+The default proposal path (`propose` and
+`python3 -m integrations.exograph.brief_candidates`) stays unchanged and never
+writes a manifest. Once a reviewer approves a proposal, use the explicit local
+export command or Python API in [export.py](export.py) to produce a minimal
+`brief-manifest-v1` record that a launcher can look up without embedding note
+prose in its configuration.
+
+First, have the trusted launcher serialize its local inputs into a private
+`brief-export-request-v1` JSON file (store it with mode `0600` in a private
+directory; the request file contains private candidate records and review
+metadata and must never be committed or shared):
+
+```python
+import json, os
+from integrations.exograph.brief_candidates.export import serialize_request
+
+payload = serialize_request(
+    export_path=export_path, access=access, now=10,
+    records=approved_records, support=inventory,
+    rules=rules, decisions=latest_reviews,
+)
+fd = os.open("request.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    json.dump(payload, stream)
+```
+
+Then preview or explicitly write the local manifest:
+
+```sh
+# Read-only idempotent preview diff (writes nothing):
+python3 -m integrations.exograph.brief_candidates.export preview \
+  --input request.json --manifest manifest.json
+
+# Optional export-time narrowing (strictly equal or narrower than approved scope;
+# scalar selectors such as --issue, --capability, --expires and --narrow-topic
+# may each appear at most once):
+python3 -m integrations.exograph.brief_candidates.export preview \
+  --input request.json --manifest manifest.json \
+  --narrow-topic buffer --require batch-export --require nested --expires 15
+
+# Explicit local manifest write (atomic, mode 0600, single-project boundary):
+python3 -m integrations.exograph.brief_candidates.export write \
+  --input request.json --manifest manifest.json
+```
+
+Or call it from the trusted launcher alongside `propose`:
+
+```python
+from integrations.exograph.brief_candidates import Scope
+from integrations.exograph.brief_candidates.export import export_briefings
+
+# Preview diff only (write_to omitted):
+preview = export_briefings(
+    path, access=access, now=10, records=approved_records,
+    support=inventory, rules=rules, decisions=latest_reviews,
+    existing=manifest_path,
+    narrow={"buffer": Scope(("batch-export", "nested"), expires=15, capability="streaming")},
+)
+# Pass write_to=manifest_path only when explicitly applying the local manifest.
+```
+
+Each `brief-entry-v1` entry includes only non-prose lookup fields:
+
+- **Project and boundary**: `project`, plus top-level `project`, `repository`,
+  `service_digest` and `vault` checked against `Access` on every read/write.
+- **Intended audience**: `audience` (`repository`, `topic`, sorted `requires`
+  tags, optional mutually exclusive `issue` or `capability`).
+- **Stable references**: `references` (`service_digest`, `vault`, `handoff`
+  locator, project-scoped `evidence` digest and `record_digest` pinned at use).
+- **Approved revision and expiration**: full commit `revision` and exclusive
+  expiry minute `expires`.
+- **Reviewer evidence**: `review` (`decision: "approve"`, project-scoped
+  `reviewer_digest`, `proposal_digest`, `export_digest`, `assessment`,
+  `accepted_issue` and `attempt`).
+
+No note prose (`finding`, `rationale`, `uncertainty`, `next_action`), citation
+prose, raw reviewer name, raw service URL/hostname or execution permission
+(`permissions: ()`) is included in the manifest or diff output.
+
+### Export rules, diffing and exit codes
+
+- **Idempotent preview diff**: `preview` (and `export_briefings` without
+  `write_to`) never modifies disk files or live configuration. Re-running with
+  unchanged approvals (including at a later non-expired minute) yields
+  `changed: false` and byte-identical manifest content.
+- **Narrowing vs rejection**: Export-time narrowing may add required tags,
+  narrow a project-wide scope to one `capability` or `issue`, or shorten
+  `expires`. CLI narrowing flags also cannot widen restrictions already present
+  in the serialized request. Widening any field (`widened_scope`) or supplying
+  ambiguous/repeated scalar selectors, wildcards, secret-like tags or colliding
+  approved candidates for the same topic/evidence (`ambiguous_scope`) is
+  rejected with `withheld`.
+- **Withdrawn, rejected, expired or stale approvals**: Removing a decision,
+  recording a rejection, reaching `now >= expires` or changing the revision
+  removes eligibility in the diff (`removed` with per-evidence reason) without
+  touching any live configuration.
+- **Access boundaries and missing vs negative results**:
+  - `ok` (CLI exit `0`): complete evaluation of every handoff with `manifest`
+    and `diff`. Any incomplete handoff fails closed as `unknown` rather than
+    returning a partial manifest.
+  - `withheld` (CLI exit `1`): negative result (`denied`, `fixture`,
+    `invalid_repository`, `invalid_vault`, `widened_scope`, `ambiguous_scope`,
+    `manifest_scope_mismatch`, `non_opaque_reference`). Preliminary `Access`
+    checks (`authorized`, `project`, `repository`, `vault`) reject before
+    opening the audit export or any manifest file; cross-project manifest
+    checks (`manifest_scope_mismatch`) inspect the target manifest file after
+    preliminary access succeeds and before reading the audit export or writing.
+  - `unknown` (CLI exit `2`): missing or unusable data (`access_unknown`,
+    `inventory_missing`, `unavailable`, `no_linked_handoffs`,
+    `support_missing`, `support_incomplete`, `verification_missing`,
+    `missing_candidate`, `invalid_decision`, `invalid_manifest`,
+    `invalid_request`). Missing data, malformed review entries, or unexplained
+    disappearance of an unexpired candidate from the audit never drop existing
+    manifest entries or masquerade as a withdrawal.
 
 ## Connect the existing workflow
 
@@ -108,4 +231,14 @@ It conservatively excludes reopened source issues, even after repair.
 It cannot authenticate files or identities, discover omitted corrections,
 detect mislabeled controls or verify that a snapshot is complete and current.
 It assumes one stable locator per evidence version and one actor per alias.
+Exported manifests are local, single-project files with empty permissions;
+export never modifies live launcher configuration, never fetches or embeds
+note prose, and cannot detect out-of-band deletions or edits unless re-run
+with fresh inputs. Explicit `write` serializes local writers on one host using
+a private sibling advisory lock file (`fcntl.flock` on POSIX) and re-validates
+the destination boundary before atomic replacement; advisory locks do not
+coordinate across network filesystems or non-cooperating external writers.
+A launcher consuming a manifest must independently verify current access,
+commit revision, expiration, and `record_digest` when looking up
+`references.handoff`.
 No service, deployment, model or real worker was exercised.
