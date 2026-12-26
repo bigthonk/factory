@@ -1,9 +1,10 @@
 """Factory-managed, read-only Exograph handoff. Never launch a provider here."""
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from integrations.exograph.client.hosted import ClientConfig, HostedClient
+from integrations.exograph.client.model import ProtocolError
 from integrations.exograph.preflight import Query
 from providers.memory.access import ISSUED
 from providers.memory.settings import Attempt, MemoryConfig, Problem, resolve_secret
@@ -50,7 +51,7 @@ def _task(row):
     return Attempt(row["attempt"], row["issue"], row["revision"], row["provider"], row["model"])
 
 
-def _read(call, config, broker, query, catalog, skipped_paths):
+def _read(call, config, broker, query, catalog, skipped_paths, project):
     try:
         secret = resolve_secret(config, broker, time.time, ISSUED)
     except Problem:
@@ -75,6 +76,11 @@ def _read(call, config, broker, query, catalog, skipped_paths):
     finally:
         secret.clear()
 
+    if project is not None:
+        text = project(info, document)
+        if type(text) is not str or text.count("\n") != document.text.count("\n"):
+            raise ProtocolError("bad_answer")
+        document = replace(document, text=text)
     snapshot = Snapshot(document, query, config.vault, catalog)
     if skipped_paths:
         snapshot.warnings.add("unsupported_path")
@@ -85,11 +91,14 @@ def _read(call, config, broker, query, catalog, skipped_paths):
 
 
 def preflight(task, config=MemoryConfig(), *, catalog=None, broker=None, supervisor=None,
-              owns=lambda attempt_id: True):
+              owns=lambda attempt_id: True, project=None):
     """Return evidence for one attempt. Only the operator supplies the keyword arguments.
 
     Reuse a Supervisor for consecutive attempts under the same credential. A broker
     receives the configured secret_ref and returns a providers.memory.settings.Secret.
+    An optional trusted project(status, document) translates stamped lines to
+    local note text, preserving line numbers for supersession. Never send the
+    raw document to a worker.
     """
     attempt = _task(task)
     if type(config) is not MemoryConfig or config.mode not in ("disabled", "retrieval_only"):
@@ -104,7 +113,7 @@ def preflight(task, config=MemoryConfig(), *, catalog=None, broker=None, supervi
     note_path(query.repository)
     validate_catalog(catalog)
     session = (supervisor or Supervisor()).session(attempt.id, owns)
-    report = session.preflight(lambda call: _read(call, config, broker, query, catalog, skipped))
+    report = session.preflight(lambda call: _read(call, config, broker, query, catalog, skipped, project))
     coverage = "unknown"
     if report.state == State.READY:
         coverage = "complete"
