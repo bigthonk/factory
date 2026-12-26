@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from collections.abc import Mapping
 
 from dispatcher import plan as dispatcher
+from scheduling.unlock import coverage
 
 
 def _scores(tasks, claims, completed, minutes):
@@ -53,8 +54,8 @@ def _scores(tasks, claims, completed, minutes):
     return scores
 
 
-def plan(snapshot, minutes=None):
-    """Return a dispatcher plan plus scores. Durations are separate from costs."""
+def plan(snapshot, minutes=None, *, review=None, minute=None):
+    """Preview unlock order, optionally requiring current independent review."""
     tasks, claims, completed = dispatcher.load(snapshot)
     patience = snapshot.get("patience", dispatcher.PATIENCE)
     if minutes is None:
@@ -65,7 +66,18 @@ def plan(snapshot, minutes=None):
         if issue not in tasks and issue not in claims and issue not in completed:
             raise ValueError(f"minutes: unknown issue {issue!r}")
         dispatcher.integer(duration, f"{issue} minutes", 1)
-    scores = _scores(tasks, claims, completed, minutes)
+    if review is None and minute is not None:
+        raise ValueError("minute requires a review snapshot")
+    if review is not None:
+        evidence = coverage.Evidence(review, minute, tasks)
+        slots = max(0, snapshot["capacity"] - len(claims))
+        snapshot = evidence.with_ownership(snapshot)
+        _, claims, _ = dispatcher.load(snapshot)
+        # Held and failed branches must not inflate a ready root's score.
+        scorable = {i: t for i, t in tasks.items() if evidence.approved(i)}
+    else:
+        scorable = tasks
+    scores = _scores(scorable, claims, completed, minutes)
 
     def promotion(issue):
         return tasks[issue]["waited"] // patience
@@ -89,7 +101,11 @@ def plan(snapshot, minutes=None):
     for task in snapshot["tasks"]:
         issue = task["issue"]
         rows.append(dict(task, priority=position[issue] + promotion(issue)))
-    result = dispatcher.plan(dict(snapshot, tasks=rows))
+    ranked = dict(snapshot, tasks=rows)
+    if review is None:
+        result = dispatcher.plan(ranked)
+    else:
+        result = evidence.place(ranked, tasks, patience, slots)
     for row in result["assigned"] + result["deferred"]:
         issue = row["issue"]
         row.update(priority=tasks[issue]["priority"], effective_priority=level(issue))
