@@ -19,9 +19,10 @@ test recreates the same commits in a new workspace and replays the old writer.
 ## Try a handoff
 
 This shell example claims an attempt through [Leases](../README.md), prepares
-a standalone checkout in its workspace and saves one synthetic result. It
-prints the handoff before and after moving the local base branch, then
-resumes a replacement on a newer commit in a second standalone worktree.
+a standalone checkout in its workspace and saves a synthetic observation
+and approval. It prints the handoff before and after moving the local
+base branch, then resumes a replacement on a newer commit in a second
+standalone worktree.
 
 ```sh
 (

@@ -133,6 +133,32 @@ class Resume(CheckpointFixture):
         self.assertEqual(len(brief["rerun"]), 64)
         self.assertEqual(set(brief["rerun"].values()), {"input_changed"})
 
+    def test_uncited_paths_cannot_exhaust_git_budget_for_nested_input(self):
+        (self.workspace / "src").mkdir()
+        self.commit("src/input", "original")
+        # These entries plus Git metadata would exceed the 32 KiB output cap.
+        paths = [f"{i:03}" + "x" * 197 for i in range(127)]
+        for path in paths:
+            (self.workspace / path).touch()
+        self.git("add", "--", *paths)
+        self.git("commit", "-m", "additional inputs")
+        self.git("branch", "-f", "main", "HEAD")
+        self.checks = {"nested": observation(7, "src/input"),
+                       "uncited": dict(observation(8, *paths), evidence=None)}
+        self.replace()
+        brief = self.brief()
+        self.assertEqual(brief["observations"]["nested"]["evidence"], "evidence-7")
+        self.assertEqual(brief["rerun"], {"uncited": "evidence_missing"})
+        self.commit("src/input", "changed")
+        self.assertEqual(self.brief()["rerun"]["nested"], "input_changed")
+
+    def test_repository_label_change_invalidates_same_lease_handoff(self):
+        self.publish()
+        self.git("config", "factory.repository", "fork")
+        report = self.read()
+        self.assertEqual(report["status"], "invalidated")
+        self.assertEqual(report["reasons"], ["changed_repository"])
+
     def test_changed_and_removed_input_withhold_only_affected_results(self):
         self.replace()
         for value, reason in (("changed", "input_changed"), (None, "input_removed")):

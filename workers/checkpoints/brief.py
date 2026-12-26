@@ -65,7 +65,8 @@ def _brief(workspace, record, tree, current):
         raise PermissionError("different repository")
 
     checks = record["progress"]["checks"]
-    paths = sorted({path for check in checks.values() for path in check.get("inputs", [])})
+    paths = sorted({path for check in checks.values() if check["evidence"] is not None
+                    for path in check.get("inputs", [])})
     dirty = saved["dirty"] or tree["dirty"]
     reasons = _compare(workspace, saved, current, paths) if paths and not dirty else {}
     for name, check in checks.items():
