@@ -17,6 +17,7 @@ from .models import (
 
 Span = Optional[Tuple[int, int]]
 _LOC_TEXT_FIELDS = ("note", "vault", "checksum", "line_id", "repo", "path", "commit", "symbol")
+_REPO_FIELDS = ("repo", "path", "commit", "symbol")
 _ABORT_REASONS = frozenset({"call_limit", "node_limit", "traversal_limit"})
 
 
@@ -64,6 +65,10 @@ def _valid_span(lines) -> bool:
             or (type(lines) is tuple and len(lines) == 2
                 and type(lines[0]) is int and type(lines[1]) is int
                 and 1 <= lines[0] <= lines[1] <= MAX_LINE))
+
+
+def _has_repo_fields(loc: Location) -> bool:
+    return any(getattr(loc, name, None) is not None for name in _REPO_FIELDS)
 
 
 def _valid_location(loc) -> bool:
@@ -136,13 +141,15 @@ def _covers_node(approved: _Node, observed: _Node) -> bool:
     return True
 
 
-def _location_matches_node(loc: Location, node: _Node,
-                           line_count: int) -> Tuple[bool, bool]:
-    """Return `(matches, malformed)` for `loc` against `node`."""
+def _location_on_note(loc: Location, node: _Node,
+                      line_count: int) -> Tuple[bool, bool]:
+    """Return `(same_note, malformed)` for `loc` against `node`'s `(vault, note)`."""
     if not _valid_location(loc):
         return False, True
     if loc.note != node.note:
         return False, False
+    if _has_repo_fields(loc):
+        return False, True
     if loc.vault is None:
         # Missing vault on an edge naming the current note cannot prove scope isolation.
         return False, True
@@ -152,16 +159,21 @@ def _location_matches_node(loc: Location, node: _Node,
         return False, True
     if loc.line_id is not None and not valid_line_id(loc.line_id):
         return False, True
-    other = _Node(loc.vault, loc.note, loc.lines, loc.line_id)
-    return _nodes_overlap(node, other), False
+    return True, False
 
 
 def _location_to_node(loc: Location) -> Tuple[Optional[_Node], Optional[str]]:
-    """Convert a validated `Location` to `_Node`, or return `(None, reason)`."""
+    """Convert a validated note `Location` to `_Node`, or return `(None, reason)`.
+
+    Rejects mixed note + repository locations as `partial_evidence`.
+    """
     if not _valid_location(loc):
         return None, "partial_evidence"
+    has_repo = _has_repo_fields(loc)
     if loc.note is None:
         return None, "non_note"
+    if has_repo:
+        return None, "partial_evidence"
     if (not valid_vault(loc.vault) or not valid_note_path(loc.note)
             or not valid_line_id(loc.line_id)):
         return None, "partial_evidence"
@@ -169,7 +181,7 @@ def _location_to_node(loc: Location) -> Tuple[Optional[_Node], Optional[str]]:
 
 
 def _classify_link(link: Link, policy: LinkPolicy) -> str:
-    """Classify a link using both `kind` and `name`; fail closed on conflict."""
+    """Classify a link using both `kind` and `name`; fail closed on any conflict."""
     kind = link.kind.strip().lower() if type(link.kind) is str else ""
     name = (link.name.strip().lower()
             if type(link.name) is str and link.name.strip() else None)
@@ -189,11 +201,7 @@ def _classify_link(link: Link, policy: LinkPolicy) -> str:
         name_role = "dependency"
 
     if kind_role is not None and name_role is not None:
-        if kind_role == name_role:
-            return name_role
-        if kind_role == "replacement" and name_role == "inverse_replacement":
-            return "inverse_replacement"
-        return "conflict"
+        return name_role if kind_role == name_role else "conflict"
     if name_role is not None:
         return name_role
     if kind_role is not None:
@@ -273,6 +281,54 @@ def _resolve_status(
     return scope.vaults & frozenset(status.vaults), None
 
 
+def _local_precheck(entry: ApprovedEntry, now: Optional[int]) -> Optional[EntryResult]:
+    """Evaluate local review revocation and expiry before any remote status/I/O."""
+    if entry.revoked:
+        return EntryResult(
+            entry_id=entry.entry_id,
+            eligible=False,
+            status=Eligibility.INVALIDATED,
+            evidence=EvidenceState.COMPLETE,
+            reason="review_revoked",
+            reapproval_required=True,
+            reapproval_reason=REAPPROVAL_REASONS["review_revoked"],
+            checked_nodes=0,
+            max_depth_reached=0,
+            failure_depth=0,
+            calls_used=0,
+        )
+    if entry.expires_at is not None:
+        if now is None:
+            return EntryResult(
+                entry_id=entry.entry_id,
+                eligible=False,
+                status=Eligibility.INDETERMINATE,
+                evidence=EvidenceState.MISSING,
+                reason="missing_clock",
+                reapproval_required=False,
+                reapproval_reason=None,
+                checked_nodes=0,
+                max_depth_reached=0,
+                failure_depth=0,
+                calls_used=0,
+            )
+        if now >= entry.expires_at:
+            return EntryResult(
+                entry_id=entry.entry_id,
+                eligible=False,
+                status=Eligibility.INVALIDATED,
+                evidence=EvidenceState.COMPLETE,
+                reason="review_expired",
+                reapproval_required=True,
+                reapproval_reason=REAPPROVAL_REASONS["review_expired"],
+                checked_nodes=0,
+                max_depth_reached=0,
+                failure_depth=0,
+                calls_used=0,
+            )
+    return None
+
+
 class _EntryEvaluator:
     """Isolated bounded traversal for a single briefing entry."""
 
@@ -294,12 +350,14 @@ class _EntryEvaluator:
         self._limits = limits
         self._policy = link_policy
         self._entry = entry
+        self._target_key = entry.target.note_key() if entry is not None else None
         self._capture_mode = capture_mode
 
         if entry is not None and entry.support_pins is not None:
-            self._pins: Optional[Dict[Tuple[str, str], str]] = {
-                p.note_key(): p.checksum for p in entry.support_pins
-            }
+            pins_map: Dict[Tuple[str, str], List[PinnedNote]] = {}
+            for pin in entry.support_pins:
+                pins_map.setdefault(pin.note_key(), []).append(pin)
+            self._pins: Optional[Dict[Tuple[str, str], List[PinnedNote]]] = pins_map
         else:
             self._pins = None
 
@@ -313,6 +371,7 @@ class _EntryEvaluator:
         )
 
         self.calls_used = 0
+        self.records_processed = 0
         self.edge_visits = 0
         self.max_depth_reached = 0
         self.checked_notes: Set[Tuple[str, str]] = set()
@@ -322,6 +381,7 @@ class _EntryEvaluator:
         self._docs: Dict[Tuple[str, str], Document] = {}
         self._links: Dict[Tuple[str, str], Tuple[Link, ...]] = {}
         self._resolved_line_ids: Dict[Tuple[str, str, str], Optional[int]] = {}
+        self._verified_pin_notes: Set[Tuple[str, str]] = set()
         self._memo: Dict[Tuple[_Node, bool, Optional[str]], _Memo] = {}
         self._indeterminate: Optional[_Outcome] = None
 
@@ -334,6 +394,18 @@ class _EntryEvaluator:
 
     def _fail_invalidated(self, reason: str, depth: int) -> _Outcome:
         return _Outcome(Eligibility.INVALIDATED, EvidenceState.COMPLETE, reason, depth)
+
+    def _consume_raw_records(self, count: int, depth: int) -> Optional[_Outcome]:
+        if count < 0 or self.records_processed + count > self._limits.max_edge_visits:
+            return self._record_indeterminate(EvidenceState.PARTIAL, "traversal_limit", depth)
+        self.records_processed += count
+        return None
+
+    def _consume_edge_visit(self, depth: int) -> Optional[_Outcome]:
+        if self.edge_visits >= self._limits.max_edge_visits:
+            return self._record_indeterminate(EvidenceState.PARTIAL, "traversal_limit", depth)
+        self.edge_visits += 1
+        return None
 
     def _read_note_cached(self, vault: str, note: str,
                           depth: int) -> Tuple[Optional[Document], Optional[_Outcome]]:
@@ -359,7 +431,7 @@ class _EntryEvaluator:
             return None, self._record_indeterminate(
                 EvidenceState.MISSING, "evidence_unavailable", depth)
         loc = doc.location
-        if loc.vault != vault or loc.note != note or loc.repo is not None:
+        if loc.vault != vault or loc.note != note or _has_repo_fields(loc):
             return None, self._record_indeterminate(
                 EvidenceState.MISSING, "evidence_unavailable", depth)
         if type(doc.text) is not str:
@@ -374,13 +446,23 @@ class _EntryEvaluator:
         if type(doc.superseded) is not tuple:
             return None, self._record_indeterminate(
                 EvidenceState.MISSING, "evidence_unavailable", depth)
+        # Bound raw supersession records BEFORE iterating potentially huge tuples.
+        raw_err = self._consume_raw_records(len(doc.superseded), depth)
+        if raw_err is not None:
+            return None, raw_err
         line_count = len(doc.text.split("\n"))
         for item in doc.superseded:
             if (not isinstance(item, Superseded)
                     or type(item.line) is not int
                     or not (1 <= item.line <= line_count)
-                    or type(item.by) is not tuple
-                    or any(not _valid_location(rep) for rep in item.by)):
+                    or type(item.by) is not tuple):
+                return None, self._record_indeterminate(
+                    EvidenceState.MISSING, "evidence_unavailable", depth)
+            if item.by:
+                raw_err = self._consume_raw_records(len(item.by), depth)
+                if raw_err is not None:
+                    return None, raw_err
+            if any(not _valid_location(rep) for rep in item.by):
                 return None, self._record_indeterminate(
                     EvidenceState.MISSING, "evidence_unavailable", depth)
 
@@ -417,18 +499,24 @@ class _EntryEvaluator:
             if not isinstance(page, LinkPage) or type(page.links) is not tuple:
                 return None, self._record_indeterminate(
                     EvidenceState.MISSING, "evidence_unavailable", depth)
-            if page.cut:
+            if page.cut or len(page.links) > self._limits.page_limit:
                 return None, self._record_indeterminate(
                     EvidenceState.PARTIAL, "partial_evidence", depth)
+            raw_err = self._consume_raw_records(len(page.links), depth)
+            if raw_err is not None:
+                return None, raw_err
             for link in page.links:
                 if (not isinstance(link, Link)
                         or type(link.kind) is not str
                         or (link.name is not None and type(link.name) is not str)
                         or not _valid_location(link.source)
                         or not _valid_location(link.target)
-                        or type(link.depth) is not int or link.depth < 1):
+                        or type(link.depth) is not int):
                     return None, self._record_indeterminate(
                         EvidenceState.MISSING, "evidence_unavailable", depth)
+                if link.depth != 1:
+                    return None, self._record_indeterminate(
+                        EvidenceState.PARTIAL, "partial_evidence", depth)
             collected.extend(page.links)
             if not page.more:
                 result = tuple(collected)
@@ -446,14 +534,15 @@ class _EntryEvaluator:
 
     def _resolve_line_id(
         self,
-        cur: _Node,
+        vault: str,
+        note: str,
+        line_id: str,
         doc: Document,
         line_count: int,
         depth: int,
     ) -> Tuple[Optional[int], Optional[_Outcome]]:
-        """Authoritatively verify `cur.line_id`; fail closed if unverifiable."""
-        assert cur.line_id is not None
-        if doc.location.line_id == cur.line_id:
+        """Authoritatively verify `line_id`; fail closed if unverifiable."""
+        if doc.location.line_id == line_id:
             if doc.location.lines is not None and doc.location.lines[0] == doc.location.lines[1]:
                 line_num = doc.location.lines[0]
                 if not (1 <= line_num <= line_count):
@@ -462,7 +551,7 @@ class _EntryEvaluator:
                 return line_num, None
             return None, None
 
-        cache_key = (cur.vault, cur.note, cur.line_id)
+        cache_key = (vault, note, line_id)
         if cache_key in self._resolved_line_ids:
             line_num = self._resolved_line_ids[cache_key]
             if line_num is None:
@@ -480,7 +569,7 @@ class _EntryEvaluator:
             return None, self._record_indeterminate(EvidenceState.PARTIAL, "call_limit", depth)
         self.calls_used += 1
         try:
-            line_num = resolver(cur.vault, cur.note, cur.line_id)
+            line_num = resolver(vault, note, line_id)
         except NotFound:
             reason = "target_line_missing" if depth == 0 else "support_changed"
             return None, self._fail_invalidated(reason, depth)
@@ -504,6 +593,52 @@ class _EntryEvaluator:
 
         self._resolved_line_ids[cache_key] = line_num
         return line_num, None
+
+    def _reconcile_endpoint(
+        self,
+        loc: Location,
+        doc: Document,
+        line_count: int,
+        depth: int,
+    ) -> Tuple[Optional[_Node], Optional[_Outcome]]:
+        """Build `_Node` for an endpoint on `doc`, resolving & reconciling `line_id`."""
+        span = loc.lines
+        if loc.line_id is not None:
+            resolved, err = self._resolve_line_id(
+                loc.vault, loc.note, loc.line_id, doc, line_count, depth)
+            if err is not None:
+                return None, err
+            if resolved is not None:
+                if span is not None and not (span[0] <= resolved <= span[1]):
+                    # Contradictory numeric span and authoritative line_id.
+                    return None, self._record_indeterminate(
+                        EvidenceState.PARTIAL, "partial_evidence", depth)
+                if span is None:
+                    span = (resolved, resolved)
+        return _Node(loc.vault, loc.note, span=span, line_id=loc.line_id), None
+
+    def _verify_scoped_pins(
+        self,
+        pins: List[PinnedNote],
+        doc: Document,
+        line_count: int,
+        depth: int,
+    ) -> Optional[_Outcome]:
+        """Verify numeric lines and line IDs of every scoped support pin on `doc`."""
+        for pin in pins:
+            pin_span = pin.as_ref().span()
+            if pin_span is not None:
+                if doc.text == "" or pin_span[1] > line_count:
+                    return self._fail_invalidated("support_changed", depth)
+            if pin.line_id is not None:
+                resolved, err = self._resolve_line_id(
+                    pin.vault, pin.note, pin.line_id, doc, line_count, depth)
+                if err is not None:
+                    return err
+                if (resolved is not None and pin_span is not None
+                        and not (pin_span[0] <= resolved <= pin_span[1])):
+                    return self._fail_invalidated("support_changed", depth)
+        return None
 
     def _extract_edges(
         self,
@@ -539,59 +674,57 @@ class _EntryEvaluator:
                 for rep_loc in item.by:
                     replacements.append((sup_node, rep_loc))
 
-        # 2. Check incident links (depth 1).
+        # 2. Check incident depth-1 links.
         for link in links:
-            if link.depth != 1:
-                continue
             role = _classify_link(link, self._policy)
             if role == "conflict":
                 return [], [], [], set(), False, self._record_indeterminate(
                     EvidenceState.PARTIAL, "partial_evidence", depth)
             if role == "replacement":
-                matched, malformed = _location_matches_node(link.target, cur, line_count)
+                same_note, malformed = _location_on_note(link.target, cur, line_count)
                 if malformed:
                     return [], [], [], set(), False, self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
-                if matched:
-                    if link.target.lines is not None:
-                        sup_spans.append(link.target.lines)
-                    elif link.target.line_id is not None:
-                        sup_line_ids.add(link.target.line_id)
-                    else:
-                        whole_superseded = True
-                    sup_node = _Node(
-                        link.target.vault, link.target.note,
-                        span=link.target.lines, line_id=link.target.line_id,
-                    )
-                    replacements.append((sup_node, link.source))
+                if same_note:
+                    sup_node, err = self._reconcile_endpoint(link.target, doc, line_count, depth)
+                    if err is not None or sup_node is None:
+                        return [], [], [], set(), False, err
+                    if _nodes_overlap(cur, sup_node):
+                        if sup_node.span is not None:
+                            sup_spans.append(sup_node.span)
+                        if sup_node.line_id is not None:
+                            sup_line_ids.add(sup_node.line_id)
+                        if sup_node.span is None and sup_node.line_id is None:
+                            whole_superseded = True
+                        replacements.append((sup_node, link.source))
             elif role == "inverse_replacement":
-                matched, malformed = _location_matches_node(link.source, cur, line_count)
+                same_note, malformed = _location_on_note(link.source, cur, line_count)
                 if malformed:
                     return [], [], [], set(), False, self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
-                if matched:
-                    if link.source.lines is not None:
-                        sup_spans.append(link.source.lines)
-                    elif link.source.line_id is not None:
-                        sup_line_ids.add(link.source.line_id)
-                    else:
-                        whole_superseded = True
-                    sup_node = _Node(
-                        link.source.vault, link.source.note,
-                        span=link.source.lines, line_id=link.source.line_id,
-                    )
-                    replacements.append((sup_node, link.target))
+                if same_note:
+                    sup_node, err = self._reconcile_endpoint(link.source, doc, line_count, depth)
+                    if err is not None or sup_node is None:
+                        return [], [], [], set(), False, err
+                    if _nodes_overlap(cur, sup_node):
+                        if sup_node.span is not None:
+                            sup_spans.append(sup_node.span)
+                        if sup_node.line_id is not None:
+                            sup_line_ids.add(sup_node.line_id)
+                        if sup_node.span is None and sup_node.line_id is None:
+                            whole_superseded = True
+                        replacements.append((sup_node, link.target))
             elif role == "dependency":
-                matched, malformed = _location_matches_node(link.source, cur, line_count)
+                same_note, malformed = _location_on_note(link.source, cur, line_count)
                 if malformed:
                     return [], [], [], set(), False, self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
-                if matched:
-                    src_node = _Node(
-                        link.source.vault, link.source.note,
-                        span=link.source.lines, line_id=link.source.line_id,
-                    )
-                    dependencies.append((src_node, link.target))
+                if same_note:
+                    src_node, err = self._reconcile_endpoint(link.source, doc, line_count, depth)
+                    if err is not None or src_node is None:
+                        return [], [], [], set(), False, err
+                    if _nodes_overlap(cur, src_node):
+                        dependencies.append((src_node, link.target))
 
         dependencies.sort(key=lambda pair: (_sort_key_node(pair[0]), _sort_key_location(pair[1])))
         replacements.sort(key=lambda pair: (_sort_key_node(pair[0]), _sort_key_location(pair[1])))
@@ -604,11 +737,33 @@ class _EntryEvaluator:
             None,
         )
 
-    def _consume_edge_visit(self, depth: int) -> Optional[_Outcome]:
-        if self.edge_visits >= self._limits.max_edge_visits:
-            return self._record_indeterminate(EvidenceState.PARTIAL, "traversal_limit", depth)
-        self.edge_visits += 1
-        return None
+    def _check_cycle_candidate(
+        self,
+        candidate: _Node,
+        active_path: List[_Node],
+        depth: int,
+    ) -> Tuple[bool, Optional[_Outcome]]:
+        """Normalize candidate `line_id` against same-note ancestor before cycle check."""
+        same_note_ancestors = [anc for anc in active_path if anc.note_key() == candidate.note_key()]
+        if not same_note_ancestors:
+            return False, None
+
+        check_node = candidate
+        if candidate.line_id is not None and candidate.span is None:
+            doc = self._docs.get(candidate.note_key())
+            if doc is not None:
+                line_count = len(doc.text.split("\n"))
+                resolved, err = self._resolve_line_id(
+                    candidate.vault, candidate.note, candidate.line_id, doc, line_count, depth)
+                if err is not None:
+                    return False, err
+                if resolved is not None:
+                    check_node = _Node(
+                        candidate.vault, candidate.note,
+                        span=(resolved, resolved), line_id=candidate.line_id,
+                    )
+
+        return any(_nodes_overlap(check_node, anc) for anc in same_note_ancestors), None
 
     def _visit(
         self,
@@ -660,7 +815,8 @@ class _EntryEvaluator:
 
         # Verify line_id existence authoritatively when pinned.
         if cur.line_id is not None:
-            resolved_line, err_lid = self._resolve_line_id(cur, doc, line_count, depth)
+            resolved_line, err_lid = self._resolve_line_id(
+                cur.vault, cur.note, cur.line_id, doc, line_count, depth)
             if err_lid is not None:
                 return err_lid, 0, set(), set()
             if resolved_line is not None:
@@ -668,7 +824,8 @@ class _EntryEvaluator:
                     reason = "target_line_missing" if depth == 0 else "support_changed"
                     return self._fail_invalidated(reason, depth), 0, set(), set()
                 if cur.span is None:
-                    effective = _Node(cur.vault, cur.note, (resolved_line, resolved_line), cur.line_id)
+                    effective = _Node(
+                        cur.vault, cur.note, (resolved_line, resolved_line), cur.line_id)
 
         # Verify numeric line existence when pinned.
         if effective.span is not None:
@@ -676,16 +833,27 @@ class _EntryEvaluator:
                 reason = "target_line_missing" if depth == 0 else "support_changed"
                 return self._fail_invalidated(reason, depth), 0, set(), set()
 
-        # Verify checksum pins.
+        # Verify checksum and scoped support pins.
         actual_checksum = doc.location.checksum
         if expected_checksum is not None and actual_checksum != expected_checksum:
             reason = "target_changed" if depth == 0 else "support_changed"
             return self._fail_invalidated(reason, depth), 0, set(), set()
-        if (not self._capture_mode and depth >= 1 and self._pins is not None
-                and not is_accepted_replacement):
-            pinned = self._pins.get(key)
-            if pinned is None or pinned != actual_checksum:
-                return self._fail_invalidated("support_changed", depth), 0, set(), set()
+        if not self._capture_mode and self._pins is not None:
+            pins_for_note = self._pins.get(key)
+            if depth >= 1 and not is_accepted_replacement:
+                if key == self._target_key and self._entry is not None:
+                    if actual_checksum != self._entry.target.checksum:
+                        return self._fail_invalidated("support_changed", depth), 0, set(), set()
+                elif not pins_for_note or pins_for_note[0].checksum != actual_checksum:
+                    return self._fail_invalidated("support_changed", depth), 0, set(), set()
+            if pins_for_note and key not in self._verified_pin_notes:
+                if pins_for_note[0].checksum != actual_checksum:
+                    reason = "target_changed" if depth == 0 else "support_changed"
+                    return self._fail_invalidated(reason, depth), 0, set(), set()
+                pin_err = self._verify_scoped_pins(pins_for_note, doc, line_count, depth)
+                if pin_err is not None:
+                    return pin_err, 0, set(), set()
+                self._verified_pin_notes.add(key)
 
         links, error = self._read_links_cached(cur.vault, cur.note, depth)
         if error is not None:
@@ -727,6 +895,11 @@ class _EntryEvaluator:
                         return self._fail_invalidated("support_superseded", depth), 0, set(), set()
                     local_used_accepted.add(matched_idx)
                     self.used_accepted.add(matched_idx)
+                    rep_edge = SupportEdge(
+                        sup_node.to_ref(), rep_node.to_ref(), kind="replacement",
+                    )
+                    local_edges.add(rep_edge)
+                    self.observed_edges.add(rep_edge)
                     pair_key = (rep_node, matched_acc.replacement.checksum)
                     if pair_key not in seen_rep_keys:
                         seen_rep_keys.add(pair_key)
@@ -738,7 +911,16 @@ class _EntryEvaluator:
                     step_err = self._consume_edge_visit(depth + 1)
                     if step_err is not None:
                         return step_err, 0, set(), set()
-                    if any(_nodes_overlap(rep_node, ancestor) for ancestor in active_path):
+                    is_cycle, cyc_err = self._check_cycle_candidate(
+                        rep_node, active_path, depth + 1)
+                    if cyc_err is not None:
+                        if cyc_err.status is Eligibility.INVALIDATED:
+                            return cyc_err, 0, set(), set()
+                        had_indeterminate = True
+                        if cyc_err.reason in _ABORT_REASONS:
+                            return cyc_err, 0, set(), set()
+                        continue
+                    if is_cycle:
                         return self._fail_invalidated("support_cyclic", depth + 1), 0, set(), set()
                     if depth + 1 > self._limits.max_depth:
                         had_indeterminate = True
@@ -797,13 +979,24 @@ class _EntryEvaluator:
                     if step_err is not None:
                         return step_err, 0, set(), set()
 
-                    edge_obj = SupportEdge(src_node.to_ref(), dep_node.to_ref())
+                    edge_obj = SupportEdge(
+                        src_node.to_ref(), dep_node.to_ref(), kind="dependency",
+                    )
                     local_edges.add(edge_obj)
                     self.observed_edges.add(edge_obj)
 
                     # Detect cycles BEFORE checking depth_limit so a cycle at the
                     # depth boundary is still reported as support_cyclic.
-                    if any(_nodes_overlap(dep_node, ancestor) for ancestor in active_path):
+                    is_cycle, cyc_err = self._check_cycle_candidate(
+                        dep_node, active_path, depth + 1)
+                    if cyc_err is not None:
+                        if cyc_err.status is Eligibility.INVALIDATED:
+                            return cyc_err, 0, set(), set()
+                        had_indeterminate = True
+                        if cyc_err.reason in _ABORT_REASONS:
+                            return cyc_err, 0, set(), set()
+                        continue
+                    if is_cycle:
                         return self._fail_invalidated("support_cyclic", depth + 1), 0, set(), set()
                     if depth + 1 > self._limits.max_depth:
                         had_indeterminate = True
@@ -835,16 +1028,9 @@ class _EntryEvaluator:
         return None, max_child_height, local_used_accepted, local_edges
 
     def run_entry(self, entry: ApprovedEntry, now: Optional[int]) -> EntryResult:
-        if entry.revoked:
-            return self._result(entry.entry_id, self._fail_invalidated("review_revoked", 0))
-        if entry.expires_at is not None:
-            if now is None:
-                return self._result(
-                    entry.entry_id,
-                    _Outcome(Eligibility.INDETERMINATE, EvidenceState.MISSING, "missing_clock", 0),
-                )
-            if now >= entry.expires_at:
-                return self._result(entry.entry_id, self._fail_invalidated("review_expired", 0))
+        pre = _local_precheck(entry, now)
+        if pre is not None:
+            return pre
 
         target_node = _node_from_ref(entry.target.as_ref())
         outcome, _, _, _ = self._visit(
@@ -866,7 +1052,7 @@ class _EntryEvaluator:
                 return self._result(entry.entry_id, self._fail_invalidated("support_changed", 1))
 
         # If support_edges were recorded at review time (including empty `()`),
-        # verify exact live dependency edges and line scopes match.
+        # verify exact live dependency and replacement edges and line scopes match.
         if self._expected_edges is not None:
             if self.observed_edges != self._expected_edges:
                 return self._result(entry.entry_id, self._fail_invalidated("support_changed", 1))
@@ -911,7 +1097,7 @@ class _EntryEvaluator:
         edges = tuple(
             sorted(
                 self.observed_edges,
-                key=lambda edge: (_sort_key_ref(edge.source), _sort_key_ref(edge.target)),
+                key=lambda edge: (edge.kind, _sort_key_ref(edge.source), _sort_key_ref(edge.target)),
             )
         )
         return SupportCapture(
@@ -973,8 +1159,10 @@ def check_entries(
 ) -> CheckReport:
     """Validate approved briefing entries against current scoped evidence.
 
-    Each entry is evaluated independently so stale, cyclic, partial, malformed
-    or inaccessible support on one entry never blocks unrelated entries.
+    Local revocation and expiry checks run before shared session status so an
+    evidence outage never masks independently known invalidation. Each entry is
+    evaluated independently so stale, cyclic, partial, malformed or inaccessible
+    support on one entry never blocks unrelated entries.
     """
     _validate_common(scope, limits, link_policy, now, enabled)
     if isinstance(entries, (str, bytes, dict)):
@@ -1012,51 +1200,53 @@ def check_entries(
     if not items:
         return CheckReport(enabled=True, results=())
 
+    # Evaluate local revocation / expiry / missing-clock checks first so
+    # an outage on `read_status()` cannot mask independently known invalidations.
+    outcomes: List[Optional[EntryResult]] = [_local_precheck(item, now) for item in items]
+    pending_indices = [idx for idx, res in enumerate(outcomes) if res is None]
+    if not pending_indices:
+        return CheckReport(enabled=True, results=tuple(res for res in outcomes if res is not None))
+
     authorized_vaults, status_error = _resolve_status(evidence, scope)
     if status_error is not None or authorized_vaults is None:
-        return CheckReport(
-            enabled=True,
-            results=tuple(
-                EntryResult(
-                    entry_id=item.entry_id,
-                    eligible=False,
-                    status=Eligibility.INDETERMINATE,
-                    evidence=EvidenceState.MISSING,
-                    reason=status_error or "evidence_unavailable",
-                    reapproval_required=False,
-                    reapproval_reason=None,
-                    checked_nodes=0,
-                    max_depth_reached=0,
-                    failure_depth=None,
-                    calls_used=0,
-                )
-                for item in items
-            ),
-        )
+        for idx in pending_indices:
+            item = items[idx]
+            outcomes[idx] = EntryResult(
+                entry_id=item.entry_id,
+                eligible=False,
+                status=Eligibility.INDETERMINATE,
+                evidence=EvidenceState.MISSING,
+                reason=status_error or "evidence_unavailable",
+                reapproval_required=False,
+                reapproval_reason=None,
+                checked_nodes=0,
+                max_depth_reached=0,
+                failure_depth=None,
+                calls_used=0,
+            )
+        return CheckReport(enabled=True, results=tuple(res for res in outcomes if res is not None))
 
-    results = []
-    for item in items:
+    for idx in pending_indices:
+        item = items[idx]
         evaluator = _EntryEvaluator(
             evidence, scope, authorized_vaults, limits, link_policy, entry=item)
         try:
-            results.append(evaluator.run_entry(item, now))
+            outcomes[idx] = evaluator.run_entry(item, now)
         except Exception:
-            results.append(
-                EntryResult(
-                    entry_id=item.entry_id,
-                    eligible=False,
-                    status=Eligibility.INDETERMINATE,
-                    evidence=EvidenceState.MISSING,
-                    reason="evidence_unavailable",
-                    reapproval_required=False,
-                    reapproval_reason=None,
-                    checked_nodes=len(evaluator.checked_notes),
-                    max_depth_reached=evaluator.max_depth_reached,
-                    failure_depth=None,
-                    calls_used=evaluator.calls_used,
-                )
+            outcomes[idx] = EntryResult(
+                entry_id=item.entry_id,
+                eligible=False,
+                status=Eligibility.INDETERMINATE,
+                evidence=EvidenceState.MISSING,
+                reason="evidence_unavailable",
+                reapproval_required=False,
+                reapproval_reason=None,
+                checked_nodes=len(evaluator.checked_notes),
+                max_depth_reached=evaluator.max_depth_reached,
+                failure_depth=None,
+                calls_used=evaluator.calls_used,
             )
-    return CheckReport(enabled=True, results=tuple(results))
+    return CheckReport(enabled=True, results=tuple(res for res in outcomes if res is not None))
 
 
 def check_entry(

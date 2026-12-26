@@ -41,18 +41,37 @@ paths, or checksums).
 
 `workers.assignment_evidence.prepare` checks a top handoff note's `Review`
 checksum and direct `Document.superseded` entries, but does not inspect
-transitive dependencies cited by that note. Gate release with
-`brief_validity.check_entry` before calling `prepare`:
+transitive dependencies cited by that note. At operator review time, capture
+the current support pins and edges alongside the `Review`; at launch time,
+pass those pins and edges into `entry_from_assignment_review` and gate
+`prepare` with `check_entry`:
 
 ```python
 from integrations.exograph.brief_validity import (
-    HostedClientEvidence, Scope, check_entry, entry_from_assignment_review,
+    HostedClientEvidence, NoteRef, Scope, capture_support, check_entry,
+    entry_from_assignment_review,
 )
+from integrations.exograph.worker_read.snapshot import note_path
 from workers.assignment_evidence import prepare
 
-entry = entry_from_assignment_review("handoff-7", review)
 scope = Scope(vaults=frozenset({vault}), identity=worker_identity)
-verdict = check_entry(entry, HostedClientEvidence(client), scope, now=now)
+evidence = HostedClientEvidence(client)
+
+# At operator review time (persist pins and edges alongside `review`):
+snapshot = capture_support(NoteRef(vault, note_path(review.repository)), evidence, scope)
+if not snapshot.ok:
+    raise RuntimeError(f"cannot approve incomplete support: {snapshot.reason}")
+reviewed_pins = snapshot.support_pins
+reviewed_edges = snapshot.support_edges
+
+# At worker launch time:
+entry = entry_from_assignment_review(
+    "handoff-7",
+    review,
+    support_pins=reviewed_pins,
+    support_edges=reviewed_edges,
+)
+verdict = check_entry(entry, evidence, scope, now=now)
 
 if verdict.eligible:
     assignment = prepare(
@@ -67,9 +86,14 @@ else:
 
 `entry_from_assignment_review` targets `factory/<owner>/<project>/handoffs.md`
 using `review.vault`, `review.checksum`, `review.expires_at`, and
-`review.revoked`. Because `review.line` identifies the repository file anchor
-rather than a line inside the Exograph note, pass `note_line=...` explicitly if
-you want to scope validity to one line of `handoffs.md`.
+`review.revoked`. Passing `support_pins` and `support_edges` captured at review
+time ensures silent in-place ancestor edits and deleted citations invalidate
+the entry as well as explicit retractions/supersessions. Omitting them falls
+back to unpinned traversal (which still catches retractions, supersessions,
+cycles, scope loss, and partial reads, but not silent in-place edits). Because
+`review.line` identifies the repository file anchor rather than a line inside
+the Exograph note, pass `note_line=...` explicitly if you want to scope
+validity to one line of `handoffs.md`.
 
 ### 2. Validate a batch of reviewed briefing entries
 
@@ -137,15 +161,18 @@ exist, both requiring explicit operator action:
    fresh `ApprovedEntry`.
 2. **Re-approve the unchanged top note against the specific replacement:**
    attach an `AcceptedReplacement(superseded=NoteRef(...), replacement=PinnedNote(...))`
-   to the re-approved `ApprovedEntry`. The checker requires the approval to
-   cover the exact superseded line/scope, requires every accepted replacement
-   to remain observable and verified (if the correction or supersession later
-   disappears or loses scope, the entry is invalidated as `support_changed`),
-   and traverses the replacement note itself for scope, exact pinned checksum,
-   completeness, acyclicity, and its own dependencies and replacements. Bare
-   retractions with no replacement target (`Superseded(line, by=())`) and
-   direct supersession of the top note itself cannot be bypassed with
-   `AcceptedReplacement`.
+   to the re-approved `ApprovedEntry` (and re-run `capture_support(..., accepted_replacements=...)`
+   to pin the updated `support_pins` and `support_edges`, which record both
+   dependency and replacement relationships with their endpoint scopes). The
+   checker requires the approval to cover the exact superseded line/scope,
+   requires every accepted replacement and captured replacement relationship to
+   remain observable and verified (if a correction or one of its superseded
+   lines disappears, shifts scope, or loses visibility, the entry is invalidated
+   as `support_changed`), and traverses the replacement note itself for scope,
+   exact pinned checksum, completeness, acyclicity, and its own dependencies
+   and replacements. Bare retractions with no replacement target
+   (`Superseded(line, by=())`) and direct supersession of the top note itself
+   cannot be bypassed with `AcceptedReplacement`.
 
 ## Distinguishing missing data from negative results
 
@@ -170,8 +197,14 @@ separating confirmed invalidation from missing or incomplete data:
   `identity_trust == "credential"` and `chain == (scope.identity,)`; otherwise
   no notes are read and every entry returns `indeterminate` /
   `authentication_failed`.
-- Links omitting `vault` on a note location, or carrying conflicting `kind` and
-  `name` classifications, fail closed as `partial_evidence`.
+- Links omitting `vault` on a note location, carrying conflicting `kind` and
+  `name` classifications (including contradictory replacement directions),
+  returning unexpected depths in a depth-1 page, mixing `note` and `repo`
+  fields, or exceeding `page_limit` fail closed as `partial_evidence`. Raw
+  supersession entries and links are also bounded by `max_edge_visits` before
+  materialization and sorting (`traversal_limit`).
+- Local review revocation and expiry checks run before shared session status so
+  an evidence outage never masks an independently known negative result.
 - `entry_id` is a caller-supplied opaque label restricted to
   `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` (excluding `/`, `.`, `:`, `@`, whitespace,
   and 32–64 char hex digests) and echoed in diagnostics; callers must still

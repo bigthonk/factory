@@ -229,13 +229,17 @@ class PinnedNote(Quiet):
 
 @quiet
 class SupportEdge(Quiet):
-    """One reviewed dependency edge from `source` to `target`, preserving line scopes."""
+    """One reviewed dependency or replacement edge, preserving endpoint line scopes."""
 
     source: NoteRef
     target: NoteRef
+    kind: str = "dependency"
 
     def __post_init__(self):
-        if not isinstance(self.source, NoteRef) or not isinstance(self.target, NoteRef):
+        if (not isinstance(self.source, NoteRef)
+                or not isinstance(self.target, NoteRef)
+                or type(self.kind) is not str
+                or self.kind not in ("dependency", "replacement")):
             raise ValueError("invalid support edge")
 
 
