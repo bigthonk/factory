@@ -87,8 +87,8 @@ def composition(reports, pin, work):
     for index, report in enumerate(reports):
         if not isinstance(report, dict):
             raise ValueError
-        if (report.get("status") == "inconclusive" and "branches" not in report
-                and "subsets" not in report):
+        if (report.get("status") == "inconclusive" and set(report) == {"status", "reason"}
+                and label(report["reason"])):
             work["inconclusive"] += 1
             continue
         tips = report.get("revisions")
@@ -108,6 +108,10 @@ def composition(reports, pin, work):
             status = trial.get("status")
             if not names(group) or not group or not members.issuperset(group):
                 raise ValueError
+            if status not in ("failed", "conflict", "inconclusive", "clean"):
+                raise ValueError
+            if status == "clean" and (type(trial.get("exit")) is not int or trial["exit"] != 0):
+                raise ValueError
             if any(tips[b] != pin["revisions"].get(b) for b in [base, *group]):
                 work["stale"] += 1
             elif status in ("failed", "conflict"):
@@ -116,11 +120,8 @@ def composition(reports, pin, work):
                     failures.setdefault(branch, (status, index, trial_index))
             elif status == "inconclusive":
                 work["inconclusive"] += 1
-            elif status == "clean" and type(trial.get("exit")) is int and trial["exit"] == 0:
-                if len(group) > 1:
-                    clean.append(group)
-            else:
-                raise ValueError
+            elif len(group) > 1:
+                clean.append(group)
     return clean, failures
 
 
@@ -177,7 +178,7 @@ def plan(data):
     pin, current = data.get("snapshot"), data.get("current")
     if not valid_pin(pin) or not valid_pin(current):
         return reject("unknown_snapshot")
-    if pin["repo"] != current["repo"]:
+    if pin["repo"] != current["repo"] or pin["base"] != current["base"]:
         return reject("scope_mismatch")
     if pin != current:
         return reject("stale_snapshot")

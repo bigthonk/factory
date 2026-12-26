@@ -46,8 +46,10 @@ These fields extend the workflow locally. No shared schema changes.
 - `snapshot` and `current` each give `repo`, base branch `base`, a string
   `generation` and `revisions` mapping the base and every queued branch to
   distinct tips. Advance the generation on any evidence or policy change.
-  Obtain `current` independently. Missing, cross-repository, stale or
-  inconsistent inventories yield no order or estimate (exit 1).
+  Obtain `current` independently. A different repository or base branch
+  gives `scope_mismatch`. A moved tip or generation gives `stale_snapshot`.
+  Both, like missing or inconsistent inventories, yield no order or estimate
+  (exit 1).
 - `heads` is oldest first, one row per `branch`. Require literal
   `mergeable: true` and `review` with current `revision` and explicit
   `requirements_met: true` covering required reviews and unresolved findings.
@@ -63,7 +65,9 @@ These fields extend the workflow locally. No shared schema changes.
 - `reports` is an array of unmodified composition results. Use `[]` for a
   known empty inventory and `null` for unavailable data. Match base and
   participating tips for each trial, including diagnostic subsets. Ignore
-  stale trials. An inconclusive result supplies no verification. Any current
+  stale trials after validating their status and any claimed clean exit.
+  An unpinned inconclusive report contains only `status` and `reason`.
+  An inconclusive result supplies no verification. Any current
   failure or conflict holds all its participants even alongside a clean
   result. In a hold, `report` indexes the array from zero and `trial` is
   zero for the full run or one plus the subset index. This conservative

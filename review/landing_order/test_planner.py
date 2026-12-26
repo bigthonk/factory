@@ -98,6 +98,16 @@ class Replay(unittest.TestCase):
         check["base"] = "m1"
         self.assertNotIn("retry", self.held())
 
+    def test_stale_or_unpinned_does_not_bypass_receipt_validation(self):
+        stale = self.report("api", "docs")
+        stale["revisions"]["main"] = "old"
+        for bad in (dict(stale, status="bogus"), dict(stale, exit=1),
+                    dict(status="inconclusive", base="other", revisions="invalid"),
+                    dict(status="inconclusive", reason="unknown", revisions={})):
+            self.data["reports"] = [bad]
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                plan(self.data)
+
     def test_dependency_cycle_and_unknown_parent(self):
         self.heads["api"]["depends_on"] = ["client"]
         self.assertEqual(self.held()["api"], ("blocked", "dependency/client"))
@@ -145,8 +155,11 @@ class Replay(unittest.TestCase):
         self.assertEqual(plan(self.data)["status"], "inconsistent_inventory")
 
     def test_scope_and_snapshot_guard_before_scanning_heads(self):
+        other_base = self.pin["revisions"].copy()
+        other_base["release"] = other_base.pop("main")
         for update, reason in [
                 (dict(repo="other"), "scope_mismatch"),
+                (dict(base="release", revisions=other_base), "scope_mismatch"),
                 (dict(generation="g2"), "stale_snapshot"),
                 (dict(revisions=dict(self.pin["revisions"], api="new")), "stale_snapshot"),
                 (dict(revisions=None), "unknown_snapshot")]:
