@@ -16,7 +16,7 @@ ROUTE = ("blue", "codex")
 
 
 def fixture(home, mode="spare-only", *, workers=2, cap=3, grant=24,
-            allocations=None, paid=False, maximum=3):
+            allocations=None, paid=False, maximum=3, credit=False):
     # The extra grant is a fixed operator ceiling over the simulation.
     budget = {
         "version": 1,
@@ -26,7 +26,12 @@ def fixture(home, mode="spare-only", *, workers=2, cap=3, grant=24,
                    for name in ("codex", "gemini")},
     }
     if paid:
+        budget["allow_paid_routes"] = True
+        budget["limits"] = {"cash": {"per_run_cents": 10, "monthly_cents": 20}}
         budget["routes"]["codex"] = {"access": "metered_api", "funding": {"cash": 10}}
+    if credit:
+        budget["grants"]["bonus"] = {"kind": "credit", "amount": 10,
+                                     "expires": stamp(10080), "routes": ["codex"]}
     if allocations is None:
         allocations = {ROUTE: Allocation(mode, "plan", 2, 12, 240)}
     return Scheduler(Path(home) / "trial.sqlite", json.dumps(budget),
@@ -58,10 +63,18 @@ def replay(mode):
         # One general slot. A priority build arrives 15 seconds into the
         # slice. With no occupant it starts immediately, otherwise at release.
         arrival = 297 * 60 + 15
-        wait = trial.demand(arrival)
+        predicted_wait = trial.demand(arrival)
         build = Work("blue", "priority", "codex", "build")
-        observe(trial, 298, priority=True, held=1, running=(build,))
+        decision, = trial.gate.poll(297, trial.host, (build,)).decisions
+        wait = 0
+        observe(trial, 298, priority=True, held=1)
+        if not decision.admitted:
+            decision, = trial.gate.poll(298, trial.host, (build,)).decisions
+            wait = 298 * 60 - arrival
+        if not decision.admitted or wait != predicted_wait:
+            raise RuntimeError("priority admission missed its expected boundary")
         spike = trial.claim(298, *ROUTE, CANDIDATE)
+        trial.gate.cancel(build)
         # The build used one token. The same outside use applies to both arms.
         observe(trial, 299, short=11, weekly=29)
         retry = trial.claim(299, *ROUTE, CANDIDATE)
@@ -83,10 +96,10 @@ def replay(mode):
                       completed=sum(job.outcome in ("supported", "refuted")
                                     for job in trial.jobs.values()))
 
-    for case in ("exhausted", "saturated_review", "paid_only"):
+    for case in ("exhausted", "saturated_review", "paid_only", "paid_after_exhaustion"):
         with TemporaryDirectory() as home:
-            trial = fixture(home, mode, paid=case == "paid_only")
-            short = 0 if case == "exhausted" else 12
+            trial = fixture(home, mode, paid=case.startswith("paid"))
+            short = 0 if case in ("exhausted", "paid_after_exhaustion") else 12
             observe(trial, 296, short)
             observe(trial, 297, short, reviews=4 if case == "saturated_review" else 0)
             report[case] = trial.claim(297, *ROUTE, CANDIDATE)

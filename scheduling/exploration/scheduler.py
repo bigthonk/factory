@@ -196,7 +196,8 @@ class Scheduler:
         grant = self.allocations[route].grant
         protected = earmarked = 0
         for pair, limit in self.allocations.items():
-            if limit.mode == "reserved" and pair != route:
+            if (limit.mode == "reserved" and pair != route and limit.workers
+                    and self.seconds[pair] + 60 <= limit.seconds):
                 remaining = limit.tokens - self.tokens[pair]
                 if self.planner.permitted[pair[1]] == pool:
                     protected += remaining

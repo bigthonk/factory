@@ -6,6 +6,7 @@ It never starts a provider, opens a connection or changes deployment settings.
 
 ```sh
 (
+  set -e
   export HOME="$(mktemp -d)"
   trap 'rmdir "$HOME"' EXIT
   python3 -m unittest discover -s examples/replay
@@ -34,7 +35,9 @@ it waits for the checkpoint at minute 298. The measured outside draw at 299
 projects too much weekly demand for a retry. At 300 the confirmed five-hour
 refill has no measured rate yet. Two flat readings near the next expiry let
 the retry run at 597. Separate trials deny an idle host with exhausted
-allowance, expiring allowance with saturated review and a paid-only route.
+allowance, expiring allowance with saturated review and a paid-only route
+with cash enabled, both before and after allowance exhaustion. The replay
+checks priority admission through the pressure gate at arrival or release.
 Cost sums cash and credit commitments across all trials, excluding fixed
 subscription fees. No live latency, billing or forecast accuracy was measured.
 
@@ -88,7 +91,11 @@ local usage, active holds, priority and review margins and other reserved
 allocations. Reserved mode earmarks its token ceiling within the pool and
 grant. It can start earlier without a burn forecast, subject to verified
 balances, both margins, outstanding reservations, pressure and priority
-vetoes. It guarantees no host slot. The ledger checks subscription access,
+vetoes. It guarantees no host slot. Size all earmarks together to fit each
+pool window above reserves and within each shared grant. Oversubscribed
+earmarks can block one another throughout the simulation. An earmark ends
+when the allocation has no workers or less than one worker-minute left.
+The ledger checks subscription access,
 grant eligibility, expiry, amount and attempt maximum on reserve and start.
 There is no metered fallback.
 

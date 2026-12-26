@@ -49,6 +49,7 @@ class Exploration(unittest.TestCase):
         self.assertEqual(spare["exhausted"], "insufficient headroom")
         self.assertEqual(spare["saturated_review"], "review_pressure")
         self.assertEqual(spare["paid_only"], "access_mismatch")
+        self.assertEqual(spare["paid_after_exhaustion"], "insufficient headroom")
         self.assertEqual(spare["retry"], "insufficient headroom")
         self.assertEqual(spare["reset"], "unknown demand")
         self.assertEqual(spare["resume"], "started")
@@ -61,6 +62,11 @@ class Exploration(unittest.TestCase):
         self.assertEqual(trial.claim(297, *ROUTE, opaque), "started")
         self.assertEqual(trial.claim(297, *ROUTE, CANDIDATE), "request changed")
         self.assertEqual(trial.active["retry-1"].work.provider, "codex")
+
+    def test_credit_cannot_be_an_allocation(self):
+        limits = {ROUTE: Allocation("reserved", "bonus", 1, 5, 120)}
+        with self.assertRaisesRegex(ValueError, "included token pool"):
+            self.make(credit=True, allocations=limits)
 
     def test_bad_envelope_and_unsafe_estimates(self):
         for text in (candidate(test_id="unknown"), candidate(version=True),
@@ -141,6 +147,17 @@ class Exploration(unittest.TestCase):
         self.assertEqual(trial.seconds[ROUTE], 120)
         self.assertEqual(trial.ledger.summary()["grants"]["plan"]["committed"], 3)
         self.assertEqual(trial.planner.unused()["shared"], 9)
+
+    def test_release_earmark_after_last_worker_minute(self):
+        reserved = Allocation("reserved", "plan", 1, 5, 120)
+        other = ("red", "gemini")
+        limits = {ROUTE: replace(reserved, mode="spare-only"), other: reserved}
+        trial = self.ready(10, allocations=limits)
+        for minute in (297, 298):
+            self.assertEqual(trial.claim(minute, *other, CANDIDATE), "started")
+            observe(trial, minute + 1, 10)
+        self.assertEqual(trial.planner.unused()["shared"], 7)
+        self.assertEqual(trial.claim(299, *ROUTE, candidate("next")), "started")
 
     def test_independent_limits_across_concurrent_requests(self):
         limit = Allocation("spare-only", "plan", 2, 10, 120)
