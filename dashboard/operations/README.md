@@ -91,17 +91,21 @@ The following sources are optional.
 
 - **dispatcher** accepts the [queue snapshot](../../dispatcher/README.md) or its
   dry-run JSON. Prefer the snapshot, which includes total slots and claims outside
-  the queue. Assigned means runnable in that preview, even if the provider's current
+  the queue. Assignments are runnable candidates, even if the provider's current
   capacity is unknown. Deferred work is blocked unless already claimed. Slots left
   are measured after hypothetical assignments.
 - **leases** takes a closed, consistent copy of [workers](../../workers/README.md)
   `leases.sqlite`, opened immutable and read-only. Do not use a live database or
   one needing journal files. Active attempts with deadlines strictly after
   `as_of` take precedence over the dispatcher. A deadline that passed since the
-  copy leaves ownership unknown. Runnable and claimed counts become partial.
+  copy leaves ownership unknown. Claims and remaining runnable candidates have
+  partial coverage.
   The affected issues stay blocked pending a refresh unless a dispatcher claim
   or review supplies their status. An inactive attempt does not cancel a separate
-  dispatcher claim.
+  dispatcher claim. A completed or cancelled latest attempt, or an expired
+  attempt with no retries left, prevents the worker from claiming a proposed
+  assignment. The page blocks that assignment for reconciliation. An expired
+  attempt with a retry left allows it. Inactive history alone adds no open work.
 - **reviews** takes [router](../../review/README.md) JSON or its input events
   (`.jsonl`, default five-round limit). The router's next step takes precedence
   over both other sources. Review, adjudication and operator decisions count as
@@ -135,7 +139,8 @@ map records zero reported reviews. A blank events file leaves review unknown.
 Partial counts cover observed issues only. Claims require at least one ownership
 source and complete coverage from every configured dispatcher and lease source.
 A dry run alone cannot supply all claims, even alongside a valid lease copy.
-A failed lease copy also leaves runnable and blocked counts incomplete.
+A failed lease copy also leaves blocked counts and any remaining runnable
+candidates uncertain. A preview with no assignments still has zero runnable issues.
 If a configured review export fails, observed assignments and claims are marked
 partial because an unseen review could change their status. Omit an optional
 source only when it does not apply to that project. Source precedence does not

@@ -14,7 +14,7 @@ POLICY = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-a
 
 def oldest(rows, partial):
     if not rows:
-        return "Missing evidence" if partial else "No work observed"
+        return "Missing evidence" if partial else "None counted here"
     if rows[-1].age is None:
         age = "Oldest unknown"
     else:
@@ -40,7 +40,7 @@ def project(name, data, anchor):
                      f'<span class="label">{oldest(rows, partial)}</span></a></li>')
         body = '<ul class="issues">' + "".join(map(issue, rows)) + "</ul>"
         if not rows:
-            body = "<p>Missing evidence. Count unknown.</p>" if partial else "<p>No work observed.</p>"
+            body = "<p>Missing evidence. Count unknown.</p>" if partial else "<p>None counted here.</p>"
         sections.append(f'<h3 id="{target}" tabindex="-1">{lane} · {count}</h3>{body}')
     inputs = "".join(f"<li><strong>{key.title()}</strong> · {escape(text)}</li>"
                      for key, text in data["notes"].items())
@@ -91,8 +91,9 @@ h3 {{ margin-top: 1rem; }}
 <nav aria-label="Projects"><ul>{''.join(links)}</ul></nav>
 </header>
 <main id="main" tabindex="-1">
-<p>Runnable means selected in a dispatcher preview. Check claims, review and provider
-capacity before acting. Counts reflect only the exports shown, including stale observations.</p>
+<p>Runnable issues were selected in a dispatcher preview and have no known lease or review conflict.
+Check ownership and provider capacity before acting. Counts reflect only the exports shown,
+including stale observations.</p>
 <h2>Provider capacity</h2>
 <p class="about">Included allowance readings only. These grant no permission to spend or start work.</p>
 <ul>{readings}</ul>

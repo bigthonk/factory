@@ -1,14 +1,14 @@
 """Join read-only observations by (project, issue). Never dispatch or approve work."""
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
-from pathlib import Path
 from typing import Optional
 
 from dispatcher.plan import fields, integer, plan
 from metrics.usage import quota, usage
 from review import route
+from workers.leases import MAX_RETRIES
 
 LANES = ("Runnable", "Claimed", "Blocked", "Awaiting review")
 REASONS = {
@@ -31,6 +31,8 @@ class Feed:
     detail: str
     observed: Optional[int]
     complete: bool = True
+    # Terminal attempts can veto a preview, but alone are not open work.
+    refusals: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -99,10 +101,22 @@ def leases(path, as_of):
         db.execute("PRAGMA trusted_schema = OFF")
         (minute,), = db.execute("SELECT minute FROM clock").fetchall()
         require(integer(minute, "clock") <= as_of)
-        items, elapsed = {}, 0
-        for issue, expires in db.execute(
-                "SELECT issue, expires FROM attempts WHERE state='active'"):
-            require(label(issue) not in items and integer(expires, "expiry") > minute)
+        items, refusals, elapsed = {}, {}, 0
+        latest = """SELECT issue, expires, state, retry FROM attempts AS a
+                    WHERE retry = (SELECT MAX(retry) FROM attempts WHERE issue = a.issue)"""
+        for issue, expires, state, retry in db.execute(latest):
+            label(issue)
+            require(integer(retry, "retry") <= MAX_RETRIES)
+            integer(expires, "expiry")
+            if state in ("completed", "cancelled"):
+                refusals[issue] = f"Last attempt {state}."
+                continue
+            if state == "expired":
+                require(expires <= minute)
+                if retry == MAX_RETRIES:
+                    refusals[issue] = "Lease expired with no retries left."
+                continue
+            require(state == "active" and expires > minute)
             if expires <= as_of:
                 elapsed += 1
                 items[issue] = ("Blocked", f"Lease deadline passed at minute {expires}. "
@@ -112,7 +126,7 @@ def leases(path, as_of):
     detail = f"{len(items) - elapsed} unexpired"
     if elapsed:
         detail += f" · {elapsed} deadlines passed since read, refresh leases"
-    return Feed(items, detail, minute, not elapsed)
+    return Feed(items, detail, minute, not elapsed, refusals)
 
 
 def reviews(path, observed, as_of):
@@ -213,6 +227,7 @@ def project(folder, config, minute):
         require(isinstance(starts, dict))
         for start in starts.values():
             require(integer(start, "since") <= minute)
+    refusals = feeds["leases"].refusals if "leases" in feeds else {}
     issues = sorted(set().union(*(feed.items for feed in feeds.values())))
     for issue in issues:
         lane, reasons = None, []
@@ -224,6 +239,9 @@ def project(folder, config, minute):
             # A lease cannot cancel a dispatcher claim. Review always sets the next action.
             if name != "leases" or lane != "Claimed":
                 lane = state
+        if lane == "Runnable" and issue in refusals:
+            lane = "Blocked"
+            reasons.append(refusals[issue] + " Worker cannot claim this issue. Reconcile the queue.")
         if lane is None:
             if len(reasons) == 1:
                 continue
@@ -247,7 +265,8 @@ def project(folder, config, minute):
     if not owners or incomplete:
         unknown.add("Claimed")
     if "leases" in incomplete:
-        unknown.add("Runnable")
+        if lanes["Runnable"]:
+            unknown.add("Runnable")
         if "leases" not in feeds:
             unknown.add("Blocked")
     return dict(lanes=lanes, notes=notes, unknown=unknown, has_data=bool(feeds),

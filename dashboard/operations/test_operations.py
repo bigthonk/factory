@@ -11,7 +11,7 @@ from dashboard.operations import build, report
 from dispatcher import plan
 from metrics.usage import quota, usage
 from review import route
-from workers.leases import Leases
+from workers.leases import LEASE_MINUTES, MAX_RETRIES, Leases
 
 
 def queue(size=0):
@@ -122,8 +122,9 @@ class Operations(unittest.TestCase):
         self.assertTrue(any("unknown (stale)" in x for x in self.view()["capacity"]))
 
     def test_each_configured_ownership_source_must_be_complete(self):
-        self.write("queue.json", queue(1))
         self.project["leases"] = "leases.sqlite"
+        self.assertIn("Runnable · 0", build.render(self.view()))
+        self.write("queue.json", queue(1))
         db = self.folder / "leases.sqlite"
         for content in (None, b"", b"truncated"):
             with self.subTest(content=content):
@@ -230,9 +231,38 @@ class Operations(unittest.TestCase):
         store = self.store()
         self.assertEqual(self.counts(store), [0, 0, 2, 1])
         self.assertEqual(len(store["lanes"]["Awaiting review"][0].reasons), 3)
+        self.assertIn("None counted here", build.render(self.view()))
         self.assertIn("Landing conflicts", build.render(self.view()))
         self.write("queue.json", queue())
         self.assertEqual(self.counts(self.store()), [0, 0, 1, 1])
+
+    def test_latest_worker_attempt_can_veto_a_preview(self):
+        worker = Leases(self.folder)
+        self.project["leases"] = "leases.sqlite"
+        worker.complete(worker.claim("task-0").attempt_id)
+        worker.cancel(worker.claim("task-1").attempt_id)
+        worker.claim("task-3")
+        for _ in range(MAX_RETRIES + 1):
+            worker.claim("task-2")
+            worker.advance(LEASE_MINUTES)
+        self.assertEqual(self.counts(self.store()), [0, 0, 0, 0])
+        snapshot = queue(4)
+        self.write("queue.json", snapshot)
+        store = self.store()
+        self.assertEqual(self.counts(store), [1, 0, 3, 0])
+        self.assertEqual(store["lanes"]["Runnable"][0].issue, "task-3")
+        page = build.render(self.view())
+        for text in ("attempt completed", "attempt cancelled", "no retries left"):
+            self.assertIn(text, page)
+        for n in range(3):
+            self.assertIsNone(worker.claim(f"task-{n}"))
+
+        snapshot["claims"] = [dict(issue="task-0", reads=[], writes=[])]
+        self.write("queue.json", snapshot)
+        self.write("reviews.json", route.route([dict(id="e", issue="task-1", kind="started",
+                                                     minute=1, author="sample", revision="r")]))
+        self.assertEqual(self.counts(self.store()), [1, 1, 1, 1])
+        self.assertIsNotNone(worker.claim("task-3"))
 
     def test_untrusted_values_and_raw_text(self):
         name = '<img alt="x">&'
