@@ -6,7 +6,9 @@ from typing import Optional
 from integrations.exograph.client.model import Document, Status
 from integrations.exograph.preflight import Brief, Status as Lookup
 from integrations.exograph.worker_read.snapshot import note_path
-from providers.contract import Request
+from providers.contract import Request, strict_json
+
+_OFF = object()
 
 
 @dataclass(frozen=True, repr=False)
@@ -35,6 +37,8 @@ class _Receipt:
     scope: Optional[tuple]
     lookup: Optional[Lookup]
     delivered: bool
+    checksum: Optional[str]
+    records: tuple[int, ...]
 
 
 def _name(value):
@@ -72,6 +76,24 @@ def _lookup(brief, status, document):
     return None
 
 
+def _records(text):
+    """Keep only current preflight locators from the delivered JSON lines."""
+    records = []
+    for line in text.splitlines():
+        try:
+            row = strict_json(line)
+        except ValueError:
+            return ()
+        if (type(row) is not dict or row.get("revision") != "current"
+                or row.get("untrusted") is not True or type(row.get("source")) is not str):
+            return ()
+        match = re.fullmatch(r"handoff:([1-9][0-9]{0,15})", row["source"])
+        if not match or not _seconds(int(match[1])):
+            return ()
+        records.append(int(match[1]))
+    return tuple(records)
+
+
 def capture(worker: str, endpoint: str, attempt: str, at: int, *,
             status: Optional[Status] = None, document: Optional[Document] = None,
             brief: Optional[Brief] = None, received: Optional[Request] = None):
@@ -94,7 +116,9 @@ def capture(worker: str, endpoint: str, attempt: str, at: int, *,
     lookup = _lookup(brief, status, document)
     delivered = (lookup is Lookup.OK and isinstance(received, Request)
                  and received.id == attempt and ("memory_brief", brief.text) in received.untrusted)
-    return _Receipt(worker, endpoint, attempt, at, version, identity, scope, lookup, delivered)
+    return _Receipt(worker, endpoint, attempt, at, version, identity, scope, lookup, delivered,
+                    document.location.checksum if delivered else None,
+                    _records(brief.text) if delivered else ())
 
 
 def _state(target, expected, scope, latest, age, max_age):
@@ -117,7 +141,7 @@ def _state(target, expected, scope, latest, age, max_age):
     return "current"
 
 
-def report(targets, receipts, *, now: int, max_age: int):
+def report(targets, receipts, *, now: int, max_age: int, inventories=_OFF):
     """Build the shareable projection. All times are whole Unix seconds or durations."""
     if not _seconds(now) or not _seconds(max_age):
         raise ValueError("expected nonnegative seconds")
@@ -134,7 +158,10 @@ def report(targets, receipts, *, now: int, max_age: int):
         if all(map(_name, key)):
             history.setdefault(key, []).append(item)
 
-    rows = []
+    rows, evidence = [], []
+    if inventories is not _OFF:
+        from .evidence import assess
+        inventories = tuple(inventories) if inventories is not None else ()
     for target in targets:
         key = (target.worker, target.endpoint, target.attempt)
         events = history.get(key, []) if all(map(_name, key)) and target.enabled is True else []
@@ -173,5 +200,12 @@ def report(targets, receipts, *, now: int, max_age: int):
             delivered=bool(latest and latest.delivered),
             state=_state(target, expected, scope, latest, age, max_age),
         ))
-    return dict(all_current=bool(rows) and all(row["state"] == "current" for row in rows),
-                workers=rows)
+        if inventories is not _OFF:
+            evidence.append(assess(target, latest, rows[-1], inventories, now, max_age))
+
+    result = dict(all_current=bool(rows) and all(row["state"] == "current" for row in rows),
+                  workers=rows)
+    if inventories is not _OFF:
+        result["evidence"] = evidence
+        result["all_current"] &= all(item["state"] == "current" for item in evidence)
+    return result
