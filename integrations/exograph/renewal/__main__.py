@@ -5,7 +5,7 @@ import sys
 
 from providers.contract import strict_json
 
-from . import report
+from . import _empty_report, report
 from .rehearsal import rehearse
 
 
@@ -27,7 +27,7 @@ def main():
             result = report(strict_json(raw.decode("utf-8")), now=args.now,
                             leads=args.lead or (900, 300), max_age=args.max_age)
         except (ValueError, OSError):
-            print('{"state":"unknown","reason":"invalid_input","role":"reader_custodian"}')
+            print(json.dumps(dict(_empty_report(), reason="invalid_input")))
             return 2
     print(json.dumps(result))
     return 0

@@ -86,7 +86,9 @@ The monitor cannot detect omitted generations or verify those assertions.
   including future receipts or unknown fields, give `unknown/invalid_input`
   and exit 2 (Python raises `ValueError`). Read the JSON state on exit 0.
   An empty inventory or unknown skew gives `unknown`. Unknown readers never
-  suppress a warning for the known coverage deadline.
+  suppress a warning for the known coverage deadline. A future reader whose
+  earliest possible activation is still ahead, or one revoked before it
+  could activate, cannot hide a current gap even if its receipt is missing.
 
 The monitor projects complete seconds of eligibility under the existing
 [broker limits](../../../providers/memory/settings.py). Start no earlier than

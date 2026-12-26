@@ -37,25 +37,26 @@ def _inventory(snapshot, now):
 
 
 def _window(row, events, now, skew, max_age):
-    """Return a reason and the guaranteed half-open window, if known."""
+    """Return the limit, guaranteed window and whether coverage now is possible."""
     start = row["starts"]
     end = row["expires"] - MIN_SECRET_SECONDS
     reason = "expiry"
     if row["revoked"] is not None and row["revoked"] <= end:
         end, reason = row["revoked"], "revocation"
-    if end + skew <= now:
-        return reason, None
+    if end + skew <= now or end <= start:
+        return reason, None, False
+    possible = start - skew <= now
     if not events:
-        return "missing_receipt", None
+        return "missing_receipt", None, possible
     newest = max(e["at"] for e in events)
     latest = [e for e in events if e["at"] == newest]
     if len(latest) != 1:
-        return "ambiguous_receipt", None
+        return "ambiguous_receipt", None, possible
     if newest + max_age <= now:
-        return "stale_receipt", None
+        return "stale_receipt", None, possible
     event = latest[0]
     if event["result"] != "issued":
-        return event["result"], None
+        return event["result"], None, possible and event["result"] != "refused"
 
     # The broker checks the actual grant lifetime, independently of the
     # lifecycle ceiling. An early refresh can be too long-lived to use yet.
@@ -63,17 +64,23 @@ def _window(row, events, now, skew, max_age):
     if event["expires"] < row["expires"] and event["expires"] - MIN_SECRET_SECONDS < end:
         end, reason = event["expires"] - MIN_SECRET_SECONDS, "early_expiry"
     if end + skew <= now or end <= start:
-        return reason, None
+        return reason, None, False
+    possible = start - skew <= now
     if end - skew <= now:
-        return "skew_uncertain", None
+        return "skew_uncertain", None, possible
     # Receipt time and age use the launcher's own clock.
     start = max(newest, start + skew)
     end -= skew
     if newest + max_age < end:
         end, reason = newest + max_age, "receipt_age"
     if start >= end:
-        return "no_verified_window", None
-    return reason, (start, end)
+        return "no_verified_window", None, possible
+    return reason, (start, end), possible
+
+
+def _empty_report():
+    return dict(role="reader_custodian", state="unknown", loss_at=None,
+                remaining=None, warnings=[], readers=[])
 
 
 def report(snapshot, *, now, leads=(900, 300), max_age=3600):
@@ -81,25 +88,19 @@ def report(snapshot, *, now, leads=(900, 300), max_age=3600):
     _require(_seconds(now) and _seconds(max_age) and max_age > 0)
     _require(type(leads) in (tuple, list) and leads and all(map(_seconds, leads)))
     history = _inventory(snapshot, now)
-    output = dict(role="reader_custodian", state="unknown", loss_at=None,
-                  remaining=None, warnings=[], readers=[])
+    output = _empty_report()
     skew = snapshot["skew"]
     if skew is None or not history:
         output["reason"] = "unknown_skew" if skew is None else "missing_inventory"
         return output
 
     windows = []
-    uncertain = False
+    possible_now = False
     for index, row in enumerate(snapshot["credentials"], 1):
-        reason, window = _window(row, history[row["id"]], now, skew, max_age)
+        reason, window, possible = _window(row, history[row["id"]], now, skew, max_age)
+        possible_now |= possible
         if window:
             windows.append(window)
-            # The earliest possible activation is one skew bound before
-            # nominal, the guaranteed activation one bound after it.
-            if window[0] - 2 * skew <= now < window[0]:
-                uncertain = True
-        elif reason not in ("expiry", "early_expiry", "revocation", "refused"):
-            uncertain = True
         output["readers"].append(dict(reader=index, reason=reason,
                                       start=window[0] if window else None,
                                       end=window[1] if window else None))
@@ -110,7 +111,7 @@ def report(snapshot, *, now, leads=(900, 300), max_age=3600):
         if start > through:
             break
         through = max(through, end)
-    if through == now and uncertain:
+    if through == now and possible_now:
         output["reason"] = "unverified"
         return output
     remaining = through - now

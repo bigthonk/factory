@@ -93,6 +93,35 @@ class CoverageTests(Isolated):
         self.data.update(credentials=[], receipts=[])
         self.check(400, "unknown", None)
 
+    def test_future_unverified_reader_cannot_hide_a_known_gap(self):
+        self.receipts[0]["expires"] = 350
+        self.receipts.pop()
+        self.assertIn("missing_receipt", self.check(290, "uncovered", 290, [300, 60]))
+        self.receipts.append(dict(id=2, at=90, result="cached", expires=None))
+        self.check(290, "uncovered", 290, [300, 60])
+        self.check(350, "unknown", None)
+
+    def test_collapsed_future_window_only_uncertain_near_activation(self):
+        self.data["skew"] = 25
+        self.first["expires"] = 100
+        self.next.update(starts=200, expires=300)
+        self.receipts[1]["expires"] = 300
+        self.assertIn("no_verified_window", self.check(100, "uncovered", 100, [300, 60]))
+        self.check(175, "unknown", None)
+        self.check(265, "uncovered", 265, [300, 60])
+        # The actual grant's maximum lifetime also limits earliest activation.
+        self.next.update(starts=10, expires=4000)
+        self.receipts[1]["expires"] = 3800
+        self.check(100, "uncovered", 100, [300, 60], max_age=100)
+
+    def test_empty_lifecycle_is_known_even_without_a_receipt(self):
+        self.first["expires"] = 150
+        self.next["revoked"] = 200
+        self.receipts.pop()
+        self.assertIn("revocation", self.check(100, "uncovered", 100, [300, 60]))
+        self.next.update(revoked=None, expires=410)
+        self.assertEqual(self.check(100, "uncovered", 100, [300, 60]), ["expiry", "expiry"])
+
     def test_newest_event_wins_without_fallback(self):
         event = dict(id=2, at=399, result="refused", expires=None)
         self.receipts.insert(0, event)
@@ -136,7 +165,15 @@ class CoverageTests(Isolated):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stderr, b"")
             self.assertEqual(json.loads(result.stdout), dict(
-                state="unknown", reason="invalid_input", role="reader_custodian"))
+                state="unknown", reason="invalid_input", role="reader_custodian",
+                loss_at=None, remaining=None, warnings=[], readers=[]))
+
+    def test_rehearsal_cli(self):
+        output = subprocess.check_output(
+            [sys.executable, "-m", "integrations.exograph.renewal", "--rehearse"],
+            env={"HOME": os.environ["HOME"]})
+        self.assertEqual(json.loads(output), dict(
+            state="passed", baseline="verified", staged="verified", prior="refused"))
 
 
 class RehearsalTests(Isolated):
