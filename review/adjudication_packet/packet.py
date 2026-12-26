@@ -10,7 +10,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -196,13 +195,15 @@ def _missing_verdict_claim(round_no, reason):
     )
 
 
-def _is_matching_placeholder_event(event, issue, round_no, reviewer_norm, revision, reason, expected_tid):
+def _is_matching_placeholder_event(
+    event, issue, round_no, reviewer_norm, revision, reason, expected_event_id, expected_tid
+):
     """Strictly verify whether a stream review event is the deterministic placeholder for round_no."""
     if event.get("kind") != "review" or event.get("issue") != issue:
         return False
     if reviewer_norm is None or revision is None:
         return False
-    if not re.fullmatch(rf"missing-round-{round_no}-[1-9][0-9]*", event.get("id", "")):
+    if event.get("id") != expected_event_id:
         return False
     if _identity(event.get("reviewer", "")) != reviewer_norm:
         return False
@@ -491,19 +492,27 @@ def _parse_and_reconcile_rounds(unique_events, context, facts, raw_route_row, is
                 "tracking_id": None,
             })
 
-    # Pass 1B: reconstruct exact collision-free tracking IDs against genuine findings and match
-    # any materialized missing-verdict placeholder events strictly against those IDs.
+    # Pass 1B: reconstruct exact collision-free event IDs and finding tracking IDs against genuine
+    # stream events/findings and match materialized placeholders strictly against both IDs (B1, S5).
     allocated_finding_ids = set(genuine_finding_ids)
+    allocated_event_ids = {
+        ev["id"]
+        for ev in unique_events
+        if not (ev.get("issue") == issue and ev.get("kind") == "review" and ev["id"] not in matched_ids)
+    }
     for spec in specs:
         if spec["status"] != "missing_verdict":
             continue
         expected_tid = _allocate_tracking_id(spec["round"], allocated_finding_ids)
+        expected_event_id = _allocate_event_id(f"missing-{issue}-round-{spec['round']}", allocated_event_ids)
         spec["tracking_id"] = expected_tid
+        spec["expected_event_id"] = expected_event_id
         for ev in facts["review_events"]:
             if ev["id"] in matched_ids:
                 continue
             if _is_matching_placeholder_event(
-                ev, issue, spec["round"], spec["reviewer"], spec["revision"], spec["reason"], expected_tid
+                ev, issue, spec["round"], spec["reviewer"], spec["revision"],
+                spec["reason"], expected_event_id, expected_tid,
             ):
                 spec["materialized_event_id"] = ev["id"]
                 spec["stream_idx"] = facts["review_idx_by_id"][ev["id"]]
@@ -537,7 +546,6 @@ def _parse_and_reconcile_rounds(unique_events, context, facts, raw_route_row, is
         raise ValueError("authorized_rounds event order must match event stream order")
 
     # Second pass: insert unmaterialized missing rounds in chronological position.
-    existing_event_ids = {ev["id"] for ev in unique_events}
     insertions = {}  # insert_before_idx -> list of placeholder_event
     append_only_safe = True
     unmaterialized_placeholders = []
@@ -600,7 +608,7 @@ def _parse_and_reconcile_rounds(unique_events, context, facts, raw_route_row, is
             if spec["reviewer"] is not None
             else f"<missing-reviewer-round-{spec['round']}>"
         )
-        placeholder_id = _allocate_event_id(f"missing-round-{spec['round']}", existing_event_ids)
+        placeholder_id = spec["expected_event_id"]
         placeholder = {
             "id": placeholder_id,
             "minute": minute,
@@ -648,12 +656,18 @@ def _parse_and_reconcile_rounds(unique_events, context, facts, raw_route_row, is
             f"finding(s): {', '.join(retroactively_closed)}"
         )
 
-    # Check historical accepted adjudications against complete authorized reviewer set (B3 guard).
+    # Check historical accepted adjudications and review closures against complete author/reviewer sets (R1 B3, R3 S1).
     historical_independence_errors = []
     for adj in reconciled_route_row["adjudications"]:
         if adj["by"] in reviewers or adj["by"] in facts["authors"]:
             historical_independence_errors.append(
                 f"historical adjudication {adj['event']!r} by {adj['by']!r} conflicts with authorized reviewers/authors"
+            )
+    for closed_finding in reconciled_route_row["closed"]:
+        closed_detail = closed_finding.get("closed")
+        if closed_detail is not None and closed_detail.get("by") in facts["authors"]:
+            historical_independence_errors.append(
+                f"finding {closed_finding['id']!r} was closed by {closed_detail['by']!r}, who also authored a revision of this issue"
             )
     if missing_identities and reconciled_route_row["adjudications"]:
         historical_independence_errors.append(
@@ -746,7 +760,7 @@ def _parse_finding_criteria(context, all_findings, criteria_by_id):
     return mapping
 
 
-def _collect_prior_responses(context, facts, route_row, all_findings, round_count):
+def _collect_prior_responses(context, facts, route_row, all_findings, code_findings, round_count):
     by_finding = {fid: [] for fid in all_findings}
     known_revisions = set(facts["revisions"])
 
@@ -821,7 +835,7 @@ def _collect_prior_responses(context, facts, route_row, all_findings, round_coun
                     f"prior_responses[{idx}]: unexpected field(s): {', '.join(sorted(extra))}"
                 )
             fid = _require_utf8_text(item.get("finding_id"), f"prior_responses[{idx}].finding_id")
-            if fid not in all_findings:
+            if fid not in code_findings:
                 raise ValueError(f"prior_responses[{idx}]: unknown finding_id {fid!r}")
             actor = _identity(_require_utf8_text(item.get("by"), f"prior_responses[{idx}].by"))
             rev = _require_utf8_text(item.get("revision"), f"prior_responses[{idx}].revision")
@@ -991,7 +1005,7 @@ def _build_packet_with_state(events, context):
     code_findings = {fid: f for fid, f in all_findings.items() if fid not in mv_tracking_ids}
     criteria_map = _parse_finding_criteria(context, code_findings, criteria_by_id)
     responses_by_finding = _collect_prior_responses(
-        context, facts, route_row, code_findings, len(rounds)
+        context, facts, route_row, all_findings, code_findings, len(rounds)
     )
 
     unresolved = [
@@ -1034,9 +1048,6 @@ def _build_packet_with_state(events, context):
             effective_status = "upheld"
         else:
             effective_status = mv_status
-        required = mv_status == "open" and (
-            mv_finding["upheld"] != head_revision or route_row["recommendation"] == "adjudicate"
-        )
         missing_verdicts.append({
             "round": rnd["round"],
             "tracking_id": tid,
@@ -1048,8 +1059,9 @@ def _build_packet_with_state(events, context):
             "data_status": "missing_data",
             "status": effective_status,
             "closed": mv_closed,
+            "prior_responses": responses_by_finding.get(tid, []),
             "disposition_needed": {
-                "required": required,
+                "required": False,  # updated once adjudication_required is determined (R3 B1)
                 "allowed_decisions": list(ALLOWED_MISSING_VERDICT_DECISIONS),
                 "reason_required": True,
                 "currently_undecided_on_head": mv_status == "open" and mv_finding["upheld"] != head_revision,
@@ -1059,7 +1071,7 @@ def _build_packet_with_state(events, context):
     attempted = len(rounds)
     completed = sum(1 for r in rounds if r["status"] == "completed")
     missing_verdict_count = len(missing_verdicts)
-    open_missing_verdicts = [mv for mv in missing_verdicts if mv["disposition_needed"]["required"]]
+    open_missing_verdicts = [mv for mv in missing_verdicts if mv["status"] in ("open", "upheld")]
     limit_reached = attempted >= limit
 
     if missing_verdict_count > 0:
@@ -1166,6 +1178,10 @@ def _build_packet_with_state(events, context):
             reasons.append(
                 f"Target base changed from {reviewed_base!r} to {current_base!r}; clearing to operator decision is blocked until rebased and re-verified."
             )
+
+    # Every open missing-verdict hold requires explicit coverage whenever fresh adjudication is required (R3 B1).
+    for mv in missing_verdicts:
+        mv["disposition_needed"]["required"] = adjudication_required and mv["status"] in ("open", "upheld")
 
     # Derive blocking prerequisites identically to validate_and_translate (S4).
     blocking_prerequisites = []
@@ -1306,20 +1322,41 @@ def build_packet(events, context):
     return packet
 
 
+BOUNDARY_ERROR_CODES = frozenset({
+    "missing_packet_access_boundary",
+    "missing_access_boundary",
+    "access_boundary_mismatch",
+})
+
+
 def _reject_result(packet, route_before_norm, raw_rec, errors):
+    boundary_failed = any(err["code"] in BOUNDARY_ERROR_CODES for err in errors)
+    if boundary_failed:
+        redacted = {
+            "recommendation": route_before_norm["recommendation"],
+            "redacted": True,
+            "redacted_reason": "access_boundary_check_failed",
+        }
+        before_out = redacted
+        after_out = redacted
+    else:
+        before_out = route_before_norm
+        after_out = route_before_norm
     return {
         "status": "rejected",
         "pending": True,
         "mode": "translation_only",
         "issue": packet["issue"],
+        "access_boundary": packet["access_boundary"],
+        "access_boundary_status": packet["access_boundary_status"],
         "packet_digest": packet["packet_digest"],
         "append_only_safe": packet["review_rounds"]["append_only_safe"],
         "errors": errors,
         "events": [],
         "reconciled_stream": [],
         "raw_route_before_recommendation": raw_rec,
-        "route_before": route_before_norm,
-        "route_after": route_before_norm,
+        "route_before": before_out,
+        "route_after": after_out,
     }
 
 
@@ -1924,6 +1961,27 @@ def render_markdown(packet):
                 f"status={_md_code_span(mv['status'])})"
             )
             _md_append_text_field(lines, "", header, mv["reason"])
+            if mv.get("closed") is not None:
+                closed_meta = (
+                    f"by={_md_code_span(mv['closed']['by'])}, "
+                    f"revision={_md_code_span(mv['closed']['revision'])}"
+                )
+                if mv["closed"].get("reason"):
+                    _md_append_text_field(lines, "  ", f"Closed ({closed_meta})", mv["closed"]["reason"])
+                else:
+                    lines.append(f"  - **Closed:** {closed_meta}")
+                if mv["closed"].get("evidence") is not None:
+                    _md_append_evidence(lines, "    ", mv["closed"]["evidence"])
+            if mv.get("prior_responses"):
+                lines.append("  - **Prior dispositions:**")
+                for resp in mv["prior_responses"]:
+                    resp_header = (
+                        f"{_md_code_span(resp['by'])} on {_md_code_span(resp['revision'])} "
+                        f"({_md_code_span(resp['action'])}, {resp['source']})"
+                    )
+                    _md_append_text_field(lines, "    ", resp_header, resp["message"])
+                    if resp.get("evidence") is not None:
+                        _md_append_evidence(lines, "      ", resp["evidence"])
         lines.append("")
 
     # Compact authorized round history and non-blocking evidence for full human assessment (S4).
@@ -2075,9 +2133,11 @@ def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
         "route_after": r2_valid["route_after"]["recommendation"],
     }
     expect("missing_fifth_verdict", "verdict_completeness", p2["review_rounds"]["verdict_completeness"], "missing_data")
+    expect("missing_fifth_verdict", "missing_verdict_rounds", scenarios["missing_fifth_verdict"]["missing_verdict_rounds"], [5])
     expect("missing_fifth_verdict", "raw_route_before", r2_valid["raw_route_before_recommendation"], "review")
     expect("missing_fifth_verdict", "route_before", r2_valid["route_before"]["recommendation"], "adjudicate")
     expect("missing_fifth_verdict", "incomplete_attempt_status", r2_incomplete["status"], "rejected")
+    expect("missing_fifth_verdict", "incomplete_error_codes", scenarios["missing_fifth_verdict"]["incomplete_error_codes"], ["incomplete_missing_verdict_coverage"])
     expect("missing_fifth_verdict", "valid_status", r2_valid["status"], "accepted")
     expect("missing_fifth_verdict", "route_after", r2_valid["route_after"]["recommendation"], "operator decision")
 
@@ -2133,7 +2193,9 @@ def replay_verification_scenarios(fixtures_dir=FIXTURES_DIR):
     expect("changed_base", "base_status", p4["revision_state"]["base_status"], "changed")
     expect("changed_base", "can_clear_findings", p4["disposition_needed"]["can_clear_findings"], False)
     expect("changed_base", "stale_base_status", r4_stale_base["status"], "rejected")
+    expect("changed_base", "stale_base_error_codes", scenarios["changed_base"]["stale_base_error_codes"], ["base_mismatch"])
     expect("changed_base", "clear_attempt_status", r4_clear["status"], "rejected")
+    expect("changed_base", "clear_error_codes", scenarios["changed_base"]["clear_error_codes"], ["changed_base_blocks_clearing"])
     expect("changed_base", "uphold_status", r4_uphold["status"], "accepted")
     expect("changed_base", "route_after", r4_uphold["route_after"]["recommendation"], "fix")
 
@@ -2177,8 +2239,10 @@ def _validate_output_paths(outputs, inputs):
 
 
 def _atomic_write_many(writes):
-    """Stage all temporary files before replacing any destination (prevents partial writes)."""
+    """Stage all temporary files before replacing destinations, with best-effort rollback on failure."""
     staged = []
+    backups = []
+    replaced = []
     try:
         for path, text in writes:
             target = Path(path)
@@ -2192,16 +2256,51 @@ def _atomic_write_many(writes):
                 except OSError:
                     pass
                 raise
-            staged.append((tmp_name, target))
-        for tmp_name, target in staged:
+            backup_name = None
+            if target.exists():
+                bfd, backup_name = tempfile.mkstemp(prefix=".adjudication-bak-", dir=str(target.parent))
+                try:
+                    with os.fdopen(bfd, "wb") as bhandle:
+                        bhandle.write(target.read_bytes())
+                except Exception:
+                    try:
+                        os.unlink(backup_name)
+                    except OSError:
+                        pass
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+                backups.append(backup_name)
+            staged.append((tmp_name, target, backup_name))
+
+        for tmp_name, target, backup_name in staged:
             os.replace(tmp_name, target)
+            replaced.append((target, backup_name))
     except Exception:
-        for tmp_name, _ in staged:
+        for prev_target, backup_name in reversed(replaced):
             try:
-                os.unlink(tmp_name)
+                if backup_name is not None:
+                    os.replace(backup_name, prev_target)
+                else:
+                    os.unlink(prev_target)
             except OSError:
                 pass
+        for tmp_name, _, backup_name in staged:
+            for leftover in (tmp_name, backup_name):
+                if leftover is not None:
+                    try:
+                        os.unlink(leftover)
+                    except OSError:
+                        pass
         raise
+    else:
+        for backup_name in backups:
+            try:
+                os.unlink(backup_name)
+            except OSError:
+                pass
 
 
 def _format_jsonl(events):

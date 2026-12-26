@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "packet.py"
@@ -208,6 +209,12 @@ class ScenarioTests(unittest.TestCase):
         })
         with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
             mod.build_packet(tampered, context)
+
+        # R3 S5 tampering guard: altering the placeholder event ID suffix (e.g. -999) fails closed.
+        tampered_id = copy.deepcopy(combined)
+        tampered_id[-2]["id"] = "missing-missing-fifth-verdict-round-5-999"
+        with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
+            mod.build_packet(tampered_id, context)
 
         # Valid decision upholding missing verdict transitions to fix.
         uphold_dec = mod.load_json(folder / "decision_valid.json")
@@ -527,6 +534,103 @@ class ChronologicalReconciliationTests(unittest.TestCase):
         self.assertEqual(res_clear_moved["status"], "rejected")
         self.assertIn("changed_base_blocks_clearing", _error_codes(res_clear_moved))
 
+    def test_r3_b1_open_missing_verdict_requires_coverage_after_base_change(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # 1. Uphold round 5 on r5.
+        uphold_r5 = mod.load_json(folder / "decision_valid.json")
+        uphold_r5["verdict"] = "uphold_fixes_required"
+        uphold_r5["missing_verdict_decisions"][0]["decision"] = "uphold"
+        uphold_r5["missing_verdict_decisions"][0]["reason"] = "Round 5 interrupted; require follow-up."
+        res_uphold = mod.validate_and_translate(events, context, uphold_r5)
+        self.assertEqual(res_uphold["status"], "accepted")
+        self.assertEqual(res_uphold["route_after"]["recommendation"], "fix")
+
+        # 2. Change current_base to base-201 on the reconciled stream while staying on r5.
+        moved_ctx = copy.deepcopy(context)
+        moved_ctx["current_base"] = "base-201"
+        pkt = mod.build_packet(res_uphold["reconciled_stream"], moved_ctx)
+        self.assertTrue(pkt["disposition_needed"]["adjudication_required"])
+        self.assertEqual(pkt["disposition_needed"]["required_missing_verdict_rounds"], [5])
+        self.assertTrue(pkt["missing_verdicts"][0]["disposition_needed"]["required"])
+
+        # 3. Incomplete decision reopening lease-renewal-race but omitting round 5 must stay pending.
+        incomplete_after_move = {
+            "artifact_version": 1,
+            "issue": "missing-fifth-verdict",
+            "adjudicator": "adjudicator-2",
+            "revision": "r5",
+            "base_revision": "base-201",
+            "access_boundary": "public-synthetic",
+            "verdict": "uphold_fixes_required",
+            "summary": "Reopen closed blocker while omitting open missing-verdict round 5.",
+            "decisions": [{
+                "id": "lease-renewal-race",
+                "decision": "uphold",
+                "reason": "Needs re-verification against base-201.",
+            }],
+            "missing_verdict_decisions": [],
+        }
+        res_inc = mod.validate_and_translate(res_uphold["reconciled_stream"], moved_ctx, incomplete_after_move)
+        self.assertEqual(res_inc["status"], "rejected")
+        self.assertTrue(res_inc["pending"])
+        self.assertEqual(res_inc["events"], [])
+        self.assertIn("incomplete_missing_verdict_coverage", _error_codes(res_inc))
+
+    def test_r3_s1_historical_review_closure_by_later_author_fails_closed(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # reviewer-2 closed lease-renewal-race in mv-06, then later authors mv-13.
+        for ev in events:
+            if ev["id"] == "mv-13":
+                ev["author"] = "reviewer-2"
+
+        pkt = mod.build_packet(events, context)
+        self.assertIn("reviewer-2", pkt["owner_independence"]["authors"])
+        self.assertFalse(pkt["owner_independence"]["independence_complete"])
+        self.assertTrue(
+            any("lease-renewal-race" in err and "reviewer-2" in err
+                for err in pkt["owner_independence"]["historical_independence_errors"])
+        )
+        self.assertEqual(pkt["disposition_needed"]["allowed_verdicts"], [])
+        self.assertFalse(pkt["disposition_needed"]["can_clear_findings"])
+
+        res = mod.validate_and_translate(events, context, mod.load_json(folder / "decision_valid.json"))
+        self.assertEqual(res["status"], "rejected")
+        self.assertIn("historical_adjudication_not_independent", _error_codes(res))
+
+    def test_r3_s4_markdown_renders_historical_missing_verdict_dispositions(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        distinctive_reason = "Independent inspection found an unverified ownership source."
+        uphold_dec = mod.load_json(folder / "decision_valid.json")
+        uphold_dec["verdict"] = "uphold_fixes_required"
+        uphold_dec["missing_verdict_decisions"][0]["decision"] = "uphold"
+        uphold_dec["missing_verdict_decisions"][0]["reason"] = distinctive_reason
+        res = mod.validate_and_translate(events, context, uphold_dec)
+        self.assertEqual(res["status"], "accepted")
+
+        # Append a new revision r6 and regenerate Markdown.
+        next_events = list(res["reconciled_stream"]) + [
+            {"id": "mv-16", "minute": 40, "issue": "missing-fifth-verdict", "kind": "revised", "author": "worker-b", "revision": "r6"},
+            {"id": "mv-17", "minute": 41, "issue": "missing-fifth-verdict", "kind": "passed", "revision": "r6"},
+        ]
+        next_ctx = copy.deepcopy(context)
+        next_ctx["reviewed_revision"] = "r6"
+        pkt = mod.build_packet(next_events, next_ctx)
+        self.assertEqual(len(pkt["missing_verdicts"][0]["prior_responses"]), 1)
+        md = mod.render_markdown(pkt)
+        self.assertIn("Prior dispositions:", md)
+        self.assertIn("`adjudicator-1`", md)
+        self.assertIn("`adjudication_uphold`", md)
+        self.assertIn(distinctive_reason, md)
+
 
 class GuardrailAndEdgeCaseTests(unittest.TestCase):
     def _base_scenario(self):
@@ -833,6 +937,77 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
             self.assertFalse(report2["verified"])
             self.assertTrue(any("repeated_nits.nit_repeats" in f for f in report2["failures"]))
 
+            # R3 N1: Changing missing_fifth_verdict/decision_incomplete.json to fail for author involvement
+            # instead of incomplete coverage must fail replay error-code verification.
+            copy_dir3 = Path(tmp) / "fixtures3"
+            shutil.copytree(mod.FIXTURES_DIR, copy_dir3)
+            inc_path = copy_dir3 / "missing_fifth_verdict" / "decision_incomplete.json"
+            author_complete = mod.load_json(copy_dir3 / "missing_fifth_verdict" / "decision_valid.json")
+            author_complete["adjudicator"] = "worker-b"
+            inc_path.write_text(json.dumps(author_complete, indent=2), encoding="utf-8")
+            report3 = mod.replay_verification_scenarios(copy_dir3)
+            self.assertFalse(report3["verified"])
+            self.assertTrue(any("missing_fifth_verdict.incomplete_error_codes" in f for f in report3["failures"]))
+
+    def test_r3_s3_rejected_validation_preserves_boundary_and_redacts_on_mismatch(self):
+        events, context, decision = self._base_scenario()
+        restricted_ctx = copy.deepcopy(context)
+        restricted_ctx["access_boundary"] = "restricted-synthetic"
+
+        # Mismatched public decision against restricted packet preserves boundary label and redacts evidence.
+        res = mod.validate_and_translate(events, restricted_ctx, decision)
+        self.assertEqual(res["status"], "rejected")
+        self.assertEqual(res["access_boundary"], "restricted-synthetic")
+        self.assertTrue(res["route_before"]["redacted"])
+        self.assertTrue(res["route_after"]["redacted"])
+        serialized = json.dumps(res)
+        for sensitive in (
+            "Final attempt write",
+            "ledger --run-attempt",
+            "attempt number reused",
+            "External deletion during commit",
+        ):
+            self.assertNotIn(sensitive, serialized)
+
+        # Non-boundary rejection still preserves the packet access boundary label.
+        inc = mod.load_json(mod.FIXTURES_DIR / "journal_discrepancy" / "decision_incomplete.json")
+        res_inc = mod.validate_and_translate(events, context, inc)
+        self.assertEqual(res_inc["status"], "rejected")
+        self.assertEqual(res_inc["access_boundary"], "public-synthetic")
+        self.assertNotIn("redacted", res_inc["route_before"])
+
+    def test_r3_s2_atomic_write_many_rolls_back_on_second_replace_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first_new = root / "first_new.jsonl"
+            second_new = root / "second_new.jsonl"
+            real_replace = os.replace
+            calls = []
+
+            def fail_second(src, dst):
+                calls.append((src, dst))
+                if len(calls) == 2:
+                    raise OSError("injected second replace failure")
+                return real_replace(src, dst)
+
+            with mock.patch.object(mod.os, "replace", side_effect=fail_second):
+                with self.assertRaises(OSError):
+                    mod._atomic_write_many([(first_new, "a\n"), (second_new, "b\n")])
+            self.assertFalse(first_new.exists())
+            self.assertFalse(second_new.exists())
+            self.assertEqual(list(root.iterdir()), [])
+
+            # Also verify rollback restores a pre-existing first file intact.
+            first_existing = root / "first_existing.jsonl"
+            first_existing.write_text("ORIGINAL_CONTENT\n", encoding="utf-8")
+            calls.clear()
+            with mock.patch.object(mod.os, "replace", side_effect=fail_second):
+                with self.assertRaises(OSError):
+                    mod._atomic_write_many([(first_existing, "NEW_CONTENT\n"), (second_new, "b\n")])
+            self.assertEqual(first_existing.read_text(encoding="utf-8"), "ORIGINAL_CONTENT\n")
+            self.assertFalse(second_new.exists())
+            self.assertEqual([p.name for p in root.iterdir()], ["first_existing.jsonl"])
+
     def test_r2_s3_validation_never_discloses_unrelated_issue_evidence(self):
         folder = mod.FIXTURES_DIR / "repeated_nits"
         pub_events = mod.load_events(folder / "events.jsonl")
@@ -1100,6 +1275,81 @@ class CliIsolationTests(unittest.TestCase):
             for sentinel in ("restricted-issue", "restricted-reviewer", "RESTRICTED_CLI_SENTINEL", "RESTRICTED_CMD"):
                 self.assertNotIn(sentinel, res_scoped.stdout)
                 self.assertNotIn(sentinel, scoped_out.read_text(encoding="utf-8"))
+
+            # R3 S3 via CLI: boundary mismatch rejection preserves boundary label and redacts restricted evidence.
+            jd = mod.FIXTURES_DIR / "journal_discrepancy"
+            restricted_ctx = mod.load_json(jd / "context.json")
+            restricted_ctx["access_boundary"] = "restricted-synthetic"
+            rctx_path = home / "restricted_context.json"
+            rctx_path.write_text(json.dumps(restricted_ctx, indent=2), encoding="utf-8")
+            res_bm = self._run_cli(
+                ["validate", "--events", str(jd / "events.jsonl"),
+                 "--context", str(rctx_path), "--decision", str(jd / "decision_valid.json")],
+                home,
+            )
+            self.assertEqual(res_bm.returncode, 1)
+            bm_json = json.loads(res_bm.stdout)
+            self.assertEqual(bm_json["access_boundary"], "restricted-synthetic")
+            self.assertTrue(bm_json["route_before"]["redacted"])
+            self.assertNotIn("ledger --run-attempt", res_bm.stdout)
+            self.assertNotIn("Final attempt write", res_bm.stdout)
+
+            # R3 N2 via CLI: non-default review limit (limit=3) round-trips cleanly with review/route.py --limit 3.
+            lim3_events = [
+                {"id": "l1", "minute": 0, "issue": "lim3", "kind": "started", "author": "worker-a", "revision": "r1"},
+                {"id": "l2", "minute": 1, "issue": "lim3", "kind": "passed", "revision": "r1"},
+                {"id": "l3", "minute": 2, "issue": "lim3", "kind": "review", "reviewer": "rev-1", "revision": "r1",
+                 "findings": [{"id": "n1", "severity": "nit", "scope": "in", "claim": "Nit 1"}]},
+                {"id": "l4", "minute": 3, "issue": "lim3", "kind": "review", "reviewer": "rev-2", "revision": "r1",
+                 "findings": [{"id": "n1", "severity": "nit", "scope": "in", "claim": "Nit 1"}]},
+                {"id": "l5", "minute": 4, "issue": "lim3", "kind": "review", "reviewer": "rev-3", "revision": "r1",
+                 "findings": [{"id": "n1", "severity": "nit", "scope": "in", "claim": "Nit 1"}]},
+            ]
+            lim3_ctx = {
+                "issue": "lim3", "limit": 3, "reviewed_revision": "r1",
+                "reviewed_base": "b1", "current_base": "b1", "access_boundary": "public-synthetic",
+                "acceptance_criteria": [{"id": "AC1", "text": "Support configurable limits."}],
+                "authorized_rounds": [
+                    {"round": 1, "status": "completed", "event_id": "l3"},
+                    {"round": 2, "status": "completed", "event_id": "l4"},
+                    {"round": 3, "status": "completed", "event_id": "l5"},
+                ],
+            }
+            lim3_dec = {
+                "artifact_version": 1, "issue": "lim3", "adjudicator": "adjudicator-1",
+                "revision": "r1", "base_revision": "b1", "access_boundary": "public-synthetic",
+                "verdict": "clear_findings", "summary": "Only repeated nit at limit 3.",
+                "decisions": [], "missing_verdict_decisions": [],
+            }
+            l3_ev_p = home / "lim3.jsonl"
+            l3_ctx_p = home / "lim3_ctx.json"
+            l3_dec_p = home / "lim3_dec.json"
+            l3_out_p = home / "lim3_out.jsonl"
+            l3_ev_p.write_text("".join(json.dumps(e) + "\n" for e in lim3_events), encoding="utf-8")
+            l3_ctx_p.write_text(json.dumps(lim3_ctx, indent=2), encoding="utf-8")
+            l3_dec_p.write_text(json.dumps(lim3_dec, indent=2), encoding="utf-8")
+
+            val_l3 = self._run_cli(
+                ["validate", "--events", str(l3_ev_p), "--context", str(l3_ctx_p),
+                 "--decision", str(l3_dec_p), "--emit-stream", str(l3_out_p)],
+                home,
+            )
+            self.assertEqual(val_l3.returncode, 0, val_l3.stderr)
+            routed_l3 = subprocess.run(
+                [sys.executable, str(ROUTE_SCRIPT), "--limit", "3", str(l3_out_p)],
+                cwd=home, env={"PATH": os.defpath, "HOME": str(home), "TMPDIR": str(home)},
+                capture_output=True, text=True, timeout=20, check=True,
+            )
+            l3_row = json.loads(routed_l3.stdout)["issues"]["lim3"]
+            self.assertEqual(l3_row["recommendation"], "operator decision")
+            self.assertEqual(l3_row["rejected"], [])
+            # Without --limit 3 (default 5), route.py rejects the adjudication as premature.
+            routed_default = subprocess.run(
+                [sys.executable, str(ROUTE_SCRIPT), str(l3_out_p)],
+                cwd=home, env={"PATH": os.defpath, "HOME": str(home), "TMPDIR": str(home)},
+                capture_output=True, text=True, timeout=20, check=True,
+            )
+            self.assertEqual(len(json.loads(routed_default.stdout)["issues"]["lim3"]["rejected"]), 1)
 
 
 if __name__ == "__main__":
