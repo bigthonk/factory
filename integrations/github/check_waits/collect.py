@@ -17,6 +17,12 @@ def array(value):
     return value
 
 
+def validate_holds(item):
+    for field in ("approval_required", "concurrency_blocked"):
+        if item.get(field) is not None and type(item[field]) is not bool:
+            raise ExportError("expected a boolean hold flag")
+
+
 def inventory(actions):
     """Keep empty runs and distinguish a zero count from unreadable job pages."""
     start, end = timestamp(actions["start"]), timestamp(actions["end"])
@@ -28,6 +34,7 @@ def inventory(actions):
     identities = {}
     links = {}
     for item in actions["attempts"]:
+        validate_holds(item)
         array(item.get("pages", []))
         key = item["repository"], item["run_id"], item["run_attempt"]
         extra = {k: item.get(k) for k in ("status", "approval_required", "concurrency_blocked")}
@@ -46,7 +53,8 @@ def inventory(actions):
             continue
         warnings = []
         for page in pages:
-            array(page["jobs"])
+            for job in array(page["jobs"]):
+                validate_holds(job)
         jobs, _ = collect_jobs(key, sha, pages, seen, warnings.append)
         for job in jobs.values():
             if (job.get("repository", repo) != repo or job.get("pr", pr) != pr
@@ -88,6 +96,7 @@ def policy(snapshot, identities, links):
         if head.get("suites") is None:
             continue
         for suite in array(head["suites"]):
+            validate_holds(suite)
             key = repo, number(suite["id"])
             sha, workflow = label(suite["head_sha"]), label(suite["workflow"])
             if suite.get("repository", repo) != repo or number(suite.get("pr", pr)) != pr:
@@ -244,9 +253,11 @@ def explain(name, attempts, suites, filtered, actions_complete, suites_complete,
         return dict(waiting(item), **evidence)
     if filtered:
         return diagnosis("absent", "excluded by path filter",
-                         "Compare changed paths with workflow path filters and required policy.")
+                         "Compare changed paths with workflow path filters and required policy.",
+                         **evidence)
     return diagnosis("absent", "no workflow run or suite in the window",
-                     "Check the trigger event, branch and path filters and workflow enablement.")
+                     "Check the trigger event, branch and path filters and workflow enablement.",
+                     **evidence)
 
 
 def collect(actions, snapshot, checks=None):

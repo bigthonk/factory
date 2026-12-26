@@ -7,12 +7,12 @@ when a gate says `missing` or `queued`. Run from the repository root with
 Python 3.9 or later. The example is synthetic and uses only the standard library.
 
 ```sh
-python3 -m unittest discover -s integrations/github/check_waits
 (set -e
 HOME="$(mktemp -d)"
 export HOME PYTHONNOUSERSITE=1
 trap '([ ! -f "$HOME/checks.json" ] || unlink "$HOME/checks.json") && rmdir "$HOME"' EXIT
 d=integrations/github/check_waits
+python3 -m unittest discover -s integrations/github/check_waits
 python3 -m integrations.github.check_waits.collect "$d/jobs.json" "$d/snapshot.json"
 for ref in head merge; do
   python3 -m integrations.github.check_waits.collect "$d/jobs.json" "$d/snapshot.json" --checks "$ref" > "$HOME/checks.json"
@@ -72,7 +72,8 @@ lookup, writes, reruns, approvals or merge authority.
    false. A visible job still provides direct evidence. Missing jobs then
    remain unknown. Never substitute a broader account to fill gaps.
 4. Add the following optional **local** evidence only when verified for the
-   same observation. No shared schema changes are needed.
+   same observation. Use JSON booleans for hold flags, or omit unknown flags.
+   No shared schema changes are needed.
 
 | Field | Evidence needed |
 | --- | --- |

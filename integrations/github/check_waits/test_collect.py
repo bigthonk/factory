@@ -51,6 +51,9 @@ class WaitTests(unittest.TestCase):
         self.assertEqual((gate["name"], gate["result"], gate["id"]), ("test (b)", "missing", None))
 
     def test_suite_waits_and_verified_filter(self):
+        for ref in ("head", "merge"):
+            row = self.check("links", ref)
+            self.assertEqual((row["run_ids"], row["suite_ids"]), ([], []))
         self.assertEqual(self.check("links")["reason"], "excluded by path filter")
         self.assertEqual(self.check("links", "head")["reason"], "no workflow run or suite in the window")
         self.assertEqual(self.check("render")["state"], "awaiting_approval")
@@ -59,6 +62,14 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.check("build")["state"], "unknown")
         self.head["path_filtered"][0]["workflow"] = "preview"
         self.assertEqual(self.check("render")["state"], "unknown")
+
+    def test_hold_flags_require_booleans(self):
+        for item in (self.job, self.run, self.head["suites"][2]):
+            for field in ("approval_required", "concurrency_blocked"):
+                item[field] = "false"
+                with self.assertRaises(ExportError):
+                    self.rows()
+                del item[field]
 
     def test_no_inference_from_delay_or_pending_alone(self):
         del self.job["eligible_idle_runners"]
