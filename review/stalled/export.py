@@ -25,12 +25,9 @@ TOPICS = {
     "progress": "progress", "requested": "progress", "commits": "checks",
 }
 
-# Without these there is no entry to report, only a list that is known to be incomplete.
-ESSENTIAL = {"number", "state", "isDraft", "createdAt", "headRefOid", "baseRefName"}
-
 # One result of one check on the head. `group` is the workflow and trigger it belongs to.
 Run = namedtuple("Run", "order group name status conclusion started completed created")
-Suite = namedtuple("Suite", "group name status conclusion created runs unfinished")
+Suite = namedtuple("Suite", "group name status conclusion created runs unfinished ended")
 
 
 def when(value):
@@ -74,19 +71,42 @@ def each(entries, parse):
     return found, len(found) == len(entries)
 
 
-def rows(node, key, parse):
-    """Return the parsed entries of a list field and whether that is all of them."""
-    field = node.get(key)
-    if field is None or field.get("nodes") is None:
+def rows(node, key, parse, paged=True):
+    """Return the parsed entries of a list field and whether that is all of them.
+
+    With `paged`, the query asked whether there are more, so a list that does not say is not whole."""
+    field = node.get(key) or {}
+    if not isinstance(field.get("nodes"), list):
         return [], False
     found, whole = each(field["nodes"], parse)
-    info = field.get("pageInfo", {})
-    return found, whole and not info.get("hasNextPage") and not info.get("hasPreviousPage")
+    if paged:
+        info = field.get("pageInfo") or {}
+        more = [info[flag] for flag in ("hasNextPage", "hasPreviousPage") if flag in info]
+        whole = whole and more == [False]
+    return found, whole
+
+
+def text(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError("expected text")
+    return value
+
+
+def flag(value):
+    if type(value) is not bool:
+        raise ValueError("expected true or false")
+    return value
+
+
+def state_of(entry):
+    if entry["state"] not in ("OPEN", "CLOSED", "MERGED"):
+        raise ValueError("expected a state")
+    return entry["state"]
 
 
 def inner(entry, key, below):
     """Read `below` inside a field that may be null. A refused one raises, unlike a null one."""
-    return None if entry[key] is None else entry[key][below]
+    return None if entry[key] is None else text(entry[key][below])
 
 
 def name_of(repository, number):
@@ -98,14 +118,12 @@ class Pull:
 
     def __init__(self, raw, repository, trunks, shared):
         self.key, self.repository = name_of(repository, raw["number"]), repository
-        self.head, self.draft = raw["headRefOid"], raw["isDraft"]
+        self.head, self.draft, self.base = text(raw["headRefOid"]), flag(raw["isDraft"]), text(raw["baseRefName"])
         self.notes = []
         self.unknown = {topic: "GitHub refused part of it, or the export lacks it" for field, topic in TOPICS.items()
                         if field not in raw or field in raw.get("refused", [])}
         self.events = [(when(raw["createdAt"]), "opened")]  # (time, what moved the change)
         self.stamps = [when(raw["createdAt"])]  # times set by GitHub itself
-        if not isinstance(self.head, str) or not self.head or type(self.draft) is not bool:
-            raise ValueError("a pull request has no head or draft state")
         self.read_owner(raw, shared)
         self.read_merge(raw)
         self.read_dependencies(raw, trunks)
@@ -122,7 +140,11 @@ class Pull:
             return isinstance(login, str) and login.casefold() not in shared
 
         author = raw.get("author") or {}
-        assignees, whole = rows(raw, "assignees", lambda entry: entry["login"])
+        if raw.get("author") is not None and not (author.get("__typename") and author.get("login")):
+            self.gap("ownership", "the author was not read")
+        assignees, whole = rows(raw, "assignees", lambda entry: text(entry["login"]), paged=False)
+        if not whole:
+            self.gap("ownership", "not every assignee was read")
         self.owner = "none"
         self.logins = {login for login in assignees if personal(login)}
         if self.logins:
@@ -131,16 +153,18 @@ class Pull:
             self.logins.add(author["login"])
             if self.owner == "none":
                 self.owner = "author"
-        if self.owner == "none" and (not whole or "ownership" in self.unknown):
+        if self.owner == "none" and "ownership" in self.unknown:
             self.owner = "unknown"
-            self.gap("ownership", "not every assignee was read")
 
     def read_merge(self, raw):
         self.mergeable, self.merge_state = raw.get("mergeable"), raw.get("mergeStateStatus")
         # When someone asked GitHub to merge it, or None.
-        asked = [(raw.get("mergeQueueEntry") or {}).get("enqueuedAt"),
-                 (raw.get("autoMergeRequest") or {}).get("enabledAt")]
-        self.queued_at = max((when(at) for at in asked if at), default=None)
+        asked, whole = each([(raw[field], key) for field, key in (
+            ("mergeQueueEntry", "enqueuedAt"), ("autoMergeRequest", "enabledAt")) if raw.get(field) is not None],
+            lambda entry: when(entry[0][entry[1]]))
+        if not whole:
+            self.gap("merge requests", "a merge was requested, but not when")
+        self.queued_at = max(asked, default=None)
         self.stamps += [self.queued_at] if self.queued_at else []
         if self.merge_state == "DIRTY":
             self.mergeable = "CONFLICTING"
@@ -152,12 +176,12 @@ class Pull:
         self.parents, self.finished_base = [], None
         self.closes, self.blockers, self.blocks = [], [], []
         gaps = []
-        if raw["baseRefName"] not in trunks and "baseRef" in raw:
+        if self.base not in trunks and "baseRef" in raw:
             if raw["baseRef"] is None:
                 self.finished_base = "its base branch was deleted"
             else:
                 carriers, whole = rows(raw["baseRef"], "associatedPullRequests",
-                                       lambda entry: (entry["number"], entry["state"]))
+                                       lambda entry: (int(entry["number"]), state_of(entry)))
                 self.parents = [name_of(self.repository, number) for number, state in carriers if state == "OPEN"]
                 if not whole:
                     gaps.append("not every pull request from the base branch was read")
@@ -168,7 +192,7 @@ class Pull:
                     self.notes.append("the base is not a default branch and has no pull request of its own")
 
         def link(entry):
-            return entry["state"], name_of(entry["repository"]["nameWithOwner"], entry["number"])
+            return state_of(entry), name_of(text(entry["repository"]["nameWithOwner"]), entry["number"])
 
         issues, whole = rows(raw, "closingIssuesReferences", lambda entry: (*link(entry), entry))
         if not whole:
@@ -178,7 +202,7 @@ class Pull:
             if state != "OPEN":
                 continue
             for field, found in (("blockedBy", self.blockers), ("blocking", self.blocks)):
-                seen = [other for state, other in rows(issue, field, link)[0] if state == "OPEN"]
+                seen = [other for state, other in rows(issue, field, link, paged=False)[0] if state == "OPEN"]
                 found += [(key, other) for other in seen]
                 total = (issue.get("issueDependenciesSummary") or {}).get(field)
                 if total is None or total > len(seen):
@@ -189,11 +213,12 @@ class Pull:
 
     def read_reviews(self, raw):
         opinions, whole = rows(raw, "latestOpinionatedReviews", lambda entry: (
-            entry["state"], inner(entry, "commit", "oid"), when(entry["submittedAt"])))
+            text(entry["state"]), inner(entry, "commit", "oid"), when(entry["submittedAt"])))
         self.opinions = [entry for entry in opinions if entry[0] != "DISMISSED"]
         # Branch protection dismisses an approval when the head moves. Only the event says it was one.
         dismissed, dismissed_whole = rows(raw, "dismissed", lambda entry: (
-            entry["previousReviewState"], entry["review"] and inner(entry["review"], "commit", "oid")))
+            text(entry["previousReviewState"]),
+            None if entry["review"] is None else inner(entry["review"], "commit", "oid")))
         self.withdrawn = [commit for state, commit in dismissed if state == "APPROVED"]
         self.stamps += [at for _, _, at in self.opinions]
         self.events += [(at, "review of the current head") for state, commit, at in self.opinions
@@ -201,18 +226,19 @@ class Pull:
         self.decision = raw.get("reviewDecision")
         asked = (raw.get("reviewRequests") or {}).get("totalCount")
         self.asked = None if asked is None else asked > 0  # None means that it was not readable.
-        if not (whole and dismissed_whole):
-            self.gap("reviews", "not every review was read")
-        threads, whole = rows(raw, "reviewThreads", lambda entry: (entry["isResolved"], entry))
+        if not (whole and dismissed_whole) or self.asked is None:
+            self.gap("reviews", "not every review or request was read")
+        threads, whole = rows(raw, "reviewThreads", lambda entry: (flag(entry["isResolved"]), entry))
         # The side that did not write the last comment has the next turn.
         self.owner_threads, self.reviewer_threads, self.unread_threads = [], [], 0
         for resolved, thread in threads:
             if resolved:
                 continue
             last, _ = rows(thread, "comments", lambda entry: (
-                inner(entry, "author", "login"), when(entry["createdAt"])))
+                inner(entry, "author", "login"), when(entry["createdAt"])), paged=False)
             if last:
                 login, at = last[-1]
+                self.stamps.append(at)
                 (self.reviewer_threads if login in self.logins else self.owner_threads).append(at)
             else:
                 self.unread_threads += 1
@@ -220,8 +246,9 @@ class Pull:
             self.gap("review threads", "not every review thread was read")
 
     def read_timeline(self, raw):
-        moved, whole = rows(raw, "progress", lambda entry: (when(entry["createdAt"]), TIMELINE[entry["__typename"]]))
-        requests, requests_whole = rows(raw, "requested", lambda entry: when(entry["createdAt"]))
+        moved, whole = rows(raw, "progress", lambda entry: (
+            when(entry["createdAt"]), TIMELINE[entry["__typename"]]), paged=False)
+        requests, requests_whole = rows(raw, "requested", lambda entry: when(entry["createdAt"]), paged=False)
         if not (whole and requests_whole):
             self.gap("progress", "not every event was read")
         self.events += moved
@@ -230,7 +257,7 @@ class Pull:
 
     def read_checks(self, raw):
         self.runs, self.suites, self.statuses = [], [], []
-        commits, _ = rows(raw, "commits", lambda entry: entry["commit"])
+        commits, _ = rows(raw, "commits", lambda entry: entry["commit"], paged=False)
         commit = commits[-1] if commits else None
         if not commit or commit.get("oid") != self.head:
             self.gap("checks", "results for the current head were not read")
@@ -239,8 +266,11 @@ class Pull:
             self.events.append((when(commit["committedDate"]), "head commit was made"))
         else:
             self.gap("progress", "the date of the head commit was not read")
-        self.statuses, statuses_whole = each((commit.get("status") or {}).get("contexts") or [], lambda entry: (
-            entry["context"], entry["state"], when(entry["createdAt"])))
+        status = commit.get("status", {})  # Null means that nobody reported one.
+        contexts = [] if status is None else status.get("contexts")
+        self.statuses, statuses_whole = each(contexts or [], lambda entry: (
+            text(entry["context"]), text(entry["state"]), when(entry["createdAt"])))
+        self.stamps += [at for _, _, at in self.statuses]
         suites, whole = rows(commit, "checkSuites", self.read_suite)
         for suite, runs, runs_whole in suites:
             whole = whole and runs_whole
@@ -249,31 +279,37 @@ class Pull:
             # Apps open suites they never use. Only a workflow with no jobs means anything.
             if runs or suite.group[2]:
                 self.suites.append(suite)
-        if not (whole and statuses_whole):
+        if not (whole and statuses_whole and contexts is not None):
             self.gap("checks", "not every check on the current head was read")
 
     @staticmethod
     def read_suite(entry):
-        app, workflow = (entry.get("app") or {}).get("slug"), entry.get("workflowRun")
+        app, workflow = inner(entry, "app", "slug"), entry["workflowRun"]
         name, group = app, (app, None, None)
-        if workflow:  # Two workflows can share a name, so only the number tells them apart.
-            name = workflow["workflow"]["name"]
-            group = (app, int(workflow["workflow"]["databaseId"]), workflow["event"])
+        if workflow is not None:  # Two workflows can share a name, so only the number tells them apart.
+            name = text(workflow["workflow"]["name"])
+            group = (app, int(workflow["workflow"]["databaseId"]), text(workflow["event"]))
         created = when(entry["createdAt"])
 
         def read_run(run):
-            return Run(int(run["databaseId"]), group, run["name"], run["status"], run["conclusion"],
+            return Run(int(run["databaseId"]), group, text(run["name"]), text(run["status"]), run["conclusion"],
                        run["startedAt"] and when(run["startedAt"]), run["completedAt"] and when(run["completedAt"]), created)
 
         runs, whole = rows(entry, "checkRuns", read_run)
         unfinished = sum(run.status != "COMPLETED" for run in runs)
-        return Suite(group, name, entry["status"], entry["conclusion"], created, len(runs), unfinished), runs, whole
+        ended = max((run.completed for run in runs if run.completed), default=created)
+        suite = Suite(group, name, text(entry["status"]), entry["conclusion"], created, len(runs), unfinished, ended)
+        return suite, runs, whole
 
 
 def read(paths, trunks=(), shared=()):
     """Return the open pull requests by key, and the repositories whose list is incomplete."""
     pulls, partial = {}, set()
     shared = {login.casefold() for login in shared}
+
+    def pull_of(raw):
+        return raw["number"], Pull(raw, repository, default | set(trunks), shared) if state_of(raw) == "OPEN" else None
+
     for path in paths:
         pages = json.loads(Path(path).read_text(encoding="utf-8"))
         try:
@@ -286,16 +322,18 @@ def read(paths, trunks=(), shared=()):
                 repository = source["nameWithOwner"]
                 default = {source["defaultBranchRef"]["name"]}
                 listing = source["pullRequests"]
-                found = [raw for raw in listing["nodes"]
-                         if raw is not None and not ESSENTIAL.intersection(raw.get("refused", ()))]
+                found, readable = each(listing["nodes"], pull_of)
+                if not readable:
+                    partial.add(repository)
                 whole, total = not listing["pageInfo"]["hasNextPage"], listing["totalCount"]
-                for raw in found:
-                    seen.add(raw["number"])
-                    if raw["state"] == "OPEN":
-                        pull = Pull(raw, repository, default | set(trunks), shared)
+                for number, pull in found:
+                    seen.add(number)
+                    if pull:
                         pulls[pull.key] = pull
             if repository is None:
                 raise ValueError("the export holds no pages")
+            if total and not seen:
+                raise ValueError("the export holds no readable pull request")
             if not whole or len(seen) < total:
                 partial.add(repository)
         except (KeyError, TypeError, AttributeError, IndexError) as error:

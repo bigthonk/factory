@@ -24,18 +24,22 @@ def short(sha):
     return quote(sha[:12])[1:-1]
 
 
+def replaces(later, run):
+    """Runs that overlap are separate jobs with one name. A retry starts after the last one ended."""
+    began = later.started or later.completed
+    return later.order > run.order and run.completed and (not began or began >= run.completed)
+
+
 def results(pull):
     """Judge every check on the head. A run counts until a later run of the same check replaces it."""
     checks = defaultdict(list)
     for run in pull.runs:
         checks[run.group, run.name].append(run)
-    found = defaultdict(list)  # outcome -> [(name, since)]
+    found, current = defaultdict(list), []  # outcome -> [(name, since)]
     for (group, name), runs in checks.items():
         runs.sort(key=lambda run: run.order)
-        # Runs that overlap are separate jobs with one name. A retry starts after the last one ended.
-        live = [run for run in runs if not any(
-            later.order > run.order and run.completed and (not later.started or later.started >= run.completed)
-            for later in runs)]
+        live = [run for run in runs if not any(replaces(later, run) for later in runs)]
+        current += live
         past = [run.conclusion for run in runs if run not in live]
         done = [run for run in live if run.status == "COMPLETED"]
         failed = [run for run in done if run.conclusion not in GOOD]
@@ -78,16 +82,16 @@ def results(pull):
     for suite in pull.suites:
         if suite.status != "COMPLETED":
             if not suite.unfinished:  # Between jobs, or none has started. An unfinished job speaks for itself.
-                ended = [run.completed for run in pull.runs if run.group == suite.group and run.completed]
-                found["pending"].append((suite.name, max([suite.created, *ended])))
+                found["pending"].append((suite.name, max(suite.created, suite.ended)))
             continue
         newest = max(other.created for other in pull.suites if other.group == suite.group)
-        if suite.runs or suite.created < newest:
-            continue
+        if suite.created < newest or any((run.group, run.created) == (suite.group, suite.created)
+                                         and run.conclusion not in GOOD for run in current):
+            continue  # Replaced, or one of its own jobs explains it.
         if suite.conclusion == "ACTION_REQUIRED":
             found["approval"].append((suite.name, suite.created))
         elif suite.conclusion not in GOOD:
-            found["never ran"].append((suite.name, None))
+            found["unexplained" if suite.runs else "never ran"].append((suite.name, None))
     return found
 
 
@@ -127,6 +131,9 @@ def check_steps(pull, found, patience):
     if found["never ran"]:
         yield Step(94, "failing_checks", "operator", "find out why %s never ran" % names(found["never ran"]),
                    "it ended on %s before starting any job%s" % (head, optional), None, None)
+    if found["unexplained"]:
+        yield Step(85, "failing_checks", "operator", "open %s and see why it did not succeed" % names(found["unexplained"]),
+                   "the workflow ended badly on %s, but no job in the export did%s" % (head, optional), None, None)
     if found["pending"]:
         yield Step(84, "pending_checks", "ci", "finish " + names(found["pending"]),
                    "still queued or running on %s" % head, patience, since("pending"))
@@ -191,10 +198,8 @@ def dependency_steps(pull, graph, patience):
         # A parent in this export has its own entry, so waiting for it hides nothing.
         yield Step(70, "pending_dependency", parent, "land " + parent, "this change is stacked on it",
                    FOREVER if parent in graph.pulls else patience, None)
-    first = graph.settle(without=pull.key) if pull.blockers else ()  # A closer that needs this one cannot go first.
     for issue, needed in pull.blockers:
-        via = graph.closers(needed)
-        via = [closer for closer in via if closer in first] or via
+        via = graph.routes[pull.key, needed]
         yield Step(71, "pending_dependency", " or ".join(via) or "operator",
                    "land " + " or ".join(via) if via else "get %s moving, or drop the dependency" % needed,
                    "%s is blocked by open issue %s" % (issue, needed), FOREVER if via else patience, None)
@@ -217,17 +222,22 @@ class Graph:
         for key in sorted(pulls):
             for issue in dict.fromkeys(pulls[key].closes):
                 self.closing[issue].append(key)
+        for pull in pulls.values():  # A link may be readable from one end only.
+            for issue, later in pull.blocks:
+                for key in self.closers(later):
+                    if issue not in pulls[key].closes and (later, issue) not in pulls[key].blockers:
+                        pulls[key].blockers.append((later, issue))
+
+        self.landable, self.routes = self.settle(), {}
         for pull in pulls.values():
             for parent in pull.parents:
                 self.edges[parent].add(pull.key)
-            self.edges[pull.key].update(pull.closes)
-            for issue, needed in pull.blockers:
-                self.edges[needed] |= {issue, pull.key}
-            for issue, later in pull.blocks:
-                self.edges[issue].add(later)
-                self.edges[issue].update(key for key in self.closers(later) if issue not in pulls[key].closes)
-
-        self.landable = self.settle()
+            first = self.settle(without=pull.key) if pull.blockers else ()
+            for _, needed in pull.blockers:  # A closer that needs this change cannot go first.
+                via = self.closers(needed)
+                self.routes[pull.key, needed] = via = [key for key in via if key in first] or via
+                for key in via:
+                    self.edges[key].add(pull.key)
 
     def settle(self, without=None):
         """Return what can land once the changes it needs have landed. Any one closer settles an issue."""
@@ -246,7 +256,7 @@ class Graph:
         return self.closing.get(issue, [])
 
     def after(self, key):
-        """Return everything that waits for `key`, directly or not. A loop includes `key` itself."""
+        """Return the pull requests that wait for `key`, directly or not. A loop includes `key` itself."""
         seen, stack = set(), [key]
         while stack:
             new = self.edges.get(stack.pop(), set()) - seen
@@ -256,10 +266,12 @@ class Graph:
 
     def downstream(self, key):
         """Count waiting pull requests, plus waiting issues that none of them closes."""
-        later = self.after(key) - {key}
-        pulls = later & self.pulls.keys()
-        closed = {issue for each in pulls | {key} for issue in self.pulls[each].closes}
-        return len(pulls), len(later - pulls - closed)
+        pulls = self.after(key) - {key}
+        landed = [self.pulls[each] for each in pulls | {key}]
+        # If a change for the later issue waits for this one, that change was counted above.
+        issues = {later for pull in landed for issue, later in pull.blocks
+                  if all(issue in self.pulls[each].closes for each in self.closers(later))}
+        return len(pulls), len(issues - {issue for pull in landed for issue in pull.closes})
 
 
 def assess(pull, graph, now, patience):
@@ -269,8 +281,12 @@ def assess(pull, graph, now, patience):
              *check_steps(pull, found, patience), *review_steps(pull, patience)]
     notes = list(pull.notes)
     if "checks" in pull.unknown:  # A run that was not read may have replaced any of these.
-        if found["failed"]:
-            notes.append("%s failed among the checks that were read" % names(found["failed"]))
+        for outcomes, what in ((("failed", "unstable", "flaky"), "failed"),
+                               (("no verdict", "repeated", "never ran", "unexplained"), "ended without passing"),
+                               (("approval", "pending"), "had not finished")):
+            seen = [entry for outcome in outcomes for entry in found[outcome]]
+            if seen:
+                notes.append("%s %s among the checks that were read" % (names(seen), what))
         steps = [step for step in steps if step.category not in ("failing_checks", "pending_checks")]
     if pull.draft:
         steps.append(Step(0, "draft", "owner", "finish the draft", "the owner has not marked it ready",
@@ -333,7 +349,7 @@ def progress(pull):
     for runs in checks.values():
         events += [(run.completed, "a check gave a new result") for before, run in zip([None, *runs], runs)
                    if before is None or before.conclusion != run.conclusion]
-    return events + [(at, "a check gave a new result") for _, state, at in pull.statuses
+    return events + [(at, "a commit status was reported") for _, state, at in pull.statuses
                      if state in ("SUCCESS", "FAILURE", "ERROR")]
 
 

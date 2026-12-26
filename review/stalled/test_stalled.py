@@ -6,18 +6,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from export import ESSENTIAL, TOPICS, read, when
+from export import TOPICS, read, when
 from stalled import render, triage
 from synthetic import AS_OF, SAMPLE, at, issue, linked, page, pull, review, run, sample, suite, thread
 
 HERE = Path(__file__).parent
 
 
+def setUpModule():
+    global EXPORT
+    directory = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(directory.cleanup)
+    EXPORT = Path(directory.name) / "export.json"
+
+
 def report(*pages, trunks=(), shared=(), as_of=AS_OF, patience=4):
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "export.json"
-        path.write_text(json.dumps(list(pages)), encoding="utf-8")
-        pulls, partial = read([path], trunks, shared)
+    EXPORT.write_text(json.dumps(list(pages)), encoding="utf-8")
+    pulls, partial = read([EXPORT], trunks, shared)
     return triage(pulls, partial, when(as_of), patience)
 
 
@@ -173,6 +178,26 @@ class CheckTests(Case):
                                     suite(run(2, start=at(9, 5), end=at(9, 6)), workflow="docs")]))
         self.expect(found, "actionable", "failing_checks", "owner", "fix")
 
+    def test_a_failed_workflow_whose_jobs_passed_is_not_ready(self):
+        for conclusion in ("FAILURE", "CANCELLED", "TIMED_OUT"):
+            found = row(pull(1, suites=[suite(run(1), conclusion=conclusion)]))
+            self.expect(found, "actionable", "failing_checks", "operator", 'open "tests"')
+            again = suite(run(2, start=at(9, 5), end=at(9, 6)), created=at(9, 5))
+            self.assertEqual("awaiting_merge",
+                             row(pull(1, suites=[suite(run(1), conclusion=conclusion), again]))["category"])
+        found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE"), conclusion="FAILURE")]))
+        self.assertNotIn("open", str(found["then"]))
+
+    def test_a_newer_run_of_a_workflow_does_not_reset_the_clock_of_a_stuck_one(self):
+        stuck = suite(run(1), status="IN_PROGRESS", conclusion=None)
+        newer = suite(run(2, name="lint", start=at(10, 10), end=at(10, 11)), created=at(10, 10))
+        self.expect(row(pull(1, suites=[stuck, newer])), "actionable", "pending_checks", "ci")
+
+    def test_a_job_that_ended_before_a_failure_does_not_replace_it(self):
+        found = checks(run(1, conclusion="FAILURE", end=at(9, 4)), run(2, conclusion="SKIPPED", start=None, end=at(9, 2)))
+        self.expect(found, "actionable", "failing_checks", "owner", "fix")
+        self.assertEqual([], found["notes"])
+
     def test_two_workflows_with_one_name_stay_apart(self):
         found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE"), number=1),
                                     suite(run(2, start=at(9, 5), end=at(9, 6)), number=2, created=at(9, 5))]))
@@ -226,7 +251,8 @@ class CheckTests(Case):
             self.assertEqual(category, found["category"])
 
     def test_results_for_another_head_are_not_used(self):
-        raw = pull(1, suites=[suite(run(1, conclusion="FAILURE"))], headRefOid="head-new", reviews=[review(commit="head-new")])
+        raw = pull(1, suites=[suite(run(1, conclusion="FAILURE"))], headRefOid="head-new",
+                   reviews=[review(commit="head-new")])
         found = row(raw)
         self.expect(found, "unknown", "unknown", "operator")
 
@@ -236,6 +262,21 @@ class CheckTests(Case):
         found = row(pull(1, suites=[part]))
         self.expect(found, "unknown", "unknown", "operator")
         self.assertEqual(['"unit" failed among the checks that were read'], found["notes"])
+
+    def test_every_bad_result_in_a_partial_list_is_named(self):
+        def after(*runs, **options):
+            part = suite(*runs, **options)
+            part["checkRuns"]["pageInfo"]["hasNextPage"] = True
+            return row(pull(1, suites=[part]))["notes"]
+        bad, again = run(2, conclusion="FAILURE", start=at(9, 5), end=at(9, 6)), dict(start=at(9, 7), end=at(9, 8))
+        failed = '"unit" failed among the checks that were read'
+        self.assertEqual([failed], after(run(1), bad))
+        self.assertEqual([failed], after(run(1), bad, run(3, conclusion="FAILURE", **again)))
+        self.assertEqual(['"unit" ended without passing among the checks that were read'],
+                         after(run(1, conclusion="CANCELLED")))
+        self.assertEqual(['"tests" ended without passing among the checks that were read'],
+                         after(run(1), conclusion="FAILURE"))
+        self.assertEqual(['"unit" had not finished among the checks that were read'], after(run(1, conclusion=None)))
 
 
 class ReviewTests(Case):
@@ -351,6 +392,9 @@ class DependencyTests(Case):
         self.expect(row(second, first), "actionable", "pending_dependency", "operator", "loop")
         self.expect(row(second, first, pull(3, closes=[issue(8)])), "waiting", "pending_dependency",
                     "demo/app#3", "land demo/app#3")  # Not #1, which needs #2 first.
+        third = pull(3, closes=[issue(8)])
+        self.assertEqual({"pulls": 0, "issues": 0}, row(first, second, third)["downstream"])
+        self.assertEqual({"pulls": 2, "issues": 0}, row(third, first, second)["downstream"])
         self.expect(row(pull(4, closes=[issue(9, blocked_by=[linked(8)])]), pull(3, closes=[issue(8)]),
                         pull(5, closes=[issue(8)])), "waiting", "pending_dependency", "demo/app#3 or demo/app#5")
 
@@ -366,6 +410,17 @@ class DependencyTests(Case):
         other = pull(2, closes=[issue(8, blocking=[linked(9)])])
         self.assertEqual("awaiting_merge", row(both, other)["category"])
         self.assertEqual({"pulls": 0, "issues": 1}, row(other, both)["downstream"])
+        self.assertEqual({"pulls": 0, "issues": 0}, row(both, other)["downstream"])
+
+    def test_an_issue_is_not_counted_for_a_change_that_lands_after_it(self):
+        late = pull(1, base="b", parents=[{"number": 2, "state": "OPEN"}], closes=[issue(8, blocking=[linked(9)])])
+        early = pull(2, closes=[issue(9, blocked_by=[linked(8)])])
+        self.assertEqual({"pulls": 0, "issues": 0}, row(late, early, pull(3, closes=[issue(8)]))["downstream"])
+
+    def test_a_link_readable_from_one_end_still_counts(self):
+        needed, later = pull(1, closes=[issue(8, blocking=[linked(9)])]), pull(2, closes=[issue(9)])
+        self.expect(row(later, needed), "waiting", "pending_dependency", "demo/app#1")
+        self.assertEqual({"pulls": 1, "issues": 0}, row(needed, later)["downstream"])
 
     def test_blocking_issue_with_no_pull_request(self):
         found = row(pull(1, closes=[issue(8, blocked_by=[linked(9), linked(7, "CLOSED")])]))
@@ -411,14 +466,18 @@ class OtherTests(Case):
                 result = report(page(raw, errors=[{"path": base + path, "message": "refused"}]))
                 self.assertEqual([topic], list(result["unknown"][0]["unknown"]))
 
-    def test_refusing_any_single_field_is_never_silent(self):
-        """Blank each field in turn. The change gains a gap, or its list does. The next change is unharmed."""
+    def sweep(self, change, may_be_null=()):
+        """Damage each field in turn. The change gains a gap or its list does, and the next one is unharmed."""
         full = pull(1, assignees={"nodes": [{"login": "worker"}]}, threads=[thread("worker")], requested=at(9, 1),
                     base="part", parents=[{"number": 9, "state": "OPEN"}], withdrawn=[("APPROVED", "old")],
                     closes=[issue(8, blocked_by=[linked(7)], blocking=[linked(6)])],
                     moved=[("ReopenedEvent", at(9, 1))],
                     statuses=[{"context": "build", "state": "SUCCESS", "createdAt": at(9, 2)}],
                     mergeQueueEntry={"enqueuedAt": at(9, 5)}, autoMergeRequest={"enabledAt": at(9, 5)})
+        for number, status in ((1, "COMPLETED"), (2, "IN_PROGRESS")):
+            extra = suite(run(20 + number), workflow=None, app="app-%d" % number, status=status)
+            full["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"].append(extra)
+        self.assertEqual({}, row(full)["unknown"])
 
         def paths(node, prefix=()):
             for key, value in node.items() if isinstance(node, dict) else enumerate(node):
@@ -426,23 +485,53 @@ class OtherTests(Case):
                 if isinstance(value, (dict, list)):
                     yield from paths(value, prefix + (key,))
 
-        missing = set()
+        dropped = set()
         for path in paths(full):
             raw = copy.deepcopy(full)
             node = raw
             for step in path[:-1]:
                 node = node[step]
-            node[path[-1]] = None
-            errors = [{"path": ["repository", "pullRequests", "nodes", 0, *path]}]
+            errors = change(node, path)
             with self.subTest(path=path):
                 result = report(page(raw, pull(2), errors=errors))
                 self.assertEqual("awaiting_merge", by_pull(result)["demo/app#2"]["category"])
-                if "demo/app#1" in by_pull(result):
-                    self.assertTrue(by_pull(result)["demo/app#1"]["unknown"])
-                else:
-                    missing.add(path[0])
+                found = by_pull(result).get("demo/app#1")
+                if not found:
+                    dropped.add(path[0])
                     self.assertEqual(["demo/app"], result["incomplete_lists"])
-        self.assertEqual(ESSENTIAL, missing)
+                elif path[-1] not in may_be_null:
+                    self.assertTrue(found["unknown"])
+        self.assertEqual({"number", "state", "isDraft", "createdAt", "headRefOid", "baseRefName"}, dropped)
+
+    def test_refusing_any_single_field_is_never_silent(self):
+        def refuse(node, path):
+            node[path[-1]] = None
+            return [{"path": ["repository", "pullRequests", "nodes", 0, *path]}]
+        self.sweep(refuse)
+
+    def test_leaving_out_any_single_field_is_never_silent(self):
+        def leave_out(node, path):
+            if isinstance(node, list):
+                node[path[-1]] = {}
+            else:
+                del node[path[-1]]
+        self.sweep(leave_out)
+
+    def test_an_unexpected_null_is_never_silent(self):
+        def blank(node, path):
+            node[path[-1]] = None
+        self.sweep(blank, may_be_null=("reviewDecision", "mergeQueueEntry", "autoMergeRequest", "author", "baseRef", "app",
+                                       "review", "commit", "status", "conclusion", "startedAt", "completedAt",
+                                       "workflowRun"))
+
+    def test_a_damaged_entry_does_not_cost_the_others(self):
+        for damage in ({"createdAt": "yesterday"}, {"headRefOid": 7}, {"number": "one"}, {"state": None}):
+            result = report(page(dict(pull(1), **damage), pull(2)))
+            self.assertEqual((["demo/app#2"], ["demo/app"]), (list(by_pull(result)), result["incomplete_lists"]))
+        result = report(page(dict(pull(1), state=None), pull(2), total=1))  # The total may lag behind the list.
+        self.assertEqual(["demo/app"], result["incomplete_lists"])
+        with self.assertRaisesRegex(ValueError, "no readable"):
+            report(page(pull(1, headRefOid=None)))
 
     def test_a_field_the_export_lacks_is_unknown(self):
         for field, topic in TOPICS.items():
@@ -489,6 +578,8 @@ class OtherTests(Case):
                 report(*pages)
         with self.assertRaisesRegex(ValueError, "earlier"):
             report(page(pull(1)), as_of="2026-02-01T00:00:00Z")
+        with self.assertRaisesRegex(ValueError, "earlier"):
+            report(page(pull(1, threads=[thread(created=at(10, 13))])))
 
     def test_command_matches_the_documented_output(self):
         command = [sys.executable, str(HERE / "stalled.py"), str(SAMPLE), "--as-of", AS_OF]
