@@ -128,6 +128,12 @@ When several apply, the order is landed, a missing decision at the limit, failed
 
 ## Proposed event extensions
 
+The table covers ordinary replay. For the extra fields on the final review,
+adjudication and repair, and the new `verification` event, see
+[Finish a held change](#finish-a-held-change). A second disposition, repair
+or verification appears in `extra_events` and triggers escalation. The report
+keeps the first record of each kind and includes any additional regressions.
+
 These extend the [starter replay](../examples/replay/events.jsonl) locally. The starter's `id`, `issue`, `minute` and `kind` keep their meaning, and repeated events are ignored in the same way. Its sample lacks the fields below, so it will not load here.
 
 | Kind | Added fields |

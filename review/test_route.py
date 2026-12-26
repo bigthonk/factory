@@ -469,10 +469,24 @@ class HeldTests(unittest.TestCase):
             self.assertEqual(row["recommendation"], "escalate")
             self.assertEqual(len(row["adjudications"]), 1)
             self.assertEqual(ids(row["unresolved"]), ["lost"])
+            if index != 5:
+                self.assertEqual(row["extra_events"], [events[-1]])
+                self.assertEqual(row["repair"], events[7])
+                self.assertEqual(row["verification"], events[8])
         with self.assertRaises(ValueError):
             route(journal(), limit=6, held_head="b")
         with self.assertRaises(ValueError):
             route(load(SAMPLE), held_head="a2")
+
+    def test_extra_verification_retains_original_failure_and_new_reports(self):
+        events = journal()
+        events.append(dict(journal()[8], id="extra", minute=10, findings=[finding("retry")]))
+        events[8]["results"][0]["result"] = "failed"
+        row = self.row(events)
+        self.assertEqual(row["recommendation"], "escalate")
+        self.assertIn("verification failed for lost", row["reason"])
+        self.assertEqual(row["verification"], events[8])
+        self.assertEqual(ids(row["unresolved"]), ["lost", "retry"])
 
     def test_command_line_in_disposable_home(self):
         with tempfile.TemporaryDirectory() as home:
@@ -483,6 +497,12 @@ class HeldTests(unittest.TestCase):
             done = subprocess.run(command, cwd=home, env=dict(os.environ, HOME=home),
                                   capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(done.stdout)["issues"]["journal"], self.row(journal()))
+            for head in ("", "   "):
+                command[3] = head
+                bad = subprocess.run(command, cwd=home, env=dict(os.environ, HOME=home),
+                                     capture_output=True, text=True)
+                self.assertEqual(bad.returncode, 2)
+                self.assertIn("expected nonempty text in 'head'", bad.stderr)
             self.assertEqual(list(Path(home).iterdir()), [path])
 
 

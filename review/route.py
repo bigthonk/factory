@@ -297,6 +297,7 @@ class HeldChange(Change):
     def __init__(self, event, limit):
         super().__init__(event, limit)
         self.problems = []
+        self.extra_events = []
         self.final_review = self.decision = self.repair = self.verification = None
         self.plan = {}
 
@@ -307,6 +308,7 @@ class HeldChange(Change):
         if kind == "adjudication":
             if self.decision:
                 self.problems.append("more than one disposition")
+                self.extra_events.append(event)
                 return
             self.decision = event
             try:
@@ -318,7 +320,10 @@ class HeldChange(Change):
             # Retain reported regressions even if the verification cannot clear anything.
             if self.verification or not self.repair:
                 self.problems.append("expected one verification after the repair")
-            self.verification = event
+            if self.verification:
+                self.extra_events.append(event)
+            else:
+                self.verification = event
             revision = self.known_revision(event)
             for item in entries(event, "findings"):
                 self.report(item, revision)
@@ -328,7 +333,10 @@ class HeldChange(Change):
         if kind == "revised" and len(self.reviews) >= self.limit:
             if self.repair or not self.plan:
                 self.problems.append("revision outside the single permitted repair")
-            self.repair = event
+            if self.repair:
+                self.extra_events.append(event)
+            else:
+                self.repair = event
         super().apply(event)
 
     def review(self, event):
@@ -436,7 +444,8 @@ class HeldChange(Change):
                    escalation_owner="operator", review_rounds_remaining=0,
                    required_verification={"checks": "passed on current head", "repair": self.plan,
                                           "independent_scope_and_regression_check": bool(self.plan)},
-                   disposition=self.decision, repair=self.repair, verification=self.verification)
+                   disposition=self.decision, repair=self.repair, verification=self.verification,
+                   extra_events=self.extra_events)
         return row
 
 
@@ -452,8 +461,10 @@ HELD_REASONS = {
 def route(events, limit=5, *, held_head=None):
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive integer")
-    if held_head is not None and limit != 5:
-        raise ValueError("held mode requires the five-round limit")
+    if held_head is not None:
+        text({"head": held_head}, "head")
+        if limit != 5:
+            raise ValueError("held mode requires the five-round limit")
     changes, seen, last = {}, {}, 0
     for event in events:
         key, issue, kind = text(event, "id"), text(event, "issue"), text(event, "kind")
