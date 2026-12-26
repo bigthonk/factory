@@ -86,9 +86,12 @@ class YieldTests(unittest.TestCase):
     def test_late_boundary_and_limit(self):
         self.events[5]["findings"][0]["severity"] = "blocker"
         self.assertEqual(feature(self.events)["total"]["late_blockers"], 2)
-        sixth = dict(self.events[5], id="e10", minute=30, revision="d", findings=[])
-        result = report(self.events + [sixth])
+        revised = dict(self.events[6], id="e10", minute=28, revision="e")
+        sixth = dict(self.events[5], id="e11", minute=30, revision="e", findings=[])
+        result = report(self.events + [revised, sixth])
         self.assertFalse(result["issues"]["table"]["findings"]["empty"]["decisions"][-1]["applied"])
+        control = report(self.events[:-1] + [revised, sixth])
+        self.assertTrue(control["issues"]["table"]["findings"]["empty"]["decisions"][-1]["applied"])
 
     def test_rates_pool_minutes_only_within_type_and_round(self):
         start, review = self.events[:2]
@@ -110,6 +113,8 @@ class YieldTests(unittest.TestCase):
         for changes, expected in [
                 (dict(verdict=None), None), (dict(reproducible=None), None),
                 (dict(reproducible=False), 0), (dict(verdict="rejected"), 0),
+                (dict(verdict=None, reproducible=False), 0),
+                (dict(verdict="rejected", reproducible=None), 0),
                 (dict(scope="out"), 0), (dict(severity="nit"), 0)]:
             with self.subTest(changes=changes):
                 row = dict(review, findings=[dict(finding, **changes)])
