@@ -77,9 +77,10 @@ class Checkpoints(unittest.TestCase):
         report = self.read()
         return dict(version=report["version"], tree=report["tree"], progress=deepcopy(PROGRESS))
 
-    def cli(self, action, data=b""):
+    def cli(self, action, data=b"", *, options=()):
         return subprocess.run(
-            [sys.executable, "-m", "workers.checkpoints", action, str(self.root), self.attempt],
+            [sys.executable, "-m", "workers.checkpoints", action, str(self.root),
+             self.attempt, *options],
             input=data, capture_output=True,
         )
 
@@ -98,6 +99,29 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(report["checkpoint"]["progress"], PROGRESS)
         self.assertEqual(report["reasons"], [])
         self.assertEqual((self.root / (self.attempt + ".json")).stat().st_mode & 0o777, 0o600)
+
+    def test_cli_uses_selected_local_base_for_save_and_handoff(self):
+        self.git("branch", "release", "HEAD")
+        options = ("--base", "release")
+        before = json.loads(self.cli("handoff", options=options).stdout)
+        self.assertEqual(before["tree"]["base"], self.git("rev-parse", "release"))
+        data = json.dumps(dict(version=0, tree=before["tree"], progress=PROGRESS)).encode()
+        self.assertEqual(self.cli("save", data, options=options).returncode, 0)
+        self.assertEqual(json.loads(self.cli("handoff", options=options).stdout)["status"],
+                         "reusable")
+        self.git("branch", "-f", "release", "main")
+        after = json.loads(self.cli("handoff", options=options).stdout)
+        self.assertEqual(after["reasons"], ["changed_base"])
+
+    def test_inconsistent_saved_paths_cannot_be_reused(self):
+        save(self.leases, self.attempt, **self.request())
+        path = self.root / (self.attempt + ".json")
+        record = json.loads(path.read_text())
+        record["tree"]["changed_paths"] = []
+        path.write_text(json.dumps(record))
+        report = self.read()
+        self.assertEqual(report["status"], "invalidated")
+        self.assertEqual(report["reasons"], ["changed_paths"])
 
     def test_kill_before_replace_resume_then_move_base_and_replay(self):
         save(self.leases, self.attempt, **self.request())

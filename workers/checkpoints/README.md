@@ -1,7 +1,9 @@
 # Resume a local investigation
 
 Run from the repository root on Linux with Python 3.9+ and Git (tested with
-2.43). These offline tests use disposable homes and fictional local commits.
+2.43). Git must be on Python's `os.defpath` because the observer discards
+the caller's search path. These offline tests use disposable homes and
+fictional local commits.
 
 ```sh
 python3 -m unittest discover -s examples/replay
@@ -53,9 +55,12 @@ print(json.dumps(dict(version=before["version"], tree=before["tree"], progress=p
 The trusted dispatcher owns a private lease root (mode 0700). Give each
 attempt its own checkout. Run the command from the dispatcher's trusted
 Factory repository root, supplying the lease root and **current** attempt
-ID. It locates the attempt workspace automatically. Use `--base BRANCH` for
-a local branch other than `main`. No fetch, lease renewal or time advance
-occurs. Keep using the existing heartbeat and simulated clock.
+ID. It locates the attempt workspace automatically. Use the same local
+`--base BRANCH` (default `main`) for **every** save and handoff in an
+investigation. The snapshot stores only the commit ID. Switching branches
+can hide movement of the original branch if the new one still points to
+that commit. No fetch, lease renewal or time advance occurs. Keep using the
+existing heartbeat and simulated clock.
 
 1. Before investigating, call `handoff(leases, attempt_id, base="main")` from
    `workers.checkpoints` or run the handoff command. Keep its top-level
@@ -74,7 +79,7 @@ occurs. Keep using the existing heartbeat and simulated clock.
 | --- | --- |
 | `missing` | No saved checkpoint. A null tree separately means Git observations were unavailable. |
 | `reusable` | Same active lease, base and HEAD, clean at both observations. Keep the completed steps and check outcomes, including failures. |
-| `invalidated` | Use the snapshot as history only. Rerun the checks. Reasons identify a moved base or HEAD, dirty saved or current state, different paths, unavailable tree or expired source lease. |
+| `invalidated` | Use the snapshot as history only. Rerun the checks. Reasons identify a moved base or HEAD, dirty saved or current state, unavailable tree or expired source lease. A defensive check also flags inconsistent path lists on otherwise matching clean snapshots. |
 
 A retry gets the newest available snapshot from the **same issue** when it
 has none of its own. Even with identical commits that history is invalidated.
