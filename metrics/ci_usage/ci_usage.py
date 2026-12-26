@@ -1,0 +1,320 @@
+"""Attribute observed runner time from a local GitHub Actions export."""
+
+import argparse
+import json
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError("expected timestamp")
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None or dt.microsecond:
+        raise ValueError("expected whole seconds and timezone")
+    return dt.astimezone(timezone.utc)
+
+
+def number(value, minimum=1):
+    if type(value) is not int or value < minimum:
+        raise ValueError("invalid count or identifier")
+    return value
+
+
+def label(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("expected nonempty label")
+    return value
+
+
+def index_export(data):
+    """Join overlapping pages, rejecting ambiguous identities."""
+    pulls = {}
+    for pr in data["pull_requests"]:
+        key = label(pr["repository"]), number(pr["number"])
+        if pulls.setdefault(key, pr) != pr:
+            raise ValueError("conflicting pull request")
+
+    attempts = {}
+    identities = {}
+    for item in data["attempts"]:
+        repo, run = label(item["repository"]), number(item["run_id"])
+        attempt = number(item["run_attempt"])
+        pr = item.get("pr")
+        if pr is not None:
+            number(pr)
+        identity = label(item["workflow"]), pr, label(item["head_sha"])
+        if identities.setdefault((repo, run), identity) != identity:
+            raise ValueError("conflicting run metadata")
+        meta = identity + (timestamp(item["requested_at"]),)
+        saved, pages = attempts.setdefault((repo, run, attempt), (meta, []))
+        if saved != meta:
+            raise ValueError("conflicting attempt")
+        pages.extend(item.get("pages", []))
+    return pulls, attempts
+
+
+def collect_jobs(key, sha, pages, seen, warn):
+    repo, run, attempt = key
+    jobs = {}
+    counts = set()
+    for page in pages:
+        if page.get("total_count") is not None:
+            counts.add(number(page["total_count"], 0))
+        else:
+            warn("missing page total")
+        for job in page["jobs"]:
+            jid = number(job["id"])
+            label(job["name"])
+            if (job.get("run_id", run) != run or job.get("run_attempt", attempt) != attempt
+                    or job.get("head_sha", sha) != sha):
+                raise ValueError("job does not belong to attempt")
+            entry = key, job
+            if seen.setdefault((repo, jid), entry) != entry:
+                raise ValueError("conflicting job")
+            jobs[jid] = job
+    if not counts:
+        warn("unknown job count")
+    if len(counts) > 1 or (counts and len(jobs) > min(counts)):
+        warn("inconsistent page totals")
+    missing = max(0, max(counts, default=0) - len(jobs))
+    if missing:
+        warn(f"missing jobs: {missing}")
+    if not jobs:
+        warn("no jobs observed")
+    return jobs, missing
+
+
+def measure(job, warn):
+    """Measure each interval independently. Never infer a start from a finish."""
+    def read(name):
+        try:
+            return timestamp(job.get(name))
+        except ValueError:
+            return None
+
+    created, start, end = map(read, ("created_at", "started_at", "completed_at"))
+    never = job.get("never_started", False)
+    if type(never) is not bool or (never and (
+            job.get("started_at") is not None or job.get("conclusion") != "cancelled")):
+        raise ValueError("invalid never_started evidence")
+    queued_until = end if never else start
+    queue = None
+    if created and queued_until and created <= queued_until:
+        queue = int((queued_until - created).total_seconds())
+    else:
+        warn("unknown queue delay")
+    interval = None
+    if start and end and start <= end:
+        interval = (start, end)
+    elif not never:
+        warn("unknown execution")
+    return queue, interval, never, end
+
+
+def active_seconds(intervals):
+    """Union length, including gaps only when another job covers them."""
+    active = 0
+    right = None
+    for start, end in sorted(intervals):
+        if right is None or start > right:
+            right = start
+        if end > right:
+            active += int((end - right).total_seconds())
+            right = end
+    return active
+
+
+@dataclass
+class Usage:
+    jobs: int = 0
+    missing_jobs: int = 0
+    unknown_execution: int = 0
+    unknown_queue: int = 0
+    queue_s: int = 0
+    runner_s: int = 0
+    retry_s: int = 0
+    superseded_s: int = 0
+    repeated_s: int = 0
+    cancelled_unknown_s: int = 0
+    superseded_jobs: int = 0
+    cancelled_unknown_jobs: int = 0
+    never_started: int = 0
+    intervals: list = field(default_factory=list)
+
+    def add(self, queue, interval, never, retry, cancelled, replaced):
+        self.jobs += 1
+        self.unknown_queue += queue is None
+        self.queue_s += queue or 0
+        self.never_started += never
+        self.unknown_execution += interval is None and not never
+        duration = 0
+        if interval:
+            self.intervals.append(interval)
+            duration = int((interval[1] - interval[0]).total_seconds())
+        self.runner_s += duration
+        if retry:
+            self.retry_s += duration
+        if replaced:
+            self.superseded_jobs += 1
+            self.superseded_s += duration
+        elif cancelled:
+            self.cancelled_unknown_jobs += 1
+            self.cancelled_unknown_s += duration
+        if retry or replaced:
+            self.repeated_s += duration
+
+    def summary(self):
+        fields = vars(self).copy()
+        active = active_seconds(fields.pop("intervals"))
+        return dict(fields, active_s=active, overlap_s=self.runner_s - active)
+
+
+def report(data):
+    start, end = map(timestamp, (data["start"], data["end"]))
+    if start >= end:
+        raise ValueError("empty or reversed window")
+    pulls, attempts = index_export(data)
+    warnings = set()
+    if data.get("complete") is not True:
+        warnings.add("incomplete attempt or PR inventory")
+
+    total = Usage()
+    repos, workflows, by_pr, commits, names = (defaultdict(Usage) for _ in range(5))
+    states = {}
+    for key, pr in pulls.items():
+        state = pr.get("state")
+        if pr.get("merged_at") is not None:
+            merged = timestamp(pr["merged_at"])
+            state = "landed" if start <= merged < end else "merged_outside"
+        elif state not in ("open", "closed") or "merged_at" not in pr:
+            state = "unknown"
+            warnings.add(f"{key[0]} PR {key[1]}: unknown merge status")
+        states[key] = state
+        by_pr[key] = Usage()
+
+    rows = []
+    seen = {}
+    for key, (meta, pages) in sorted(attempts.items()):
+        repo, run, attempt = key
+        workflow, pr, sha, requested = meta
+        if not start <= requested < end:
+            continue
+        prefix = f"{repo} run {run} attempt {attempt}"
+
+        def warn(message):
+            warnings.add(f"{prefix}: {message}")
+
+        if attempt > 1 and (repo, run, attempt - 1) not in attempts:
+            warn("previous attempt absent from export")
+        if (repo, pr) not in states:
+            warn("unmatched PR")
+        jobs, missing = collect_jobs(key, sha, pages, seen, warn)
+        usage = Usage()
+        groups = (total, repos[repo], workflows[repo, workflow], by_pr[repo, pr],
+                  commits[repo, sha], usage)
+        for group in groups:
+            group.missing_jobs += missing
+
+        for jid, job in jobs.items():
+            def job_warn(message):
+                warn(f"job {jid}: {message}")
+
+            queue, interval, never, completed = measure(job, job_warn)
+            if not job.get("conclusion"):
+                job_warn("unknown conclusion")
+            cancelled = job.get("conclusion") == "cancelled"
+            replaced = False
+            if job.get("superseded_by") is not None:
+                target = attempts.get((repo, number(job["superseded_by"]), 1))
+                if target and cancelled and pr is not None:
+                    new_workflow, new_pr, new_sha, new_time = target[0]
+                    replaced = (new_workflow == workflow and pr == new_pr
+                                and sha != new_sha and requested < new_time
+                                and (completed is None or new_time <= completed))
+                if not replaced:
+                    job_warn("unverified supersession")
+            for group in (*groups, names[repo, workflow, job["name"]]):
+                group.add(queue, interval, never, attempt > 1, cancelled, replaced)
+        rows.append(dict(repository=repo, workflow=workflow, pr=pr, head_sha=sha,
+                         run_id=run, run_attempt=attempt, **usage.summary()))
+
+    prs = []
+    landed = 0
+    attributed = 0
+    for (repo, pr), usage in sorted(by_pr.items(), key=lambda item: (
+            item[0][0], item[0][1] or 0)):
+        state = states.get((repo, pr), "unmatched")
+        if state == "landed":
+            landed += 1
+            attributed += usage.runner_s
+            if not usage.jobs:
+                warnings.add(f"{repo} PR {pr}: landed without observed jobs")
+        prs.append(dict(repository=repo, pr=pr, state=state,
+                        runner_minutes=usage.runner_s / 60, **usage.summary()))
+
+    def rank(groups, columns):
+        ordered = sorted(groups.items(), key=lambda item: (-item[1].repeated_s, item[0]))
+        return [dict(zip(columns, key), **usage.summary()) for key, usage in ordered]
+
+    return {
+        "start": data["start"], "end": data["end"], "warnings": sorted(warnings),
+        "total": total.summary(), "landed_prs": landed,
+        "runner_minutes_per_landed_pr": total.runner_s / 60 / landed if landed else None,
+        "attributed_minutes_per_landed_pr": attributed / 60 / landed if landed else None,
+        "repositories": [dict(repository=r, **u.summary()) for r, u in sorted(repos.items())],
+        "workflows": rank(workflows, ("repository", "workflow")),
+        "job_names": rank(names, ("repository", "workflow", "name")),
+        "pull_requests": prs,
+        "commits": rank(commits, ("repository", "head_sha")),
+        "attempts": rows,
+    }
+
+
+def print_summary(result):
+    print(f"Attempts requested in [{result['start']}, {result['end']})")
+    total = result["total"]
+    print(f"Jobs observed: {total['jobs']}, known missing: {total['missing_jobs']}, "
+          f"unknown durations: {total['unknown_execution']}")
+    print(f"Observed seconds: {total['runner_s']} runner, {total['active_s']} active, "
+          f"{total['overlap_s']} overlap, {total['queue_s']} queue")
+    print(f"Landed PRs: {result['landed_prs']}")
+    if result["landed_prs"]:
+        print(f"Runner minutes per landing: {result['runner_minutes_per_landed_pr']:.2f} "
+              f"overall, {result['attributed_minutes_per_landed_pr']:.2f} linked")
+    print("\nWorkflow seconds by repeated work")
+    print("repeat   retry  superseded  unknown-cause-cancel  runner  workflow")
+    for row in result["workflows"]:
+        print(f"{row['repeated_s']:6} {row['retry_s']:7} {row['superseded_s']:11} "
+              f"{row['cancelled_unknown_s']:21} {row['runner_s']:7}  "
+              f"{row['repository']} / {row['workflow']}")
+    print("\nObserved runner minutes by PR")
+    for row in result["pull_requests"]:
+        print(f"{row['runner_minutes']:7.2f}  {row['repository']} "
+              f"#{row['pr'] or '?'} {row['state']}")
+    for message in result["warnings"]:
+        print(f"Warning: {message}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("export", type=Path, nargs="?",
+                        default=Path(__file__).with_name("sample.json"))
+    parser.add_argument("--json", action="store_true", help="include all breakdowns")
+    args = parser.parse_args()
+    try:
+        result = report(json.loads(args.export.read_text(encoding="utf-8")))
+    except (OSError, ValueError, OverflowError, KeyError, AttributeError, TypeError):
+        parser.error("cannot read export or conflicting/invalid records, see README")
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print_summary(result)
+
+
+if __name__ == "__main__":
+    main()

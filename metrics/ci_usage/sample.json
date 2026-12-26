@@ -1,0 +1,160 @@
+{
+  "start": "2025-01-01T00:00:00Z",
+  "end": "2025-01-01T01:00:00Z",
+  "complete": true,
+  "pull_requests": [
+    {
+      "repository": "sample/widget",
+      "number": 1,
+      "state": "closed",
+      "merged_at": "2025-01-01T00:17:00Z"
+    },
+    {
+      "repository": "sample/widget",
+      "number": 2,
+      "state": "closed",
+      "merged_at": "2025-01-01T00:43:00Z"
+    },
+    {
+      "repository": "sample/widget",
+      "number": 3,
+      "state": "open",
+      "merged_at": null
+    },
+    {
+      "repository": "sample/widget",
+      "number": 4,
+      "state": "closed",
+      "merged_at": null
+    }
+  ],
+  "attempts": [
+    {
+      "repository": "sample/widget",
+      "run_id": 10,
+      "run_attempt": 1,
+      "workflow": "tests",
+      "pr": 1,
+      "head_sha": "aaa111",
+      "requested_at": "2025-01-01T00:00:00Z",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            {"id": 1, "name": "test (a)", "created_at": "2025-01-01T00:00:00Z", "started_at": "2025-01-01T00:01:00Z", "completed_at": "2025-01-01T00:11:00Z", "conclusion": "failure"}
+          ]
+        },
+        {
+          "total_count": 2,
+          "jobs": [
+            {"id": 1, "name": "test (a)", "created_at": "2025-01-01T00:00:00Z", "started_at": "2025-01-01T00:01:00Z", "completed_at": "2025-01-01T00:11:00Z", "conclusion": "failure"},
+            {"id": 2, "name": "test (b)", "created_at": "2025-01-01T00:00:00Z", "started_at": "2025-01-01T00:02:00Z", "completed_at": "2025-01-01T00:10:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 10,
+      "run_attempt": 2,
+      "workflow": "tests",
+      "pr": 1,
+      "head_sha": "aaa111",
+      "requested_at": "2025-01-01T00:11:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 3, "name": "test (a)", "created_at": "2025-01-01T00:11:00Z", "started_at": "2025-01-01T00:12:00Z", "completed_at": "2025-01-01T00:16:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 20,
+      "run_attempt": 1,
+      "workflow": "build",
+      "pr": 2,
+      "head_sha": "bbb222",
+      "requested_at": "2025-01-01T00:20:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 4, "name": "package", "created_at": "2025-01-01T00:20:00Z", "started_at": "2025-01-01T00:21:00Z", "completed_at": "2025-01-01T00:36:00Z", "conclusion": "cancelled", "superseded_by": 21}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 21,
+      "run_attempt": 1,
+      "workflow": "build",
+      "pr": 2,
+      "head_sha": "ccc333",
+      "requested_at": "2025-01-01T00:35:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 5, "name": "package", "created_at": "2025-01-01T00:36:00Z", "started_at": "2025-01-01T00:37:00Z", "completed_at": "2025-01-01T00:42:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 30,
+      "run_attempt": 1,
+      "workflow": "build",
+      "pr": 3,
+      "head_sha": "ddd444",
+      "requested_at": "2025-01-01T00:42:00Z",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            {"id": 6, "name": "package", "created_at": "2025-01-01T00:42:00Z", "started_at": null, "completed_at": "2025-01-01T00:44:00Z", "conclusion": "cancelled", "never_started": true},
+            {"id": 7, "name": "lint", "created_at": "2025-01-01T00:42:00Z", "started_at": "2025-01-01T00:43:00Z", "completed_at": null, "conclusion": null}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 40,
+      "run_attempt": 1,
+      "workflow": "tests",
+      "pr": 4,
+      "head_sha": "eee555",
+      "requested_at": "2025-01-01T00:45:00Z",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            {"id": 8, "name": "test (a)", "created_at": "2025-01-01T00:45:00Z", "started_at": "2025-01-01T00:46:00Z", "completed_at": "2025-01-01T00:49:00Z", "conclusion": "cancelled"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "run_id": 50,
+      "run_attempt": 1,
+      "workflow": "tests",
+      "pr": null,
+      "head_sha": "fff666",
+      "requested_at": "2025-01-01T00:49:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 9, "name": "lint", "created_at": null, "started_at": "2025-01-01T00:50:00Z", "completed_at": "2025-01-01T00:51:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    }
+  ]
+}
