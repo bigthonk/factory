@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from dataclasses import replace
 
 from integrations.exograph.brief_validity import (
@@ -1210,9 +1211,278 @@ class GraphScopeAndPartialTests(unittest.TestCase):
             ),
         )
         res_rep_mix = check_entry(entry_rep_mix, rep_mixed_store, repo_scope)
-        self.assertEqual((res_rep_mix.status, res_rep_mix.reason),
-                         (Eligibility.INVALIDATED, "support_superseded"))
+        self.assertEqual((res_rep_mix.status, res_rep_mix.evidence, res_rep_mix.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
         self.assertNotIn(("read", VAULT, "m/corr.md"), rep_mixed_store.calls)
+
+        # S6 also for mixed location inside Document.superseded.by (without links).
+        sup_mixed_store = TrackingEvidence(
+            {
+                (VAULT, "m/top1.md"): top1,
+                (VAULT, "m/parent.md"): replace(parent, superseded=(Superseded(1, (mixed_loc,)),)),
+                (VAULT, "m/corr.md"): corr,
+            },
+            {(VAULT, "m/top1.md"): (make_link(VAULT, "m/top1.md", VAULT, "m/parent.md", "cites"),)},
+        )
+        res_sup_mix = check_entry(
+            ApprovedEntry("sup-mix", PinnedNote(VAULT, "m/top1.md", top1.location.checksum)),
+            sup_mixed_store, repo_scope,
+        )
+        self.assertEqual((res_sup_mix.status, res_sup_mix.evidence, res_sup_mix.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+        self.assertNotIn(("read", VAULT, "m/corr.md"), sup_mixed_store.calls)
+
+    def test_round3_regressions_reconciliation_coverage_flags_lazy_and_outage(self):
+        # B1: matching Document.location.line_id with lines=None must NOT bypass resolver.
+        two = make_doc(VAULT, "r3/note.md", "Line 1.\nLine 2.", line_id="obs-1", lines=None)
+        corr = make_doc(VAULT, "r3/corr.md", "Correction.")
+        b1_store = InMemoryEvidence(
+            {(VAULT, "r3/note.md"): two, (VAULT, "r3/corr.md"): corr},
+            {(VAULT, "r3/note.md"): (
+                make_link(VAULT, "r3/corr.md", VAULT, "r3/note.md", "supersedes",
+                          dst_lines=(2, 2), dst_line_id="obs-1"),
+            )},
+            line_ids={(VAULT, "r3/note.md"): {"obs-1": 1}},
+        )
+        b1_entry = ApprovedEntry(
+            "b1-entry", PinnedNote(VAULT, "r3/note.md", two.location.checksum, line=1),
+        )
+        res_b1 = check_entry(b1_entry, b1_store, self.scope)
+        self.assertEqual((res_b1.status, res_b1.evidence, res_b1.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        # B2: partially superseded multi-line dependency (lines=(1, 2), line_id="obs-1")
+        # must NOT be skipped when only obs-1 (line 1) is superseded.
+        top = make_doc(VAULT, "r3/top.md", "Top.")
+        gp = make_doc(VAULT, "r3/gp.md", "Line 1.\nLine 2.")
+        retracted = make_doc(VAULT, "r3/bad.md", "Bad.", superseded=(Superseded(1, ()),))
+        b2_store = InMemoryEvidence(
+            {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): gp,
+             (VAULT, "r3/corr.md"): corr, (VAULT, "r3/bad.md"): retracted},
+            {
+                (VAULT, "r3/top.md"): (make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"),),
+                (VAULT, "r3/gp.md"): (
+                    make_link(VAULT, "r3/corr.md", VAULT, "r3/gp.md", "supersedes",
+                              dst_line_id="obs-1"),
+                    make_link(VAULT, "r3/gp.md", VAULT, "r3/bad.md", "cites",
+                              src_lines=(1, 2), src_line_id="obs-1"),
+                ),
+            },
+            line_ids={(VAULT, "r3/gp.md"): {"obs-1": 1}},
+        )
+        b2_entry = ApprovedEntry(
+            "b2-entry",
+            PinnedNote(VAULT, "r3/top.md", top.location.checksum),
+            accepted_replacements=(
+                AcceptedReplacement(
+                    NoteRef(VAULT, "r3/gp.md", line_id="obs-1"),
+                    PinnedNote(VAULT, "r3/corr.md", corr.location.checksum),
+                ),
+            ),
+        )
+        res_b2 = check_entry(b2_entry, b2_store, self.scope)
+        self.assertEqual((res_b2.status, res_b2.reason),
+                         (Eligibility.INVALIDATED, "support_superseded"))
+
+        # B3: ID-only approval for G:obs-1 (line 1) must NOT authorize broader (1, 2) supersession.
+        b3_store = InMemoryEvidence(
+            {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): gp,
+             (VAULT, "r3/corr.md"): corr, (VAULT, "r3/bad.md"): retracted},
+            {
+                (VAULT, "r3/top.md"): (make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"),),
+                (VAULT, "r3/gp.md"): (
+                    make_link(VAULT, "r3/corr.md", VAULT, "r3/gp.md", "supersedes",
+                              dst_lines=(1, 2), dst_line_id="obs-1"),
+                    make_link(VAULT, "r3/gp.md", VAULT, "r3/bad.md", "cites",
+                              src_lines=(2, 2)),
+                ),
+            },
+            line_ids={(VAULT, "r3/gp.md"): {"obs-1": 1}},
+        )
+        res_b3 = check_entry(b2_entry, b3_store, self.scope)
+        self.assertEqual((res_b3.status, res_b3.reason),
+                         (Eligibility.INVALIDATED, "support_superseded"))
+
+        # B4: captured destination & target resolved line scopes detect resolver remapping.
+        b4_docs = {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): gp}
+        b4_links = {
+            (VAULT, "r3/top.md"): (
+                make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites", dst_line_id="obs-x"),
+            ),
+        }
+        b4_store_v1 = InMemoryEvidence(
+            b4_docs, b4_links,
+            line_ids={(VAULT, "r3/top.md"): {"top-1": 1}, (VAULT, "r3/gp.md"): {"obs-x": 1}},
+        )
+        cap_b4 = capture_support(NoteRef(VAULT, "r3/top.md", line_id="top-1"), b4_store_v1, self.scope)
+        self.assertTrue(cap_b4.ok)
+        self.assertEqual(cap_b4.target.line, 1)
+        b4_entry = ApprovedEntry(
+            "b4-entry", cap_b4.target,
+            support_pins=cap_b4.support_pins, support_edges=cap_b4.support_edges,
+        )
+        self.assertTrue(check_entry(b4_entry, b4_store_v1, self.scope).eligible)
+
+        # Remap obs-x from line 1 to line 2 and retract line 1; checksums & links unchanged.
+        b4_docs_v2 = dict(b4_docs)
+        b4_docs_v2[(VAULT, "r3/gp.md")] = replace(gp, superseded=(Superseded(1, ()),))
+        b4_store_v2 = InMemoryEvidence(
+            b4_docs_v2, b4_links,
+            line_ids={(VAULT, "r3/top.md"): {"top-1": 1}, (VAULT, "r3/gp.md"): {"obs-x": 2}},
+        )
+        res_b4 = check_entry(b4_entry, b4_store_v2, self.scope)
+        self.assertEqual((res_b4.status, res_b4.reason),
+                         (Eligibility.INVALIDATED, "support_changed"))
+
+        # B5: empty/invalid vault or non-incident edge on link page fails closed as partial_evidence.
+        empty_vault_link = Link(
+            kind="relation",
+            source=Location(note="r3/corr.md", vault=VAULT),
+            target=Location(note="r3/gp.md", vault=""),
+            depth=1, name="supersedes", actor="agent:synthetic",
+        )
+        b5_store = InMemoryEvidence(
+            {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): gp},
+            {
+                (VAULT, "r3/top.md"): (make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"),),
+                (VAULT, "r3/gp.md"): (empty_vault_link,),
+            },
+        )
+        res_b5 = check_entry(
+            ApprovedEntry("b5-entry", PinnedNote(VAULT, "r3/top.md", top.location.checksum)),
+            b5_store, self.scope,
+        )
+        self.assertEqual((res_b5.status, res_b5.evidence, res_b5.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        # S1: scoped support pin for G line 1 must fail when citation moved to G line 2
+        # (even with support_edges=None and G line 1 retracted).
+        s1_docs = {
+            (VAULT, "r3/top.md"): top,
+            (VAULT, "r3/gp.md"): replace(gp, superseded=(Superseded(1, ()),)),
+        }
+        s1_links = {
+            (VAULT, "r3/top.md"): (
+                make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites", dst_lines=(2, 2)),
+            ),
+        }
+        s1_entry = ApprovedEntry(
+            "s1-entry",
+            PinnedNote(VAULT, "r3/top.md", top.location.checksum),
+            support_pins=(PinnedNote(VAULT, "r3/gp.md", gp.location.checksum, line=1),),
+            support_edges=None,
+        )
+        res_s1 = check_entry(s1_entry, InMemoryEvidence(s1_docs, s1_links), self.scope)
+        self.assertEqual((res_s1.status, res_s1.reason),
+                         (Eligibility.INVALIDATED, "support_changed"))
+
+        # S2: equivalent numeric vs ID-only replacement destinations match in both directions.
+        corr_two = make_doc(VAULT, "r3/corr2.md", "Corr 1.\nCorr 2.")
+        s2_docs = {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): gp, (VAULT, "r3/corr2.md"): corr_two}
+        s2_lids = {(VAULT, "r3/corr2.md"): {"corr-2": 2}}
+        # Direction 1: numeric approval (line=2) vs observed ID-only (line_id="corr-2").
+        s2_links_id = {
+            (VAULT, "r3/top.md"): (make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"),),
+            (VAULT, "r3/gp.md"): (
+                make_link(VAULT, "r3/corr2.md", VAULT, "r3/gp.md", "supersedes",
+                          src_line_id="corr-2"),
+            ),
+        }
+        s2_entry_num = ApprovedEntry(
+            "s2-num",
+            PinnedNote(VAULT, "r3/top.md", top.location.checksum),
+            accepted_replacements=(
+                AcceptedReplacement(
+                    NoteRef(VAULT, "r3/gp.md"),
+                    PinnedNote(VAULT, "r3/corr2.md", corr_two.location.checksum, line=2),
+                ),
+            ),
+        )
+        self.assertTrue(
+            check_entry(s2_entry_num, InMemoryEvidence(s2_docs, s2_links_id, line_ids=s2_lids),
+                        self.scope).eligible
+        )
+        # Direction 2: ID-only approval (line_id="corr-2") vs observed numeric (lines=(2, 2)).
+        s2_links_num = {
+            (VAULT, "r3/top.md"): (make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"),),
+            (VAULT, "r3/gp.md"): (
+                make_link(VAULT, "r3/corr2.md", VAULT, "r3/gp.md", "supersedes",
+                          src_lines=(2, 2)),
+            ),
+        }
+        s2_entry_id = ApprovedEntry(
+            "s2-id",
+            PinnedNote(VAULT, "r3/top.md", top.location.checksum),
+            accepted_replacements=(
+                AcceptedReplacement(
+                    NoteRef(VAULT, "r3/gp.md"),
+                    PinnedNote(VAULT, "r3/corr2.md", corr_two.location.checksum, line_id="corr-2"),
+                ),
+            ),
+        )
+        self.assertTrue(
+            check_entry(s2_entry_id, InMemoryEvidence(s2_docs, s2_links_num, line_ids=s2_lids),
+                        self.scope).eligible
+        )
+
+        # S3: non-boolean completeness flags fail closed (never treated as falsy complete).
+        s3_pages = (
+            LinkPage(links=(), more=None, cursor="next", cut=False),
+            LinkPage(
+                links=(make_link(VAULT, "r3/corr.md", VAULT, "r3/top.md", "supersedes"),),
+                more=False, cursor=None, cut=False,
+            ),
+        )
+        s3_store = InMemoryEvidence({(VAULT, "r3/top.md"): top}, {(VAULT, "r3/top.md"): s3_pages})
+        res_s3 = check_entry(
+            ApprovedEntry("s3-entry", PinnedNote(VAULT, "r3/top.md", top.location.checksum)),
+            s3_store, self.scope,
+        )
+        self.assertEqual((res_s3.status, res_s3.reason),
+                         (Eligibility.INDETERMINATE, "evidence_unavailable"))
+
+        # S4: lazy Sequence of 1_000_000 links must never access beyond requested page.
+        class GuardedMillionLinks(Sequence):
+            def __init__(self, item):
+                self._item = item
+                self.max_index = -1
+
+            def __len__(self):
+                return 1_000_000
+
+            def __getitem__(self, idx):
+                if isinstance(idx, slice) or idx >= 4:
+                    raise AssertionError(f"read beyond page_limit: {idx}")
+                self.max_index = max(self.max_index, idx)
+                return self._item
+
+        lazy_seq = GuardedMillionLinks(make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"))
+        s4_store = InMemoryEvidence(
+            {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): gp},
+            {(VAULT, "r3/top.md"): lazy_seq},
+        )
+        res_s4 = check_entry(
+            ApprovedEntry("s4-entry", PinnedNote(VAULT, "r3/top.md", top.location.checksum)),
+            s4_store, self.scope, limits=TraversalLimits(page_limit=4, max_edge_visits=3),
+        )
+        self.assertEqual((res_s4.status, res_s4.evidence, res_s4.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "traversal_limit"))
+        self.assertLess(lazy_seq.max_index, 4)
+
+        # S5: link outage must NOT mask an already confirmed bare retraction in Document.
+        s5_store = InMemoryEvidence(
+            {(VAULT, "r3/top.md"): top, (VAULT, "r3/gp.md"): replace(gp, superseded=(Superseded(1, ()),))},
+            {
+                (VAULT, "r3/top.md"): (make_link(VAULT, "r3/top.md", VAULT, "r3/gp.md", "cites"),),
+                (VAULT, "r3/gp.md"): Unavailable("http_unavailable", "links"),
+            },
+        )
+        res_s5 = check_entry(
+            ApprovedEntry("s5-entry", PinnedNote(VAULT, "r3/top.md", top.location.checksum)),
+            s5_store, self.scope,
+        )
+        self.assertEqual((res_s5.status, res_s5.reason, res_s5.reapproval_required),
+                         (Eligibility.INVALIDATED, "support_superseded", True))
 
     def test_status_outage_does_not_mask_local_revocation_or_expiry(self):
         # S5 regression: local revoked/expired checks precede shared read_status().

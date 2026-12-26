@@ -116,24 +116,36 @@ class InMemoryEvidence(Quiet):
         entry = self._links.get(key, ())
         if isinstance(entry, Exception):
             raise entry
-        if entry and isinstance(entry[0], LinkPage):
-            pages = tuple(entry)
+        total = len(entry)
+        if total == 0:
+            if cursor is not None:
+                raise Unavailable("cursor_expired", "links")
+            return LinkPage(links=(), more=False, cursor=None, cut=False)
+        first = entry[0]
+        if isinstance(first, LinkPage):
             if cursor is None:
-                return pages[0]
-            for index, page in enumerate(pages[:-1]):
-                if page.cursor == cursor:
-                    return pages[index + 1]
+                return first
+            if first.cursor == cursor:
+                if total < 2:
+                    raise Unavailable("cursor_expired", "links")
+                return entry[1]
+            for index in range(1, total - 1):
+                if entry[index].cursor == cursor:
+                    return entry[index + 1]
             raise Unavailable("cursor_expired", "links")
-        all_links = tuple(entry)
         start = 0
         if cursor is not None:
             if not cursor.startswith("offset:") or not cursor[7:].isdecimal():
                 raise Unavailable("cursor_expired", "links")
             start = int(cursor[7:])
-        end = start + limit
-        more = end < len(all_links)
+        end = min(start + limit, total)
+        if start == 0:
+            page_links = (first,) + tuple(entry[i] for i in range(1, end)) if end > 0 else ()
+        else:
+            page_links = tuple(entry[i] for i in range(start, end))
+        more = end < total
         next_cursor = f"offset:{end}" if more else None
-        return LinkPage(links=all_links[start:end], more=more, cursor=next_cursor, cut=False)
+        return LinkPage(links=page_links, more=more, cursor=next_cursor, cut=False)
 
     def resolve_line_id(self, vault: str, note: str, line_id: str) -> Optional[int]:
         if not self._allowed_by_status(vault):

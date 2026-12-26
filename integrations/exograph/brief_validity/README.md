@@ -197,14 +197,18 @@ separating confirmed invalidation from missing or incomplete data:
   `identity_trust == "credential"` and `chain == (scope.identity,)`; otherwise
   no notes are read and every entry returns `indeterminate` /
   `authentication_failed`.
-- Links omitting `vault` on a note location, carrying conflicting `kind` and
-  `name` classifications (including contradictory replacement directions),
-  returning unexpected depths in a depth-1 page, mixing `note` and `repo`
-  fields, or exceeding `page_limit` fail closed as `partial_evidence`. Raw
-  supersession entries and links are also bounded by `max_edge_visits` before
+- Links with missing or invalid vaults/paths, non-incident endpoints on a
+  depth-1 page, conflicting `kind` and `name` classifications (including
+  contradictory replacement directions), unexpected depths (`!= 1`), mixed
+  `note` and `repo` fields, non-boolean completeness flags, or oversized pages
+  (`len(links) > page_limit`) fail closed as `partial_evidence` or
+  `evidence_unavailable` without falsely marking them as confirmed retractions.
+  Raw supersession entries and links are bounded by `max_edge_visits` before
   materialization and sorting (`traversal_limit`).
-- Local review revocation and expiry checks run before shared session status so
-  an evidence outage never masks an independently known negative result.
+- Local review revocation/expiry checks run before shared session status, and
+  definitive document-level bare retractions/top-note supersessions are checked
+  before fetching links, so an outage does not mask an already confirmed
+  invalidation.
 - `entry_id` is a caller-supplied opaque label restricted to
   `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` (excluding `/`, `.`, `:`, `@`, whitespace,
   and 32–64 char hex digests) and echoed in diagnostics; callers must still
