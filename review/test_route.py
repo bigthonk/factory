@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -306,6 +308,182 @@ class AdjudicationTests(unittest.TestCase):
         row = Stream().review(finding()).add("landed").row()
         self.assertEqual(row["recommendation"], "none")
         self.assertEqual(ids(row["unresolved"]), ["F"])
+
+
+def journal():
+    """Replay the published example itself, including its event references."""
+    guide = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+    sample = guide.split("```jsonl\n", 1)[1].split("```", 1)[0]
+    return [json.loads(line) for line in sample.splitlines()]
+
+
+class HeldTests(unittest.TestCase):
+    def row(self, events, head="b"):
+        result = route(events, held_head=head)
+        self.assertEqual(result["mode"], "recommendation only")
+        row = result["issues"]["journal"]
+        self.assertEqual(row["review_rounds_remaining"], 0)
+        self.assertEqual(row["escalation_owner"], "operator")
+        return row
+
+    def test_journal_handoff_at_each_step(self):
+        events = journal()
+        for end, head, expected in ((6, "a", "adjudicate"), (7, "a", "repair"),
+                                    (8, "b", "verify"), (9, "b", "check"),
+                                    (10, "b", "operator decision")):
+            row = self.row(events[:end], head)
+            self.assertEqual(row["recommendation"], expected)
+            self.assertEqual(row["review_rounds"], 5)
+            self.assertEqual(ids(row["unresolved"]), ["lost"] if end < 10 else [])
+            if end >= 7:
+                self.assertEqual(len(row["adjudications"]), 1)
+                self.assertEqual(row["required_verification"]["repair"]["lost"],
+                                 {"command": "journal check", "paths": ["journal.py"]})
+        self.assertEqual(row["closed"][0]["closed"]["revision"], "b")
+        self.assertEqual(row, self.row(events + events))
+
+    def test_incomplete_fifth_verdict_keeps_partial_findings(self):
+        for verdict in (None, "incomplete", "failed"):
+            events = journal()
+            events[5]["verdict"] = verdict
+            row = self.row(events)
+            self.assertEqual(row["recommendation"], "escalate")
+            self.assertIn("incomplete final verdict", row["reason"])
+            self.assertEqual(ids(row["unresolved"]), ["lost"])
+            self.assertFalse(row["adjudications"])
+        self.assertIn("missing final review", self.row(journal()[:5], "a")["reason"])
+        events = journal()[:6]
+        del events[5]["findings"]
+        self.assertEqual(self.row(events, "a")["recommendation"], "escalate")
+
+    def test_partial_fifth_report_cannot_clear_an_earlier_blocker(self):
+        events = journal()[:6]
+        events[1]["findings"] = [finding("prior")]
+        events.insert(5, dict(events[0], kind="revised", id="update", minute=4, revision="b"))
+        events[-1].update(revision="b", fixed=[{"id": "prior", "evidence": FIXED}])
+        del events[-1]["verdict"]
+        row = self.row(events)
+        self.assertEqual(row["recommendation"], "escalate")
+        self.assertEqual(ids(row["unresolved"]), ["prior", "lost"])
+
+    def test_decision_requires_independence_and_exact_coverage(self):
+        for who in (" WRITER ", "Reader-1", "reader-5"):
+            events = journal()
+            events[6]["adjudicator"] = who
+            row = self.row(events)
+            self.assertIn("authored or reviewed", row["reason"])
+            self.assertEqual(ids(row["unresolved"]), ["lost"])
+        events = journal()
+        events[1]["findings"].append(finding("ordering", "should-fix"))
+        row = self.row(events)
+        self.assertEqual(ids(row["unresolved"]), ["lost", "ordering"])
+        self.assertEqual(row["recommendation"], "escalate")
+        events[6]["decisions"].append(decision("ordering", "dismiss", evidence=FIXED))
+        row = self.row(events)
+        self.assertEqual(row["recommendation"], "operator decision")
+        self.assertEqual(set(ids(row["closed"])), {"lost", "ordering"})
+
+    def test_disposition_without_repair(self):
+        events = journal()[:7]
+        events[6]["disposition"] = "reject"
+        self.assertIn("rejects", self.row(events, "a")["reason"])
+        events[6]["disposition"] = "clear"
+        self.assertEqual(self.row(events, "a")["recommendation"], "escalate")
+        events[6]["decisions"] = [decision("lost", "dismiss", evidence=FIXED)]
+        self.assertEqual(self.row(events, "a")["recommendation"], "check")
+        events.append(dict(journal()[-1], revision="a"))
+        self.assertEqual(self.row(events, "a")["recommendation"], "operator decision")
+
+    def test_regressions_survive_passing_checks_and_bad_verification(self):
+        for who in ("checker", "writer"):
+            events = journal()
+            events[8].update(verifier=who, findings=[finding("reuse"), finding("order", "should-fix")])
+            row = self.row(events)
+            self.assertEqual(row["recommendation"], "escalate")
+            self.assertEqual(ids(row["unresolved"]), ["lost", "reuse", "order"])
+            self.assertIn("reuse", row["reason"])
+            self.assertEqual(row["checks"], "passed")
+
+    def test_unrelated_changes_and_stale_bindings(self):
+        edits = [(6, {"review": "r4"}), (6, {"revision": "old"}),
+                 (7, {"base": "other"}), (7, {"decision": "other"}),
+                 (7, {"changes": [{"id": "lost", "paths": ["journal.py", "other.py"]}]}),
+                 (7, {"changes": [{"id": "other", "paths": ["journal.py"]}]}),
+                 (7, {"author": "Arbiter"}), (8, {"verifier": "WRITER"}),
+                 (8, {"revision": "a"}), (8, {"repair": "other"}), (8, {"scope_only": False})]
+        for index, edit in edits:
+            with self.subTest(edit):
+                events = journal()
+                events[index].update(edit)
+                row = self.row(events)
+                self.assertEqual(row["recommendation"], "escalate")
+                self.assertEqual(ids(row["unresolved"]), ["lost"])
+        self.assertIn("requested head", self.row(journal(), "a")["reason"])
+
+    def test_missing_evidence_is_distinct_from_failure(self):
+        for index, key in ((6, "decisions"), (8, "results")):
+            events = journal()
+            del events[index][key][0]["evidence"]["observed"]
+            self.assertIn("observed", self.row(events)["reason"])
+        for key in ("scope_only", "findings", "results"):
+            events = journal()
+            del events[8][key]
+            self.assertEqual(self.row(events)["recommendation"], "escalate")
+        events = journal()
+        item = events[8]["results"][0]
+        item["evidence"]["command"] = "different check"
+        self.assertIn("wrong verification command", self.row(events)["reason"])
+        item["evidence"]["command"] = "journal check"
+        item["result"] = "failed"
+        self.assertIn("verification failed", self.row(events)["reason"])
+        del item["result"]
+        self.assertIn("expected nonempty text", self.row(events)["reason"])
+        events = journal()
+        events[-1]["revision"] = "a"
+        self.assertEqual(self.row(events)["checks"], "missing")
+        events[-1].update(revision="b", kind="failed")
+        self.assertIn("failed checks", self.row(events)["reason"])
+
+    def test_exact_paths_for_each_upheld_id(self):
+        events = journal()
+        events[1]["findings"].append(finding("retry"))
+        events[6]["decisions"].append(decision("retry", evidence=RAN, paths=["retry.py"],
+                                               command=FIXED["command"]))
+        events[7]["changes"].append({"id": "retry", "paths": ["retry.py"]})
+        self.assertIn("expected a result", self.row(events)["reason"])
+        events[8]["results"].append({"id": "retry", "result": "passed", "evidence": FIXED})
+        self.assertEqual(self.row(events)["recommendation"], "operator decision")
+        left, right = events[7]["changes"]
+        left["paths"], right["paths"] = right["paths"], left["paths"]
+        self.assertIn("differ", self.row(events)["reason"])
+        for bad in ([], ["../other"], ["retry.py", "retry.py"], ["dir//file"]):
+            events[6]["decisions"][1]["paths"] = bad
+            self.assertEqual(self.row(events)["recommendation"], "escalate")
+
+    def test_no_second_pass(self):
+        for index in (5, 6, 7, 8):
+            events = journal()
+            events.append(dict(events[index], id="extra", minute=10,
+                               revision="c" if index == 7 else "b"))
+            row = self.row(events, "c" if index == 7 else "b")
+            self.assertEqual(row["recommendation"], "escalate")
+            self.assertEqual(len(row["adjudications"]), 1)
+            self.assertEqual(ids(row["unresolved"]), ["lost"])
+        with self.assertRaises(ValueError):
+            route(journal(), limit=6, held_head="b")
+        with self.assertRaises(ValueError):
+            route(load(SAMPLE), held_head="a2")
+
+    def test_command_line_in_disposable_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home, "held.jsonl")
+            path.write_text("".join(json.dumps(e) + "\n" for e in journal()), encoding="utf-8")
+            script = Path(__file__).resolve().with_name("route.py")
+            command = [sys.executable, str(script), "--held", "b", str(path)]
+            done = subprocess.run(command, cwd=home, env=dict(os.environ, HOME=home),
+                                  capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(done.stdout)["issues"]["journal"], self.row(journal()))
+            self.assertEqual(list(Path(home).iterdir()), [path])
 
 
 class InputTests(unittest.TestCase):

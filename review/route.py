@@ -276,9 +276,184 @@ class Change:
             "reviews": self.reviews, "adjudications": self.adjudications, "rejected": self.rejected}
 
 
-def route(events, limit=5):
+def paths(item):
+    """Compare literal repository paths. Never resolve or open a reported path."""
+    names = item.get("paths")
+    if not isinstance(names, list) or not names:
+        raise ValueError("missing nonempty paths list")
+    for name in names:
+        if (not isinstance(name, str) or not name.strip() or "\\" in name or ":" in name
+                or not name.isprintable()
+                or any(part in ("", ".", "..") for part in name.split("/"))):
+            raise ValueError("expected repository-relative paths")
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate path")
+    return sorted(names)
+
+
+class HeldChange(Change):
+    """A single decision at the limit, followed by at most one repair."""
+
+    def __init__(self, event, limit):
+        super().__init__(event, limit)
+        self.problems = []
+        self.final_review = self.decision = self.repair = self.verification = None
+        self.plan = {}
+
+    def apply(self, event):
+        kind = event["kind"]
+        if self.landed:
+            raise ValueError("event after landing")
+        if kind == "adjudication":
+            if self.decision:
+                self.problems.append("more than one disposition")
+                return
+            self.decision = event
+            try:
+                self.disposition(event)
+            except ValueError as error:
+                self.problems.append(str(error))
+            return
+        if kind == "verification":
+            # Retain reported regressions even if the verification cannot clear anything.
+            if self.verification or not self.repair:
+                self.problems.append("expected one verification after the repair")
+            self.verification = event
+            revision = self.known_revision(event)
+            for item in entries(event, "findings"):
+                self.report(item, revision)
+                if holds(item):
+                    self.problems.append(f"blocking report during verification: {item['id']}")
+            return
+        if kind == "revised" and len(self.reviews) >= self.limit:
+            if self.repair or not self.plan:
+                self.problems.append("revision outside the single permitted repair")
+            self.repair = event
+        super().apply(event)
+
+    def review(self, event):
+        if len(self.reviews) >= self.limit:
+            self.problems.append("additional review beyond the limit")
+        elif len(self.reviews) == self.limit - 1:
+            self.final_review = event
+            if event.get("revision") != self.head or identity(event, "reviewer") in self.authors:
+                self.problems.append("last review must be independent and on the held head")
+            if event.get("verdict") != "complete" or "findings" not in event:
+                self.problems.append("missing or incomplete final verdict or findings list")
+                # Partial reports may add findings, but cannot clear earlier ones.
+                event = dict(event, fixed=[])
+        super().review(event)
+
+    def disposition(self, event):
+        if not self.final_review or event.get("review") != self.final_review["id"]:
+            raise ValueError("disposition must identify the final review")
+        if self.problems:
+            return
+        outcome = choice(event, "disposition", ("repair", "clear", "reject"))
+        decisions = entries(event, "decisions")
+        pending = {f["id"] for f in self.unresolved()}
+        if "decisions" not in event or {d["id"] for d in decisions} != pending:
+            raise ValueError("expected a decision for exactly every open blocking finding")
+        plan = {}
+        for item in decisions:
+            proof(item, required=True)
+            if item.get("decision") == "uphold" and outcome == "repair":
+                plan[item["id"]] = {"paths": paths(item), "command": text(item, "command")}
+        if outcome == "repair" and not plan:
+            raise ValueError("repair requires an upheld finding")
+        if outcome == "clear" and any(d.get("decision") == "uphold" for d in decisions):
+            raise ValueError("cannot clear an upheld finding")
+        self.adjudicate(event)
+        if not self.adjudications:
+            self.problems.append(self.rejected[-1]["reason"])
+        elif outcome == "reject":
+            self.problems.append("independent disposition rejects the change")
+        else:
+            self.plan = plan
+
+    def check_repair(self):
+        repair = self.repair
+        if (not self.plan or repair.get("base") != self.adjudicated
+                or repair.get("decision") != self.decision["id"]):
+            raise ValueError("repair does not match the adjudicated base and decision")
+        if identity(repair, "author") == self.adjudications[0]["by"]:
+            raise ValueError("adjudicator authored the repair")
+        changed = {item["id"]: paths(item) for item in entries(repair, "changes")}
+        if changed != {key: spec["paths"] for key, spec in self.plan.items()}:
+            raise ValueError("changed findings or paths differ from the repair plan")
+
+    def check_verification(self):
+        event = self.verification
+        if event["revision"] != self.head or event.get("repair") != self.repair["id"]:
+            raise ValueError("verification must identify the repair and current head")
+        if identity(event, "verifier") in self.authors:
+            raise ValueError("an author cannot verify the repair")
+        if event.get("scope_only") is not True or "findings" not in event:
+            raise ValueError("expected confirmation of scope and an explicit findings list")
+        results = {item["id"]: item for item in entries(event, "results")}
+        if results.keys() != self.plan.keys():
+            raise ValueError("expected a result for exactly every planned finding")
+        for key, spec in self.plan.items():
+            item = results[key]
+            if proof(item, required=True)["command"] != spec["command"]:
+                raise ValueError(f"wrong verification command for {key}")
+            if choice(item, "result", ("passed", "failed")) == "failed":
+                self.problems.append(f"verification failed for {key}")
+
+    def summary(self):
+        if self.landed:
+            self.problems.append("landing already observed")
+        if not self.final_review:
+            self.problems.append("missing final review")
+        if self.repair:
+            try:
+                self.check_repair()
+                if self.verification:
+                    self.check_verification()
+            except ValueError as error:
+                self.problems.append(str(error))
+        check = self.checks.get(self.head, "missing")
+        if check == "failed" and self.decision and (self.repair or not self.plan):
+            self.problems.append("current head failed checks")
+        if self.problems:
+            action = "escalate"
+        elif not self.decision:
+            action = "adjudicate"
+        elif self.plan and not self.repair:
+            action = "repair"
+        elif self.repair and not self.verification:
+            action = "verify"
+        elif check == "missing":
+            action = "check"
+        else:
+            action = "operator decision"
+            if self.verification:
+                for item in self.verification["results"]:
+                    self.close(self.finding(item), "fixed", identity(self.verification, "verifier"),
+                               evidence=proof(item, required=True))
+        row = super().summary()
+        row.update(recommendation=action, reason=", ".join(self.problems) or HELD_REASONS[action],
+                   escalation_owner="operator", review_rounds_remaining=0,
+                   required_verification={"checks": "passed on current head", "repair": self.plan,
+                                          "independent_scope_and_regression_check": bool(self.plan)},
+                   disposition=self.decision, repair=self.repair, verification=self.verification)
+        return row
+
+
+HELD_REASONS = {
+    "adjudicate": "missing independent disposition",
+    "repair": "one repair limited to the upheld findings and paths",
+    "verify": "missing independent scope, regression and targeted check results",
+    "check": REASONS["check"],
+    "operator decision": REASONS["operator decision"],
+}
+
+
+def route(events, limit=5, *, held_head=None):
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive integer")
+    if held_head is not None and limit != 5:
+        raise ValueError("held mode requires the five-round limit")
     changes, seen, last = {}, {}, 0
     for event in events:
         key, issue, kind = text(event, "id"), text(event, "issue"), text(event, "kind")
@@ -295,13 +470,21 @@ def route(events, limit=5):
             if kind == "started":
                 if issue in changes:
                     raise ValueError("issue already started")
-                changes[issue] = Change(event, limit)
+                if held_head is not None and changes:
+                    raise ValueError("held mode expects one issue")
+                changes[issue] = (Change if held_head is None else HeldChange)(event, limit)
             elif issue not in changes:
                 raise ValueError("issue has not started")
             else:
                 changes[issue].apply(event)
         except ValueError as error:
             raise ValueError(f"event {key!r}: {error}") from None
+    if held_head is not None:
+        if not changes:
+            raise ValueError("missing held issue")
+        change, = changes.values()
+        if change.head != held_head:
+            change.problems.append("requested head differs from the latest revision")
     return {"mode": "recommendation only", "limit": limit,
             "issues": {issue: change.summary() for issue, change in changes.items()}}
 
@@ -316,9 +499,12 @@ if __name__ == "__main__":
     parser.add_argument("events", nargs="?", default=SAMPLE, help="JSON Lines file (default: the sample)")
     parser.add_argument("--limit", type=int, default=5, help="review rounds before adjudication")
     parser.add_argument("--brief", action="store_true", help="one line per issue")
+    parser.add_argument("--held", metavar="HEAD", help="trace one held change at its current revision")
     args = parser.parse_args()
+    if args.held is not None and args.brief:
+        parser.error("--held requires JSON output")
     try:
-        result = route(load(args.events), args.limit)
+        result = route(load(args.events), args.limit, held_head=args.held)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.brief:
