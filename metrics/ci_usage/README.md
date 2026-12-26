@@ -10,6 +10,50 @@ python3 -m unittest discover -s metrics/ci_usage
 
 Pass a JSON file as the positional argument to replace the sample. The short report ranks workflows and lists PRs. The JSON report also breaks down seconds by repository, workflow and job name, commit and run attempt. Each attempt row includes its PR and commit. Keep local exports and their output private. The report includes labels from the input.
 
+## Compare selective routing
+
+Use two ordered, non-overlapping exports. Try the public synthetic [before](before.json) and [after](after.json) files offline.
+
+```sh
+python3 metrics/ci_usage/ci_usage.py --compare metrics/ci_usage/before.json metrics/ci_usage/after.json
+python3 metrics/ci_usage/ci_usage.py --compare metrics/ci_usage/before.json metrics/ci_usage/after.json --json
+```
+
+Each completed row below has one eligible run on each side. Times are seconds.
+
+| Route / change | Observed runner before → after | Observed time to required checks before → after | Modeled gross | Added classifier | Modeled net |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| editorial / docs | 1860 → 90 | 1870 → 90 | 1790 | 20 | 1770 |
+| Inspector / ui | 960 → 380 | 670 → 390 | 600 | 20 | 580 |
+| full / mixed | 660 → 680 | 670 → 690 | 0 | 20 | −20 |
+| editorial / copy | queued → queued | unknown | unavailable | unknown | unavailable |
+
+The editorial run used 20 seconds for classification, 60 for the gate and 10 for a cancelled preview running alongside it. Inspector's baseline checks ran in parallel. Full fallback kept the whole suite and added classification. The workflow display name changed between files.
+
+### Prepare authorized exports
+
+Use the existing [local format](#local-export-format) for each window. Run the ordinary report on each file to inspect retries, queueing and coverage. Then use `--compare` on the same files with these additional attempt fields. No shared format changes are required.
+
+* Copy attempt-specific `status` and `conclusion` from the Actions run export. Keep queued attempts even when there are no job pages. Use a stable `workflow` such as the string form of the workflow ID. Display `name` is ignored. Keep replacements with different IDs separate.
+* Supply trusted, nonempty `route`, `workflow_version` and `change_class` labels. Use the route actually taken after rollout, including full fallback. For the baseline, apply the same frozen routing rules to the recorded changes to identify the equivalent route. Use a version of the comparable job suite and check policy, independent of the routing switch. Change it if the underlying work or policy changes. Leave uncertain labels absent. Matching is exact within repository and workflow.
+* List all required job names in `required_checks` and all classifier job names in `classifier_jobs` from the applicable policy. Use explicit `[]` for a known absence of classifiers. Include matrix variants by exact name. All jobs sharing a listed name must succeed. Only use this comparison when the required checks and classification are covered by the same run. External checks, separate classifier workflows and unknown routing decisions require additional evidence.
+
+For a public workflow where read access and annotations are available, an optional read-only example for one known first attempt follows. Set `repo` and `run` to an authorized public repository and run ID. These GETs require a configured CLI and network access, and are outside the offline example and tests.
+
+```sh
+gh api "repos/$repo/actions/runs/$run/attempts/1" --jq '{id,workflow_id,head_sha,created_at,run_attempt,status,conclusion}'
+gh api --paginate "repos/$repo/actions/runs/$run/attempts/1/jobs" --jq '{total_count,jobs:[.jobs[] | {id,name,status,conclusion,created_at,started_at,completed_at}]}'
+```
+
+Map `id` to `run_id` and first-attempt `created_at` to `requested_at`. Collect each jobs response as one page. Repeat for the authorized inventory, including attempts that never started. Keep exports outside the repository. The CLI only reads local files. It cannot establish authorization, detect entirely omitted runs or recover annotations from a workflow title.
+
+### Interpret the comparison
+
+* Observed totals sum known execution from **all** in-window attempts, including cancellations and retries. A partial sum of zero can mean no timing evidence. JSON includes each attempt, its classifier and cancellation contributions, and exclusion reasons. An explicit skipped job without a start contributes zero. A cancelled job without a start needs the existing `never_started` evidence.
+* Means use successful, completed **first attempts** with complete inventories and job pages, known execution, matching labels and successful required checks and classifiers. Partial retries could otherwise resemble cheaper full runs. Pending, cancelled and failed runs remain visible outside the means. `required_s` measures request to last required completion, including waits. Unrelated work finishing later only adds runner time.
+* Within each group, model the baseline mean as the cost each eligible after run would have incurred. Gross savings equal the before minus after means of non-classifier execution. Subtract the increase in mean classifier cost once to get net savings, equivalently before minus after total runner means. `net_total_s` scales net by the eligible after count only. Required time saved is the difference of required means. Negative values indicate regressions. Without eligible observations on **both** sides, `modeled` is null.
+* These are observational comparisons. Small samples, different queue conditions, cache state, changes within a class and excluding failed or pending work can bias them. They do not establish causality, total rollout savings or billed spend.
+
 ## Read the sample
 
 The window covers the first hour of 2025 UTC. Nine distinct jobs appear, including one confirmed cancellation before start and one job with unknown duration. One additional expected job is missing. The following observations are **synthetic and partial**.

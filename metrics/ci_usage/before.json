@@ -1,0 +1,50 @@
+{
+  "start": "2025-01-01T00:00:00Z",
+  "end": "2025-01-01T01:00:00Z",
+  "complete": true,
+  "pull_requests": [],
+  "attempts": [
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "CI",
+      "workflow_version": "suite-1", "route": "editorial", "change_class": "docs",
+      "run_id": 11, "run_attempt": 1, "head_sha": "abc11",
+      "requested_at": "2025-01-01T00:00:00Z", "status": "completed", "conclusion": "success",
+      "required_checks": ["gate"], "classifier_jobs": [],
+      "pages": [{"total_count": 2, "jobs": [
+        {"id": 111, "name": "tests", "started_at": "2025-01-01T00:00:10Z", "completed_at": "2025-01-01T00:30:10Z", "conclusion": "success"},
+        {"id": 112, "name": "gate", "started_at": "2025-01-01T00:30:10Z", "completed_at": "2025-01-01T00:31:10Z", "conclusion": "success"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "CI",
+      "workflow_version": "suite-1", "route": "Inspector", "change_class": "ui",
+      "run_id": 12, "run_attempt": 1, "head_sha": "abc12",
+      "requested_at": "2025-01-01T00:00:00Z", "status": "completed", "conclusion": "success",
+      "required_checks": ["gate"], "classifier_jobs": [],
+      "pages": [{"total_count": 3, "jobs": [
+        {"id": 121, "name": "tests", "started_at": "2025-01-01T00:00:10Z", "completed_at": "2025-01-01T00:10:10Z", "conclusion": "success"},
+        {"id": 122, "name": "inspect", "started_at": "2025-01-01T00:00:10Z", "completed_at": "2025-01-01T00:05:10Z", "conclusion": "success"},
+        {"id": 123, "name": "gate", "started_at": "2025-01-01T00:10:10Z", "completed_at": "2025-01-01T00:11:10Z", "conclusion": "success"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "CI",
+      "workflow_version": "suite-1", "route": "full", "change_class": "mixed",
+      "run_id": 13, "run_attempt": 1, "head_sha": "abc13",
+      "requested_at": "2025-01-01T00:00:00Z", "status": "completed", "conclusion": "success",
+      "required_checks": ["gate"], "classifier_jobs": [],
+      "pages": [{"total_count": 2, "jobs": [
+        {"id": 131, "name": "tests", "started_at": "2025-01-01T00:00:10Z", "completed_at": "2025-01-01T00:10:10Z", "conclusion": "success"},
+        {"id": 132, "name": "gate", "started_at": "2025-01-01T00:10:10Z", "completed_at": "2025-01-01T00:11:10Z", "conclusion": "success"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "CI",
+      "workflow_version": "suite-1", "route": "editorial", "change_class": "copy",
+      "run_id": 14, "run_attempt": 1, "head_sha": "abc14",
+      "requested_at": "2025-01-01T00:00:00Z", "status": "queued", "conclusion": null,
+      "required_checks": ["gate"], "classifier_jobs": [],
+      "pages": [{"total_count": 0, "jobs": []}]
+    }
+  ]
+}
