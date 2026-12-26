@@ -1,0 +1,5 @@
+{
+  "access": "public-synthetic",
+  "paths": ["sample/journal.py"],
+  "criteria": ["distinguish_unknown", "clean_only_owned"]
+}
