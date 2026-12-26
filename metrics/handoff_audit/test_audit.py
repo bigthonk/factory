@@ -251,6 +251,55 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             report(data)
 
+    def test_self_written_repair_is_not_a_handoff(self):
+        data = scenario("writer_omission")["demo"]
+        data["memory"].extend([
+            dict(issue="sample", attempt="second", id="write", kind="wrote", minute=4,
+                 record="decision", evidence="old"),
+            dict(self.mem[2], id="later", minute=5),
+            dict(self.mem[3], id="opened", minute=5)])
+        data["audit"][0]["delivered"] = True
+        summary = report(data)["summary"]
+        self.assertEqual(summary["coverage"]["own"], 1)
+        self.assertEqual(summary["handoffs"], 0)
+        del data["audit"][0]["recorded"]
+        self.assertEqual(report(data)["summary"]["coverage"]["own"], 1)
+
+    def test_omission_needs_repair_before_first_observation(self):
+        for kind in ("read", "cited", "available", "verified"):
+            with self.subTest(kind=kind):
+                data = scenario("writer_omission")["demo"]
+                event = dict(self.mem[3], id="observed", kind=kind, minute=5)
+                if kind == "verified":
+                    event["by"] = "checker"
+                data["memory"].append(event)
+                with self.assertRaises(ValueError):
+                    report(data)
+                self.add_writer(data, 6)
+                with self.assertRaises(ValueError):
+                    report(data)
+                data["memory"][-1]["minute"] = 4
+                self.assertTrue(pair(data)["writer_omission"])
+
+    def test_omission_needs_repair_before_action(self):
+        data = scenario("writer_omission")["demo"]
+        data["audit"][0]["actions"] = [dict(id="edit", change="replacement", minute=6)]
+        self.add_writer(data, 6)
+        with self.assertRaises(ValueError):
+            report(data)
+        data["memory"][-1]["minute"] = 5
+        self.assertTrue(pair(data)["used"])
+
+    def test_successful_lookup_conflicts_with_no_connection(self):
+        self.data["audit"][1]["connected"] = False
+        with self.assertRaises(ValueError):
+            report(self.data)
+
+    def test_no_delivery_miss_if_opened_by_another_route(self):
+        self.facts["delivered"] = False
+        self.assertIsNone(pair(self.data)["delivery_miss"])
+        self.assertTrue(pair(self.data)["opened"])
+
     def test_targeted_request_before_evidence_existed(self):
         data = scenario("retrieval_miss")["demo"]
         self.add_writer(data, 2)

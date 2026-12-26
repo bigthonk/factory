@@ -80,15 +80,17 @@ def handoff(name, facts, rows, available, authors, accepted, changes, landings, 
         if at_lookup and name in at_lookup["evidence"]:
             miss = name not in result["evidence"]
     # A prefetch or another request can already have found this item.
-    can_ask = connected and not returned and not opened and not cited
-    request_known = request is False or lookup is not None
     results = action_results(facts, rows, authors, accepted, changes, landings)
+    reached = opened or cited or results["used"]
+    can_ask = connected and not returned and not reached
+    request_known = request is False or lookup is not None
+    receipt_known = delivered is True or (delivered is False and not reached)
     return dict(
         available=available, delivered=delivered, opened=opened, cited=cited, **results,
         writer_omission=when("recorded" in facts, facts.get("recorded") is False),
         never_asked=when(available and delivered is False and can_ask and request_known, request is False),
         retrieval_miss=miss,
-        delivery_miss=when(returned and delivered is not None, not delivered),
+        delivery_miss=when(returned and receipt_known, not delivered),
         unopened=when(delivered and opened is not None, not opened),
         unused=when(opened and results["used"] is not None, not results["used"]),
     )
@@ -111,6 +113,23 @@ def observations(rows):
     return outcome, handoffs
 
 
+def repair_writes(name, facts, rows, writes, start, end, line):
+    """Find mid-attempt writes before the first observed contact with this item."""
+    signs = [(e["minute"], n) for n, e in rows
+             if e["kind"] in ("available", "lookup", "read", "cited", "verified")
+             and name in e["evidence"]]
+    # An action has no ordering relative to memory rows in the same minute.
+    signs.extend((action["minute"], 0) for action in facts.get("actions", []))
+    if not signs and not facts.get("delivered"):
+        return []
+    first = min(signs, default=(end + 1, 0))
+    prior = [(n, who) for minute, n, who in writes
+             if start <= minute <= min(end, facts["minute"]) and (minute, n) < first]
+    if facts.get("recorded") is False:
+        audit_check(prior, line)
+    return prior
+
+
 def attempt_report(span, assignment, mem, audit, writers, accepted, changes, landings):
     start, stop = span["start"], span["stop"]
     end = min(accepted, stop) if stop is not None else accepted
@@ -119,6 +138,9 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
     (outcome_line, outcome), inventory = observations(audit)
     statuses = [e["status"] for _, e in rows if e["kind"] == "lookup"]
     connected = outcome.get("connected")
+    if connected is False:
+        audit_check(not any(e["kind"] == "lookup" and (e["status"] == "no_hits" or e["evidence"])
+                            for _, e in rows), outcome_line)
     worker = assignment["worker"] if assignment else None
     result = dict(
         memory_rows=[n for n, _ in mem], outcome_row=outcome_line,
@@ -150,22 +172,19 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
         if worker in sources or not sources:
             result["own" if worker in sources else "unknown_origin"] += 1
             continue
-        writer_rows = [n for n, _ in earlier]
-        if facts.get("recorded") is False:
-            audit_check(name not in snapshot and not earlier, line)
-            returns = [(e["minute"], n) for n, e in rows
-                       if e["kind"] == "lookup" and name in e["evidence"]]
-            if returns or facts.get("delivered"):
-                # An omission at start can be repaired before the first return.
-                late = [n for minute, n, _ in writers[name]
-                        if start <= minute <= min(end, facts["minute"])
-                        and (not returns or (minute, n) < returns[0])]
-                audit_check(late, line)
-                writer_rows.extend(late)
         if "actions" in facts:
             for action in facts["actions"]:
                 audit_check(start <= action["minute"] and (stop is None or action["minute"] <= stop), line)
             facts = dict(facts, actions=[a for a in facts["actions"] if a["minute"] <= accepted])
+        writer_rows = [n for n, _ in earlier]
+        if facts.get("recorded") is False:
+            audit_check(name not in snapshot and not earlier, line)
+        if not earlier and name not in snapshot and not facts.get("recorded"):
+            repairs = repair_writes(name, facts, rows, writers[name], start, end, line)
+            if any(who == worker for _, who in repairs):
+                result["own"] += 1
+                continue
+            writer_rows.extend(n for n, _ in repairs)
         authors = sources | {worker} | {who for _, _, who in writers[name]}
         available = name in snapshot if snapshots else None
         values = handoff(name, facts, rows, available, authors, accepted, changes, landings, connected)
