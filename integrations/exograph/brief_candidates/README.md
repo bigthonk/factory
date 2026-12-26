@@ -73,7 +73,7 @@ results = propose(path, access=access, now=10, records=approved_records,
    corrections and known conflicts outside this export. Unknown is `None`.
    The fixture project `p0` and synthetic controls cannot qualify. The demo
    models an ordinary project entirely with invented data.
-4. Set rules by topic. Each has one to eight required tags that must all
+4. Set rules by topic. Each has one to eight distinct tags that must all
    apply, an exclusive expiry minute and optionally either a decimal issue
    or a capability tag. Tags use the policy's topic syntax. With neither
    selector the proposal covers the project subject to its conditions.

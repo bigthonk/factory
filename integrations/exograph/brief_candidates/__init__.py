@@ -41,12 +41,13 @@ class Scope:
     issue: Optional[str] = None
     capability: Optional[str] = None
 
-    def valid(self):
+    def valid(self) -> bool:
         tag = policy.FIELDS["topic"]
+        if self.issue is not None and (type(self.issue) is not str or not ISSUE.fullmatch(self.issue)):
+            return False
         return (type(self.requires) is tuple and 1 <= len(self.requires) <= 8
-                and all(map(tag, self.requires))
+                and all(map(tag, self.requires)) and len(set(self.requires)) == len(self.requires)
                 and type(self.expires) is int and 0 < self.expires <= policy.MAX_INT
-                and (self.issue is None or (type(self.issue) is str and ISSUE.fullmatch(self.issue)))
                 and (self.capability is None or (self.issue is None and tag(self.capability))))
 
 
@@ -128,12 +129,13 @@ def _candidate(snapshot, issue, pair, row, support, rules, decisions):
 
     access = snapshot.access
     saved, facts = snapshot.records.get(name), support.get(name)
-    if saved is None or facts is None:
+    if saved is None or type(facts) is not Support:
         return Result("unknown", "support_missing")
     if facts.control is True or facts.current is False or facts.conflicted is True:
         return Result("withheld", "ineligible_support")
     if (facts.control is not False or facts.current is not True
-            or facts.conflicted is not False or not facts.at_use or facts.context is None):
+            or facts.conflicted is not False or not facts.at_use
+            or type(facts.context) is not policy.Context):
         return Result("unknown", "support_incomplete")
     note = saved.candidate
     if (opaque(access.project, saved.record.author) != row["writer"]
@@ -148,11 +150,14 @@ def _candidate(snapshot, issue, pair, row, support, rules, decisions):
     # (even one acknowledged at write time) can be settled by a sharing vote.
     history = [other.history() for other in snapshot.records.values() if other is not saved]
     gate = policy.evaluate(note, facts.context, history)
-    if "unverified_citation" in gate.reasons or "history_unavailable" in gate.reasons:
+    # Missing citations can short-circuit the policy's own revision check.
+    if (note["kind"] != "observation" or note["revision"] != facts.context.revision
+            or not COMMIT.fullmatch(note["revision"])):
+        return Result("withheld", "policy")
+    if gate.reasons in (("unverified_citation",), ("history_unavailable",)):
         return Result("unknown", "support_incomplete")
     if (gate.disposition != policy.Disposition.HUMAN_REVIEW
-            or gate.reasons[0] != "approval_required" or note["kind"] != "observation"
-            or not COMMIT.fullmatch(note["revision"])):
+            or gate.reasons[0] != "approval_required"):
         return Result("withheld", "policy")
     scope = rules.get(note["topic"])
     if scope is None:
@@ -175,7 +180,7 @@ def propose(path, *, access, now, records, support, rules, decisions):
     Use minutes from the export's origin. Inspect completed acceptances before
     now and include all captures through now, including reopens.
     """
-    if access is None or access.authorized is None:
+    if type(access) is not Access or access.authorized is None:
         return (Result("unknown", "access_unknown"),)
     if access.authorized is not True:
         return (Result("withheld", "denied"),)
@@ -185,8 +190,9 @@ def propose(path, *, access, now, records, support, rules, decisions):
         return (Result("unknown", "inventory_missing"),)
     try:
         check_project(access.project)
-        if (not re.fullmatch(SLUG + "/" + SLUG, access.repository)
-                or not access.server.strip() or not access.vault.strip()):
+        if not re.fullmatch(SLUG + "/" + SLUG, access.repository):
+            return (Result("withheld", "invalid_repository"),)
+        if not access.server.strip() or not access.vault.strip():
             raise ValueError
         by_name, disputed = _index(access, records)
         bundle = inputs.load(path, access.project)

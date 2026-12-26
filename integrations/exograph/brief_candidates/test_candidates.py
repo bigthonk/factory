@@ -89,9 +89,11 @@ class BriefCandidates(unittest.TestCase):
                 result = self.result(rules={"buffer": replace(narrow, **change)})
                 self.assertEqual((result.status, result.reason), ("pending", "review_mismatch"))
         for change in (dict(issue="*"), dict(capability="streaming"), dict(requires=()),
-                       dict(issue=None, capability="*"), dict(expires=True)):
-            self.assertEqual(self.result(rules={"buffer": replace(narrow, **change)}).status,
-                             "withheld")
+                       dict(issue=None, capability="*"), dict(expires=True),
+                       dict(requires=("batch-export", "batch-export"))):
+            invalid = replace(narrow, **change)
+            self.assertIs(invalid.valid(), False)
+            self.assertEqual(self.result(rules={"buffer": invalid}).status, "withheld")
         self.assertEqual(self.result(now=20).status, "withheld")
 
     def test_invalid_or_withdrawn_decision(self):
@@ -139,6 +141,35 @@ class BriefCandidates(unittest.TestCase):
             other = located(build(note, sha256(note)), ACCESS.server)
             self.assertEqual(self.result(records=(self.saved, other)).status, "withheld")
 
+    def test_missing_citation_does_not_mask_policy_rejection(self):
+        first, = self.saved.candidate["citations"]
+        extra = dict(first, source="event:missing", origin="check-2")
+        private = replace(self.context.sources["event:check"], shared=False)
+        for changes, context in (
+                (dict(citations=[first, extra]), replace(self.context, sources={"event:check": private})),
+                ({}, replace(self.context, sources={}, revision="cd" * 20)),
+                (dict(revision="branch"), replace(self.context, sources={}, revision="branch")),
+                (dict(kind="hypothesis", uncertainty="Untested."), replace(self.context, sources={}))):
+            with self.subTest(changes=changes):
+                note = dict(self.saved.candidate, **changes)
+                saved = located(build(note, sha256(note)), ACCESS.server)
+                facts = replace(self.facts, context=context, at_use=sha256(asdict(saved)))
+                result = self.result(records=(saved,), support={self.name: facts})
+                self.assertEqual((result.status, result.reason), ("withheld", "policy"))
+
+    def test_malformed_support_is_local_to_its_handoff(self):
+        note = dict(self.saved.candidate, topic="order", attempt="third")
+        other = located(build(note, sha256(note)), ACCESS.server)
+        name = opaque(ACCESS.project, locator(other))
+        self.project["audit"].append(dict(self.row, id="other", evidence=name,
+                                          actions=[dict(self.action, id="other-edit")]))
+        self.path.write_text(json.dumps(self.bundle))
+        self.args["records"] = (self.saved, other)
+        for bad in ({}, replace(self.facts, context={})):
+            self.args["support"][name] = bad
+            results = propose(self.path, **self.args)
+            self.assertCountEqual([r.status for r in results], ["pending", "unknown"])
+
     def test_known_controls_and_unknown_support(self):
         self.approve()
         for change in (dict(control=True), dict(current=False), dict(conflicted=True)):
@@ -152,6 +183,8 @@ class BriefCandidates(unittest.TestCase):
 
     def test_denied_and_fixture_skip_file_access(self):
         with patch("builtins.open", side_effect=AssertionError):
+            self.assertEqual(self.result(access="invalid").status, "unknown")
+            self.assertEqual(self.result(access=replace(ACCESS, repository="*")).status, "withheld")
             for change, reason in ((dict(authorized=False), "denied"),
                                    (dict(authorized=None), "access_unknown"),
                                    (dict(project="p0"), "fixture")):
