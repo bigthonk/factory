@@ -35,7 +35,7 @@ Drop `--brief` for JSON with every warning, attempt and gap. Pass a file path to
 
 An attempt is one submitted revision with its results. A rerun of the same revision is not another attempt. Two attempts repeat a failure when all of these hold.
 
-- **Same failure.** Check, test and error text agree. Before comparing, only values that change on every run are removed: colors, timestamps at the start of a line, UUIDs, object addresses, generated temporary names, source line numbers, elapsed times and line endings. Other numbers and spaces stay, so `1 != 2` and `1 != 3` are two failures. A failure recorded without its test name may match one that has it, so that comparison gives `cannot tell`. If only a rerun of the same revision lost the name, it counts as the same failure. A finding is the same if its ID is the same. An accepted decision to uphold it counts as another report.
+- **Same failure.** Check, test and error text agree. Before comparing, only values that change on every run are removed: colors, timestamps at the start of a line, UUIDs, object addresses, generated names in the system's temporary directory, source line numbers, elapsed times and line endings. Other numbers and spaces stay, so `1 != 2` and `1 != 3` are two failures. A failure recorded without its test name may match one that has it, so that comparison gives `cannot tell`. If only a rerun of the same revision lost the name, it counts as the same failure. A finding is the same if its ID is the same. An accepted decision to uphold it counts as another report.
 - **Same base.**
 - **Near-identical patch.** Both touch the same paths, at most 3 changed lines differ and at least 80% of the tokens agree. Without the line limit, every small repair of a large patch would look like a repeat. Without the share, every rewrite of a one-line patch would.
 
@@ -44,6 +44,8 @@ The current attempt is compared with all attempts since the last progress, so go
 **Only a complete result shows that a failure is absent.** If either of two near-identical attempts has no complete result, a failure seen in just one of them gives `cannot tell`. The same goes for the attempt after an outage that nobody reran.
 
 **Progress starts a new history.** Failing checks now pass, the base changes, an unresolved finding is confirmed as fixed, or a complete result lacks an earlier failure and shows no new one. `restart` names the reason. When checks pass and nothing was known to fail before, findings keep their history.
+
+**Progress after a gap.** An attempt with an unknown base, an incomplete result or an unchecked finding may have come before or after the progress that a later attempt shows. A repeat of such an attempt gives `cannot tell`.
 
 **Set aside.** A failure marked as infrastructure is never a repeat and never progress. Neither is one that is absent from another complete result for the same revision. Both stay visible under `set_aside`.
 
@@ -56,7 +58,7 @@ Add these optional fields to the events you already give the router. The router 
 | Event | Field | Content |
 | --- | --- | --- |
 | `started`, `revised` | `base` | Commit the patch applies to |
-| | `patch` | Output of the `git diff` below. An empty string means no changes |
+| | `patch` | Output of the `git diff` below. Keep its final newline, because a patch without one may have been cut off. An empty string means no changes |
 | `failed` | `failures` | List of `check`, `test`, `error` and `cause`. Only `check` is required. The only `cause` is `infrastructure` |
 | | `complete` | `true` if every check ran to its end and every failure is listed |
 | `passed` | `complete` | `true` or left out. A pass covers every check |
@@ -112,7 +114,7 @@ The same author wrote the cases, the labels and the rules, and some cases are th
 - The same failure with a different patch each time gives no warning.
 - An error whose values or spacing change with each attempt looks like a different failure, even if the cause is the same.
 - If one failure hides others, as in a runner that stops early, recording the result as `complete` can look like progress.
-- Progress counts from the attempt that shows it. If the attempt before it has no result, a repeat of that attempt can go unnoticed.
+- Two errors that differ only in a removed value, such as a source line number, count as the same failure.
 - Two changes that swap failures, one fixed and one new, do not count as progress.
 - Trailing whitespace in patches is ignored. Binary changes, and patches too large to align, give `cannot tell`.
 - Finding IDs must be reused for the same problem, as the router requires.

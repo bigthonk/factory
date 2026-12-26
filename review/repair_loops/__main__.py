@@ -44,7 +44,10 @@ def main():
         report = detect(load(args.events), args.repeats, args.limit)
     except (OSError, ValueError, RecursionError) as error:
         parser.error(str(error))
-    print("\n".join(brief(report)) if args.brief else json.dumps(report, indent=2))
+    if not args.brief:
+        return print(json.dumps(report, indent=2))
+    for line in brief(report):  # names come from the input and could contain control characters
+        print("".join(char if char.isprintable() else "?" for char in line))
 
 
 if __name__ == "__main__":

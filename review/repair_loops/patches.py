@@ -13,7 +13,9 @@ ATTRIBUTES = ("old mode ", "new mode ", "new file mode ", "deleted file mode ",
 IGNORED = ("index ", "--- ", "+++ ", "similarity index ", "dissimilarity index ")
 # Header lines that never come last. After an index line only an empty file has no hunk.
 UNFINISHED = ("old mode ", "new file mode ", "deleted file mode ", "rename from ", "copy from ", *IGNORED)
-EMPTY = re.compile(r"index (0+|e69de29\w*|473a0f4\w*)\.\.(0+|e69de29\w*|473a0f4\w*)( \d+)?$")
+INDEX = re.compile(r"index ([0-9a-f]{4,})\.\.([0-9a-f]{4,})( \d+)?$")
+EMPTY = ("0" * 64, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",  # no file, and an empty file in SHA-1
+         "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")  # and in SHA-256
 
 
 class Patch:
@@ -32,11 +34,19 @@ def path_of(header):
     return old if old == new else header
 
 
+def without_content(line):
+    """Whether an index line, possibly with short hashes, names only missing or empty files."""
+    match = INDEX.match(line)
+    return bool(match) and all(any(full.startswith(name) for full in EMPTY) for name in match.groups()[:2])
+
+
 def parse(text):
+    if text and not text.endswith("\n"):
+        raise ValueError("patch does not end with a newline, so it may have been cut off")
     patch = Patch()
     path, position, old_left, new_left, binary, unfinished = None, 0, 0, 0, False, False
     # splitlines() would also split at form feeds inside a line.
-    for line in text[:-1 if text.endswith("\n") else None].split("\n"):
+    for line in text[:-1].split("\n"):
         sign, content = line[:1], line[1:].rstrip()
         if path is not None and sign == "\\":
             patch.lines.append((path, position, sign, ""))  # no newline at the end of the file
@@ -72,7 +82,7 @@ def parse(text):
         elif line.strip() and not binary:
             if not line.startswith(IGNORED):
                 raise ValueError("unexpected line in patch")
-            unfinished = not EMPTY.match(line)
+            unfinished = not without_content(line)
     if old_left or new_left:
         raise ValueError("patch ends inside a hunk")
     if unfinished:
@@ -116,6 +126,8 @@ def compare(old, new):
         return False, None
     if old.opaque or new.opaque:
         return None, None
+    if new.lines < old.lines:  # aligning breaks ties by order, and the answer must not depend on it
+        old, new = new, old
     counts = Counter(old.lines), Counter(new.lines)
     extra = counts[0] - counts[1], counts[1] - counts[0]
     if max(sum(extra[0].values()), sum(extra[1].values())) > MAX_LINES:

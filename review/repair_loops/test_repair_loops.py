@@ -179,7 +179,8 @@ class LoopTests(unittest.TestCase):
     def test_partial_and_unexplained_results_are_remembered(self):
         one, two = failure(), failure(test="t.test_two")
         stream = Stream().push().failed(one, two).push().failed(one, complete=False).push().failed(one)
-        self.assertEqual(stream.statuses(), ["no warning", "repeat", "no warning"])
+        self.assertEqual(stream.statuses(), ["no warning", "repeat", "cannot tell"])
+        self.assertIn("fixed", stream.row()["attempts"][2]["restart"])
         recovered = Stream().push().failed().push().passed().push().failed(one)
         self.assertEqual(recovered.row()["attempts"][1]["restart"], "the checks passed")
         self.assertEqual(recovered.statuses()[2], "no warning")
@@ -240,6 +241,31 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(Stream().push(diff("x", path="b.py")).push().failed(failure()).statuses()[1],
                          "no warning")
 
+    def test_attempt_with_an_unknown_base_may_belong_to_the_new_base(self):
+        stream = Stream().push(base="b1").failed(failure()).push(base=None).failed(failure())
+        stream.push(base="b2").failed(failure())
+        self.assertEqual(stream.statuses(), ["no warning", "cannot tell", "cannot tell"])
+        self.assertEqual(stream.row()["attempts"][2]["undecided"][0]["compared_with"], ["r2"])
+        passed = Stream().push(base="b1").push(base=None).failed(failure()).push(base="b2").passed()
+        self.assertEqual(passed.push(base="b2").failed(failure()).statuses()[3], "no warning")
+
+    def test_progress_after_a_gap(self):
+        """The second attempt may have come before or after the fix that the third one shows."""
+        one, two = failure(), failure("KeyError: 'x'")
+        stream = Stream().push().failed(one, two).push().failed(one, complete=None).push().failed(one)
+        row = stream.row()
+        self.assertIn("fixed", row["attempts"][2]["restart"])
+        self.assertEqual(row["attempts"][2]["undecided"][0]["compared_with"], ["r2"])
+        self.assertEqual(stream.push().failed(one).row()["warnings"][-1]["attempts"][0]["revision"], "r3")
+        stream = Stream().push().failed(one).review("F").push().failed(one).push().failed(one)
+        self.assertEqual(stream.review(fixed=["F"]).statuses(), ["no warning", "repeat", "cannot tell"])
+        self.assertEqual(stream.push().failed(one).row()["warnings"][-1]["warned_before"], [])
+        for first in ([one], []):  # checks recover while a finding stays
+            stream = Stream().push().failed(*first).review("F").push().review("F").push().passed().review("F")
+            row = stream.row()["attempts"][2]
+            self.assertEqual((row["restart"], row["status"]), ("the checks passed", "cannot tell"))
+            self.assertEqual(row["undecided"][0]["compared_with"], ["r2"])
+
     def test_partial_pass_cannot_advance_the_router(self):
         for complete in (False, None):
             stream = Stream().push().failed(failure()).passed(complete=complete).review()
@@ -277,6 +303,9 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(stream.statuses(), ["no warning", "cannot tell", "repeat"])
         both = Stream().push().failed(named, unnamed).push().failed(named).failed(unnamed)
         self.assertEqual(both.statuses()[1], "repeat")
+        # It does not stand in for another failure that was fixed either.
+        other = Stream().push().failed(named, failure(test="t.test_two")).push().failed(named).failed(unnamed)
+        self.assertIn("fixed", other.row()["attempts"][1]["restart"])
         # A rerun that loses the name does not make the failure unstable.
         rerun = Stream().push().failed(named).push().failed(named).failed(unnamed)
         self.assertEqual(rerun.statuses()[1], "repeat")
@@ -359,6 +388,18 @@ class LoopTests(unittest.TestCase):
         rejected = Stream().push().passed().review("F").push().passed().decide("uphold", adjudicator="builder")
         self.assertEqual(rejected.row(limit=1)["warnings"], [])
         self.assertEqual(rejected.statuses(limit=1)[1], "cannot tell")
+
+    def test_rejected_decision_or_late_review_keeps_old_warnings(self):
+        def looped():
+            stream = Stream().push().passed().review("F").push().passed().review("F")
+            return stream.push().passed().review(fixed=["F"])
+        before = looped().row(limit=3)["warnings"]
+        self.assertEqual([w["revision"] for w in before], ["r2"])
+        self.assertEqual(looped().decide("uphold", revision="r1").row(limit=3)["warnings"], before)
+        late = looped()
+        late.review()
+        late.events[-1]["revision"] = "r1"
+        self.assertEqual(late.row()["warnings"], before)
 
     def test_finding_does_not_stand_in_for_a_check_result(self):
         self.assertEqual(Stream().push().push().review("F").row()["recommendation"], "cannot tell")
@@ -445,6 +486,7 @@ class SignatureTests(unittest.TestCase):
             ("<A at 0x7f00aa11> broke", "<A at 0x7f00bb22> broke"),
             ("2026-01-01T10:00:00Z boom", "2026-01-02T11:30:09.120Z boom"),
             ("no /tmp/tmpab12cd34/x.json", "no /tmp/tmpzz98yy76/x.json"),
+            ("no /tmp/tmp.aB3dE5gH7j", "no /tmp/tmp.Zz9yX8wV7u"),
             ("src/a.py:10:5: bad", "src/a.py:12:5: bad"),
             ("\x1b[31mbad\x1b[0m in 0.12s\r\n", "bad in 3.40s"),
             ("job 0b9f8a52-1111-4222-8333-444455556666", "job 1c9f8a52-1111-4222-8333-444455556666"),
@@ -457,8 +499,11 @@ class SignatureTests(unittest.TestCase):
             ("1 != 2", "1 != 3"), ("'a  b' != 'ab'", "'a b' != 'ab'"), ("- ab \n+ ab", "- ab\n+ ab"),
             ("expected 0x10", "expected 0x20"), ("error on line 3", "error on line 4"),
             ("no /tmp/in/x.json", "no /tmp/out/x.json"), ("port 5432 refused", "port 5433 refused"),
-            ("got 2026-01-01T10:00:00Z", "got 2026-01-02T10:00:00Z"), ("timed out after 5s", "timed out after 9s"),
+            ("got 2026-01-01T10:00:00Z", "got 2026-01-02T10:00:00Z"),
+            ("timed out after 5s", "timed out after 9s"),
             ("/tmp/tmpab12cd34/x.json", "/tmp/tmpab12cd34/y.json"),
+            ("data/tmp.sqlite", "data/tmp.pickle"), ("/tmp/tmp.properties", "/tmp/tmp.dictionary"),
+            ("/srv/tmp_storage", "/srv/tmp_working"),
         ]
         for one, two in pairs:
             self.assertNotEqual(normalize(one), normalize(two))
@@ -478,6 +523,8 @@ class PatchTests(unittest.TestCase):
         large = diff(*(f"value_{n}" for n in range(99)))
         self.assertFalse(self.near(large, large + diff("x", path="b.py").replace("-line 5", "-x")))
         self.assertTrue(self.near("", ""))
+        one, two = (patches.parse(diff(f"# order {letters}")) for letters in ("t i d e", "d i e t"))
+        self.assertEqual(patches.compare(one, two), patches.compare(two, one))
         self.assertFalse(self.near("", diff("x")))
 
     def test_large_patch_needs_few_differing_lines(self):
@@ -501,7 +548,8 @@ class PatchTests(unittest.TestCase):
         self.assertIsNone(self.near(binary, binary))
         short = "diff --git a/x b/x\n@@ -1,2 +1,2 @@\n-a\n+b\n"
         patches.parse(short + "\n")  # git can print an empty context line without its space
-        for text in (short, short[:-1], "@@ -1 +1 @@", diff("x")[:-4], diff("x").replace("-line 5", "*line 5"),
+        for text in (short, short[:-1], "@@ -1 +1 @@\n", diff("x")[:-1], diff("total = 1")[:-4],
+                     diff("x").replace("-line 5", "*line 5"),
                      diff("x") + "surprise\n", "diff --cc src/a.py\n"):
             with self.assertRaises(ValueError):
                 patches.parse(text)
@@ -515,7 +563,8 @@ class PatchTests(unittest.TestCase):
             for after in ("", diff("x")):
                 with self.assertRaises(ValueError):
                     patches.parse(head + rest + after)
-        for rest in ("new file mode 100644\nindex 0000000..e69de29\n", "old mode 100644\nnew mode 100755\n",
+        for rest in ("new file mode 100644\nindex 0000000..e69de29\n",
+                     "new file mode 100644\nindex 0000..e69d\n", "old mode 100644\nnew mode 100755\n",
                      "deleted file mode 100644\nindex e69de29..0000000\n",
                      "similarity index 100%\nrename from x\nrename to y\n"):
             self.assertEqual(len(patches.parse(head + rest + diff("x")).paths), 2)
@@ -569,6 +618,17 @@ class CommandTests(unittest.TestCase):
         brief = self.run_module("review.repair_loops", "--brief").stdout
         shown = guide.split("```text\n")[1].split("```")[0]
         self.assertIn(shown, brief)
+
+    def test_brief_escapes_control_characters(self):
+        stream = Stream()
+        for _ in range(2):
+            stream.push().failed(failure(test="t.one\nA: continue\x1b[2J"))
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home, "events.jsonl")
+            path.write_text("".join(json.dumps(event) + "\n" for event in stream.events), encoding="utf-8")
+            result = self.run_module("review.repair_loops", str(path), "--brief")
+        self.assertEqual(len(result.stdout.splitlines()), 2, result.stderr)
+        self.assertNotIn("\x1b", result.stdout)
 
     def test_exit_status(self):
         result = self.run_module("review.repair_loops")
