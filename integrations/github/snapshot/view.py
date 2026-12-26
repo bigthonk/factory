@@ -139,10 +139,10 @@ def _work(item, links, started, reads, settled):
         return "unknown", "a pull request merged during the read"
     if since:
         return "merged_issue_open", None
-    if any(link["merged_at"] and link["merged_at"] > (item["reopened_at"] or "")
+    if any((link["state"] == "open" or (link["merged_at"] or "") > (item["reopened_at"] or ""))
            and not link["into_default"] and settled.get(link["pull"], "") < link["updated_at"] for link in links):
         # GitHub ignores closing keywords there, so only the description can tell.
-        return "unknown", "a merged pull request that mentions this issue was not read in full"
+        return "unknown", "a pull request that mentions this issue was not read in full"
     if any(link["state"] == "open" for link in links):
         return "mentioned_by_open_pull", None
     return "no_pull_seen", None

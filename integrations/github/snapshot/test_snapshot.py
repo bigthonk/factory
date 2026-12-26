@@ -19,6 +19,7 @@ from integrations.github.snapshot.collect import Run, keywords, repository
 from integrations.github.snapshot.github import QUERIES, Gh, NoAccess, parse
 from integrations.github.snapshot.replay import Replay, load
 from integrations.github.snapshot.view import build, counts
+from scheduling.idle.planner import preview
 
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
@@ -417,7 +418,6 @@ class PartialTests(SnapshotCase):
             self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("complete", None))
             self.assertEqual(path.read_text(), text)
 
-
     def edited(self):
         """Return a checkpoint this module wrote, with one value changed since."""
         with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
@@ -448,6 +448,13 @@ class PartialTests(SnapshotCase):
         snapshot = self.read(lost)
         self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("missing", "interrupted"))
         self.assertEqual(self.find(snapshot, "example/gadgets#5")["work"], "unknown")
+        # An open one may close the issue just as well.
+        merged.update(state="OPEN", merged_at=None)
+        self.state = self.state.with_name("open")
+        snapshot = self.read(Replay(self.data, faults={4: Interrupted("lost")}, **whole))
+        self.assertEqual(self.find(snapshot, "example/gadgets#5")["work"], "unknown")
+        self.assertEqual(self.find(self.read(), "example/gadgets#5")["work"], "pull_open")
+        merged.update(state="MERGED", merged_at="2026-01-10T00:00:00Z")
         # GitHub itself answers for a merge into the default branch, so that one is no gap.
         merged.update(base="main", body="")
         self.state = self.state.with_name("default")
@@ -709,32 +716,51 @@ class CommandTests(SnapshotCase):
             self.assertEqual(caught.exception.code, 2)
 
     def test_documented_rows_for_the_idle_planner(self):
-        """Run the example in the README, so that the mapping it documents stays true."""
+        """Run the example in the README, and give what it returns to the planner itself."""
         code = re.search(r"```python\n(.*?)```", (HERE / "README.md").read_text(), re.S)[1]
         space = {}
         exec(code, space)
         snapshot, _ = self.clean()
-        operator = {"example/%s#%d" % key: {"reads": [], "writes": ["src"], "priority": 1} for key in (
+        yours = {"reads": [], "writes": ["src"], "priority": 1, "requires": [], "providers": ["pine"],
+                 "approved": True, "turns": 1}
+        operator = {"example/%s#%d" % key: yours for key in (
             ("widgets", 2), ("widgets", 3), ("widgets", 7), ("gadgets", 1), ("gadgets", 2), ("gadgets", 3))}
-        rows = space["idle_input"](copy.deepcopy(snapshot), operator)
-        self.assertEqual([row["issue"] for row in rows["prs"]],
+        minute = NOW // 60
+        part, by_hand = space["idle_input"](copy.deepcopy(snapshot), operator)
+        self.assertEqual([row["issue"] for row in part["prs"]],
                          ["example/gadgets#1", "example/gadgets#2", "example/gadgets#3", "example/widgets#2", "example/widgets#3"])
-        self.assertEqual(rows["queue"], [{"issue": "example/widgets#7", "reads": [], "writes": ["src"], "priority": 1}])
-        self.assertEqual(rows["prs"][0], {"issue": "example/gadgets#1", "reads": [], "writes": ["src"]})
-        self.assertEqual(rows["look_first"], ["example/widgets#4", "example/widgets#5", "example/widgets#6"])
-        self.assertEqual(rows["observed"], {"queue": NOW // 60, "prs": NOW // 60})
+        self.assertEqual(part["queue"], [dict(yours, issue="example/widgets#7")])
+        self.assertEqual(part["prs"][0], {"issue": "example/gadgets#1", "reads": [], "writes": ["src"]})
+        self.assertEqual(by_hand, ["example/widgets#4", "example/widgets#5", "example/widgets#6"])
+        self.assertEqual(part["observed"], {"queue": minute, "prs": minute})
+
+        def first(part):
+            """Ask the planner about one slot, with invented values for the sources GitHub does not show."""
+            others = json.loads((ROOT / "scheduling" / "idle" / "sample.json").read_text())
+            observed = dict(dict.fromkeys(others["observed"], minute), **part["observed"])
+            pools = {name: dict(pool, observed=minute) for name, pool in others["pools"].items()}
+            return preview(dict(others, **dict(
+                part, observed=observed, minute=minute, completed=[], pools=pools,
+                history={"start": minute - 1, "observed": minute, "events": []})))["slots"]["first"]
+
+        # The path of widgets#7 is taken by the open pull requests of widgets#2 and widgets#3.
+        self.assertEqual((first(part)["next"], first(part)["reason"]), (None, "conflicts_with_claim"))
+        free = dict(operator, **{"example/widgets#7": dict(yours, writes=["docs"])})
+        self.assertEqual(first(space["idle_input"](snapshot, free)[0])["next"], "example/widgets#7")
         for row in snapshot["coverage"]:
             row["status"] = "stale"  # Either source alone is enough to doubt both answers.
-            self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": None, "prs": None})
+            part, _ = space["idle_input"](snapshot, free)
+            self.assertEqual(part["observed"], {"queue": None, "prs": None})
+            self.assertEqual(first(part)["reason"], "refresh")
             row["status"] = "complete"
         for row, field in ((self.find(snapshot, "example/widgets#17", "pulls"), "closes"), (snapshot["issues"][0], "links")):
             row["unknown"] = [field]
-            self.assertEqual(space["idle_input"](snapshot, operator)["observed"], {"queue": NOW // 60, "prs": None})
+            self.assertEqual(space["idle_input"](snapshot, operator)[0]["observed"], {"queue": minute, "prs": None})
             row["unknown"] = []
         # An open change can still name an issue that a person closed, and its paths stay in use.
         self.row("issues", GADGETS, 2)["state"] = "CLOSED"
-        rows = space["idle_input"](self.clean()[0], operator)
-        self.assertIn("example/gadgets#2", [row["issue"] for row in rows["prs"]])
+        part, _ = space["idle_input"](self.clean()[0], operator)
+        self.assertIn("example/gadgets#2", [row["issue"] for row in part["prs"]])
 
 
 if __name__ == "__main__":

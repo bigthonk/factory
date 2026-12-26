@@ -82,7 +82,7 @@ Each repository has two sources, `issues` and `pulls`, each with its own row. On
 
 ## Use it with the idle planner
 
-[Issue 83](https://github.com/bigthonk/factory/issues/83) explains why a worker is idle. This snapshot can supply its issue and pull request portion. That format was still in review when this was written, so check the names against it.
+[Issue 83](https://github.com/bigthonk/factory/issues/83) explains why a worker is idle. This snapshot can supply its issue and pull request portion. A test runs the example below through the [planner](../../../scheduling/idle) itself, which accepts observations up to three minutes old. Use `--max-age 180` for it.
 
 | Its field | From here |
 | --- | --- |
@@ -90,7 +90,7 @@ Each repository has two sources, `issues` and `pulls`, each with its own row. On
 | `prs[].issue` | Every issue that an open pull request closes, including closed issues and those outside the queue |
 | `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if GitHub withheld a link, because an active change could be missing |
 | `reads`, `writes`, `requires`, `priority`, `providers`, `approved`, `turns` | You. Never take them from issue text |
-| `completed` | You, after verifying the work. `last_close` is only a hint |
+| `completed` | You, after verifying the work. `last_close` is only a hint. The planner dates it with `observed.queue` |
 | `claims`, `slots`, `pressure`, `permitted`, `pools`, `history` | Other sources. GitHub shows none of them |
 
 ```python
@@ -98,7 +98,10 @@ from datetime import datetime
 
 
 def idle_input(snapshot, operator):
-    """`operator` maps an issue ID to the fields you supply. Every issue needs `reads` and `writes`."""
+    """Return a part of the planner's input, and the open issues to check by hand.
+
+    `operator` maps an issue ID to the fields you supply. Every issue needs `reads` and `writes`.
+    """
     observed = None
     if all(row["status"] == "complete" for row in snapshot["coverage"]):
         first = min(row["observed_at"] for row in snapshot["coverage"])
@@ -110,17 +113,17 @@ def idle_input(snapshot, operator):
     active |= {row["issue"] for pull in snapshot["pulls"] if pull["state"] == "open" for row in pull["closes"]}
     ready = [row["id"] for row in snapshot["issues"] if row["work"] == "no_pull_seen" and row["id"] in operator]
     waiting = [row["id"] for row in snapshot["issues"] if row["state"] == "open"]
-    return {
+    part = {
         "observed": {"queue": observed, "prs": None if hidden else observed},
         "queue": [{"issue": issue, **operator[issue]} for issue in ready],
         # A missing entry here raises an error: an active change with unknown paths is not safe to ignore.
         "prs": [{"issue": issue, "reads": operator[issue]["reads"], "writes": operator[issue]["writes"]}
                 for issue in sorted(active)],
-        "look_first": [issue for issue in waiting if issue not in active and issue not in ready],
     }
+    return part, [issue for issue in waiting if issue not in active and issue not in ready]
 ```
 
-`look_first` lists open issues to check by hand. They are only mentioned, merged but still open, unknown, or without paths from you. Keep them out of the queue until you have looked.
+Merge `observed` with your own times for the other sources. The issues to check by hand are only mentioned, merged but still open, unknown, or without paths from you. Keep them out of the queue until you have looked. An open pull request in a repository you did not name may close one of them without appearing in `prs`, so name every repository whose work matters.
 
 ## How it reads
 
@@ -133,7 +136,7 @@ It sends fixed GraphQL queries through `gh api graphql`, which keeps the token. 
 - It reads every issue and pull request, open or closed, at 50 issues or 25 pull requests per request. A large repository takes hundreds of requests.
 - A snapshot is not one instant. A merge during the read makes the issue `unknown` until the next run.
 - GitHub may leave out links from repositories that your login cannot see, without saying so.
-- A closing keyword aimed at a non-default branch is found only in repositories you name. Elsewhere it shows as a mention, and once merged it makes the issue `unknown`.
+- A closing keyword aimed at a non-default branch is found only in repositories you name. Elsewhere it shows as a mention, and unless the pull request was closed unmerged it makes the issue `unknown`.
 - If more than five pull requests hold the commit that closed an issue, only five are listed and `last_close` is in `unknown`.
 - An issue that moves to another repository gets a new ID. A renamed repository is refused, with its new name in `reason`.
 - It works with github.com only.
