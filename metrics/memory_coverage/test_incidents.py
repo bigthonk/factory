@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from integrations.exograph.audit_export import record_delivery
 from integrations.exograph.preflight import Status
-from metrics.memory_coverage import job
+from metrics.memory_coverage import job, validate
 from metrics.memory_coverage.demo import incident_fixture, runtime
 from metrics.memory_coverage.incidents import launch, summary
 
@@ -161,6 +161,11 @@ class IncidentTests(unittest.TestCase):
         self.assertLess(len(output), 2500)
         for private in ("unshared", "c99", "attempt", "issue", "runtime", "timeline"):
             self.assertNotIn(private, output)
+
+    def test_job_validator_rejects_non_objects(self):
+        for row in (None, [], False):
+            with self.assertRaises(ValueError):
+                validate(row)
 
     def test_conflicts_orphans_and_foreign_rows_rejected(self):
         self.add("one", 0)

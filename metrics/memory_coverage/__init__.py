@@ -102,7 +102,7 @@ def classify(row, delivery):
 
 
 def validate(row):
-    require(type(row.get("passed")) is bool)
+    require(isinstance(row, dict) and type(row.get("passed")) is bool)
     validate_boundary({k: v for k, v in row.items() if k != "passed"})
 
 
