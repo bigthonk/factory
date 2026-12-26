@@ -1,0 +1,56 @@
+{
+  "repositories": [
+    {
+      "repo": "demo/api",
+      "claims": [
+        {"issue": "cleanup", "reads": [], "writes": ["legacy/"], "stale": true}
+      ],
+      "active_prs": [
+        {"number": 41, "files": [
+          {"filename": "new/tool.py", "status": "renamed", "previous_filename": "old/tool.py"}
+        ]}
+      ],
+      "tasks": [
+        {"issue": "01", "reads": [], "writes": ["./src//lib/"]},
+        {"issue": "02", "reads": [], "writes": ["src/lib/core.py"]},
+        {"issue": "03", "reads": [], "writes": ["src/library"]},
+        {"issue": "04", "reads": [], "writes": ["src/*/core.?y"]},
+        {"issue": "05", "reads": [], "writes": ["modules/**/manifest.json"]},
+        {"issue": "06", "reads": [], "writes": ["modules/manifest.json"]},
+        {"issue": "07", "reads": [], "writes": ["old/"]},
+        {"issue": "08", "reads": ["new/tool.py"], "writes": ["guide"]},
+        {"issue": "09", "reads": [], "writes": ["legacy/sub"]},
+        {"issue": "10", "reads": ["tests/smoke.py"], "writes": ["package"]},
+        {"issue": "11", "reads": ["tests/"], "writes": ["docs"]},
+        {"issue": "12", "reads": [], "writes": ["tests/smoke.py"]},
+        {"issue": "13"},
+        {"issue": "14", "reads": [], "writes": ["src/lib/cli.py"]},
+        {"issue": "15", "reads": [], "writes": ["src/app"]}
+      ]
+    },
+    {
+      "repo": "demo/web",
+      "claims": [
+        {"issue": "theme", "reads": ["config.json"], "writes": ["assets/icons"]}
+      ],
+      "active_prs": [],
+      "tasks": [
+        {"issue": "01", "reads": [], "writes": ["src/lib"]},
+        {"issue": "02", "reads": [], "writes": ["src/**/core.py"]},
+        {"issue": "03", "reads": [], "writes": ["apps/**/manifest.json"]},
+        {"issue": "04", "reads": [], "writes": ["apps/*/manifest.*"]},
+        {"issue": "05", "reads": [], "writes": ["apps/admin/manifest.json"]},
+        {"issue": "06", "reads": [], "writes": ["apps/public/manifest.json"]},
+        {"issue": "07", "reads": [], "writes": ["assets/"]},
+        {"issue": "08", "reads": ["tests/"], "writes": ["docs"]},
+        {"issue": "09", "reads": ["tests/check.py"], "writes": ["test-run"]},
+        {"issue": "10", "reads": [], "writes": ["tests/check.py"]},
+        {"issue": "11", "reads": [], "writes": ["lib/?/index.js"]},
+        {"issue": "12", "reads": [], "writes": ["lib/ab/index.js"]},
+        {"issue": "13", "reads": [], "writes": ["lib/a/index.js"]},
+        {"issue": "14", "reads": ["config.json"], "writes": ["ci"]},
+        {"issue": "15", "reads": [], "writes": ["config.json"]}
+      ]
+    }
+  ]
+}
