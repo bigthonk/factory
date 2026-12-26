@@ -34,8 +34,9 @@ python3 -m metrics.decision_gain --replay
 - `python3 -m metrics.decision_gain --format json` prints the published
   [JSON report](fixtures/report.json) byte for byte.
 - Add `--input path/to/pairs.jsonl` to evaluate a local offline file. Invalid
-  inputs (including malformed JSON or invalid UTF-8) exit with status 2 and
-  never echo raw input values or file paths.
+  inputs (including malformed JSON, invalid UTF-8, or incompatible flags such
+  as `--replay --input ...`) exit with status 2 and never echo raw input
+  values or file paths.
 - Add `--aggregate` to emit aggregate counts, intervals, and visibility
   summaries without per-pair audit rows.
 - `python3 -m metrics.decision_gain --replay` runs the live synthetic replay
@@ -86,13 +87,13 @@ Every pair belongs to exactly one bucket so pair counts satisfy
      `lookup_status: "disabled"`.
    - `treatment_answer_leak`: treatment arm had an out-of-band answer leak.
    - `access_boundary_violation`: a briefing was delivered to treatment despite
-     `briefing_access_authorized: false` or an ineligible `lookup_status`
-     (`stale`, `degraded`, `denied`), OR treatment cited memory despite a
-     non-`ok` lookup or `briefing_access_authorized: false` (even if delivery
-     status is `null`). Only `ok`, authorized briefings may cross the worker
-     boundary; an undelivered and uncited `denied`, `stale`, or `degraded`
-     lookup preserves the access boundary and stays in the intent-to-treat
-     scored set.
+     `briefing_access_authorized: false` or any non-`ok` `lookup_status`
+     (`stale`, `degraded`, `denied`, `no_hits`, `timeout`, `unavailable`), OR
+     treatment cited memory despite a non-`ok` lookup or
+     `briefing_access_authorized: false` (even if delivery status is `null`).
+     Only `ok`, authorized briefings may cross the worker boundary; an
+     undelivered and uncited non-`ok` lookup preserves the access boundary and
+     stays in the intent-to-treat scored set.
    - `citation_without_delivery`: treatment cited a memory record even though
      `briefing_delivered` is `false`.
    - `prior_exposure`: either arm had `prior_exposure: true` or ran under the
@@ -147,9 +148,10 @@ Reports are broken down by `task_family` and overall, keeping `model`,
   with a **95% Newcombe paired interval** and **exact two-sided sign test
   p-value**.
 - Full floating-point precision is retained through inference and JSON output;
-  exact p-values are accompanied by exact `*_log10` and `*_underflow` fields so
-  probabilities beyond float64 range (`log10(p) < -307`, such as `n = 1076`)
-  never underflow to `0.0` in JSON or `0.00e+00` in Markdown.
+  exact p-values use bit-scaled `math.ldexp` conversion and are accompanied by
+  exact `*_log10` and `*_underflow` fields so only true IEEE-754 float64
+  underflow (such as `(1076, 0)`) sets `*_underflow: true` and returns `null`
+  in JSON while Markdown formats directly from `*_log10` (never `0.00e+00`).
 - Per-metric and per-family uncertainty flags list only the conditions that
   actually hold: `small_sample` (`scored < 20`), `ci_includes_zero`,
   `exact_p_ge_0.05`, or `missing_data`. At very small `n` (such as `n = 2`),
@@ -212,17 +214,23 @@ report = evaluate_pairs([pair], aggregate=True)
 `pair_from_requests` enforces the `workers.assignment_evidence.prepare` review
 boundary:
 
+- Hashes worker-visible non-memory task content (`issue`, `instructions`,
+  non-memory `untrusted`) into a `sha256:` `task_input_digest` so changing
+  routing metadata (`exclude_providers`) cannot conceal cross-pair prior
+  exposure, while comparing `exclude_providers` separately for assignment
+  equality.
 - Requires the trusted `Prepared` object for the exact treatment assignment and
   verifies that `treatment_request` matches `treatment_prepared.request` in
   base assignment fields (issue, attempt ID, policy, instructions, budget,
   permission, output, exclude_providers, non-memory untrusted data).
-- Accepts treatment memory fields as verified delivery only when
-  `treatment_request == treatment_prepared.request`, `treatment_brief.status`
-  is `Status.OK` with zero warnings and nonempty text, `memory_brief` matches
-  `treatment_brief.text`, and `memory_review` is valid scope JSON. Copying
-  another issue's prepared memory fields or modifying either field triggers
-  `prepared_request_mismatch` / `unverified_memory_field`
-  (`non_evidence_difference`).
+- Records observed delivery (`briefing_delivered = bool(memory_fields)`)
+  separately from review verification so unauthorized or injected memory fields
+  remain visible in the audit and trigger both `access_boundary_violation`
+  (when unauthorized or non-`ok`) and `non_evidence_difference`
+  (`unverified_memory_field`). Only when `treatment_request ==
+  treatment_prepared.request`, `treatment_brief.status` is `Status.OK` with
+  zero warnings and nonempty text, `memory_brief` matches `treatment_brief.text`,
+  and `memory_review` is valid scope JSON is delivery treated as verified.
 - Flags any `memory_brief`/`memory_review` present on the control request as a
   control leak.
 - Defaults `control_leaked_answer` and `treatment_leaked_answer` to `None` so

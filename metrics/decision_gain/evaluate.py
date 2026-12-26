@@ -2,7 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 import json
-from math import comb, floor, log10, sqrt
+from math import comb, floor, ldexp, log10, sqrt
 from pathlib import Path
 import re
 import sys
@@ -108,12 +108,9 @@ SMALL_SAMPLE_THRESHOLD = 20
 Z_95 = 1.959963984540054
 LOG10_0_05 = log10(0.05)
 LOG10_2 = log10(2.0)
-FLOAT_UNDERFLOW_LOG10 = -307.0
 MAX_INT = 2**53 - 1
 SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+#:-]*(?:/[A-Za-z0-9][A-Za-z0-9._+#:-]*)*$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-IMPOSSIBLE_DELIVERY_STATUSES = frozenset(("no_hits", "timeout", "unavailable"))
-INELIGIBLE_DELIVERY_STATUSES = frozenset(("stale", "degraded", "denied"))
 NON_OK_TREATMENT_STATUSES = frozenset(("stale", "degraded", "denied", "no_hits", "timeout", "unavailable"))
 
 
@@ -198,8 +195,6 @@ def _validate_arm(arm, arm_name, attempts, where):
     outcome = arm["outcome"]
     if outcome is not None and (type(outcome) is not str or outcome not in OUTCOMES):
         raise InputError(f"{loc}: invalid outcome")
-    if arm["briefing_delivered"] is True and status in IMPOSSIBLE_DELIVERY_STATUSES:
-        raise InputError(f"{loc}: briefing_delivered contradicts lookup_status")
 
 
 def _validate_pair_row(row, where, pair_ids, attempts):
@@ -397,7 +392,7 @@ def classify_pair(pair, alias, *, cross_session_reuse=False, cross_pair_exposed=
             contamination.add("treatment_answer_leak")
         if treatment["briefing_delivered"] is True and (
             treatment["briefing_access_authorized"] is False
-            or treatment["lookup_status"] in INELIGIBLE_DELIVERY_STATUSES
+            or treatment["lookup_status"] in NON_OK_TREATMENT_STATUSES
         ):
             contamination.add("access_boundary_violation")
         elif (
@@ -605,7 +600,7 @@ def exact_two_sided_binomial_log10_p(a, b):
 
 
 def exact_two_sided_binomial_p(a, b):
-    """Exact two-sided binomial p-value, returning None instead of 0.0 on float64 underflow."""
+    """Exact two-sided binomial p-value, returning None only on true float64 underflow."""
     total = a + b
     if total == 0:
         return 1.0
@@ -614,12 +609,10 @@ def exact_two_sided_binomial_p(a, b):
     denominator = 1 << total
     if numerator >= denominator:
         return 1.0
-    log10_p = log10(numerator) - total * LOG10_2
-    if log10_p < FLOAT_UNDERFLOW_LOG10:
-        return None
-    if total <= 1020:
-        return numerator / denominator
-    return 10.0**log10_p
+    shift = max(0, numerator.bit_length() - 1000)
+    mantissa = float(numerator >> shift)
+    val = ldexp(mantissa, shift - total)
+    return val if val > 0.0 else None
 
 
 def _rate_block(count, total):
@@ -1098,8 +1091,16 @@ def format_markdown(report):
     return "\n".join(lines) + "\n"
 
 
+class _SafeArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that never echoes raw CLI argument values or file paths on error."""
+
+    def error(self, message):
+        print("error: invalid command-line arguments", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _SafeArgumentParser(description=__doc__)
     parser.add_argument(
         "--input",
         type=Path,
@@ -1117,7 +1118,10 @@ def main(argv=None):
         action="store_true",
         help="Emit aggregate counts, rates, and visibility summaries without per-pair rows.",
     )
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if type(exc.code) is int else 2
     try:
         pairs = load_pairs(args.input)
         report = evaluate_pairs(pairs, aggregate=args.aggregate)

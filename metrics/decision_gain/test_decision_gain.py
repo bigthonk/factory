@@ -25,6 +25,7 @@ from metrics.decision_gain import (
     task_input_digest,
     wilson_interval,
 )
+from metrics.decision_gain.__main__ import main as pkg_main
 from metrics.decision_gain.evaluate import _fmt_p_block, _paired_gain_block, main as cli_main
 from metrics.decision_gain.replay import main as replay_main, run_replay
 
@@ -263,6 +264,13 @@ class ContaminationAndMissingDataTests(unittest.TestCase):
                 ),
             ),
             (
+                "access_boundary_violation",
+                _make_pair(
+                    "c10nh",
+                    treat={"lookup_status": "no_hits", "briefing_delivered": True, "briefing_access_authorized": True},
+                ),
+            ),
+            (
                 "citation_without_delivery",
                 _make_pair(
                     "c10b",
@@ -454,8 +462,23 @@ class StatisticsTests(unittest.TestCase):
         self.assertGreater(p22, 0.0)
         self.assertAlmostEqual(p22, 2 / (2**22), places=15)
 
-    def test_exact_probability_beyond_float64_limit_never_returns_or_prints_zero(self):
-        # 2^-1075 underflows IEEE-754 float64; preserve exact log10 and never emit 0.0 / 0.00e+00.
+    def test_exact_probability_boundaries_and_true_float64_underflow(self):
+        # (1021, 0): 2^-1020 is a representable normal float64 (~8.900295434e-308).
+        p1021 = exact_two_sided_binomial_p(1021, 0)
+        self.assertIsNotNone(p1021)
+        self.assertAlmostEqual(p1021, 2.0**-1020, places=320)
+        block_1021 = _paired_gain_block(0, 1021, 0, 0, "sign_test_exact_p")
+        self.assertIsNotNone(block_1021["sign_test_exact_p"])
+        self.assertFalse(block_1021["sign_test_exact_p_underflow"])
+
+        # (1075, 0): 2^-1074 = 5e-324 is the smallest representable subnormal float64.
+        p1075 = exact_two_sided_binomial_p(1075, 0)
+        self.assertIsNotNone(p1075)
+        self.assertGreater(p1075, 0.0)
+        block_1075 = _paired_gain_block(0, 1075, 0, 0, "sign_test_exact_p")
+        self.assertFalse(block_1075["sign_test_exact_p_underflow"])
+
+        # (1076, 0): 2^-1075 truly underflows IEEE-754 float64; preserve exact log10 and never emit 0.0 / 0.00e+00.
         self.assertIsNone(exact_two_sided_binomial_p(1076, 0))
         log10_p = exact_two_sided_binomial_log10_p(1076, 0)
         self.assertAlmostEqual(log10_p, -1075 * log10(2.0), places=10)
@@ -585,11 +608,49 @@ class WorkflowBridgeAndReplayTests(unittest.TestCase):
         self.assertIn("unverified_memory_field", graft_pair["non_evidence_diffs"])
         self.assertIn("non_evidence_difference", evaluate_pairs([graft_pair])["pairs"][0]["contamination_reasons"])
 
-        # 3. Combining an OK brief from a rejected review (untouched Prepared.request) with injected memory fields.
+        # 3. Revoked review (OK brief with untouched Prepared.request) + injected memory fields
+        # with authorization=False and cited=False must record observed delivery AND flag BOTH
+        # access_boundary_violation and non_evidence_difference.
         rejected_prep = Prepared(ok_brief, replace(ctrl_req, id="att-treat"))
-        injected_pair = pair_from_requests(**self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=rejected_prep))
+        inj_args = self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=rejected_prep)
+        inj_args["treatment_briefing_access_authorized"] = False
+        inj_args["treatment_cited"] = False
+        injected_pair = pair_from_requests(**inj_args)
+        self.assertTrue(injected_pair["treatment"]["briefing_delivered"])
         self.assertIn("unverified_memory_field", injected_pair["non_evidence_diffs"])
-        self.assertIn("non_evidence_difference", evaluate_pairs([injected_pair])["pairs"][0]["contamination_reasons"])
+        inj_report = evaluate_pairs([injected_pair])
+        self.assertTrue(inj_report["pairs"][0]["treatment_briefing_delivered"])
+        inj_reasons = set(inj_report["pairs"][0]["contamination_reasons"])
+        self.assertIn("non_evidence_difference", inj_reasons)
+        self.assertIn("access_boundary_violation", inj_reasons)
+
+        # 3b. Changing exclude_providers on pair B must NOT conceal cross-pair prior exposure
+        # for worker W who saw the identical task content in pair A.
+        ctrl_b_route = replace(ctrl_req, id="att-ctrl-r", exclude_providers=frozenset({"grok"}))
+        treat_b_route = replace(
+            ctrl_b_route,
+            id="att-treat-r",
+            untrusted=ctrl_b_route.untrusted + (("memory_brief", brief_text), ("memory_review", review_json)),
+        )
+        prep_b_route = Prepared(ok_brief, treat_b_route)
+        self.assertEqual(task_input_digest(ctrl_req), task_input_digest(ctrl_b_route))
+        pair_a_args = self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=treat_prep)
+        pair_a_args.update(pair_id="wf-route-a", control_worker_id="w-c-a", treatment_worker_id="worker-W")
+        pair_b_args = self._base_workflow_args(
+            ctrl_b_route, treat_b_route, Brief(LookupStatus.DISABLED), treat_prep=prep_b_route
+        )
+        pair_b_args.update(
+            pair_id="wf-route-b",
+            control_worker_id="worker-W",
+            treatment_worker_id="w-t-b",
+            control_session_id="sc-b",
+            treatment_session_id="st-b",
+        )
+        route_report = evaluate_pairs([pair_from_requests(**pair_a_args), pair_from_requests(**pair_b_args)])
+        self.assertEqual(route_report["overall"]["pair_counts"]["contaminated"], 2)
+        for entry in route_report["pairs"]:
+            self.assertIn("cross_pair_exposure", entry["contamination_reasons"])
+            self.assertEqual(entry["prior_exposure"], "exposed")
 
         # 4. Dropped delivery (original untouched request launched after ok prepare) stays clean undelivered.
         dropped_req = replace(ctrl_req, id="att-treat")
@@ -674,7 +735,6 @@ class ValidationAndCliTests(unittest.TestCase):
             json.dumps({**_make_pair("u1"), "extra_prompt": secret_token}),
             json.dumps(_make_pair("bad id with spaces")),
             json.dumps(_make_pair("u2", ctrl={"tool_budget": {"tool_calls": True, "attempt_seconds": 60, "attempt_tokens": 4096}})),
-            json.dumps(_make_pair("u3", treat={"lookup_status": "no_hits", "briefing_delivered": True})),
             json.dumps(_make_pair("u4", ctrl=False, treat=False)),
             json.dumps(_make_pair("u5", task_family=_digest("should-not-be-family"))),
             json.dumps(_make_pair("u6", ctrl={"model": _digest("should-not-be-model")})),
@@ -736,6 +796,20 @@ class ValidationAndCliTests(unittest.TestCase):
             rc = cli_main(["--input", "/nonexistent/private/file.jsonl"])
         self.assertEqual(rc, 2)
         self.assertNotIn("/nonexistent/private/file.jsonl", err.getvalue())
+
+        # Package entry point rejects incompatible --replay + --input and unknown flags without echoing paths.
+        for bad_argv in (
+            ["--replay", "--input", "sensitive-example.jsonl"],
+            ["--replay", "--input=sensitive-example.jsonl"],
+            ["--unknown-flag", "sensitive-example.jsonl"],
+            ["--replay", "--unknown-flag", "sensitive-example.jsonl"],
+        ):
+            with self.subTest(bad_argv=bad_argv):
+                perr = io.StringIO()
+                with patch("sys.stderr", perr):
+                    rc = pkg_main(bad_argv)
+                self.assertEqual(rc, 2)
+                self.assertNotIn("sensitive-example.jsonl", perr.getvalue())
 
 
 if __name__ == "__main__":

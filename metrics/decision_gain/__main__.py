@@ -8,8 +8,11 @@ from .replay import main as replay_main
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if "--replay" in args:
-        args.remove("--replay")
-        return replay_main(args)
+        if any(arg == "--input" or arg.startswith("--input=") for arg in args):
+            print("error: --replay cannot be combined with --input", file=sys.stderr)
+            return 2
+        remaining = [arg for arg in args if arg != "--replay"]
+        return replay_main(remaining)
     return evaluate_main(args)
 
 

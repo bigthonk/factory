@@ -52,18 +52,18 @@ def _same_base_assignment(left: Request, right: Request) -> bool:
         and left.permission == right.permission
         and left.output == right.output
         and left.budget == right.budget
+        and left.exclude_providers == right.exclude_providers
         and task_input_digest(left) == task_input_digest(right)
     )
 
 
 def task_input_digest(request: Request) -> str:
-    """Compute a canonical SHA-256 digest of non-memory task inputs without leaking prose."""
+    """Compute a canonical SHA-256 digest of worker-visible non-memory task content."""
     if not isinstance(request, Request):
         raise TypeError("expected providers.contract.Request")
     payload = {
         "issue": request.issue,
         "instructions": request.instructions,
-        "exclude_providers": sorted(request.exclude_providers),
         "untrusted": _non_memory_untrusted(request),
     }
     encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -153,10 +153,11 @@ def pair_from_requests(
     effective_control_leaked = True if control_has_memory else control_leaked_answer
 
     treatment_mem = _memory_fields(treatment_request)
-    if not treatment_mem:
-        treatment_delivered = False
-    else:
-        if (
+    # Record observed delivery separately from review verification so unauthorized
+    # or unverified memory fields injected into the request remain visible in the audit.
+    treatment_delivered = bool(treatment_mem)
+    if treatment_delivered:
+        verified_delivery = (
             base_matches_prepared
             and treatment_request == treatment_prepared.request
             and set(treatment_mem) == set(RESERVED_MEMORY_KEYS)
@@ -165,10 +166,8 @@ def pair_from_requests(
             and bool(treatment_brief.text)
             and treatment_mem.get("memory_brief") == treatment_brief.text
             and _valid_review_json(treatment_mem.get("memory_review"))
-        ):
-            treatment_delivered = True
-        else:
-            treatment_delivered = False
+        )
+        if not verified_delivery:
             non_evidence_diffs.append("unverified_memory_field")
 
     def _build_arm(

@@ -1,5 +1,4 @@
 """Offline end-to-end replay using isolated test homes and existing Factory interfaces."""
-import argparse
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -14,8 +13,8 @@ from integrations.exograph.worker_read.snapshot import note_path
 from providers.contract import Budget, Request
 from workers.assignment_evidence import Review, prepare
 
-from .evaluate import evaluate_pairs, format_markdown
-from .workflow import pair_from_requests
+from .evaluate import _SafeArgumentParser, evaluate_pairs, format_markdown
+from .workflow import pair_from_requests, task_input_digest
 
 REPO = "sample/pools"
 VAULT = "demo"
@@ -216,7 +215,7 @@ def _unpaired_arm_record(
         "attempt_id": req.id,
         "worker_id": f"worker-{arm_side}-{pair_id}",
         "session_id": f"sess-{arm_side}-{pair_id}",
-        "task_input_digest": "sha256:" + hashlib.sha256(pair_id.encode("ascii")).hexdigest(),
+        "task_input_digest": task_input_digest(req),
         "policy": req.policy,
         "permission": req.permission,
         "output_mode": req.output,
@@ -415,14 +414,17 @@ def run_replay(*, aggregate=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _SafeArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument(
         "--aggregate",
         action="store_true",
         help="Emit aggregate counts, rates, and visibility summaries without per-pair rows.",
     )
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if type(exc.code) is int else 2
     result = run_replay(aggregate=args.aggregate)
     if args.format == "json":
         print(json.dumps(result, indent=2, sort_keys=True))
