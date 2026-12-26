@@ -62,10 +62,12 @@ python3 FACTORY/workers/validation/coalesce.py \
    the access level if workers on one project may see different things.
 3. Name every tool the check depends on with a `--tool` command that prints
    its version. The command runs on every request.
-4. Exclude what the check writes inside the root, or its result is withheld
-   because the inputs changed. An exclusion declares that the content cannot
-   affect the result, so prefer a clean output folder over a stale one. A bare
-   name matches at any depth and a path with a slash matches from the root.
+4. Exclude what the check writes inside the root, and create those folders
+   first (`mkdir -p target`). Adding or removing an entry in any other folder
+   counts as a change, so the result would be withheld. An exclusion declares
+   that the content cannot affect the result, so prefer a clean output folder
+   over a stale one. A bare name matches at any depth and a path with a slash
+   matches from the root.
 5. Pass each needed variable with `--env NAME`. The check gets those and
    `PATH`, and no others.
 
@@ -101,11 +103,11 @@ exit code would stand in for that job's own run.
 
 ## What makes two requests identical
 
-The key is a SHA-256 over the scope, user, host, platform and kernel, command
-and flags, declared environment, tool commands with their programs and output,
-declared outside files, exclusions, and every file, mode, link and folder in
-the root. That covers uncommitted, untracked and ignored files. Branch names
-and commits play no part.
+The key is a SHA-256 over the scope, user and groups, host, platform and kernel,
+command and flags, declared environment, tool commands with their programs and
+output, declared outside files, exclusions, and every file, link and folder in
+the root with its owner and mode. That covers uncommitted, untracked and ignored
+files. Branch names and commits play no part.
 
 These run separately and are never stored:
 
@@ -147,9 +149,11 @@ inputs again before accepting a result.
   home directory, caches, services or other programs on `PATH`. It ignores file
   times, extended attributes, the root's own location, and inherited limits such
   as `ulimit` and `umask`. Do not share checks that depend on these.
-- Some undone changes go unnoticed, such as those to the mode or entries of a
-  folder that also holds excluded content (usually the root), to the folders
-  above an outside file, or to what a tool reads.
+- An undone change goes unnoticed if it was to something the wrapper cannot
+  name, such as what a tool reads, or if a folder above an outside file or
+  program was replaced and put back. The same goes for a program that briefly
+  shadowed another on `PATH`. Folders on `PATH` can change too often to reject
+  every change to them.
 - A flaky result is shared with everyone waiting for that run.
 - Output appears only at the end, is held in memory, and may mention the
   worktree that ran the check.

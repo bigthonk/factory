@@ -29,6 +29,7 @@ STOP_SECONDS = 5
 TOOL_SECONDS = 60
 WAIT_SECONDS = 1800
 NO_VERDICT = 125
+MAX_LINKS = 40
 
 
 class Cancelled(Exception):
@@ -107,8 +108,10 @@ def run(check: Check, state: Path, *, reuse_seconds: float = 0,
         waited = 0.0 if asked is None else time.monotonic() - asked
         return _run(check, cancel, str(exc), waited)[0]
     # No lock is held here, so whatever happens below delays nobody else.
-    if not _unchanged(check, key, stamps, cancel):
-        return _run(check, cancel, "inputs changed while waiting", waited)[0]
+    change = _change(check, key, stamps, cancel)
+    if change:
+        return _run(check, cancel, f"inputs changed while waiting: {change}", waited)[0]
+    _heed(cancel)
     return Report("failed" if found["exit_code"] else "passed", found["exit_code"], source,
                   None, waited, found["seconds"], found["stdout"], found["stderr"])
 
@@ -164,10 +167,10 @@ def _run_and_publish(check, key, stamps, started, waited, cancel) -> Report:
     report, ended = _run(check, cancel, None, waited, started.lock)
     if not ended:
         return report
-    reason = None
-    if not _unchanged(check, key, stamps, cancel):
-        reason = "inputs changed before the check ended"
-    else:
+    change = _change(check, key, stamps, cancel)
+    reason = change and f"inputs changed before the check ended: {change}"
+    if not change:
+        _heed(cancel)
         try:
             _publish(started, key, report)
         except OSError as exc:
@@ -266,7 +269,7 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
     facts = {
         "format": FORMAT,
         "scope": check.scope,
-        "user": os.geteuid(),
+        "user": [os.geteuid(), os.getegid(), sorted(os.getgroups())],
         "platform": [sys.platform, platform.machine(), platform.release(), platform.version(),
                      platform.node()],
         "command": check.command,
@@ -305,49 +308,78 @@ def _require_known_paths(check):
 def _plain(text, check) -> str:
     """Return an input's path, which must not depend on a link that we would not record."""
     path = os.path.join(check.root, text)
+    try:
+        os.stat(path)  # Also fails for a missing folder that a later ".." would hide.
+    except OSError as exc:
+        raise Unknown(f"could not read input {text!r}: {exc.strerror}")
     if os.path.normpath(path) != os.path.realpath(path):
         raise Unknown(f"input {text!r} goes through a link")
     return os.path.normpath(path)
 
 
-def _unchanged(check, key, stamps, cancel) -> bool:
+def _change(check, key, stamps, cancel) -> Optional[str]:
+    """Name something that is not as it was, even if only its stamp shows that."""
     try:
         again, later = _snapshot(check, cancel)
-    except Unknown:
-        return False
-    _heed(cancel)
-    # A folder without a stamp holds excluded content. The key still covers the rest of it.
-    return again == key and all(
-        stamp == later[path] or None in (stamp, later[path]) for path, stamp in stamps.items())
+    except Unknown as exc:
+        return str(exc)
+    for path in sorted({*stamps, *later}):
+        if stamps.get(path) != later.get(path):
+            return repr(os.path.relpath(path, check.root))
+    return None if again == key else "the answer of a tool"
 
 
 def _program(name, check, stamps):
-    path = _find(name, check)
-    if path is None:
-        raise Unknown(f"command {name!r} not found")
-    real = os.path.realpath(path)
+    try:
+        path = _find(name, check)
+        if path is None:
+            raise Unknown(f"command {name!r} not found")
+        real = _resolve(path, stamps)
+    except OSError as exc:
+        raise Unknown(f"could not resolve command {name!r}: {exc.strerror}")
     # Relative paths let worktrees share a script that is part of the checked content.
     return [_inside(path, check.root) or path, _inside(real, check.root) or real,
             _file(real, name, stamps)]
+
+
+def _resolve(path, stamps) -> str:
+    """Follow links as the kernel does and stamp each, so that a redirect shows."""
+    done, rest, links = "/", path.split("/")[::-1], 0
+    while rest:
+        part = rest.pop()
+        if part == "..":
+            done = os.path.dirname(done)
+        elif part not in ("", "."):
+            step = os.path.join(done, part)
+            info = os.lstat(step)
+            if not stat.S_ISLNK(info.st_mode):
+                done = step
+                continue
+            links += 1
+            if links > MAX_LINKS:
+                raise OSError(errno.ELOOP, "too many links")
+            stamps[step] = _stamp(info)
+            target = os.readlink(step)
+            rest += target.split("/")[::-1]
+            if target.startswith("/"):
+                done = "/"
+    return done
 
 
 def _tree(check, stamps, cancel) -> list:
     def fail(exc):
         raise Unknown(f"could not list a directory: {exc.strerror}")
 
-    entries = []
+    entries, names_of = [], {}
     for folder, folders, files in os.walk(check.root, onerror=fail):
         names = sorted(folders + files)
-        # Excluded output may come and go, which changes the stamp of the folder it is in.
-        mixed = any(_excluded(_inside(os.path.join(folder, name), check.root), check)
-                    for name in names)
         try:
             info = os.lstat(folder)
         except OSError as exc:
             fail(exc)
         relative = "." if folder == str(check.root) else _inside(folder, check.root)
-        entries.append(["folder", relative, stat.S_IMODE(info.st_mode)])
-        stamps[folder] = None if mixed else _stamp(info)
+        entries.append(["folder", relative, *_access(info)])
+        stamps[folder] = _stamp(info)
         folders[:] = [name for name in folders
                       if not _excluded(_inside(os.path.join(folder, name), check.root), check)]
         for name in names:
@@ -361,14 +393,17 @@ def _tree(check, stamps, cancel) -> list:
             try:
                 info = os.lstat(path)
                 if stat.S_ISLNK(info.st_mode):
-                    entries.append(["link", relative, _link(path, relative, check)])
+                    entries.append(["link", relative, *_access(info),
+                                    _link(path, relative, check)])
                     stamps[path] = _stamp(info)
                 elif stat.S_ISREG(info.st_mode):
                     entries.append(["file", relative, *_file(path, relative, stamps)])
+                    names_of.setdefault(stamps[path][:2], []).append(relative)
                 elif not stat.S_ISDIR(info.st_mode):  # The walk visits folders itself.
                     raise Unknown(f"{relative!r} is not a regular file")
             except OSError as exc:
                 raise Unknown(f"could not read {relative!r}: {exc.strerror}")
+    entries += [["same file", *sorted(names)] for names in names_of.values() if len(names) > 1]
     return sorted(entries)
 
 
@@ -420,7 +455,11 @@ def _file(path, label, stamps) -> list:
     except OSError as exc:
         raise Unknown(f"could not read {label!r}: {exc.strerror}")
     stamps[path] = _stamp(info)
-    return [stat.S_IMODE(info.st_mode), digest.hexdigest()]
+    return [*_access(info), digest.hexdigest()]
+
+
+def _access(info) -> list:
+    return [stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid]
 
 
 def _stamp(info) -> tuple:
@@ -463,8 +502,13 @@ class _Started:
         try:
             # The check inherits this handle, which cannot write to the result.
             self.lock = _open(folder, name, os.O_RDONLY)
+        except BaseException:
+            os.close(self.writer)
+            raise
+        try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BaseException:
+            os.close(self.lock)
             os.close(self.writer)
             raise
 
@@ -479,7 +523,13 @@ class _Started:
 
 
 def _open(folder, name, flags) -> int:
-    return os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    # Do not block on a pipe that somehow got here.
+    handle = os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
+                     dir_fd=folder)
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise OSError(errno.EINVAL, "an entry is not a regular file")
+    return handle
 
 
 def _join_or_begin(folder, key, reuse_seconds, deadline, cancel, on_wait):

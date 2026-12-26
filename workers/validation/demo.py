@@ -81,8 +81,9 @@ class Lab:
         errors = self.base / f"{len(self.requests)}.err"
         with open(errors, "w") as file:
             process = subprocess.Popen(
-                [sys.executable, *LAUNCH, str(COALESCE), "--state", str(self.state), "--scope", scope,
-                 "--root", str(root), "--tool", str(self.toolchain), "--env", "FEATURE",
+                [sys.executable, *LAUNCH, str(COALESCE), "--state", str(self.state),
+                 "--scope", scope, "--root", str(root), "--tool", str(self.toolchain),
+                 "--env", "FEATURE",
                  "--env", "HOME", *options, "--", *(command or self.command(*flags))],
                 env=env, stdout=subprocess.PIPE, stderr=file)
         process.errors = errors

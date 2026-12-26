@@ -195,6 +195,9 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(len(self.lab.lines("end")), 1)
 
     def test_cancelling_a_waiter_leaves_the_owner_alone(self):
+        # Scripts start background jobs with SIGINT ignored, and callers respect that.
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, before)
         first, second = self.pair()
         second.send_signal(signal.SIGINT)
         self.assertEqual(self.lab.finish(second)["code"], 128 + signal.SIGINT)
@@ -276,7 +279,8 @@ for tools in ([], [["/bin/echo", "1"]]):
 """
         output = subprocess.run(
             [sys.executable, "-c", library, str(self.lab.base / "one"), str(self.lab.state)],
-            cwd=Path(__file__).parents[2], stdout=subprocess.PIPE, timeout=60, check=True).stdout
+            cwd=Path(__file__).parents[2], env={"HOME": str(self.lab.home)},
+            stdout=subprocess.PIPE, timeout=60, check=True).stdout
         self.assertEqual(output.decode().splitlines(), [
             "none None could not run the check: its exit status was lost"] * 2)
 
@@ -382,7 +386,8 @@ class LocalTests(unittest.TestCase):
         command = self.check().command
         for text in (str(outside), "../outside", f"--config={outside}", f"-I{outside}",
                      "-I../outside", "-isystem../outside", "-O2 -I../outside",
-                     "cat <../outside 2>/dev/null", "x=$(cat '../outside')", "@../outside", "../outside::case",
+                     "cat <../outside 2>/dev/null", "x=$(cat '../outside')", "@../outside",
+                     "../outside::case",
                      str(self.base)):
             self.assert_unshared(self.check(command=[*command, text]), "undeclared path")
         for text in (str(outside), f"{inside}:{outside}", "-O2 -I../outside"):
@@ -422,6 +427,7 @@ class LocalTests(unittest.TestCase):
         (self.base / "link").symlink_to("real/folder")
         (self.base / "alias").symlink_to("config")
         command = self.check().command
+        self.assert_unshared(self.check(inputs=["../missing/../config"]), "could not read")
         for text in ("../link/../config", "../alias"):
             self.assert_unshared(self.check(inputs=[text]), "goes through a link")
             check = self.check(command=[*command, text], inputs=["../config"])
@@ -432,12 +438,35 @@ class LocalTests(unittest.TestCase):
         time.sleep(0.05)  # Longer than one tick of the file system clock.
         for script in ("chmod 755 build; chmod 555 build", "touch new; rm new"):
             self.assert_unshared(self.check(script), "inputs changed")
+        # Excluding something in a folder does not weaken this.
+        (self.root / ".git").write_text("gitdir: elsewhere")
+        check = self.check("touch feature; rm feature", exclude=[".git"])
+        self.assert_unshared(check, "inputs changed before the check ended: '.'")
 
-    def test_excluded_output_does_not_count_as_a_change(self):
+    def test_output_in_an_existing_excluded_folder_does_not_count_as_a_change(self):
         check = self.check("mkdir -p out; date > out/log", exclude=["out"])
         report = run(check, self.state)
-        self.assertEqual((report.source, report.reason), ("ran", None))
+        self.assertIn("inputs changed", report.reason)  # The folder itself is new.
+        self.assertIsNone(run(check, self.state).reason)
         self.assertEqual(run(check, self.state, reuse_seconds=600).source, "reused")
+
+    def test_hard_links_and_owners_are_inputs(self):
+        for name in ("a", "b"):
+            (self.root / name).write_text("same")
+        run(self.check(), self.state)
+        (self.root / "b").unlink()
+        os.link(self.root / "a", self.root / "b")
+        self.assertEqual(run(self.check(), self.state, reuse_seconds=600).source, "ran")
+        self.assertEqual(run(self.check(), self.state, reuse_seconds=600).source, "reused")
+        # Files of another owner need privileges to create, so change what is seen.
+        access = coalesce._access
+        for position in (1, 2):
+            def other(info):
+                seen = access(info)
+                seen[position] += 1
+                return seen
+            with patch.object(coalesce, "_access", other):
+                self.assertEqual(run(self.check(), self.state, reuse_seconds=600).source, "ran")
 
     def test_the_mode_of_the_root_is_an_input(self):
         run(self.check(), self.state)
@@ -471,18 +500,19 @@ class LocalTests(unittest.TestCase):
 
         cases = (("_exit_code", 1, dict(tools=[])),  # The check itself.
                  ("_exit_code", 2, {}),  # The check, after a tool.
-                 ("_tree", 2, {}))  # The snapshot that follows the check.
+                 ("_tree", 2, {}),  # The snapshot that follows the check.
+                 ("_snapshot", 2, {}))
         for name, call, changes in cases:
             with self.subTest(name=name, call=call):
                 cancel = Event()
                 with cancel_after(name, call), self.assertRaises(Cancelled):
                     run(self.check(**changes), self.state, cancel=cancel)
                 self.assert_nothing_stored()
-        self.assertEqual(self.count(), 3)
+        self.assertEqual(self.count(), 4)
 
         run(self.check(), self.state)
         cancel = Event()
-        with cancel_after("_tree", 2), self.assertRaises(Cancelled):
+        with cancel_after("_snapshot", 2), self.assertRaises(Cancelled):
             run(self.check(), self.state, reuse_seconds=600, cancel=cancel)
 
     def test_git_metadata_must_be_declared_irrelevant(self):
@@ -524,8 +554,31 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(run(self.check(exclude=["deep/cache", "other"]), self.state,
                              reuse_seconds=600).source, "ran")
 
+    def tool(self):
+        folder = self.base / "bin"
+        folder.mkdir()
+        return folder / "tool"
+
+    def test_an_undone_change_of_the_program_that_is_found_shows(self):
+        tool = self.tool()
+        (self.base / "empty").mkdir()
+        for name, target in (("a", "compiler A"), ("b", "compiler B")):
+            (tool.parent / name).write_text(f"#!/bin/sh\necho {target}\n")
+            (tool.parent / name).chmod(0o755)
+        tool.symlink_to("a")
+        folder = self.base / "folder"
+        folder.symlink_to(tool.parent)
+        time.sleep(0.05)  # Longer than one tick of the file system clock.
+        redirect = f"ln -sfn b {tool}; ln -sfn a {tool}"
+        parent = f"ln -sfn empty {folder}; ln -sfn {tool.parent} {folder}"
+        for script, name in ((redirect, "tool"), (redirect, str(tool)),
+                             (parent, str(folder / "tool"))):
+            check = self.check(script, tools=[[name]],
+                               env={"PATH": f"{tool.parent}:{os.defpath}"})
+            self.assert_unshared(check, "inputs changed")
+
     def test_a_changed_program_is_a_changed_input(self):
-        tool = self.base / "tool"
+        tool = self.tool()
         for text in ("#!/bin/sh\necho same # 1\n", "#!/bin/sh\necho same # 2\n"):
             tool.write_text(text)
             tool.chmod(0o755)
@@ -590,6 +643,13 @@ class LocalTests(unittest.TestCase):
         self.assertIn("could not store the result: disk full", report.reason)
         # The earlier pass is gone, so the newer failure cannot be followed by its reuse.
         self.assertEqual(run(check, self.state, reuse_seconds=600).verdict, "failed")
+
+    def test_a_pipe_in_the_state_directory_blocks_nobody(self):
+        run(self.check(), self.state)
+        path = next(self.state.glob("*.run"))
+        path.unlink()
+        os.mkfifo(path)
+        self.assert_unshared(self.check(), "not a regular file")
 
     @unittest.skipUnless(os.geteuid(), "root can write to a read-only folder")
     def test_a_state_directory_that_became_read_only_is_not_used(self):
