@@ -1,0 +1,14 @@
+{
+  "run_id": "run-2",
+  "revision": "rev-b",
+  "platform": "linux-x64",
+  "suite": "python:rerun",
+  "selection": "all",
+  "started_at": "2025-01-01T00:04:00Z",
+  "ended_at": null,
+  "state": "cancelled",
+  "results": {
+    "test_save": "passed",
+    "test_restore": "cancelled"
+  }
+}

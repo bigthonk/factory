@@ -1,0 +1,14 @@
+{
+  "run_id": "run-2",
+  "revision": "rev-b",
+  "platform": "linux-x64",
+  "suite": "cargo:parser",
+  "selection": "all",
+  "started_at": "2025-01-01T00:01:00Z",
+  "ended_at": "2025-01-01T00:01:30Z",
+  "state": "finished",
+  "results": {
+    "parse::small": "passed",
+    "parse::large": "ignored"
+  }
+}
