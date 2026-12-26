@@ -1,0 +1,27 @@
+{"demo": {
+  "events": [
+    {"id":"row1","issue":"sample","minute":0,"kind":"started","attempt":"first"},
+    {"id":"row2","issue":"sample","minute":1,"kind":"failed","change":"abandoned"},
+    {"id":"row3","issue":"sample","minute":2,"kind":"stopped","attempt":"first"},
+    {"id":"row4","issue":"sample","minute":3,"kind":"started","attempt":"second"},
+    {"id":"row5","issue":"sample","minute":7,"kind":"review","change":"replacement"},
+    {"id":"row6","issue":"sample","minute":8,"kind":"stopped","attempt":"second"},
+    {"id":"row7","issue":"sample","minute":9,"kind":"landed","change":"replacement"},
+    {"id":"row8","issue":"sample","minute":10,"kind":"accepted","changes":["replacement"]},
+    {"id":"bill","minute":11,"issue":"sample","kind":"cost","basis":"actual","usd":"0.05","attempt":"first"},
+    {"id":"reversal","minute":12,"issue":"sample","kind":"reopened"}
+  ],
+  "memory": [
+    {"id":"row1","issue":"sample","minute":3,"kind":"assigned","memory":"on","worker":"reader","task":"fix","model":"sample","size":"small","risk":"low","attempt":"second"},
+    {"id":"row2","issue":"sample","minute":3,"kind":"available","evidence":["old"],"attempt":"second"},
+    {"id":"row3","issue":"sample","minute":4,"kind":"lookup","status":"ok","evidence":["old"],"ms":null,"tokens":null,"attempt":"second"},
+    {"id":"row4","issue":"sample","minute":4,"kind":"read","evidence":["old"],"attempt":"second"},
+    {"id":"row5","issue":"sample","minute":5,"kind":"cited","evidence":["old"],"attempt":"second"},
+    {"id":"row6","issue":"sample","minute":5,"kind":"read","evidence":["new"],"attempt":"second"}
+  ],
+  "audit": [
+    {"id":"row1","issue":"sample","minute":11,"kind":"handoff","evidence":"old","writer":"author","delivered":true,"recorded":true,"actions":[{"id":"edit","minute":6,"change":"replacement","superseded":{"minute":4,"correction":"new"},"check":{"by":"checker","minute":10,"retained":true}}],"attempt":"second","request":"row3"},
+    {"id":"row2","issue":"sample","minute":11,"kind":"outcome","failed":false,"connected":true,"repeat_investigations":0,"repeat_questions":0,"review_rework":1,"attempt":"second"},
+    {"id":"early","minute":2,"issue":"sample","kind":"outcome","attempt":"first","failed":true}
+  ]
+}}
