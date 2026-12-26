@@ -75,7 +75,7 @@ The operator keeps one private directory with three files. Copy the [fixtures](f
 
 6. Mark the issue as completed in the queue through your usual process. A result grants no authority to merge, save a record or start more work.
 
-Exit status 0 means the command did what it names, including a `failed` outcome. 1 means the request was held or denied. 2 means a file is unusable. Keep one `STATE` directory per project. It holds the accepted requests and every attempt, and it is what makes a redelivery recognizable after a restart. If you lose it, attempt IDs start again from 1.
+Exit status 0 means the command did what it names, including a `failed` outcome. 1 means the request was held or denied, or `verify` found different sources. 2 means the input, export, state or an operator file is unusable. Keep one `STATE` directory per project. It holds the accepted requests and every attempt, and it is what makes a redelivery recognizable after a restart. If you lose it, attempt IDs start again from 1.
 
 ## What intake checks
 
@@ -111,7 +111,7 @@ Both use the shared JSON v1 fields. These readings are local proposals where the
 
 ## Check a result yourself
 
-`verify` recomputes the observation, outcome, limitations and approval digest for every attempt. To check without this code, hash the bytes of the evidence file and compare its name, find the lost `ack` between two `deliver` events in `trace`, see whether another `saved` event follows the second one, count the rows in `saved`, and look that observation up in `request.outcome_rules`. Verify an export with a checkout that registers the same test and source files. `sources` has the digest of the test, the coordinator and the evidence rules that ran. With the same sources, the same request and approval give the same evidence bytes for any test that finishes.
+`verify` recomputes the observation, outcome, limitations and approval digest for every attempt. To check without this code, hash the bytes of the evidence file and compare its name, find the lost `ack` between two `deliver` events in `trace`, see whether another `saved` event follows the second one, count the rows in `saved`, and look that observation up in `request.outcome_rules`. `sources` has the digest of the test, the coordinator and the evidence rules that ran. If they differ from your checkout, `verify` prints `"verified": false` with `changed_sources`, so use the checkout that made the export. When the same sources, approved request, approval ID and earlier attempts lead to the same trace, the evidence bytes are identical. The two finishing variants `reconcile` and `append_again` do this on every fresh `STATE`.
 
 Digests show that an export is consistent. They do not show who made it. Receive exports over a channel you already trust.
 
@@ -120,6 +120,7 @@ Digests show that an export is consistent. They do not show who made it. Receive
 - One fault on one local note says nothing about a live Exograph service, concurrent writers or a lost request.
 - The test runs as a separate process with an empty home, no inherited environment and a time limit. It receives the variant name and time limit, and no request text. This is not a sandbox. Safety comes from running only tests registered in [evidence.py](evidence.py) and reviewed like any other code.
 - A test that calls intake or run is refused through an environment marker. This catches accidents, not hostile code.
+- `STATE` is checked with the current evidence rules each time it is read. Finish open requests before changing those rules. A record that does not pass is reported as damaged and nothing runs.
 - One attempt runs at a time per `STATE`. If a runner is killed, its test stops too. The next `run` records that attempt as `interrupted`, removes its disposable home and counts it toward the limit.
 - The dispatcher only plans, so it cannot reserve the queue item. Do not give the item to another worker. If its snapshot shows a claim on the item, intake and new attempts are held.
 - Text in a request may be sensitive and is copied into `STATE` and the export. New directories for both are readable only by the current user. An existing `STATE` directory keeps its permissions. Approver names stay out of evidence.

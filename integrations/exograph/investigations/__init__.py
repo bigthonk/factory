@@ -1,6 +1,5 @@
 """Accept an approved Exograph investigation, run its local test and keep the evidence."""
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -14,17 +13,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from dispatcher.plan import plan
-from integrations.exograph.investigations.evidence import HERE, TESTS, result, seal
+from integrations.exograph.investigations.evidence import TESTS, result, seal, source_digests
 from integrations.exograph.investigations.request import (
-    LIMIT, RequestError, canonical, check_test, content, digest, is_id, is_text, load_config,
-    load_json, parse_request, read_file,
+    LIMIT, RequestError, canonical, check_content, content, digest, is_id, load_config,
+    parse_request,
 )
+from integrations.exograph.investigations.checks import check_history, reading, verify
 
+__all__ = ["Desk", "authorize", "decision", "load_config", "verify"]
 MARKER = "FACTORY_INVESTIGATION"
-ROOT = HERE.parents[2]
-EVIDENCE_LIMIT = 1024 * 1024  # A request, a trace and saved records, all escaped to ASCII.
-SOURCES = ("integrations/exograph/append/__init__.py",
-           "integrations/exograph/investigations/evidence.py")
 
 
 def decision(status, request_id, reasons=(), **details):
@@ -101,13 +98,27 @@ class Desk:
 
     @staticmethod
     def _accepted(db, request_id):
-        row = db.execute("SELECT content FROM requests WHERE id = ?", (request_id,)).fetchone()
-        return json.loads(row[0]) if row else None
+        row = db.execute("SELECT content, queue_item FROM requests WHERE id = ?",
+                         (request_id,)).fetchone()
+        if row is None:
+            return None
+        with reading("journal"):
+            saved = check_content(json.loads(row[0]))
+            if (saved["request"]["id"], saved["queue_item"]) != (request_id, row[1]):
+                raise ValueError("the journal is damaged")
+        return saved
 
     @staticmethod
-    def _attempts(db, request_id):
-        return [json.loads(row[0]) for row in db.execute(
-            "SELECT evidence FROM attempts WHERE request_id = ? ORDER BY number", (request_id,))]
+    def _attempts(db, saved):
+        """Return the checked evidence for every attempt at an accepted request."""
+        rows = db.execute("SELECT number, evidence FROM attempts WHERE request_id = ? "
+                          "ORDER BY number", (saved["request"]["id"],)).fetchall()
+        with reading("journal"):
+            history = check_history([row[1].encode("ascii") for row in rows])
+            if any(number != row["attempt"] or any(row[key] != saved[key] for key in saved)
+                   for (number, _), row in zip(rows, history)):
+                raise ValueError("the journal is damaged")
+        return history
 
     @staticmethod
     def _finished(request, attempts):
@@ -118,10 +129,10 @@ class Desk:
     def _reserved(self, db, project, request_id):
         """Attempts that other requests have used or may still use."""
         total = 0
-        for other, text in db.execute("SELECT id, content FROM requests").fetchall():
-            saved = json.loads(text)
+        for (other,) in db.execute("SELECT id FROM requests").fetchall():
+            saved = self._accepted(db, other)
             if other != request_id and saved["project"] == project:
-                attempts = self._attempts(db, other)
+                attempts = self._attempts(db, saved)
                 total += (len(attempts) if self._finished(saved["request"], attempts)
                           else saved["request"]["max_attempts"])
         return total
@@ -166,12 +177,14 @@ class Desk:
             with self._transaction() as db:
                 # Nobody else holds the lock, so an attempt still marked running was abandoned.
                 for (home,) in db.execute("SELECT home FROM attempts WHERE running").fetchall():
+                    if type(home) is not str or not re.fullmatch("attempt-[0-9a-f]{32}", home):
+                        raise ValueError("the journal is damaged")
                     shutil.rmtree(self.state / home, ignore_errors=True)
                 db.execute("UPDATE attempts SET running = 0")
                 saved = self._accepted(db, request_id)
                 if not saved:
                     return decision("denied", request_id, ["request_unknown"])
-                attempts = self._attempts(db, request_id)
+                attempts = self._attempts(db, saved)
                 if self._finished(saved["request"], attempts):
                     return result(attempts[-1], digest(attempts[-1]))
                 denied, held, approval = authorize(
@@ -184,7 +197,7 @@ class Desk:
                 number, home = len(attempts) + 1, f"attempt-{uuid4().hex}"
                 known = (saved, dict(id=approval["id"], digest=approval["digest"]), number,
                          f"sha256:{digest(attempts[-1])}" if attempts else None,
-                         _source_digests(saved["test"]["id"]))
+                         source_digests(saved["test"]["id"]))
                 # Assume the worst first, so a crash leaves an honest record of this attempt.
                 db.execute("INSERT INTO attempts VALUES (?, ?, 1, ?, ?)", (
                     request_id, number, home, canonical(seal(*known, "interrupted", None, None))))
@@ -230,7 +243,8 @@ class Desk:
             if db.execute("SELECT 1 FROM attempts WHERE request_id = ? AND running",
                           (request_id,)).fetchone():
                 raise ValueError("an attempt is running or was interrupted, so use run first")
-            return self._attempts(db, request_id)
+            saved = self._accepted(db, request_id)
+            return self._attempts(db, saved) if saved else []
 
     def export(self, request_id, directory):
         """Write the latest result and the evidence for every attempt to a new directory."""
@@ -249,11 +263,6 @@ class Desk:
         return latest
 
 
-def _source_digests(test_id):
-    names = (*SOURCES, TESTS[test_id].script.relative_to(ROOT).as_posix())
-    return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in names}
-
-
 def _rows(path):
     """Read a small JSONL file of objects. Return None if it is absent or damaged."""
     try:
@@ -263,69 +272,3 @@ def _rows(path):
     except (OSError, ValueError, RecursionError):
         return None
     return rows if len(data) <= LIMIT and all(type(row) is dict for row in rows) else None
-
-
-def _check_evidence(raw):
-    """Validate the fields that others are derived from, then recompute the whole file."""
-    evidence = json.loads(raw.decode("ascii"))
-    request, test, approval = (dict(evidence[key]) for key in ("request", "test", "approval"))
-    parse_request(request)
-    if test.pop("id") != request["test_id"]:
-        raise ValueError("evidence is for a different test")
-    check_test(request["test_id"], test)
-    agreed = content(evidence["project"], evidence["queue_item"], request, test)
-    if not is_text(agreed["project"]) or not is_text(agreed["queue_item"]):
-        raise ValueError("evidence names no project or queue item")
-    if set(approval) != {"id", "digest"} or not is_id(approval["id"]):
-        raise ValueError("evidence names no approval")
-    if approval["digest"] != digest(agreed):
-        raise ValueError("the approval covers different content")
-    number, previous = evidence["attempt"], evidence["previous"]
-    if type(number) is not int or not 1 <= number <= request["max_attempts"]:
-        raise ValueError("invalid attempt number")
-    if (previous is None) != (number == 1):
-        raise ValueError("the attempt history is incomplete")
-    sources = evidence["sources"]
-    if set(sources) != set(_source_digests(request["test_id"])) or not all(map(_is_hash,
-                                                                               sources.values())):
-        raise ValueError("evidence does not identify its sources")
-    trace, saved = evidence["trace"], evidence["saved"]
-    if not all(rows is None or type(rows) is list and all(type(row) is dict for row in rows)
-               for rows in (trace, saved)):
-        raise ValueError("invalid trace or saved records")
-    rebuilt = seal(agreed, approval, number, previous, sources, evidence["execution"], trace, saved)
-    if raw != canonical(rebuilt).encode("ascii"):
-        raise ValueError("the outcome does not follow from the evidence")
-    return evidence, agreed
-
-
-def _is_hash(value):
-    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
-
-
-def verify(directory):
-    """Recompute an exported result from its evidence alone, back to the first attempt."""
-    directory = Path(directory)
-    latest = load_json(directory / "result.json")
-    try:
-        reference, later, outcomes = latest["result_refs"][0], None, []
-        while reference is not None:
-            name = reference[len("sha256:"):]
-            if reference != f"sha256:{name}" or not _is_hash(name):
-                raise ValueError("invalid reference")
-            raw = read_file(directory / "evidence" / f"{name}.json", EVIDENCE_LIMIT)
-            if hashlib.sha256(raw).hexdigest() != name:
-                raise ValueError("evidence does not match its reference")
-            evidence, agreed = _check_evidence(raw)
-            if later is None:
-                if canonical(latest) != canonical(result(evidence, name)):
-                    raise ValueError("the result does not match its evidence")
-            elif (evidence["attempt"] != later[0]["attempt"] - 1 or agreed != later[1]
-                    or evidence["observation"] is not None):
-                raise ValueError("the attempt history is inconsistent")
-            outcomes.insert(0, evidence["outcome"])
-            reference, later = evidence["previous"], (evidence, agreed)
-    except (KeyError, IndexError, TypeError, AttributeError, UnicodeError, RecursionError):
-        raise ValueError("malformed export") from None
-    return dict(verified=True, request_id=latest["request_id"], outcome=latest["outcome"],
-                attempts=outcomes)

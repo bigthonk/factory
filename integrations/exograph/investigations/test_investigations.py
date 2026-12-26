@@ -16,9 +16,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from integrations.exograph.investigations import MARKER, ROOT, Desk, verify
+from integrations.exograph.investigations import MARKER, Desk, verify
 from integrations.exograph.investigations.__main__ import FIXTURES, main, preview, simulate
-from integrations.exograph.investigations.evidence import observe_retry
+from integrations.exograph.investigations.evidence import ROOT, observe_retry, source_digests
 from integrations.exograph.investigations.request import (
     RequestError, canonical, digest, load_config, load_json, parse_request,
 )
@@ -315,35 +315,46 @@ class RunTests(Case):
     def test_gaps_in_the_evidence_never_become_an_observation(self):
         self.intake()
         self.run_once()
-        evidence = self.attempts()[0]
-        trace, saved = evidence["trace"], evidence["saved"]
-        self.assertEqual(observe_retry(trace, saved), ("single_save", None))
-        steps = [row for row in trace if row["event"] != "read"]
-        self.assertEqual([row["event"] for row in steps],
-                         ["deliver", "saved", "ack", "delivered", "deliver", "delivered"])
-        again = [steps[1], dict(event="ack", state="received")]
-        read = [dict(event="read", records=1)]
-        end = dict(steps[-1], status="saved")
-        self.assertEqual(observe_retry(steps[:5] + read + again + [end], saved * 2),
-                         ("duplicate_save", None))
-        damaged_evidence = [
-            (None, saved), ([], saved), (trace[:-1], saved), (trace, None), (trace, []),
-            (trace, [dict(saved[0], attempt="other")]), (trace, saved * 2), ([{}], saved),
-            ([dict(event=1)], saved), (steps, saved),
-            (trace[:-1] + [dict(steps[-1], status="review")], saved),
-            (trace[:-1] + [dict(steps[-1], status="denied")], saved),
-            (trace[:-1] + [end], saved),
-            # Both saves came before the retry, or the retry saved twice.
-            (steps[:2] + steps[1:5] + read + [end], saved * 2),
-            (steps[:5] + read + again * 2 + [end], saved * 3),
-            (steps[:5] + read + again + [end], saved),
-            (steps[:5] + read + again + [end], saved * 3),
-        ]
-        for damaged in damaged_evidence:
-            with self.subTest(damaged=damaged):
-                observation, gap = observe_retry(*damaged)
-                self.assertIsNone(observation)
-                self.assertTrue(gap)
+        single = self.attempts()[0]
+        self.state = self.root / "other"
+        self.run_once(self.use("append_again"))
+        double = self.attempts()[0]
+        for good, subject, other, observation in (
+                (single, "reconcile", "append_again", "single_save"),
+                (double, "append_again", "reconcile", "duplicate_save")):
+            trace, saved = good["trace"], good["saved"]
+            self.assertEqual(observe_retry(subject, trace, saved), (observation, None))
+            row, read = saved[0], dict(event="read", records=0)
+            cases = {
+                "another variant": (other, trace, saved), "no trace": (subject, None, saved),
+                "empty trace": (subject, [], saved), "nothing saved": (subject, trace, []),
+                "saved unknown": (subject, trace, None),
+                "extra copy": (subject, trace, saved + [row]),
+                "missing copy": (subject, trace, saved[1:]),
+                "partial record": (subject, trace, [dict(attempt=row["attempt"])] * len(saved)),
+                "other record": (subject, trace, [dict(row, content="CSV")] * len(saved)),
+                "no reads": (subject, [r for r in trace if r["event"] != "read"], saved),
+                "late read": (subject, [r for r in trace if r["event"] != "read"] + [read], saved),
+                "early read": (subject, [read] + trace, saved),
+                "odd event": (subject, trace + [dict(event=1)], saved),
+                "saves before the retry": (subject, trace[:4] + trace[2:], saved),
+            }
+            for index, step in enumerate(trace):
+                def swap(*rows):
+                    return subject, trace[:index] + list(rows) + trace[index + 1:], saved
+
+                # Reading an unchanged note twice is harmless, so one of the two can go.
+                if step not in (trace[index - 1], (trace + [None])[index + 1]):
+                    cases[f"without {index}"] = swap()
+                cases[f"extra field {index}"] = swap(dict(step, extra=1))
+                for key in step:
+                    for wrong in (None, "review", "denied", True, 7, {}):
+                        cases[f"{index} {key} {wrong}"] = swap(dict(step, **{key: wrong}))
+            for name, damaged in cases.items():
+                with self.subTest(name, subject=subject):
+                    observation, gap = observe_retry(*damaged)
+                    self.assertIsNone(observation)
+                    self.assertTrue(gap)
 
     def test_run_checks_current_approval_policy_and_queue(self):
         self.intake()
@@ -496,10 +507,55 @@ class RunTests(Case):
                 self.assertRaises(ValueError, verify, directory)
         (directory / "result.json").write_text(original)
         self.assertEqual(verify(directory)["attempts"], ["inconclusive", "inconclusive"])
+        for refs in ([None], [], None, ["sha256:"], result["result_refs"] * 2):
+            (directory / "result.json").write_text(json.dumps(dict(result, result_refs=refs)))
+            self.assertRaises(ValueError, verify, directory)
+        (directory / "result.json").write_text(original)
         text = path.read_text()
         for altered in (text + "\n", text.replace("ack_kept", "reconcile")):
             path.write_text(altered)
             self.assertRaises(ValueError, verify, directory)
+
+
+    def test_verify_names_sources_that_differ_from_this_checkout(self):
+        self.intake()
+        other = {name: "0" * 64 for name in source_digests("retry_after_ack_loss")}
+        with patch("integrations.exograph.investigations.source_digests", return_value=other):
+            self.run_once()
+        directory, _ = self.export()
+        answer = verify(directory)
+        self.assertEqual((answer["verified"], answer["changed_sources"]), (False, sorted(other)))
+        with patch("builtins.print"):
+            self.assertEqual(main(["verify", str(directory)]), 1)
+
+    def test_a_damaged_journal_stops_everything_and_deletes_nothing(self):
+        self.intake()
+        sibling = self.root / "sibling"
+        sibling.mkdir()
+        with patch.object(Desk, "_execute", side_effect=KeyboardInterrupt):
+            self.assertRaises(KeyboardInterrupt, self.run_once)
+        good = (self.state / "journal.sqlite").read_bytes()
+        damage = [
+            "UPDATE attempts SET home = '../sibling'",
+            "UPDATE attempts SET home = 7",
+            "UPDATE attempts SET evidence = '{}'",
+            "UPDATE attempts SET evidence = 'x'",
+            "UPDATE attempts SET evidence = x'ff'",
+            "UPDATE attempts SET number = 2",
+            "UPDATE attempts SET evidence = replace(evidence, 'failed', 'refuted')",
+            "UPDATE requests SET content = '[]'",
+            "UPDATE requests SET queue_item = 'export-guide'",
+            "UPDATE requests SET content = replace(content, 'reconcile', 'ack_kept')",
+        ]
+        for statement in damage:
+            with self.subTest(statement), patch("builtins.print") as shown:
+                (self.state / "journal.sqlite").write_bytes(good)
+                with Desk(self.state)._transaction() as db:
+                    self.assertGreater(db.execute(statement).rowcount, 0)
+                code = main(["run", NAME, "--config", str(FIXTURES), "--state", str(self.state)])
+                self.assertEqual((code, json.loads(shown.call_args[0][0])["status"]),
+                                 (2, "unusable"))
+                self.assertTrue(sibling.exists())
 
 
 class CommandTests(Case):

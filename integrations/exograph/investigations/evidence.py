@@ -1,46 +1,82 @@
 """Turn what a test left behind into an outcome that a reader can recompute."""
+import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCOPE = ("synthetic_fixture: One injected fault on a disposable local note. "
-         "This says nothing about a live service.")
+ROOT = HERE.parents[2]
+SCOPE = ("synthetic_fixture: The test uses a disposable local note. "
+         "It says nothing about a live service.")
 
 
-def observe_retry(trace, saved):
+RECORD = {"attempt", "author", "content", "evidence"}
+# How each variant reports its two deliveries when it works as designed.
+STATUSES = {"append_again": ("unknown", "saved")}
+CONFIRMED = ("verified", "verified")
+
+
+def _same(a, b):
+    """Compare JSON values strictly, so that true and 1 differ."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def _reads_agree(trace):
+    """Check that each read fits its place: what it counted, and what relied on it."""
+    count, looked, inside = 0, False, False
+    for row in trace:
+        event = row["event"]
+        if event == "read":
+            if not inside or not _same(row, dict(event="read", records=count)):
+                return False
+            looked = True
+        elif event == "saved":
+            if not looked:
+                return False
+            count, looked = count + 1, False
+        elif event == "deliver":
+            inside, looked = True, False
+        elif event == "delivered":
+            if row["status"] == "verified" and not looked:
+                return False
+            inside = False
+    return True
+
+
+def observe_retry(subject, trace, saved):
     """Return (observation, None), or (None, gap) when the evidence cannot answer.
 
     Only two histories count. Both save once and lose that acknowledgement. The second delivery
-    then either confirms the saved record or saves another.
+    then either confirms the saved record or saves another. Everything else is a gap.
     """
     if trace is None:
         return None, "trace_missing: The test left no readable trace."
     steps = [row for row in trace if row.get("event") != "read"]
     record = steps[0].get("record") if steps else None
-    if type(record) is not str or steps[:3] != [
-            dict(event="deliver", number=1, record=record), dict(event="saved", record=record),
-            dict(event="ack", state="lost")]:
+    if (type(record) is not dict or set(record) != RECORD
+            or not all(type(value) is str and value.strip() for value in record.values())):
+        return None, "delivery_not_observed: The trace does not show what was delivered."
+    first, second = STATUSES.get(subject, CONFIRMED)
+    save = dict(event="saved", record=record["attempt"])
+    before = [dict(event="deliver", number=1, record=record), save, dict(event="ack", state="lost")]
+    if not _same(steps[:3], before):
         return None, "fault_not_observed: The trace does not show one save and a lost reply to it."
-    again = dict(event="deliver", number=2, record=record)
-    ends = [dict(row, status=None) for row in steps[3:4] + steps[-1:]]
-    if steps[4:5] != [again] or ends != [dict(event="delivered", number=number, status=None)
-                                         for number in (1, 2)]:
+    if len(steps) < 6 or steps[-1].get("event") != "delivered" or steps[-1].get("number") != 2:
         return None, "retry_not_observed: The second delivery did not finish."
-    status, extra = steps[-1].get("status"), steps[5:-1]
-    if status not in ("verified", "saved"):
-        return None, "retry_unconfirmed: The second delivery did not confirm a saved record."
-    if not any(row.get("event") == "read" for row in trace[trace.index(again):]):
-        return None, "retry_not_observed: The second delivery never looked at the note."
+    if (steps[3].get("status"), steps[-1].get("status")) != (first, second):
+        return None, "retry_unconfirmed: A delivery did not report the expected status."
     if not saved:
         return None, "saved_records_missing: The saved records could not be read back."
-    if any(row.get("attempt") != record or row != saved[0] for row in saved):
+    if any(not _same(row, record) for row in saved):
         return None, "saved_records_unexpected: The note holds something other than this decision."
-    if not extra and status == "verified" and len(saved) == 1:
-        return "single_save", None
-    if len(saved) == 2 and extra == [dict(event="saved", record=record),
-                                     dict(event="ack", state="received")]:
-        return "duplicate_save", None
-    return None, "evidence_inconsistent: The trace and the saved records disagree."
+    again = [save, dict(event="ack", state="received")] if len(saved) == 2 else []
+    history = before + [dict(event="delivered", number=1, status=first),
+                        dict(event="deliver", number=2, record=record), *again,
+                        dict(event="delivered", number=2, status=second)]
+    if (len(saved) > 2 or not _same(steps, history) or not _reads_agree(trace)
+            or (second == "saved") != (len(saved) == 2)):
+        return None, "evidence_inconsistent: The trace and the saved records disagree."
+    return ("single_save" if len(saved) == 1 else "duplicate_save"), None
 
 
 @dataclass(frozen=True)
@@ -59,6 +95,15 @@ TESTS = {
         ("single_save", "duplicate_save"), observe_retry),
 }
 
+SOURCES = ("integrations/exograph/append/__init__.py",
+           "integrations/exograph/investigations/evidence.py")
+
+
+def source_digests(test_id):
+    names = (*SOURCES, TESTS[test_id].script.relative_to(ROOT).as_posix())
+    return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in names}
+
+
 FAILURES = {
     "timeout": "timeout: The test was stopped at its time limit.",
     "error": "test_error: The test exited with an error.",
@@ -75,7 +120,8 @@ def seal(content, approval, attempt, previous, sources, execution, trace, saved)
         outcome = "failed"
         limitations.append(FAILURES[execution])
     else:
-        observation, gap = TESTS[request["test_id"]].observe(trace, saved)
+        observation, gap = TESTS[request["test_id"]].observe(
+            content["test"]["subject"], trace, saved)
         outcome = request["outcome_rules"].get(observation, "inconclusive")
         if gap:
             limitations.append(gap)

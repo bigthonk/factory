@@ -103,6 +103,18 @@ def content(project, queue_item, request, settings):
     return dict(project=project, queue_item=queue_item, request=request, test=test)
 
 
+def check_content(value):
+    """Validate content that was read back from the journal or an export."""
+    _fields(value, ("project", "queue_item", "request", "test"), "content")
+    test = dict(value["test"])
+    if test.pop("id") != parse_request(value["request"])["test_id"]:
+        raise ValueError("content: the test is not the requested one")
+    check_test(value["request"]["test_id"], test)
+    if not is_text(value["project"], 128) or not is_text(value["queue_item"], 256):
+        raise ValueError("content: invalid project or queue item")
+    return value
+
+
 @dataclass(frozen=True)
 class Config:
     policy: dict

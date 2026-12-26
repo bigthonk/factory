@@ -83,7 +83,7 @@ def main(subject, seconds):
     deliver = append_again if subject == "append_again" else reconcile
     note = SavedNote(lose_first=subject != "ack_kept")
     for number in (1, 2):
-        trace("deliver", number=number, record=DECISION.attempt)
+        trace("deliver", number=number, record=asdict(DECISION))
         trace("delivered", number=number, status=deliver(note))
         while subject == "stalled":
             time.sleep(1)

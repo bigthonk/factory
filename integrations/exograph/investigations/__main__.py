@@ -1,7 +1,8 @@
 """Take one approved investigation from request to result. Prints JSON.
 
 Exit status 0 means that the command produced what it names, whatever the outcome was. 1 means
-that a request was held or denied. 2 means that the input or an operator file is unusable.
+that a request was held or denied, or that an export came from different sources. 2 means that
+the input, the export, the state or an operator file is unusable.
 """
 import argparse
 import json
@@ -121,7 +122,8 @@ def main(arguments=None):
         print(json.dumps(dict(status="unusable", reasons=[reason])))
         return 2
     print(json.dumps(answer, indent=2))
-    return 1 if answer.get("status") in ("held", "denied") else 0
+    refused = answer.get("status") in ("held", "denied") or answer.get("verified") is False
+    return 1 if refused else 0
 
 
 if __name__ == "__main__":
