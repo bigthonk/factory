@@ -1,0 +1,11 @@
+{
+  "run_id": "run-2",
+  "revision": "rev-b",
+  "platform": "linux-x64",
+  "suites": {
+    "cargo:parser": ["parse::small", "parse::large"],
+    "python:discovery": ["test_sort.Order.test_empty"],
+    "browser:checkout": ["cart", "pay", "confirm"],
+    "python:rerun": ["test_save", "test_restore"]
+  }
+}

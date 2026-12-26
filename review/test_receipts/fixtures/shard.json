@@ -1,0 +1,16 @@
+{
+  "run_id": "run-2",
+  "revision": "rev-b",
+  "platform": "linux-x64",
+  "suite": "browser:checkout",
+  "selection": [
+    "cart",
+    "pay"
+  ],
+  "started_at": "2025-01-01T00:03:00Z",
+  "ended_at": "2025-01-01T00:03:30Z",
+  "state": "finished",
+  "results": {
+    "cart": "passed"
+  }
+}
