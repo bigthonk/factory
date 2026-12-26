@@ -138,9 +138,18 @@ def waiting(item, job=False):
                      "Check dependencies, approvals, concurrency and eligible runner capacity.")
 
 
-def job_result(job):
+def job_result(job, run):
     conclusion = job.get("conclusion")
-    if isinstance(conclusion, str) and conclusion.strip():
+    status = job.get("status")
+    finished = isinstance(conclusion, str) and bool(conclusion.strip())
+    started = job.get("started_at") is not None or status == "in_progress"
+    held = job.get("approval_required") or job.get("concurrency_blocked")
+    if ((finished and status in PENDING) or (started and status in PENDING - {"in_progress"})
+            or (held and (started or finished))
+            or (run["status"] == "completed" and (status in PENDING or (started and not finished)))):
+        return diagnosis("unknown", "conflicting job lifecycle evidence",
+                         "Verify the job and run status on the same attempt.")
+    if finished:
         return diagnosis("completed", "job has a conclusion",
                          "Inspect the job conclusion and any annotations.", conclusion=conclusion)
     if job.get("completed_at") is not None or job.get("status") == "completed":
@@ -151,14 +160,18 @@ def job_result(job):
             timestamp(job["started_at"])
         except ExportError:
             return diagnosis("unknown", "invalid start time", "Verify the attempt timestamps.")
-    if job.get("started_at") is not None or job.get("status") == "in_progress":
+    if started:
         return diagnosis("started", "job started", "Inspect the active job steps.")
     return waiting(job, job=True)
 
 
-def explain(name, attempts, suites, filtered, actions_complete, suites_complete):
+def explain(name, attempts, suites, filtered, actions_complete, suites_complete, unmapped):
     run_ids = {a["run_id"] for a in attempts}
     evidence = dict(run_ids=sorted(run_ids), suite_ids=sorted(s["id"] for s in suites))
+    if unmapped:
+        return diagnosis("unknown", "workflow run has no established PR",
+                         "Verify the PR association for each unmapped run on this SHA.",
+                         unmapped_run_ids=sorted({a["run_id"] for a in unmapped}), **evidence)
     if not actions_complete or any(not a["complete"] for a in attempts):
         return diagnosis("unknown", "incomplete run or job coverage",
                          "Verify Actions read access and all attempt-specific job pages.", **evidence)
@@ -170,6 +183,33 @@ def explain(name, attempts, suites, filtered, actions_complete, suites_complete)
         return diagnosis("unknown", "filter evidence conflicts with activity",
                          "Compare the trigger event and paths on this revision.", **evidence)
 
+    # Inventory is ordered by run and attempt. A suite describes the latest attempt.
+    latest_runs = {a["run_id"]: dict(a) for a in attempts}
+    for suite in suites:
+        item = latest_runs.get(suite["run_id"])
+        if item is None:
+            if suite["run_id"] is not None:
+                return diagnosis("unknown", "suite references a missing run",
+                                 "Verify the linked run is readable and inside the window.", **evidence)
+            if attempts:
+                return diagnosis("unknown", "suite has no established run",
+                                 "Verify the suite to run association and job pages.", **evidence)
+            continue
+        if (suite.get("status") and item["status"] and
+                (suite["status"] == "completed") != (item["status"] == "completed")):
+            return diagnosis("unknown", "suite and run disagree on completion",
+                             "Refresh both records for the same revision.", **evidence)
+        for field in ("approval_required", "concurrency_blocked"):
+            if item[field] is None:
+                item[field] = suite.get(field)
+            elif suite.get(field) is not None and suite[field] != item[field]:
+                return diagnosis("unknown", "suite and run disagree on wait",
+                                 "Refresh approval and concurrency evidence together.", **evidence)
+    for item in latest_runs.values():
+        if item["status"] == "completed" and (item["approval_required"] or item["concurrency_blocked"]):
+            return diagnosis("unknown", "completed run still reports a hold",
+                             "Refresh workflow status and hold evidence together.", **evidence)
+
     matches = [(a, j) for a in attempts for j in a["jobs"].values() if j["name"] == name]
     if matches:
         # Like check_pressure, retain siblings omitted from a partial retry.
@@ -180,45 +220,23 @@ def explain(name, attempts, suites, filtered, actions_complete, suites_complete)
                              "Compare run IDs and matrix names with the required producer.", **evidence)
         attempt, job = selected[0]
         run = attempt["run_id"]
-        # Another producer could still publish a job with this name.
-        latest_runs = {a["run_id"]: a for a in attempts}
-        competing_run = any(r != run and a["status"] != "completed"
-                            for r, a in latest_runs.items())
-        competing_suite = any(s["run_id"] not in run_ids and s.get("status") != "completed"
-                              for s in suites)
-        if competing_run or competing_suite:
-            return diagnosis("unknown", "another run or suite may produce this job",
-                             "Compare pending producers and refresh their job pages.", **evidence)
+        if any((r != run or a["attempt"] > latest) and a["status"] != "completed"
+               for r, a in latest_runs.items()):
+            return diagnosis("unknown", "another run or retry may produce this job",
+                             "Refresh job pages after pending attempts finish.", **evidence)
         labels = job.get("labels")
-        return dict(job_result(job), run_id=run, run_attempt=latest, job_id=job["id"],
+        return dict(job_result(job, latest_runs[run]), run_id=run, run_attempt=latest, job_id=job["id"],
                     suite_ids=sorted(s["id"] for s in suites if s.get("run_id") == run),
                     labels=sorted(set(map(label, array(labels)))) if labels is not None else [])
 
     if not suites_complete:
         return diagnosis("unknown", "incomplete check suite coverage",
                          "Verify Checks read access and all suite pages on this SHA.", **evidence)
-    unlinked = attempts and suites and suites[0].get("run_id") not in run_ids
-    if len(run_ids) > 1 or len(suites) > 1 or unlinked:
+    if len(run_ids) > 1 or len(suites) > 1:
         return diagnosis("unknown", "ambiguous workflow evidence",
                          "Verify the suite to run association and exact workflow identity.", **evidence)
     if attempts or suites:
-        item = attempts[-1] if attempts else suites[0]
-        if not attempts and item.get("run_id") is not None:
-            return diagnosis("unknown", "suite references a missing run",
-                             "Verify the linked run is readable and inside the window.", **evidence)
-        if attempts and suites:
-            suite = suites[0]
-            if (suite.get("status") and item.get("status") and
-                    (suite["status"] == "completed") != (item["status"] == "completed")):
-                return diagnosis("unknown", "suite and run disagree on completion",
-                                 "Refresh both records for the same revision.", **evidence)
-            item = dict(item)
-            for field in ("approval_required", "concurrency_blocked"):
-                if item.get(field) is None:
-                    item[field] = suite.get(field)
-                elif suite.get(field) is not None and suite[field] != item[field]:
-                    return diagnosis("unknown", "suite and run disagree on wait",
-                                     "Refresh approval and concurrency evidence together.", **evidence)
+        item = next(iter(latest_runs.values())) if attempts else suites[0]
         if attempts and item.get("status") == "completed":
             return diagnosis("absent", "workflow completed without this job",
                              "Compare the exact required name with matrix expansion and job conditions.",
@@ -262,9 +280,14 @@ def collect(actions, snapshot, checks=None):
                     "No required checks to inspect for this revision.")))
             for workflow, name in sorted(required):
                 key = repo, pr, revision, workflow
-                complete = actions.get("complete") is True and not runs[repo, None, revision, workflow]
+                complete = actions.get("complete") is True
                 covered = head.get("suites_complete") is True and head.get("suites") is not None
-                detail = explain(name, runs[key], suites[key], key in filtered, complete, covered)
+                observed = {s["id"] for s in suites[key]}
+                if any(links.get((repo, "run", a["run_id"])) not in observed | {None}
+                       for a in runs[key]):
+                    covered = False
+                detail = explain(name, runs[key], suites[key], key in filtered, complete, covered,
+                                 runs[repo, None, revision, workflow])
                 result.append(dict(row, workflow=workflow, name=name, suites_complete=covered, **detail))
         previous = head.get("previous_merge_sha")
         if previous and merge:

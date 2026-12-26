@@ -67,9 +67,11 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.check()["state"], "unknown")
         self.job.update(eligible_idle_runners=0, approval_required=True)
         self.assertEqual(self.check()["state"], "unknown")
-        self.job.update(status="in_progress", started_at="2025-01-01T00:15:00Z")
+        self.job.update(approval_required=False, status="in_progress", started_at="2025-01-01T00:15:00Z")
         self.assertEqual(self.check()["state"], "started")
         self.job.update(conclusion="cancelled")
+        self.assertEqual(self.check()["state"], "unknown")
+        self.job.update(status="completed")
         self.assertEqual(self.check()["conclusion"], "cancelled")
 
     def test_zero_jobs_is_distinct_from_missing_pages(self):
@@ -89,6 +91,18 @@ class WaitTests(unittest.TestCase):
         self.run["concurrency_blocked"] = False
         self.assertEqual(self.check()["state"], "unknown")
         self.run["status"] = "completed"
+        self.assertEqual(self.check()["state"], "unknown")
+
+    def test_completed_run_with_a_hold_is_inconsistent(self):
+        self.run.update(status="completed", pages=[dict(total_count=0, jobs=[])])
+        self.assertEqual(self.check()["state"], "absent")
+        suite = self.head["suites"].pop(2)
+        self.assertEqual(self.check()["state"], "unknown")
+        self.head["suites"].insert(2, suite)
+        self.run["approval_required"] = True
+        self.assertEqual(self.check()["state"], "unknown")
+        del self.run["approval_required"]
+        self.head["suites"][2]["concurrency_blocked"] = True
         self.assertEqual(self.check()["state"], "unknown")
 
     def test_permissions_and_absent_policy(self):
@@ -131,6 +145,17 @@ class WaitTests(unittest.TestCase):
                                         status="pending"))
         self.assertEqual(self.check("test (a)")["state"], "unknown")
 
+    def test_completed_suite_with_unobserved_jobs_is_ambiguous(self):
+        self.run["status"] = "completed"
+        self.assertEqual(self.check()["state"], "unknown")
+        self.job.update(status="completed", conclusion="success")
+        self.assertEqual(self.check()["state"], "completed")
+        suite = dict(id=109, workflow="ci", head_sha="merge-new", status="completed")
+        self.head["suites"].append(suite)
+        self.assertEqual(self.check()["state"], "unknown")
+        suite["run_id"] = 99
+        self.assertEqual(self.check()["state"], "unknown")
+
     def test_out_of_window_and_missing_run(self):
         self.actions["end"] = self.run["requested_at"]
         self.assertEqual(self.check()["reason"], "suite references a missing run")
@@ -139,10 +164,18 @@ class WaitTests(unittest.TestCase):
     def test_repeated_pages_and_partial_retry(self):
         self.run["pages"].append(deepcopy(self.page))
         self.assertEqual(self.check()["job_id"], 5)
-        retry = dict(self.run, run_attempt=2, pages=[dict(total_count=1, jobs=[
-            dict(id=6, name="test (b)", conclusion="success")])])
+        self.run["status"] = "completed"
+        self.page["jobs"][-1] = dict(id=5, name="test (b)", conclusion="failure")
+        self.run["pages"] = [self.page]
+        retry = dict(self.run, run_attempt=2, status="waiting", approval_required=True,
+                     pages=[dict(total_count=0, jobs=[])])
         self.actions["attempts"].append(retry)
+        self.assertEqual(self.check()["state"], "unknown")
+        retry.update(status="in_progress", approval_required=False, pages=[dict(
+            total_count=1, jobs=[dict(id=6, name="test (b)", conclusion="success")])])
         self.assertEqual(self.check()["job_id"], 6)
+        self.assertEqual(self.check("test (a)")["state"], "unknown")
+        retry["status"] = "completed"
         self.assertEqual(self.check("test (a)")["job_id"], 4)
         retry["run_attempt"] = 3
         self.assertEqual(self.check()["reason"], "missing earlier attempt")
@@ -154,6 +187,8 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.check()["reason"], "ambiguous job")
         other["pr"] = None
         self.assertEqual(self.check()["state"], "unknown")
+        self.assertEqual(self.check()["unmapped_run_ids"], [20])
+        self.assertIn("PR association", self.check()["next_check"])
         other["pr"] = 2
         self.assertEqual(self.check()["job_id"], 5)
         other.update(pr=1, repository="sample/other")

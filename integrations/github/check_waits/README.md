@@ -83,11 +83,11 @@ lookup, writes, reruns, approvals or merge authority.
 ## Limits
 
 Matching uses repository, PR, exact SHA, workflow and exact job name. Within
-one run the latest attempt containing that job wins, preserving siblings
-on partial retries. Multiple matching runs or duplicate names in the selected
-attempt are ambiguous. An unfinished second run or unlinked suite on the
-same workflow and SHA could still publish that name. The diagnosis then
-remains unknown even if pressure already sees a match.
+one run the latest attempt containing that job wins. A completed partial
+retry preserves siblings. An unfinished retry could still publish a missing
+sibling. Multiple matching runs, duplicate names within the selected attempt,
+unmapped PRs, additional unfinished runs and suites with unobserved runs
+can all leave the diagnosis unknown even if pressure already sees a match.
 Missing attempts, incomplete coverage and unconfirmed
 queue causes give `unknown`. Conflicting identities reject the export.
 A job conclusion, even skipped or cancelled, records completion without
