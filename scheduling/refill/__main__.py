@@ -22,11 +22,10 @@ def render(report):
         else:
             action = (f"refill in ~{forecast['minutes']:g} min "
                       f"({forecast['faster_minutes']:g}–{forecast['slower_minutes']:g} min)")
-        age = forecast["sample_age"]
-        history = "unknown" if age is None else f"{age} min"
+        history = forecast["sample_problem"] or f"age {forecast['sample_age']} min"
         yield (f"{name}  {stock['open']} open, {stock['ready']} ready, "
                f"{stock['independent']}/{row['target']} independent  "
-               f"{action}  start sample age {history}")
+               f"{action}  start sample {history}")
 
 
 def main():

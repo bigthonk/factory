@@ -91,11 +91,14 @@ three because it also limits starts by available slots.
    can invalidate it.
 
 Use `null` for denied, partial or unavailable exports or observation times.
-Reserve `{}` and `[]` for verified empty collections. Missing, future or
+An explicit `null` in `claims`, `tasks` or `completed` also marks the inventory
+unknown. Keep all required keys. Reserve `{}` and `[]` for verified empty
+collections. Missing, future or
 more than three minutes old inventory, or a claim with empty scopes, yields
 `unknown` with null counts and deficit. Missing or out-of-date history
 suppresses a rate projection, as do zero starts and samples below three
 distinct starts. Current inventory can still establish a deficit.
 Silent omissions, stale timestamps presented as current and inconsistent
-aliases cannot be detected. Malformed input such as repeated JSON keys
-exits 2. A report, including an unknown result, exits 0.
+aliases cannot be detected. Malformed input such as misspelled, omitted
+or repeated required keys exits 2 even for stale observations. A report,
+including an unknown result, exits 0.

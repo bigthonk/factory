@@ -10,6 +10,7 @@ import unittest
 
 from dispatcher.plan import SAMPLE
 from examples.replay.replay import SAMPLE as EVENTS
+from scheduling.refill.__main__ import render
 from scheduling.refill.example import example, project
 from scheduling.refill.report import preview
 
@@ -161,6 +162,37 @@ class Refill(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.berry_report()
 
+    def test_missing_history_label_even_with_recent_timestamp(self):
+        for key in ("events", "start"):
+            data = example()
+            data["history"][key] = None
+            report = preview(data, 60)
+            self.assertEqual(report["projects"]["demo/apple"]["deficit"], 18)
+            self.assertIn("start sample missing", next(render(report)))
+            self.assertIsNone(report["projects"]["demo/berry"]["forecast"]["minutes"])
+
+    def test_invalid_history_even_when_stale_or_incomplete(self):
+        for changes in (dict(start="bad"), dict(start=57), dict(events="bad"),
+                        dict(events=[{}]), dict(start=False, observed=None),
+                        dict(events={}, observed=61)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.data["history"] = dict(start=1, observed=56, events=[]) | changes
+                self.berry_report()
+
+    def test_bad_dispatcher_fields_even_when_stale_or_incomplete(self):
+        for field in ("claims", "tasks", "completed", "budget_remaining"):
+            with self.subTest(field=field):
+                snapshot = project(1)["dispatcher"]
+                self.berry["dispatcher"] = snapshot
+                snapshot["claims"] = None
+                self.assertEqual(self.berry_report()["unknown"], {"claims": "missing"})
+                snapshot.pop(field)
+                with self.assertRaisesRegex(ValueError, "missing fields"):
+                    self.berry_report()
+                snapshot["typo"] = []
+                with self.assertRaisesRegex(ValueError, "unknown fields"):
+                    self.berry_report(64)
+
     def test_cli_isolated_home(self):
         with TemporaryDirectory() as home:
             def run(*args):
@@ -174,6 +206,12 @@ class Refill(unittest.TestCase):
             self.assertIn("REFILL NOW +18", run(path, "--minute", "60").stdout)
             stale = run(path, "--minute", "64", "--json")
             self.assertEqual(json.loads(stale.stdout), preview(self.data, 64))
+            snapshot = self.berry["dispatcher"]
+            snapshot["claim"] = snapshot.pop("claims")
+            path.write_text(json.dumps(self.data), encoding="utf-8")
+            typo = run(path, "--minute", "60")
+            self.assertEqual((typo.returncode, typo.stdout), (2, ""))
+            self.assertIn("missing fields", typo.stderr)
             path.write_text('{"projects": {}, "projects": {}}', encoding="utf-8")
             invalid = run(path, "--minute", "60")
             self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))

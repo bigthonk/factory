@@ -38,15 +38,16 @@ def starts(history, projects, now):
     if history is None:
         return Sample(None, "missing")
     dispatch.fields(history, "history", ("start", "observed", "events"))
-    minutes_old = age(now, history["observed"])
-    if problem(minutes_old) or history["events"] is None or history["start"] is None:
-        return Sample(minutes_old, problem(minutes_old) or "missing")
-    start = dispatch.integer(history["start"], "start")
-    end = history["observed"]
-    if end < start or not isinstance(history["events"], list):
+    start, end, events = history["start"], history["observed"], history["events"]
+    minutes_old = age(now, end)
+    if start is not None:
+        dispatch.integer(start, "start")
+        if end is not None and end < start:
+            raise ValueError("invalid history window")
+    if events is not None and not isinstance(events, list):
         raise ValueError("invalid start history")
     seen, issues = {}, set()
-    for row in history["events"]:
+    for row in events or ():
         dispatch.fields(row, "event", ("id", "project", "issue", "kind", "minute"), ("worker",))
         dispatch.names([row["id"], row["project"], row["issue"]], "event IDs")
         if "worker" in row:
@@ -54,12 +55,17 @@ def starts(history, projects, now):
         if row["project"] not in projects or row["kind"] not in (
                 "started", "passed", "review", "landed"):
             raise ValueError("unknown project or event kind")
-        if not start <= dispatch.integer(row["minute"], "event minute") <= end:
+        minute = dispatch.integer(row["minute"], "event minute")
+        if (start is not None and minute < start) or (end is not None and minute > end):
             raise ValueError("event outside history window")
         if seen.setdefault(row["id"], row) != row:
             raise ValueError("conflicting event ID")
         if row["kind"] == "started":
             issues.add((row["project"], row["issue"]))
+    if start is None or events is None:
+        return Sample(minutes_old, "missing")
+    if problem(minutes_old):
+        return Sample(minutes_old, problem(minutes_old))
     return Sample(minutes_old, window=end - start + 1, counts=Counter(repo for repo, _ in issues))
 
 
@@ -84,20 +90,31 @@ def forecast(sample, project, inventory, target, snapshot_age):
                 faster_minutes=eta(n + 1), slower_minutes=eta(n - 1))
 
 
-def inventory(queue, snapshot):
-    """Partition open issues, then measure compatible depth without a slot cap."""
-    tasks, claims, completed = dispatch.load(snapshot)
+def inventory(queue, snapshot, unknown):
+    """Validate supplied data even when some observations are unavailable."""
+    for issue, state in (queue or {}).items():
+        dispatch.names([issue], "queue issue")
+        if state is not None and state not in ("approved", *HOLDS):
+            raise ValueError("unknown queue state")
+    if snapshot is None:
+        return None
+    # Only explicit null collections are unavailable. Keep omitted keys
+    # missing so the dispatcher rejects them. Never plan with placeholders.
+    missing = {key: [] for key in ("claims", "tasks", "completed")
+               if key in snapshot and snapshot[key] is None}
+    tasks, claims, completed = dispatch.load({**snapshot, **missing})
+    unknown.update(dict.fromkeys(missing, "missing"))
+    if unknown:
+        return None
     if set(queue) & completed:
         raise ValueError("open issue also completed")
     if any(not (claim["reads"] or claim["writes"]) for claim in claims.values()):
+        unknown["claims"] = "missing_scope"
         return None
 
     excluded = {}
     candidates = []
     for issue, state in sorted(queue.items()):
-        dispatch.names([issue], "queue issue")
-        if state is not None and state not in ("approved", *HOLDS):
-            raise ValueError("unknown queue state")
         if issue in claims:
             excluded[issue] = dict(category="claimed", reasons=["already_claimed"])
         elif state != "approved":
@@ -159,16 +176,7 @@ def preview(data, now):
                 unknown[key] = "missing"
             elif not isinstance(source[key], dict):
                 raise ValueError("invalid project export")
-        snapshot = source["dispatcher"]
-        if snapshot is not None:
-            for field in ("claims", "tasks", "completed"):
-                if snapshot.get(field) is None:
-                    unknown[field] = "missing"
-        stock = None
-        if not unknown:
-            stock = inventory(source["queue"], snapshot)
-            if stock is None:
-                unknown["claims"] = "missing_scope"
+        stock = inventory(source["queue"], source["dispatcher"], unknown)
         count = stock["independent"] if stock else None
         deficit = None if count is None else max(0, target - count)
         status = "unknown" if unknown else "refill" if deficit else "healthy"
