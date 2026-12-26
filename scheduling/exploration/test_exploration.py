@@ -89,6 +89,9 @@ class Exploration(unittest.TestCase):
             observe(trial, 296)
             trial.begin(297, sample, readings(297), priority=priority, reservations=reservations)
             self.assertIn("unknown", trial.claim(297, *ROUTE, CANDIDATE))
+            if sample is None:
+                self.assertEqual(trial.demand(297 * 60), 0)
+                self.assertEqual(trial.claim(297, *ROUTE, CANDIDATE), "unknown capacity")
             self.assertFalse(trial.jobs)
 
     def test_missing_stale_conflicting_or_paid_evidence(self):

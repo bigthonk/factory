@@ -22,7 +22,9 @@ The same priority build needs the only general slot 15 seconds into minute
 investigation. Only one starts when enabled. The first step writes a decision
 and loses the acknowledgement. The second retries the same key in a disposable
 set. Each step reserves three tokens, then charges one per lookup and one
-per insertion. The observed single save refutes duplication **in this fixture**.
+per insertion. The set is idempotent by construction, so the observed single
+save refutes duplication **in this fixture**. A store that permits duplicate
+saves is outside this scheduling example.
 
 | Simulated policy | Unused 5h tokens at first and second close | Priority wait | Additional paid cost | Completed experiments |
 | --- | --- | --- | --- | --- |

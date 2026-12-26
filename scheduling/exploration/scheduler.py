@@ -121,7 +121,7 @@ class Scheduler:
         with self.lock:
             if not natural(second) or second // 60 != self.now:
                 raise ValueError("arrival outside current minute")
-            self.blocked = "priority demand"
+            self.blocked = self.blocked or "priority demand"
             return (self.now + 1) * 60 - second if self.active else 0
 
     def claim(self, now, project, provider, text):
