@@ -1,0 +1,866 @@
+"""Verify review and deterministic check artifacts against exact Git revision bindings.
+
+This module is strictly read-only and advisory: it never approves, merges, or modifies
+Git refs, configuration, or branch protection.
+"""
+
+from .git_snapshot import GitUnavailable, ReadOnlyGitContext, valid_oid
+from .inputs import normalize_generated_inputs
+
+REVIEW_VERDICTS = ("approved", "clean", "changes_requested", "commented")
+POSITIVE_VERDICTS = ("approved", "clean")
+CHECK_OUTCOMES = ("passed", "failed", "inconclusive", "missing", "pending", "unknown")
+CHECK_SCOPES = ("candidate_tree", "revision", "head_tree")
+
+
+def _nonempty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _identity(value):
+    return value.strip().casefold()
+
+
+def _boundary_check(artifact, target_boundary):
+    """Return None when access boundary matches, or a (status, reason) pair."""
+    art_boundary = artifact.get("access_boundary")
+    if target_boundary is None:
+        if art_boundary is None:
+            return None
+        if not _nonempty_str(art_boundary):
+            return "missing_data", "invalid_access_boundary"
+        return None
+    if art_boundary is None:
+        return "missing_data", "missing_access_boundary"
+    if not _nonempty_str(art_boundary):
+        return "missing_data", "invalid_access_boundary"
+    if art_boundary != target_boundary:
+        return "boundary_rejected", "access_boundary_mismatch"
+    return None
+
+
+def _applicable_target_inputs(target_inputs, artifact_kind):
+    """Return current target inputs that apply to this artifact kind ('review' or 'checks')."""
+    return {
+        name: spec["sha256"]
+        for name, spec in target_inputs.items()
+        if spec["applies_to"] in ("all", artifact_kind)
+    }
+
+
+def _compare_generated_inputs(artifact, target_inputs, artifact_kind):
+    """Compare artifact generated_inputs against current target generated_inputs.
+
+    Distinguishes missing data (required current digest unavailable or artifact omitted
+    generated_inputs while current inputs apply) from changed/unbound inputs (stale).
+    """
+    applicable = _applicable_target_inputs(target_inputs, artifact_kind)
+    raw = artifact.get("generated_inputs")
+    if raw is None:
+        if applicable:
+            return {
+                "status": "missing_data",
+                "changed": [],
+                "unbound": sorted(applicable),
+                "missing_current": [],
+                "reasons": ["missing_artifact_generated_inputs"],
+            }
+        return {
+            "status": "match",
+            "changed": [],
+            "unbound": [],
+            "missing_current": [],
+            "reasons": [],
+        }
+
+    try:
+        bound = normalize_generated_inputs(raw, allow_scope=False)
+    except ValueError:
+        return {
+            "status": "missing_data",
+            "changed": [],
+            "unbound": [],
+            "missing_current": [],
+            "reasons": ["invalid_artifact_generated_inputs"],
+        }
+
+    changed = []
+    missing_current = []
+    unbound = []
+    for name, expected_sha in sorted(bound.items()):
+        if name not in target_inputs:
+            missing_current.append(name)
+        elif target_inputs[name]["sha256"] != expected_sha:
+            changed.append(name)
+    for name in sorted(applicable):
+        if name not in bound:
+            unbound.append(name)
+
+    reasons = []
+    if changed:
+        reasons.append("generated_input_changed")
+    if unbound:
+        reasons.append("generated_input_unbound")
+    if missing_current:
+        reasons.append("missing_current_generated_input")
+
+    if changed or unbound:
+        status = "stale"
+    elif missing_current:
+        status = "missing_data"
+    else:
+        status = "match"
+    return {
+        "status": status,
+        "changed": changed,
+        "unbound": unbound,
+        "missing_current": missing_current,
+        "reasons": reasons,
+    }
+
+
+def _collect_dismissals(dismissals):
+    """Index external dismissal records by review_id."""
+    indexed = {}
+    if dismissals is None:
+        return indexed
+    if not isinstance(dismissals, list):
+        raise ValueError("dismissals must be a list")
+    for entry in dismissals:
+        if not isinstance(entry, dict) or not _nonempty_str(entry.get("review_id")):
+            raise ValueError("each dismissal must be an object with non-empty 'review_id'")
+        review_id = entry["review_id"]
+        if review_id in indexed:
+            raise ValueError(f"duplicate dismissal for review_id {review_id!r}")
+        indexed[review_id] = {
+            "by": entry.get("by") if _nonempty_str(entry.get("by")) else None,
+            "reason": entry.get("reason") if _nonempty_str(entry.get("reason")) else "dismissed",
+        }
+    return indexed
+
+
+def _compute_git_changes(ctx, target, reviewed_base, reviewed_head, reviewed_candidate_tree):
+    """Describe exactly what changed in Git since an artifact's recorded coordinates."""
+    object_format = target["object_format"]
+    base_changed = reviewed_base != target["base"] if reviewed_base is not None else None
+    head_changed = reviewed_head != target["head"] if reviewed_head is not None else None
+    candidate_tree_changed = (
+        reviewed_candidate_tree != target["candidate_tree"]
+        if reviewed_candidate_tree is not None and target["candidate_tree"] is not None
+        else None
+    )
+
+    base_relation = None
+    reviewed_base_in_repo = None
+    if reviewed_base is not None and valid_oid(reviewed_base, object_format):
+        base_relation, reviewed_base_in_repo = ctx.classify_commit_change(reviewed_base, target["base"])
+
+    head_relation = None
+    reviewed_head_in_repo = None
+    if reviewed_head is not None and valid_oid(reviewed_head, object_format):
+        head_relation, reviewed_head_in_repo = ctx.classify_commit_change(reviewed_head, target["head"])
+
+    base_changed_paths = None
+    if base_changed is False:
+        base_changed_paths = []
+    elif base_changed and reviewed_base_in_repo:
+        base_changed_paths = ctx.diff_tree_paths(ctx.tree_of(reviewed_base), target["base_tree"])
+
+    reconstructed_match = None
+    changed_paths_since = None
+    diff_unavailable_reason = None
+
+    if target["candidate_tree"] is not None and reviewed_candidate_tree is not None:
+        if reviewed_candidate_tree == target["candidate_tree"]:
+            changed_paths_since = []
+        else:
+            # First check if the reviewed candidate tree is directly in the object store.
+            tree_available = ctx.tree_exists(reviewed_candidate_tree)
+            if not tree_available and reviewed_base_in_repo and reviewed_head_in_repo:
+                # Reconstruct the synthetic merge tree in scratch_objects without mutating source.
+                try:
+                    m_status, reconstructed, _ = ctx.merge_tree(reviewed_base, reviewed_head)
+                except GitUnavailable:
+                    m_status, reconstructed = "unavailable", None
+                if m_status == "ok" and reconstructed is not None:
+                    reconstructed_match = reconstructed == reviewed_candidate_tree
+                    if reconstructed_match:
+                        tree_available = True
+            if tree_available:
+                changed_paths_since = ctx.diff_tree_paths(
+                    reviewed_candidate_tree, target["candidate_tree"]
+                )
+            else:
+                diff_unavailable_reason = (
+                    "claimed_candidate_tree_does_not_match_reviewed_revisions"
+                    if reconstructed_match is False
+                    else "reviewed_tree_not_in_repo"
+                )
+
+        # Even when candidate_tree matches target, verify the artifact's claimed base+head
+        # actually produce that candidate_tree if both commits are present locally.
+        if (
+            reconstructed_match is None
+            and reviewed_base_in_repo
+            and reviewed_head_in_repo
+            and reviewed_base is not None
+            and reviewed_head is not None
+        ):
+            try:
+                m_status, reconstructed, _ = ctx.merge_tree(reviewed_base, reviewed_head)
+                if m_status == "ok":
+                    reconstructed_match = reconstructed == reviewed_candidate_tree
+                elif m_status == "conflict":
+                    reconstructed_match = False
+            except GitUnavailable:
+                reconstructed_match = None
+
+    tree_repeated = bool(head_changed) and candidate_tree_changed is False
+    return {
+        "base_changed": base_changed,
+        "base_relation": base_relation,
+        "reviewed_base_in_repo": reviewed_base_in_repo,
+        "base_changed_paths": base_changed_paths,
+        "head_changed": head_changed,
+        "head_relation": head_relation,
+        "reviewed_head_in_repo": reviewed_head_in_repo,
+        "candidate_tree_changed": candidate_tree_changed,
+        "tree_repeated": tree_repeated,
+        "changed_paths_since_review": changed_paths_since,
+        "diff_unavailable_reason": diff_unavailable_reason,
+        "claimed_tree_matches_revisions": reconstructed_match,
+    }
+
+
+def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
+    if not isinstance(artifact, dict):
+        raise ValueError("each review artifact must be a JSON object")
+    art_id = artifact.get("id")
+    if not _nonempty_str(art_id):
+        raise ValueError("each review artifact must have a non-empty 'id'")
+
+    base_entry = {
+        "id": art_id,
+        "kind": artifact.get("kind", "review"),
+        "reviewer": artifact.get("reviewer") if _nonempty_str(artifact.get("reviewer")) else None,
+        "verdict": artifact.get("verdict"),
+        "dismissed": False,
+        "dismissal": None,
+        "status": None,
+        "counts_as_current": False,
+        "must_repeat": True,
+        "invalidation_reasons": [],
+        "changes_since": None,
+        "generated_inputs_check": None,
+        "superseded_by": None,
+    }
+
+    boundary_err = _boundary_check(artifact, target["access_boundary"])
+    if boundary_err is not None:
+        base_entry["status"] = boundary_err[0]
+        base_entry["invalidation_reasons"] = [boundary_err[1]]
+        return base_entry
+
+    # Validate dismissal fields strictly (fail closed on malformed dismissal metadata).
+    if "dismissed" in artifact and type(artifact["dismissed"]) is not bool:
+        base_entry["status"] = "missing_data"
+        base_entry["invalidation_reasons"] = ["invalid_dismissed_flag"]
+        return base_entry
+    if "state" in artifact and artifact["state"] not in ("active", "dismissed"):
+        base_entry["status"] = "missing_data"
+        base_entry["invalidation_reasons"] = ["invalid_review_state"]
+        return base_entry
+
+    # Check dismissal state before anything else: a dismissed review can never count as current.
+    inline_dismissed = artifact.get("dismissed") is True or artifact.get("state") == "dismissed"
+    external_dismissal = dismissal_map.get(art_id)
+    if inline_dismissed or external_dismissal is not None:
+        dismissal_detail = external_dismissal or {
+            "by": artifact.get("dismissed_by") if _nonempty_str(artifact.get("dismissed_by")) else None,
+            "reason": (
+                artifact.get("dismissed_reason")
+                if _nonempty_str(artifact.get("dismissed_reason"))
+                else "dismissed"
+            ),
+        }
+        base_entry["dismissed"] = True
+        base_entry["dismissal"] = dismissal_detail
+        base_entry["status"] = "dismissed"
+        base_entry["invalidation_reasons"] = ["review_dismissed"]
+        if (
+            target["git_status"] == "ok"
+            and valid_oid(artifact.get("base"), target["object_format"])
+            and valid_oid(artifact.get("head"), target["object_format"])
+            and valid_oid(artifact.get("candidate_tree"), target["object_format"])
+        ):
+            base_entry["changes_since"] = _compute_git_changes(
+                ctx, target, artifact["base"], artifact["head"], artifact["candidate_tree"]
+            )
+        return base_entry
+
+    if target["git_status"] == "missing_data":
+        base_entry["status"] = "missing_data"
+        base_entry["invalidation_reasons"] = [target.get("reason", "git_unavailable")]
+        return base_entry
+
+    if target["git_status"] == "conflict":
+        base_entry["status"] = "stale"
+        base_entry["invalidation_reasons"] = ["merge_conflict"]
+        if (
+            valid_oid(artifact.get("base"), target["object_format"])
+            and valid_oid(artifact.get("head"), target["object_format"])
+        ):
+            base_entry["changes_since"] = _compute_git_changes(
+                ctx, target, artifact["base"], artifact["head"], artifact.get("candidate_tree")
+            )
+        return base_entry
+
+    # Validate required review metadata and exact OID bindings.
+    fmt = target["object_format"]
+    missing_reasons = []
+    if not _nonempty_str(artifact.get("reviewer")):
+        missing_reasons.append("missing_reviewer")
+    verdict = artifact.get("verdict")
+    if verdict not in REVIEW_VERDICTS:
+        missing_reasons.append("missing_or_invalid_verdict")
+    for field in ("base", "head", "candidate_tree"):
+        val = artifact.get(field)
+        if val is None:
+            missing_reasons.append(f"missing_{field}")
+        elif not valid_oid(val, fmt):
+            missing_reasons.append(f"non_exact_{field}")
+    if "unresolved_findings" in artifact:
+        uf = artifact["unresolved_findings"]
+        if type(uf) is not int or uf < 0:
+            missing_reasons.append("invalid_unresolved_findings")
+
+    if missing_reasons:
+        base_entry["status"] = "missing_data"
+        base_entry["invalidation_reasons"] = missing_reasons
+        return base_entry
+
+    # Enforce independent reviewer boundary when authors are supplied.
+    if _identity(artifact["reviewer"]) in author_ids:
+        base_entry["status"] = "boundary_rejected"
+        base_entry["invalidation_reasons"] = ["non_independent_reviewer"]
+        return base_entry
+
+    changes = _compute_git_changes(
+        ctx, target, artifact["base"], artifact["head"], artifact["candidate_tree"]
+    )
+    inputs_check = _compare_generated_inputs(artifact, target["generated_inputs"], "review")
+    base_entry["changes_since"] = changes
+    base_entry["generated_inputs_check"] = inputs_check
+
+    reasons = []
+    if changes["claimed_tree_matches_revisions"] is False:
+        reasons.append("candidate_tree_mismatch_for_claimed_revisions")
+    if changes["base_changed"]:
+        reasons.append("base_changed")
+    if changes["head_changed"]:
+        reasons.append("head_changed")
+        if changes["head_relation"] in ("rewritten_or_diverged", "rewound"):
+            reasons.append("head_rewritten")
+    if changes["candidate_tree_changed"]:
+        reasons.append("candidate_tree_changed")
+    if changes["tree_repeated"]:
+        reasons.append("repeated_tree_with_new_head")
+    reasons.extend(inputs_check["reasons"])
+
+    if changes["claimed_tree_matches_revisions"] is False:
+        base_entry["status"] = "stale"
+        base_entry["invalidation_reasons"] = reasons
+        return base_entry
+
+    if (
+        changes["base_changed"]
+        or changes["head_changed"]
+        or changes["candidate_tree_changed"]
+        or inputs_check["status"] == "stale"
+    ):
+        base_entry["status"] = "stale"
+        base_entry["invalidation_reasons"] = reasons
+        return base_entry
+
+    if inputs_check["status"] == "missing_data":
+        base_entry["status"] = "missing_data"
+        base_entry["invalidation_reasons"] = reasons
+        return base_entry
+
+    # Exact match on access_boundary, base, head, candidate_tree, generated_inputs, and not dismissed.
+    unresolved = artifact.get("unresolved_findings", 0)
+    if verdict == "changes_requested" or unresolved > 0:
+        base_entry["status"] = "current_negative"
+        base_entry["counts_as_current"] = True
+        base_entry["must_repeat"] = False
+        base_entry["invalidation_reasons"] = []
+        return base_entry
+
+    if verdict in POSITIVE_VERDICTS:
+        base_entry["status"] = "current_positive"
+        base_entry["counts_as_current"] = True
+        base_entry["must_repeat"] = False
+        base_entry["invalidation_reasons"] = []
+        return base_entry
+
+    # verdict == "commented"
+    base_entry["status"] = "current_non_approving"
+    base_entry["counts_as_current"] = False
+    base_entry["must_repeat"] = True
+    base_entry["invalidation_reasons"] = ["non_approving_review_verdict"]
+    return base_entry
+
+
+def _evaluate_check(ctx, artifact, target):
+    if not isinstance(artifact, dict):
+        raise ValueError("each deterministic evidence artifact must be a JSON object")
+    art_id = artifact.get("id")
+    name = artifact.get("name")
+    if not _nonempty_str(art_id) or not _nonempty_str(name):
+        raise ValueError("each deterministic evidence artifact must have non-empty 'id' and 'name'")
+
+    scope = artifact.get("binding_scope")
+    deterministic = artifact.get("deterministic")
+    outcome = artifact.get("outcome")
+
+    entry = {
+        "id": art_id,
+        "name": name,
+        "kind": artifact.get("kind", "deterministic_check"),
+        "deterministic": deterministic is True,
+        "binding_scope": scope,
+        "outcome": outcome,
+        "status": None,
+        "remains_valid": False,
+        "reused_across_revision_change": False,
+        "needs_refresh": True,
+        "invalidation_reasons": [],
+        "changes_since": None,
+        "generated_inputs_check": None,
+        "superseded_by": None,
+    }
+
+    boundary_err = _boundary_check(artifact, target["access_boundary"])
+    if boundary_err is not None:
+        entry["status"] = boundary_err[0]
+        entry["invalidation_reasons"] = [boundary_err[1]]
+        return entry
+
+    if target["git_status"] == "missing_data":
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = [target.get("reason", "git_unavailable")]
+        return entry
+
+    if target["git_status"] == "conflict":
+        entry["status"] = "stale"
+        entry["invalidation_reasons"] = ["merge_conflict"]
+        return entry
+
+    if outcome not in CHECK_OUTCOMES:
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = ["missing_or_invalid_outcome"]
+        return entry
+
+    if outcome in ("inconclusive", "missing", "pending", "unknown"):
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = [f"check_outcome_{outcome}"]
+        return entry
+
+    if scope not in CHECK_SCOPES:
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = ["missing_or_invalid_binding_scope"]
+        return entry
+
+    if type(deterministic) is not bool:
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = ["missing_deterministic_flag"]
+        return entry
+
+    fmt = target["object_format"]
+    required_oids = {
+        "candidate_tree": ("candidate_tree",),
+        "revision": ("base", "head", "candidate_tree"),
+        "head_tree": ("head_tree",),
+    }[scope]
+    if not deterministic:
+        # Non-deterministic checks cannot be carried across commit changes; require full revision binding.
+        required_oids = ("base", "head", "candidate_tree")
+
+    missing_reasons = []
+    for field in required_oids:
+        val = artifact.get(field)
+        if val is None:
+            missing_reasons.append(f"missing_{field}")
+        elif not valid_oid(val, fmt):
+            missing_reasons.append(f"non_exact_{field}")
+    # Also validate optional OIDs if provided so malformed OIDs are never silently ignored.
+    for opt_field in ("base", "head", "candidate_tree", "head_tree"):
+        if opt_field not in required_oids and artifact.get(opt_field) is not None:
+            if not valid_oid(artifact[opt_field], fmt):
+                missing_reasons.append(f"non_exact_{opt_field}")
+
+    if missing_reasons:
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = missing_reasons
+        return entry
+
+    reviewed_base = artifact.get("base")
+    reviewed_head = artifact.get("head")
+    reviewed_ctree = artifact.get("candidate_tree")
+    changes = _compute_git_changes(ctx, target, reviewed_base, reviewed_head, reviewed_ctree)
+    inputs_check = _compare_generated_inputs(artifact, target["generated_inputs"], "checks")
+    entry["changes_since"] = changes
+    entry["generated_inputs_check"] = inputs_check
+
+    reasons = []
+    if changes["claimed_tree_matches_revisions"] is False:
+        reasons.append("candidate_tree_mismatch_for_claimed_revisions")
+
+    if not deterministic:
+        if changes["base_changed"]:
+            reasons.append("base_changed")
+        if changes["head_changed"]:
+            reasons.append("head_changed")
+        if changes["candidate_tree_changed"]:
+            reasons.append("candidate_tree_changed")
+        if changes["base_changed"] or changes["head_changed"] or changes["candidate_tree_changed"]:
+            reasons.append("non_deterministic_evidence")
+    elif scope == "candidate_tree":
+        if changes["candidate_tree_changed"]:
+            reasons.append("candidate_tree_changed")
+    elif scope == "revision":
+        if changes["base_changed"]:
+            reasons.append("base_changed")
+        if changes["head_changed"]:
+            reasons.append("head_changed")
+            if changes["head_relation"] in ("rewritten_or_diverged", "rewound"):
+                reasons.append("head_rewritten")
+        if changes["candidate_tree_changed"]:
+            reasons.append("candidate_tree_changed")
+    elif scope == "head_tree":
+        if reviewed_head is not None and ctx.commit_exists(reviewed_head):
+            if ctx.tree_of(reviewed_head) != artifact["head_tree"]:
+                reasons.append("head_tree_mismatch_for_claimed_head")
+        if target["candidate_tree"] != target["head_tree"]:
+            reasons.append("head_tree_does_not_match_candidate_tree")
+        if artifact["head_tree"] != target["candidate_tree"]:
+            reasons.append("candidate_tree_changed")
+
+    reasons.extend(inputs_check["reasons"])
+
+    if reasons:
+        # Distinguish pure missing current generated input from known staleness.
+        if (
+            inputs_check["status"] == "missing_data"
+            and set(reasons) == set(inputs_check["reasons"])
+        ):
+            entry["status"] = "missing_data"
+        else:
+            entry["status"] = "stale"
+        entry["invalidation_reasons"] = reasons
+        return entry
+
+    # Deterministic check is valid for the exact current target!
+    entry["remains_valid"] = True
+    entry["needs_refresh"] = False
+    if (
+        deterministic
+        and scope in ("candidate_tree", "head_tree")
+        and (changes["head_changed"] is True or changes["base_changed"] is True)
+    ):
+        entry["reused_across_revision_change"] = True
+    entry["status"] = "current_valid" if outcome == "passed" else "current_negative"
+    return entry
+
+
+def _reconcile_checks(check_entries):
+    """Group checks by logical name, mark superseded stale runs, and detect contradictions."""
+    by_name = {}
+    for entry in check_entries:
+        by_name.setdefault(entry["name"], []).append(entry)
+
+    reusable = []
+    to_refresh = []
+    negative = []
+    missing = []
+    boundary_rejected = []
+    contradictions = []
+
+    for name, items in sorted(by_name.items()):
+        current_valid = [c for c in items if c["status"] == "current_valid"]
+        current_neg = [c for c in items if c["status"] == "current_negative"]
+
+        if current_valid and current_neg:
+            # Deterministic checks disagree on the exact same target -> cannot trust as valid.
+            for item in current_valid + current_neg:
+                item["status"] = "missing_data"
+                item["remains_valid"] = False
+                item["needs_refresh"] = True
+                if "conflicting_deterministic_results" not in item["invalidation_reasons"]:
+                    item["invalidation_reasons"].append("conflicting_deterministic_results")
+            contradictions.append(name)
+            missing.append({"name": name, "ids": [i["id"] for i in items], "reason": "conflicting_deterministic_results"})
+            to_refresh.append({"name": name, "ids": [i["id"] for i in items], "reasons": ["conflicting_deterministic_results"]})
+            continue
+
+        if current_neg:
+            latest_neg = current_neg[-1]
+            for item in items:
+                if item["status"] == "stale":
+                    item["superseded_by"] = latest_neg["id"]
+                    item["needs_refresh"] = False
+            negative.append({
+                "name": name,
+                "id": latest_neg["id"],
+                "reused_across_revision_change": latest_neg["reused_across_revision_change"],
+            })
+            continue
+
+        if current_valid:
+            latest_valid = current_valid[-1]
+            for item in items:
+                if item["status"] == "stale":
+                    item["superseded_by"] = latest_valid["id"]
+                    item["needs_refresh"] = False
+            reusable.append({
+                "name": name,
+                "id": latest_valid["id"],
+                "binding_scope": latest_valid["binding_scope"],
+                "reused_across_revision_change": latest_valid["reused_across_revision_change"],
+            })
+            continue
+
+        # No current valid or negative run for this check name.
+        for item in items:
+            if item["status"] == "boundary_rejected":
+                boundary_rejected.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
+            elif item["status"] == "missing_data":
+                missing.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
+            elif item["status"] == "stale":
+                to_refresh.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
+
+    return {
+        "reusable": reusable,
+        "to_refresh": to_refresh,
+        "negative": negative,
+        "missing": missing,
+        "boundary_rejected": boundary_rejected,
+        "contradictions": contradictions,
+    }
+
+
+def _reconcile_reviews(review_entries):
+    """Summarize review currency and mark stale reviews superseded by a current review."""
+    current_positive = [r for r in review_entries if r["status"] == "current_positive"]
+    current_negative = [r for r in review_entries if r["status"] == "current_negative"]
+    current_non_approving = [r for r in review_entries if r["status"] == "current_non_approving"]
+    stale_or_dismissed = [r for r in review_entries if r["status"] in ("stale", "dismissed")]
+    missing = [r for r in review_entries if r["status"] == "missing_data"]
+    boundary_rejected = [r for r in review_entries if r["status"] == "boundary_rejected"]
+
+    current_by_reviewer = {
+        _identity(r["reviewer"]): r["id"]
+        for r in current_positive + current_negative
+        if r["reviewer"]
+    }
+    for r in stale_or_dismissed:
+        if r["reviewer"] and _identity(r["reviewer"]) in current_by_reviewer:
+            r["superseded_by"] = current_by_reviewer[_identity(r["reviewer"])]
+            r["must_repeat"] = False
+
+    return {
+        "current_positive": current_positive,
+        "current_negative": current_negative,
+        "current_non_approving": current_non_approving,
+        "stale_or_dismissed": stale_or_dismissed,
+        "missing": missing,
+        "boundary_rejected": boundary_rejected,
+    }
+
+
+def verify_binding(
+    repo,
+    base_ref,
+    head_ref,
+    *,
+    reviews=(),
+    deterministic_evidence=(),
+    dismissals=(),
+    generated_inputs=None,
+    access_boundary=None,
+    authors=(),
+):
+    """Verify review and deterministic check artifacts against an exact Git target.
+
+    Returns a JSON-serializable report. Never approves, merges, or mutates Git state.
+    """
+    if not isinstance(reviews, (list, tuple)):
+        raise ValueError("reviews must be a list")
+    if not isinstance(deterministic_evidence, (list, tuple)):
+        raise ValueError("deterministic_evidence must be a list")
+    if not isinstance(authors, (list, tuple, set)):
+        raise ValueError("authors must be a sequence of author identities")
+    if access_boundary is not None and not _nonempty_str(access_boundary):
+        raise ValueError("access_boundary must be a non-empty string when provided")
+
+    author_ids = {_identity(a) for a in authors if _nonempty_str(a)}
+    dismissal_map = _collect_dismissals(list(dismissals))
+    norm_inputs = normalize_generated_inputs(generated_inputs, allow_scope=True)
+
+    seen_review_ids = set()
+    for art in reviews:
+        if isinstance(art, dict) and _nonempty_str(art.get("id")):
+            if art["id"] in seen_review_ids:
+                raise ValueError(f"duplicate review artifact id {art['id']!r}")
+            seen_review_ids.add(art["id"])
+    seen_check_ids = set()
+    for art in deterministic_evidence:
+        if isinstance(art, dict) and _nonempty_str(art.get("id")):
+            if art["id"] in seen_check_ids:
+                raise ValueError(f"duplicate deterministic evidence id {art['id']!r}")
+            seen_check_ids.add(art["id"])
+
+    review_entries = []
+    check_entries = []
+
+    try:
+        with ReadOnlyGitContext(repo) as ctx:
+            target = ctx.inspect_target(
+                base_ref,
+                head_ref,
+                access_boundary=access_boundary,
+                generated_inputs=norm_inputs,
+            )
+            for art in reviews:
+                review_entries.append(_evaluate_review(ctx, art, target, dismissal_map, author_ids))
+            for art in deterministic_evidence:
+                check_entries.append(_evaluate_check(ctx, art, target))
+    except GitUnavailable as exc:
+        target = {
+            "git_status": "missing_data",
+            "reason": exc.code,
+            "detail": exc.detail,
+            "object_format": None,
+            "access_boundary": access_boundary,
+            "base": None,
+            "head": None,
+            "base_tree": None,
+            "head_tree": None,
+            "merge_bases": [],
+            "candidate_tree": None,
+            "conflicted_paths": [],
+            "changed_paths": None,
+            "generated_inputs": norm_inputs,
+        }
+        for art in reviews:
+            review_entries.append(_evaluate_review(None, art, target, dismissal_map, author_ids))
+        for art in deterministic_evidence:
+            check_entries.append(_evaluate_check(None, art, target))
+
+    rev_summary = _reconcile_reviews(review_entries)
+    chk_summary = _reconcile_checks(check_entries)
+
+    git_status = target["git_status"]
+
+    # Determine review_status cleanly, preserving missing_data vs negative vs refresh_required.
+    if git_status == "missing_data":
+        review_status = "missing_data"
+    elif git_status == "conflict":
+        review_status = "conflict"
+    elif rev_summary["current_negative"]:
+        review_status = "negative"
+    elif rev_summary["current_positive"]:
+        review_status = "current"
+    elif rev_summary["missing"]:
+        review_status = "missing_data"
+    elif rev_summary["stale_or_dismissed"] or rev_summary["current_non_approving"]:
+        review_status = "refresh_required"
+    else:
+        # Zero usable reviews (empty or only boundary-rejected).
+        review_status = "missing_data"
+
+    # Determine deterministic_status cleanly.
+    if git_status == "missing_data":
+        deterministic_status = "missing_data"
+    elif git_status == "conflict":
+        deterministic_status = "conflict"
+    elif chk_summary["negative"]:
+        deterministic_status = "negative"
+    elif chk_summary["missing"] or not deterministic_evidence:
+        deterministic_status = "missing_data"
+    elif chk_summary["to_refresh"]:
+        deterministic_status = "refresh_required"
+    elif chk_summary["reusable"]:
+        deterministic_status = "current"
+    else:
+        deterministic_status = "missing_data"
+
+    # Overall status & neutral recommendation (never "approve" or "merge").
+    if git_status == "missing_data":
+        overall_status = "missing_data"
+        recommendation = "supply missing data"
+    elif git_status == "conflict":
+        overall_status = "conflict"
+        recommendation = "resolve conflict"
+    elif review_status == "negative" or deterministic_status == "negative":
+        overall_status = "negative"
+        recommendation = "fix"
+    elif review_status == "current" and deterministic_status == "current":
+        overall_status = "current"
+        recommendation = "operator decision"
+    elif review_status == "refresh_required":
+        overall_status = "refresh_required"
+        recommendation = "review"
+    elif deterministic_status == "refresh_required":
+        overall_status = "refresh_required"
+        recommendation = "check"
+    else:
+        overall_status = "missing_data"
+        recommendation = "supply missing data"
+
+    reviews_must_repeat = review_status != "current"
+    return {
+        "mode": "verification_only",
+        "authority": "advisory_only_no_approval_merge_or_branch_protection_changes",
+        "git_status": git_status,
+        "overall_status": overall_status,
+        "review_status": review_status,
+        "deterministic_status": deterministic_status,
+        "recommendation": recommendation,
+        "target": target,
+        "reviews": review_entries,
+        "deterministic_evidence": check_entries,
+        "refresh_required": {
+            "reviews_must_repeat": reviews_must_repeat,
+            "current_reviews": [r["id"] for r in rev_summary["current_positive"]],
+            "stale_or_dismissed_reviews": [
+                {
+                    "id": r["id"],
+                    "status": r["status"],
+                    "reasons": r["invalidation_reasons"],
+                    "superseded_by": r["superseded_by"],
+                }
+                for r in rev_summary["stale_or_dismissed"]
+            ],
+            "reusable_deterministic_evidence": chk_summary["reusable"],
+            "deterministic_evidence_to_refresh": chk_summary["to_refresh"],
+            "negative_evidence": {
+                "reviews": [r["id"] for r in rev_summary["current_negative"]],
+                "deterministic": chk_summary["negative"],
+            },
+            "missing_data_evidence": {
+                "reviews": [
+                    {"id": r["id"], "reasons": r["invalidation_reasons"]}
+                    for r in rev_summary["missing"]
+                ],
+                "deterministic": chk_summary["missing"],
+            },
+            "boundary_rejected_evidence": {
+                "reviews": [
+                    {"id": r["id"], "reasons": r["invalidation_reasons"]}
+                    for r in rev_summary["boundary_rejected"]
+                ],
+                "deterministic": chk_summary["boundary_rejected"],
+            },
+        },
+    }
