@@ -54,6 +54,8 @@ save behavior only.
    `supported` are measurements. Record `pending` before a new commission,
    `outage` for unavailable observations or `None` for a missing result.
    Duplicate completions and checkpoints for one request count once.
+   Match retries using the scheduler's canonical JSON. Reusing a request ID
+   across hypotheses in the same project requires review.
 3. Call `assess(project, proposal, history, replication=False)` with a complete
    list or tuple. Use `[]` only for known empty history and `None` for
    unavailable history. Supply `replication=True` to route an independent

@@ -1,5 +1,5 @@
 """Read-only advice for commissioning a new exploration request."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from types import MappingProxyType
 from typing import Mapping, Optional
@@ -52,7 +52,7 @@ def _request(proposal):
         label(revision, "revision")
     # The parser also checks the registered test and its outcome rules.
     scope = (request["test_id"], frozenset(request["decision_refs"]), frozenset(refs))
-    return candidate.identity, scope
+    return candidate, scope
 
 
 def _changes(proposal, past):
@@ -76,7 +76,8 @@ def assess(project, proposal, history, *, replication=False):
     measurements = {}
     try:
         label(project, "project")
-        identity, scope = _request(proposal)
+        candidate, scope = _request(proposal)
+        hypotheses = {candidate.identity: proposal.hypothesis_id}
         for trial in history:
             if not isinstance(trial, Trial) or not isinstance(trial.proposal, Proposal):
                 return Decision("review", "invalid trial history")
@@ -84,13 +85,15 @@ def assess(project, proposal, history, *, replication=False):
             label(past.project, "project")
             if past.project != project:
                 continue
-            key, past_scope = _request(past)
+            parsed, past_scope = _request(past)
+            key = parsed.identity
+            if hypotheses.setdefault(key, past.hypothesis_id) != past.hypothesis_id:
+                return Decision("review", "request ID reused across hypotheses")
             if past.hypothesis_id != proposal.hypothesis_id:
-                if key == identity:
-                    return Decision("review", "request ID reused across hypotheses")
                 continue
             if past_scope != scope:
                 return Decision("review", "test or reference set changed")
+            past = replace(past, candidate=parsed.envelope)
             if previous.setdefault(key, past) != past:
                 return Decision("review", "inconsistent request history")
             if trial.outcome in ("supported", "refuted"):
@@ -106,7 +109,7 @@ def assess(project, proposal, history, *, replication=False):
     matches = set()
     for key, past in previous.items():
         changes = _changes(proposal, past)
-        if key == identity and changes:
+        if key == candidate.identity and changes:
             return Decision("review", "changed inputs require a fresh request ID")
         if not changes:
             matches.update(measurements.get(key, ()))

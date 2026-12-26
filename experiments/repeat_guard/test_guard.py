@@ -108,6 +108,22 @@ class RepeatGuard(unittest.TestCase):
             decision = assess(PROJECT, changed, [NEGATIVE, row])
             self.assertEqual(decision.status, "review")
 
+    def test_one_request_cannot_supply_history_for_two_hypotheses(self):
+        conflict = Trial(replace(BASE, hypothesis_id="other"), "supported")
+        for history in ([conflict, NEGATIVE], [NEGATIVE, conflict]):
+            for proposal in (offer(), replace(offer(), model_version="model-2")):
+                decision = assess(PROJECT, proposal, history)
+                self.assertEqual(decision.status, "review")
+                self.assertIn("reused", decision.reason)
+
+    def test_checkpoint_and_completion_use_scheduler_json_equality(self):
+        compact = replace(BASE, candidate=json.dumps(json.loads(CANDIDATE), sort_keys=True))
+        history = [Trial(BASE, "checkpoint"), Trial(compact, "refuted")]
+        self.assertEqual(assess(PROJECT, offer(), history).status, "equivalent")
+        edited = offer("retry-1", question="Changed mid-trial?")
+        self.assertEqual(assess(PROJECT, offer(), [NEGATIVE, Trial(edited, "pending")]).status,
+                         "review")
+
     def test_project_filter_precedes_candidate_inspection(self):
         foreign = replace(BASE, project="red")
         for candidate in (CANDIDATE, "invalid"):
