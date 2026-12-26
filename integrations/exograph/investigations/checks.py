@@ -5,7 +5,9 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-from integrations.exograph.investigations.evidence import result, seal, source_digests
+from integrations.exograph.investigations.evidence import (
+    changed_sources, result, seal, source_digests,
+)
 from integrations.exograph.investigations.request import (
     canonical, check_content, digest, is_id, load_json, read_file,
 )
@@ -55,10 +57,16 @@ def _check_evidence(raw):
         raise ValueError("evidence does not identify its sources")
     if not _is_rows(evidence["trace"]) or not _is_rows(evidence["saved"]):
         raise ValueError("invalid trace or saved records")
+    unseen = evidence["execution"] in ("not_started", "interrupted")
+    if unseen and (evidence["trace"], evidence["saved"]) != (None, None):
+        raise ValueError("an attempt that recorded nothing has a trace or saved records")
     rebuilt = seal(agreed, approval, *(evidence[key] for key in (
         "attempt", "previous", "sources", "execution", "trace", "saved")))
     if raw != canonical(rebuilt).encode("ascii"):
-        raise ValueError("the outcome does not follow from the evidence")
+        changed = changed_sources(evidence)
+        raise ValueError("the outcome does not follow from the evidence" + (
+            f" under this checkout, where these sources differ: {', '.join(changed)}"
+            if changed else ""))
     return evidence, agreed
 
 
@@ -97,9 +105,7 @@ def verify(directory):
         history = check_history(raws)
         if canonical(latest) != canonical(result(history[-1], digest(history[-1]))):
             raise ValueError("the result does not match its evidence")
-        current = source_digests(history[-1]["test"]["id"])
-        changed = sorted({name for evidence in history for name in current
-                          if evidence["sources"][name] != current[name]})
+        changed = sorted({name for evidence in history for name in changed_sources(evidence)})
     answer = dict(verified=not changed, request_id=latest["request_id"],
                   outcome=latest["outcome"], attempts=[row["outcome"] for row in history])
     return dict(answer, changed_sources=changed) if changed else answer

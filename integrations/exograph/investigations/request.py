@@ -41,11 +41,16 @@ def read_file(path, limit=LIMIT):
     return data
 
 
+def parse_json(data):
+    """Refuse repeated keys and NaN, which could hide a contradiction."""
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=_refuse)
+
+
 def load_json(path, limit=LIMIT):
-    """Refuse oversized files, repeated keys and NaN. Do not quote the content on failure."""
+    """Read one strict JSON file. Do not quote the content on failure."""
     data = read_file(path, limit)
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=_refuse)
+        return parse_json(data)
     except (ValueError, RecursionError):
         raise ValueError(f"{Path(path).name} is not valid JSON") from None
 
@@ -97,6 +102,11 @@ def parse_request(value):
     return value
 
 
+def unknown_observations(request):
+    """Return rule keys that the registered test can never observe."""
+    return set(request["outcome_rules"]) - set(TESTS[request["test_id"]].observations)
+
+
 def content(project, queue_item, request, settings):
     """Everything an operator approves: what runs, for whom, and under which queue item."""
     test = dict(id=request["test_id"], **settings)
@@ -109,6 +119,8 @@ def check_content(value):
     test = dict(value["test"])
     if test.pop("id") != parse_request(value["request"])["test_id"]:
         raise ValueError("content: the test is not the requested one")
+    if unknown_observations(value["request"]):
+        raise ValueError("content: the rules name an unknown observation")
     check_test(value["request"]["test_id"], test)
     if not is_text(value["project"], 128) or not is_text(value["queue_item"], 256):
         raise ValueError("content: invalid project or queue item")

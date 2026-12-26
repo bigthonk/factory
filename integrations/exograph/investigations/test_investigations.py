@@ -15,9 +15,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from integrations.exograph.investigations import MARKER, Desk, verify
+from integrations.exograph.investigations import MARKER, Desk, _rows, verify
 from integrations.exograph.investigations.__main__ import FIXTURES, main, preview, simulate
-from integrations.exograph.investigations.evidence import ROOT, observe_retry, source_digests
+from integrations.exograph.investigations.evidence import (
+    ANSWERS, ROOT, observe_retry, source_digests,
+)
 from integrations.exograph.investigations.request import (
     RequestError, canonical, digest, load_config, load_json, parse_request, read_file,
 )
@@ -314,6 +316,49 @@ class RunTests(Case):
         self.assertEqual(answer["outcome"], "failed")
         self.assertTrue(any(row.startswith("test_error:") for row in answer["limitations"]))
 
+    def test_a_test_that_cannot_start_is_a_recorded_failure(self):
+        self.intake()
+        for number, target in enumerate(("integrations.exograph.investigations.subprocess.Popen",
+                                         "pathlib.Path.mkdir"), 1):
+            real = Path.mkdir
+
+            def refuse(path, *arguments, **options):
+                if "attempt-" in str(path) or "Popen" in target:
+                    raise PermissionError
+                return real(path, *arguments, **options)
+
+            with patch(target, refuse):
+                answer = self.run_once()
+            self.assertEqual((answer["outcome"], answer["attempt_id"]),
+                             ("failed", f"{NAME}:{number}"))
+            self.assertTrue(any(row.startswith("not_started:") for row in answer["limitations"]))
+        self.assertEqual(list(self.state.glob("attempt-*")), [])
+        self.assertEqual(verify(self.export()[0])["attempts"], ["failed", "failed"])
+
+    def test_repeated_keys_in_raw_evidence_are_not_an_observation(self):
+        self.intake()
+        self.run_once()
+        evidence = self.attempts()[0]
+        home = self.root / "home"
+        home.mkdir()
+        text = {name: "".join(json.dumps(row) + "\n" for row in evidence[name])
+                for name in ("trace", "saved")}
+        self.assertEqual(_rows(self.write(home, text["trace"])), evidence["trace"])
+        for name, old, new in (("trace", '"state": "lost"', '"state": "received", "state": "lost"'),
+                               ("saved", '"author"', '"author": "worker-b", "author"'),
+                               ("trace", '"records": 0', '"records": NaN'),
+                               ("saved", "}", "")):
+            self.assertIn(old, text[name])
+            damaged = _rows(self.write(home, text[name].replace(old, new)))
+            self.assertIsNone(damaged)
+            self.assertIsNone(observe_retry("reconcile", *(
+                damaged if key == name else evidence[key] for key in ("trace", "saved")))[0])
+
+    @staticmethod
+    def write(home, text):
+        (home / "rows.jsonl").write_text(text)
+        return home / "rows.jsonl"
+
     def test_gaps_in_the_evidence_never_become_an_observation(self):
         self.intake()
         self.run_once()
@@ -470,6 +515,8 @@ class RunTests(Case):
 
         def watch(arguments, **options):
             started.append((arguments, options["env"]))
+            shared = os.fstat(options["pass_fds"][0]).st_ino
+            self.assertEqual(shared, (self.state / "runner.lock").stat().st_ino)
             return start(arguments, **options)
 
         with patch("integrations.exograph.investigations.subprocess.Popen", watch):
@@ -511,13 +558,21 @@ class RunTests(Case):
                  dict(sources={}), dict(sources=dict.fromkeys(evidence["sources"], "0")),
                  dict(approval=dict(digest=evidence["approval"]["digest"])), dict(previous=""),
                  dict(attempt=1), dict(attempt=1, previous=""), dict(attempt=2.0),
-                 dict(execution="skipped"), dict(version=True), dict(extra=1)]
+                 dict(execution="skipped"), dict(execution="interrupted", trace=[]),
+                 dict(version=True), dict(extra=1)]
         for changes in cases:
             with self.subTest(changes):
                 forge(**changes)
                 self.assertRaises(ValueError, verify, directory)
         (directory / "result.json").write_text(original)
         self.assertEqual(verify(directory)["attempts"], ["inconclusive", "inconclusive"])
+        # Approve and hash rules that intake would have denied.
+        rules = dict(self.request, outcome_rules={"single_save": "refuted", "other": "refuted"})
+        agreed = dict({key: evidence[key] for key in ("project", "queue_item", "test")},
+                      request=rules)
+        forge(request=rules, approval=dict(evidence["approval"], digest=digest(agreed)))
+        with self.assertRaisesRegex(ValueError, "unknown observation"):
+            verify(directory)
         second = evidence["previous"][7:]
         looped = dict(json.loads((path.parent / f"{second}.json").read_text()), attempt=2,
                       previous="sha256:" + "0" * 64)
@@ -548,6 +603,43 @@ class RunTests(Case):
         self.assertEqual((answer["verified"], answer["changed_sources"]), (False, sorted(other)))
         with patch("builtins.print"):
             self.assertEqual(main(["verify", str(directory)]), 1)
+        # With other rules the outcome may no longer follow. The error still names the sources.
+        with patch.dict(ANSWERS, clear=True):
+            with self.assertRaisesRegex(ValueError, "sources differ: .*append/__init__.py"):
+                verify(directory)
+
+    def test_recovery_checks_the_journal_as_it_is_now(self):
+        """Damage it behind an open Desk, with real homes that must survive."""
+        second = dict(self.request, id="investigation-2")
+        config = replace(self.policy(attempt_quota=9), approvals=[
+            *self.config.approvals, self.approve(second, "export-guide")],
+            queue=dict(self.config.queue, claims=[], capacity=3))
+        homes = []
+        for request in (self.request, second):
+            self.assertEqual(self.intake(request, config)["status"], "accepted")
+            with patch.object(Desk, "_execute", side_effect=KeyboardInterrupt):
+                self.assertRaises(KeyboardInterrupt, self.run_once, config, request["id"])
+            with Desk(self.state)._transaction() as db:
+                homes.append(self.state / db.execute(
+                    "SELECT home FROM attempts WHERE running").fetchone()[0])
+        for home in homes:
+            home.mkdir()
+        desk = Desk(self.state)
+        good = (self.state / "journal.sqlite").read_bytes()
+        for statement in ("UPDATE attempts SET running = 1", "PRAGMA user_version = 2",
+                          f"UPDATE attempts SET home = '{homes[1].name}'",
+                          "CREATE TABLE other (id)", "DROP TABLE attempts",
+                          "UPDATE requests SET content = replace(content, '\"project\"', "
+                          "'\"project\":\"x\",\"project\"')"):
+            with self.subTest(statement):
+                (self.state / "journal.sqlite").write_bytes(good)
+                with desk._transaction() as db:
+                    db.execute(statement)
+                for name in (NAME, "unknown"):
+                    self.assertRaises(ValueError, desk.run, name, config)
+                self.assertRaises(ValueError, desk.history, NAME)
+                self.assertRaises(ValueError, desk.intake, self.request, PROJECT, config)
+                self.assertTrue(all(home.exists() for home in homes))
 
     def test_a_damaged_journal_stops_everything_and_deletes_nothing(self):
         self.intake()

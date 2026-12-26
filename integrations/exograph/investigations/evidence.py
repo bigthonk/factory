@@ -83,12 +83,19 @@ SOURCES = ("integrations/exograph/append/__init__.py",
            "integrations/exograph/investigations/evidence.py")
 
 
+def changed_sources(evidence):
+    """Name the sources that differ from this checkout."""
+    current = source_digests(evidence["test"]["id"])
+    return sorted(name for name in current if evidence["sources"][name] != current[name])
+
+
 def source_digests(test_id):
     names = (*SOURCES, TESTS[test_id].script.relative_to(ROOT).as_posix())
     return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in names}
 
 
 FAILURES = {
+    "not_started": "not_started: The test could not be started.",
     "timeout": "timeout: The test was stopped at its time limit.",
     "error": "test_error: The test exited with an error.",
     "interrupted": "interrupted: The runner stopped before it recorded an outcome.",

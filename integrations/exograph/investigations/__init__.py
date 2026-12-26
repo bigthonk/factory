@@ -16,7 +16,7 @@ from dispatcher.plan import plan
 from integrations.exograph.investigations.evidence import TESTS, result, seal, source_digests
 from integrations.exograph.investigations.request import (
     LIMIT, RequestError, canonical, check_content, content, digest, is_id, load_config,
-    parse_request,
+    parse_json, parse_request, unknown_observations,
 )
 from integrations.exograph.investigations.checks import check_history, reading, verify
 
@@ -53,7 +53,7 @@ def authorize(request, project, config, reserved):
     settings = policy["tests"].get(request["test_id"])
     if settings is None:
         return denied + ["test_not_allowed"], held, None
-    if set(request["outcome_rules"]) - set(TESTS[request["test_id"]].observations):
+    if unknown_observations(request):
         denied.append("unknown_observation")
     if reserved + request["max_attempts"] > policy["attempt_quota"]:
         held.append("quota_exhausted")
@@ -79,15 +79,12 @@ class Desk:
         self.state = Path(state).resolve()
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self._transaction() as db:
-            found = dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if not found and version == 0:
+            # Never recreate a missing table, which would forget attempts and limits.
+            if self._schema(db) == ({}, 0):
                 for statement in SCHEMA.values():
                     db.execute(statement)
                 db.execute("PRAGMA user_version = 1")
-            elif found != SCHEMA or version != 1:
-                # Never recreate a missing table, which would forget attempts and limits.
-                raise ValueError("the journal is damaged or from another version")
+            self._load(db)
 
     @contextmanager
     def _transaction(self):
@@ -107,16 +104,26 @@ class Desk:
                 yield file
 
     @staticmethod
-    def _load(db):
-        """Check the whole journal. Return {request id: (approved content, evidence so far)}."""
+    def _schema(db):
+        found = db.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+        return dict(found.fetchall()), db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _load(self, db):
+        """Check the whole journal. Return {request id: (approved content, evidence so far)}.
+
+        Call this first in every transaction. Nothing may rely on an unchecked record.
+        """
+        if self._schema(db) != (SCHEMA, 1):
+            raise ValueError("the journal is damaged or from another version")
         journal, total = {}, 0
         with reading("journal"):
             for name, text, item in db.execute("SELECT * FROM requests").fetchall():
-                saved = check_content(json.loads(text))
+                saved = check_content(parse_json(text.encode("ascii")))
                 rows = db.execute("SELECT number, running, home, evidence FROM attempts "
                                   "WHERE request_id = ? ORDER BY number", (name,)).fetchall()
                 history = check_history([row[3].encode("ascii") for row in rows])
-                sound = (saved["request"]["id"], saved["queue_item"]) == (name, item)
+                sound = ((saved["request"]["id"], saved["queue_item"]) == (name, item)
+                         and text == canonical(saved))
                 for (number, running, home, _), evidence in zip(rows, history):
                     sound = (sound and number == evidence["attempt"]
                              and all(evidence[key] == saved[key] for key in saved)
@@ -126,7 +133,9 @@ class Desk:
                 if not sound:
                     raise ValueError("the journal is damaged")
                 journal[name], total = (saved, history), total + len(rows)
-            if db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] != total:
+            counts = db.execute("SELECT COUNT(*), COUNT(DISTINCT home), "
+                                "COALESCE(SUM(running), 0) FROM attempts").fetchone()
+            if counts[:2] != (total, total) or counts[2] > 1:
                 raise ValueError("the journal is damaged")
         return journal
 
@@ -221,14 +230,17 @@ class Desk:
         long. Until it exits it shares the lock, so no other attempt can start.
         """
         seconds = test["timeout_seconds"]
-        home.mkdir(mode=0o700)
         try:
-            child = subprocess.Popen(
-                [sys.executable, "-I", "-B", str(TESTS[test["id"]].script), test["subject"],
-                 str(seconds)],
-                cwd=home, env={"HOME": str(home), "PATH": os.defpath, MARKER: "1"},
-                pass_fds=(lock.fileno(),), start_new_session=True,
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                home.mkdir(mode=0o700)
+                child = subprocess.Popen(
+                    [sys.executable, "-I", "-B", str(TESTS[test["id"]].script), test["subject"],
+                     str(seconds)],
+                    cwd=home, env={"HOME": str(home), "PATH": os.defpath, MARKER: "1"},
+                    pass_fds=(lock.fileno(),), start_new_session=True,
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                return "not_started", None, None
             try:
                 status = "completed" if child.wait(timeout=seconds) == 0 else "error"
             except subprocess.TimeoutExpired:
@@ -245,10 +257,11 @@ class Desk:
     def history(self, request_id):
         """Return the evidence for every attempt, oldest first."""
         with self._transaction() as db:
+            _, attempts = self._load(db).get(request_id, (None, []))
             if db.execute("SELECT 1 FROM attempts WHERE request_id = ? AND running",
                           (request_id,)).fetchone():
                 raise ValueError("an attempt is running or was interrupted, so use run first")
-            return self._load(db).get(request_id, (None, []))[1]
+            return attempts
 
     def export(self, request_id, directory):
         """Write the latest result and the evidence for every attempt to a new directory."""
@@ -268,11 +281,11 @@ class Desk:
 
 
 def _rows(path):
-    """Read a small JSONL file of objects. Return None if it is absent or damaged."""
+    """Read a small strict JSONL file of objects. Return None if it is absent or damaged."""
     try:
         with path.open("rb") as file:
             data = file.read(LIMIT + 1)
-        rows = [json.loads(line) for line in data.decode("ascii").splitlines()]
+        rows = [parse_json(line) for line in data.splitlines()]
     except (OSError, ValueError, RecursionError):
         return None
     return rows if len(data) <= LIMIT and all(type(row) is dict for row in rows) else None
