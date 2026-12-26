@@ -1,4 +1,6 @@
 """Project local, per-repository observations onto the refill planner's input."""
+from collections import defaultdict
+
 from dispatcher import plan
 from scheduling.refill import report
 
@@ -8,12 +10,12 @@ SOURCES = ("queue", "dispatcher", "assignments", "prs")
 
 def observations(project, now):
     plan.fields(project, "project", ("target",), SOURCES)
-    data, observed, problems = {}, {}, {}
+    data, observed, problems = {}, {}, defaultdict(set)
     for name in SOURCES:
         source = project.get(name)
         observed[name] = None
         if source is None:
-            problems[name] = "missing"
+            problems[name].add("missing")
             continue
         plan.fields(source, name, ("observed", "complete", "data"))
         observed[name] = source["observed"]
@@ -23,12 +25,12 @@ def observations(project, now):
         # Validate and retain supplied observations even with incomplete coverage.
         if source["data"] is not None:
             data[name] = source["data"]
+        else:
+            problems[name].add("missing")
         if not source["complete"]:
-            problems[name] = "partial"
-        elif source["data"] is None:
-            problems[name] = "missing"
-        elif problem:
-            problems[name] = problem
+            problems[name].add("partial")
+        if problem:
+            problems[name].add(problem)
     return data, observed, problems
 
 
@@ -42,7 +44,7 @@ def dispatcher_claims(snapshot, problems):
                if k in snapshot and snapshot[k] is None}
     plan.load({**snapshot, **missing})
     if missing:
-        problems.setdefault("dispatcher", "missing_collections")
+        problems["dispatcher"].add("missing_collections")
     return snapshot["claims"] or []
 
 
@@ -69,7 +71,7 @@ def reconcile(data, now, problems):
                 continue
             issue = record["issue"]
             if not record["reads"] and not record["writes"]:
-                problems.setdefault(source, "missing_scope")
+                problems[source].add("missing_scope")
             if source == "prs":
                 open_prs.add(issue)
             else:
@@ -77,7 +79,7 @@ def reconcile(data, now, problems):
             evidence.setdefault(issue, []).append(dict(record, source=source))
 
     if snapshot is not None and set(evidence).intersection(snapshot["completed"] or []):
-        problems.setdefault("dispatcher", "claimed_and_completed")
+        problems["dispatcher"].add("claimed_and_completed")
 
     claims = []
     for issue, witnesses in sorted(evidence.items()):
@@ -112,7 +114,8 @@ def export(bundle, now):
         projects[repo] = dict(target=project["target"], dispatcher=snapshot,
                               queue=None if "queue" in problems else queue,
                               observed=dict(queue=observed["queue"], dispatcher=oldest))
-        audit[repo] = dict(observed=observed, problems=problems, claims=evidence,
+        audit[repo] = dict(observed=observed, claims=evidence,
+                           problems={key: sorted(reasons) for key, reasons in problems.items()},
                            expired=None if "assignments" in problems else expired,
                            holds=None if "queue" in problems else holds,
                            assigned_without_open_pr=without_pr)

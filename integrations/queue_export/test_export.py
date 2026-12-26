@@ -33,7 +33,7 @@ class Reconciliation(unittest.TestCase):
         self.assertIsNone(reports[APPLE]["inventory"])
         self.assertEqual(reports[BERRY]["deficit"], 0)
         evidence = audit["projects"][APPLE]
-        self.assertEqual(evidence["problems"][source], reason)
+        self.assertEqual(evidence["problems"][source], [reason])
         self.assertIsNone(evidence["assigned_without_open_pr"])
         if source == "assignments":
             self.assertIsNone(evidence["expired"])
@@ -134,11 +134,11 @@ class Reconciliation(unittest.TestCase):
 
     def test_partial_sources_preserve_witnesses_and_validate_scopes(self):
         self.apple["assignments"]["complete"] = False
-        self.apple["prs"]["complete"] = False
+        self.apple["prs"].update(complete=False, observed=56)
         result, audit = export(self.bundle, 60)
         self.assertIsNone(result["projects"][APPLE]["dispatcher"])
         evidence = audit["projects"][APPLE]
-        self.assertEqual(evidence["problems"], dict(assignments="partial", prs="partial"))
+        self.assertEqual(evidence["problems"], dict(assignments=["partial"], prs=["partial", "stale"]))
         self.assertEqual(evidence["claims"]["work-00"],
                          [dict(self.assignments[0], source="assignments"),
                           dict(self.prs[0], source="prs")])

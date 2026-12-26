@@ -75,10 +75,11 @@ issues, even when a claim takes precedence. `assigned_without_open_pr`
 lists active dispatcher or lease claims without an observed open PR.
 It cannot establish that a PR never existed.
 
-Check `problems` for source gaps and `unknown` for the planner's reasons.
-Missing, partial, future or more than three minute old observations, a
-missing active scope or a claim against a verified completion prevent a
-deficit for that repository. Affected planner inputs are null. Supplied
+Check `problems` for the list of gaps per source and `unknown` for the
+planner's reasons. The deficit is unknown if observations are missing,
+partial, in the future or more than three minutes old. A missing active
+scope or a claim against a verified completion also prevents a deficit
+estimate for that repository. Affected planner inputs are null. Supplied
 rows still undergo validation and the audit retains active claims as
 partial evidence. The no-PR list is null when inventory is unknown and
 empty only after a complete negative check.
