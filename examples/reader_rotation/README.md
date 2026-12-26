@@ -1,0 +1,136 @@
+# Rehearse a reader credential renewal while queued workers keep starting
+
+Run offline from the repository root with Python 3.9+ and the standard library.
+No account, live service, external endpoint, model call, or installation step is
+required. Everything runs against the
+[disposable loopback server](../../integrations/exograph/client/fixture_server.py),
+isolated temporary homes, and a controlled integer clock.
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)"
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s integrations/exograph/renewal
+  python3 -m unittest discover -s workers/outage_drill
+  python3 -m unittest discover -s examples/reader_rotation -v
+  python3 -m examples.reader_rotation
+)
+```
+
+Expect all four suites to end in `OK`, followed by one sanitized JSON report
+with `"state": "passed"`, `unique_assignments: 6`, `total_launches: 6`, and
+`writes: 0`. The CLI exits `0` only when `"state"` is `"passed"` and exits `1`
+for `"failed"` or `"unknown"` outcomes. All results are synthetic.
+
+## Default rehearsal sequence
+
+The default rehearsal composes the [renewal monitor](../../integrations/exograph/renewal/),
+the [read-only worker hook](../../integrations/exograph/worker_read/),
+the [memory supervisor](../../workers/memory/), and the
+[outage drill](../../workers/outage_drill/) conventions over one synthetic
+repository (`sample/export`), vault (`team/smoke`), and read-only scope:
+
+| Second | Step | Renewal state (`loss_at`) | Active gen | Cache / reason | Launches | Verified evidence |
+| ---: | --- | --- | ---: | --- | ---: | --- |
+| 100 | `baseline` | `warning` (400, `[300]`) | 1 | `cold` / `ok` | 1 | `handoff:1` (`CSV`) |
+| 105 | `warm-before-rotation` | `warning` (400) | 1 | `warm` (age 5) / `cached` | 1 | `handoff:1` (`CSV`), 0 requests |
+| 350 | Stage gen 2 | `warning` (400, `[300, 60]`) -> `covered` (800, `[]`) | 1 | Fresh project check (`handoff:2`) | 0 | Queued for assignment boundary |
+| 355 | `post-cutover` | `covered` (800) | 2 | `1->2:activated`, `cold` / `ok` | 1 | `handoff:2` (`JSON Lines`) |
+| 356 | Retire gen 1 | `covered` (800), reader 1 `revocation` | 2 | Fresh session probe -> HTTP 401 | 0 | Retained `credential_refused` |
+| 360 | `warm-after-rotation` | `covered` (800) | 2 | `warm` (age 5) / `cached` | 1 | `handoff:2` (`JSON Lines`), 0 requests |
+| 365 | `post-cutover` (redelivery) | `covered` (800) | 2 | `bypassed` / `duplicate` | 0 | Deduplicated, 0 launches |
+| 366 | `fallback-disabled` | `covered` (800) | 2 | `bypassed` / `disabled` | 1 | No brief, build passes |
+| 400 | `after-old-deadline` | `covered` (800) | 2 | `cold` / `ok` | 1 | `handoff:2` (`JSON Lines`) |
+
+## Using this from the existing workflow
+
+Use this rehearsal before changing a launcher's credential rotation, cache
+invalidation, or supervisor reset flow, and follow the same boundaries in a
+real trusted launcher:
+
+1. **Monitor coverage outside the assignment path.** Feed a sanitized,
+   single-scope inventory to `integrations.exograph.renewal.report` on a timer
+   and after refresh or revocation events. Do not add an unverified or
+   wrong-project candidate to the scope's coverage inventory.
+2. **Stage and verify before switching.** Open a fresh read-only client session
+   with the replacement credential. Reject any previously issued or revoked
+   credential value (tracked only by digest). Check `identity_trust == "credential"`,
+   a distinct authenticated identity, `role == "reader"`, the exact target vault,
+   empty `write_vaults`, the expected server release, the exact project note
+   path (`factory/<owner>/<project>/handoffs.md`), and a fresh current citation
+   that was not present in prior reads. Never reuse a warm cache or old
+   citation as proof of staging.
+3. **Cut over only at the assignment boundary.** Queue a verified replacement
+   and apply it only before starting a new assignment, never mid-attempt:
+   - re-check that the staged generation is still authorized under the renewal
+     monitor (keep it pending if only waiting for skew-adjusted activation;
+     abandon it and exclude it from actionable coverage if revoked, expired, or
+     under unknown skew),
+   - switch `MemoryConfig` to the new generation's `identity` and `secret_ref`,
+   - invalidate any cached brief from the prior generation, and
+   - call `supervisor.credentials_replaced()` so a latched refusal clears cleanly.
+4. **Retire and prove refusal of the old credential.** Only after cutover
+   activates, withdraw the old grant and probe it in a fresh session. Retain
+   only sanitized refusal metadata (generation alias, timestamp, HTTP 401
+   `credential_refused`) and record the refusal in the renewal inventory. An
+   inconclusive outage probe (`state="unknown"`) may be retried within a small
+   probe bound until explicit refusal is confirmed; clear the retired secret
+   immediately on confirmation or bound exhaustion.
+5. **Keep workers isolated and able to run without memory.** Pass only
+   `result.untrusted()` (`memory_brief`) to the child worker, keep provider
+   direct memory access `disabled` per [provider isolation](../../providers/memory/README.md),
+   and never pass tokens, `secret_ref` values, endpoints, or raw server errors
+   in worker inputs, environments, logs, or receipts. After a separately
+   approved live rotation, verify a fresh worker through
+   [runtime status](../../integrations/exograph/runtime_status/).
+
+## Access boundaries
+
+- **Read-only scope**: the launcher rejects any staged principal with non-empty
+  `write_vaults`, unexpected `vaults`, non-`reader` role, reused identity or
+  previously issued credential, or wrong project note path, and re-enforces
+  the same exact-vault, read-only, release, and note-location checks on every
+  fresh assignment read via `worker_read.preflight(..., project=...)`. The
+  fixture asserts `writes == 0` and only `status` and `read` tool calls.
+- **Authorization-bound cache**: cache receipts pin `(generation, MemoryConfig,
+  checked, auth_until, sha256(bytes))` privately inside the launcher. Warm hits
+  are refused if `now >= auth_until`, if the generation is revoked, if clock
+  skew is unknown, if the clock rolls back, if `age >= ttl`, or if a cutover
+  activated a new generation. Authorization and TTL are re-checked after the
+  final `owns(attempt)` lease check before launching the worker.
+- **Credential containment**: raw tokens are held only in `Secret` containers
+  in the trusted launcher/broker boundary. Worker subprocesses run with
+  `python3 -I -S`, an empty temporary `HOME`, and only `memory_brief` on stdin.
+- **One launch per assignment**: redelivered attempts return `duplicate` with
+  zero launches; lost or unknown leases return `superseded` or
+  `ownership_unknown` with zero launches.
+
+## Missing data vs negative results
+
+| Surface | Missing or indeterminate data | Negative result |
+| --- | --- | --- |
+| Renewal monitor (`renewal.report`) | `state="unknown"` (`unknown_skew`, `missing_inventory`, `missing_receipt`, `stale_receipt`, `ambiguous_receipt`, `cached`, `unavailable`, `clock_rollback`) | `state="uncovered"` (confirmed `expiry`, `early_expiry`, `revocation`, or broker `refused`) |
+| Worker preflight (`worker_read`) | `coverage="unknown"` (`not_found`, `unavailable`, `timeout`, `credentials`, `denied`, `cached`) or `coverage="partial"` (`partial`, `stale`) | `coverage="complete"` with `reason="no_hits"` (authorized project note was read completely and contained no matching records) |
+| Staged verification (`stage`) | `state="unknown"` (`validation_unavailable` on HTTP 503 or transport failure) | `state="failed"` (`wrong_project`, `wrong_access`, `wrong_version`, `credential_reused`, `stale_citation`, `citation_missing`, `no_hits`, `note_missing`, `reader_refused`, `credential_ineligible`) |
+| Prior refusal probe (`retire_prior`) | `state="unknown"` (`probe_incomplete` on HTTP 503 or transport failure; never treated as refused) | `state="refused"` (explicit HTTP 401 `credential_refused`) vs `state="still_accepted"` (old grant still returned HTTP 200) |
+
+## Limitations and unverified conditions
+
+- **Offline synthetic simulation only**: uses the disposable loopback
+  `FixtureServer`, synthetic decisions, and a serial single-launcher process.
+  No live Exograph server, real credential broker, real model provider,
+  deployment hook, or production rotation is exercised.
+- **Unseen server-side revocation**: if the server revokes a token without
+  updating the launcher's inventory, a warm cache with remaining TTL and
+  remaining confirmed window cannot detect the unseen revocation until an
+  online check runs (cache expiry, authorization expiry, or revocation notice).
+  Where every launch requires an online authorization check, disable caching
+  (`ttl=0`).
+- **Controlled vs real clocks**: renewal windows, cooldowns, cache age, and
+  controlled broker lifetimes use the synthetic integer clock; HTTP deadlines
+  and `resolve_secret` wall-clock bounds use real time.
+- **Concurrency and crash recovery**: multi-dispatcher coordination, durable
+  cross-process deduplication, OS-level process sandboxing, and provider
+  runtime isolation are outside this example and remain launcher responsibilities.
