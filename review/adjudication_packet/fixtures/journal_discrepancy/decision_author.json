@@ -1,0 +1,23 @@
+{
+  "artifact_version": 1,
+  "issue": "journal-discrepancy",
+  "adjudicator": "Worker-A",
+  "revision": "r5",
+  "base_revision": "base-100",
+  "access_boundary": "public-synthetic",
+  "verdict": "clear_findings",
+  "summary": "Author attempt to dismiss open blockers.",
+  "decisions": [
+    {
+      "id": "final-write-journal",
+      "decision": "dismiss",
+      "reason": "Assumes no concurrent row removal."
+    },
+    {
+      "id": "partial-export-header",
+      "decision": "dismiss",
+      "reason": "Optional display marker."
+    }
+  ],
+  "missing_verdict_decisions": []
+}

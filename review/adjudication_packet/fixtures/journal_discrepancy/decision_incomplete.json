@@ -1,0 +1,18 @@
+{
+  "artifact_version": 1,
+  "issue": "journal-discrepancy",
+  "adjudicator": "adjudicator-1",
+  "revision": "r5",
+  "base_revision": "base-100",
+  "access_boundary": "public-synthetic",
+  "verdict": "uphold_fixes_required",
+  "summary": "Incomplete decision omitting partial-export-header.",
+  "decisions": [
+    {
+      "id": "final-write-journal",
+      "decision": "uphold",
+      "reason": "Violates AC2: final attempt write must verify updated journal rows."
+    }
+  ],
+  "missing_verdict_decisions": []
+}

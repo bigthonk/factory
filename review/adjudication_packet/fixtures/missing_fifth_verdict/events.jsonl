@@ -1,0 +1,14 @@
+{"id":"mv-01","minute":0,"issue":"missing-fifth-verdict","kind":"started","author":"worker-b","revision":"r1"}
+{"id":"mv-02","minute":2,"issue":"missing-fifth-verdict","kind":"passed","revision":"r1"}
+{"id":"mv-03","minute":5,"issue":"missing-fifth-verdict","kind":"review","reviewer":"reviewer-1","revision":"r1","findings":[{"id":"lease-renewal-race","severity":"blocker","scope":"in","claim":"Expired lease copy counts renewed work as runnable","evidence":{"command":"ops-board --stale-lease","observed":"listed claimed issue in runnable lane"}}]}
+{"id":"mv-04","minute":9,"issue":"missing-fifth-verdict","kind":"revised","author":"worker-b","revision":"r2"}
+{"id":"mv-05","minute":11,"issue":"missing-fifth-verdict","kind":"passed","revision":"r2"}
+{"id":"mv-06","minute":14,"issue":"missing-fifth-verdict","kind":"review","reviewer":"reviewer-2","revision":"r2","fixed":[{"id":"lease-renewal-race","evidence":{"command":"ops-board --stale-lease","observed":"marked runnable count incomplete until lease copy refreshes"}}],"findings":[{"id":"masked-missing-claims","severity":"should-fix","scope":"in","claim":"One complete export hides missing claims in another source","evidence":{"command":"ops-board --partial-sources","observed":"completeness reported true"}}]}
+{"id":"mv-07","minute":18,"issue":"missing-fifth-verdict","kind":"revised","author":"worker-b","revision":"r3"}
+{"id":"mv-08","minute":20,"issue":"missing-fifth-verdict","kind":"passed","revision":"r3"}
+{"id":"mv-09","minute":23,"issue":"missing-fifth-verdict","kind":"review","reviewer":"reviewer-3","revision":"r3","fixed":[{"id":"masked-missing-claims","evidence":{"command":"ops-board --partial-sources","observed":"completeness reported false"}}],"findings":[{"id":"cancelled-assignment","severity":"should-fix","scope":"in","claim":"Cancelled assignment appears eligible for retry","evidence":{"command":"ops-board --cancelled-attempt","observed":"counted cancelled task as runnable"}}]}
+{"id":"mv-10","minute":27,"issue":"missing-fifth-verdict","kind":"revised","author":"worker-b","revision":"r4"}
+{"id":"mv-11","minute":29,"issue":"missing-fifth-verdict","kind":"passed","revision":"r4"}
+{"id":"mv-12","minute":32,"issue":"missing-fifth-verdict","kind":"review","reviewer":"reviewer-4","revision":"r4","fixed":[{"id":"cancelled-assignment","evidence":{"command":"ops-board --cancelled-attempt","observed":"excluded cancelled task from runnable count"}}],"findings":[]}
+{"id":"mv-13","minute":35,"issue":"missing-fifth-verdict","kind":"revised","author":"worker-b","revision":"r5"}
+{"id":"mv-14","minute":37,"issue":"missing-fifth-verdict","kind":"passed","revision":"r5"}

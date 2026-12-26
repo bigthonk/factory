@@ -1,0 +1,12 @@
+{
+  "artifact_version": 1,
+  "issue": "repeated-nits",
+  "adjudicator": "adjudicator-1",
+  "revision": "n1",
+  "base_revision": "base-300",
+  "access_boundary": "public-synthetic",
+  "verdict": "clear_findings",
+  "summary": "All five completed rounds raised only a repeated nit and an out-of-scope suggestion; AC1 and AC2 are met.",
+  "decisions": [],
+  "missing_verdict_decisions": []
+}

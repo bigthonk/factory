@@ -1,0 +1,81 @@
+# Adjudication Packet Generator and Decision Validator
+
+When a change reaches its review round limit (for example, round five), [`review/route.py`](../route.py) recommends `adjudicate`, or an interrupted fifth review leaves no verdict in the stream at all. This directory provides a local, offline tool that:
+
+1. Builds an exact, deterministic **adjudication packet** (JSON or Markdown) from a `review/route.py` event stream and local authorized round context.
+2. Validates a **structured decision artifact** (checking reviewer/owner independence, current head revision, base freshness, access boundary, and full finding/missing-verdict coverage) and translates it into existing `review/route.py` events.
+
+It **never** approves a change, modifies branches or input files, invokes commands from review text, or auto-merges.
+
+## Run offline
+
+From the repository root, with Python 3.9+ and no accounts or network:
+
+```sh
+# Replay all four bundled synthetic verification scenarios
+python3 -m review.adjudication_packet replay
+
+# Generate a Markdown packet for the journal-discrepancy scenario
+python3 -m review.adjudication_packet generate \
+  --events review/adjudication_packet/fixtures/journal_discrepancy/events.jsonl \
+  --context review/adjudication_packet/fixtures/journal_discrepancy/context.json \
+  --format markdown
+
+# Validate a structured decision and emit a combined review/route.py stream
+mkdir -p review/adjudication_packet/.local
+python3 -m review.adjudication_packet validate \
+  --events review/adjudication_packet/fixtures/missing_fifth_verdict/events.jsonl \
+  --context review/adjudication_packet/fixtures/missing_fifth_verdict/context.json \
+  --decision review/adjudication_packet/fixtures/missing_fifth_verdict/decision_valid.json \
+  --emit-stream review/adjudication_packet/.local/combined-events.jsonl
+
+# Feed the translated stream back into the existing router
+python3 review/route.py review/adjudication_packet/.local/combined-events.jsonl --brief
+```
+
+Run the test suites from the repository root:
+
+```sh
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s review
+python3 -m unittest discover -s review/adjudication_packet
+```
+
+## Workflow integration
+
+1. **Collect inputs locally:** Take the issue's `review/route.py` JSONL event stream and assemble a local `context.json` recording the issue's acceptance criteria, reviewed revision, `reviewed_base` and `current_base`, `access_boundary`, `authorized_rounds` (including any round whose verdict is missing), optional `finding_criteria`, and optional `prior_responses`.
+2. **Generate the packet:** Run `generate` (JSON for tools, Markdown for humans). Every reproduction command is preserved strictly as inert text (`"inert": true, "executable": false`) and is never executed.
+3. **Hand to one independent adjudicator:** Share the packet within the source repository's access boundary. The adjudicator must not appear in `owner_independence.ineligible_adjudicators` (all authors across revisions plus all reviewers across authorized rounds, including missing-verdict rounds).
+4. **Validate and translate:** Run `validate` on the returned structured decision artifact.
+   - Exit `0`: accepted. Optionally emit translated events (`--emit-events`) or a combined stream (`--emit-stream`) and run `review/route.py`. The router moves to `fix` when any finding/hold is upheld, `check` if checks are missing, or `operator decision` when all findings are cleared and checks passed on an unchanged base.
+   - Exit `1`: rejected (stays pending, emits zero events). Inspect `errors` for independence, revision/base freshness, access boundary, or coverage failures.
+   - Exit `2`: malformed input, duplicate JSON keys, unauthorized review event, or usage error.
+5. **Operator policy decides landing:** Even when `review/route.py` reports `operator decision`, landing still requires the operator's own trusted approval policy outside this tool.
+
+## Missing data vs. negative results
+
+The packet and validator never collapse missing observations into clean or negative results:
+
+| Condition | Missing data representation | Negative / clean representation | Effect on validation |
+| --- | --- | --- | --- |
+| Fifth review round | `status: "missing_verdict"`, `verdict_completeness: "missing_data"`, listed in `missing_verdicts` and `missing_data` | `status: "completed"` with `findings: []` and `verdict_completeness: "complete_no_unresolved"` | Incomplete if `missing_verdict_decisions` omits the round; valid decisions translate into a blocker placeholder + adjudication so `route.py` enforces the limit honestly |
+| Head checks | `checks_on_head: "missing"` in `missing_data` | `checks_on_head: "failed"` or `"passed"` | Clearing findings with missing checks yields `route.py` recommendation `check`, not `operator decision` |
+| Finding evidence | `evidence_status: "missing"`, `reproduced: false`, listed in `missing_data` | `evidence_status: "recorded"` with inert command and observed output | Unproven blockers remain unresolved and still require explicit adjudication |
+| Base revision | `base_status: "missing"` in `missing_data` | `base_status: "unchanged"` or `"changed"` | Missing base fails closed (`missing_base_revision`); changed base blocks `clear_findings` until rebased |
+| Acceptance criteria | `acceptance_criteria_status: "missing"` vs `"empty"` | `acceptance_criteria_status: "present"` | Missing or empty acceptance criteria fail closed during validation |
+| Reviewer identity | `independence_complete: false` with `missing_identities` | `independence_complete: true` | Missing reviewer identity fails closed (`incomplete_independence_data`) |
+
+## Local input formats
+
+No shared `review/route.py` schema is changed. Context and decision artifacts are local to `review/adjudication_packet/`.
+
+- **`context.json`**: `issue`, `reviewed_revision`, `authorized_rounds` (sequential from `1`, each `"completed"` with matching stream `event_id`, or `"missing_verdict"` with `event_id: null` and `reason`), optional `limit` (default `5`), `reviewed_base`, `current_base`, `access_boundary`, `acceptance_criteria` (`[{"id", "text"}]`), `finding_criteria`, and `prior_responses`. Any `review` event in the stream for `issue` not listed in `authorized_rounds` fails closed.
+- **Structured decision artifact**: `artifact_version` (`1`), `issue`, `adjudicator`, `revision`, `base_revision`, `verdict` (`"clear_findings"`, `"uphold_fixes_required"`, or `"reject_change"`), `summary`, `decisions` (covering every unresolved finding ID with `uphold`, `dismiss`, or `fixed` + `reason`, plus `evidence` when `fixed`), `missing_verdict_decisions` (covering every missing-verdict round with `uphold` or `dismiss` + `reason`), optional `packet_digest`, and `access_boundary` (must match packet).
+
+## Access boundaries and limitations
+
+- **Access boundaries:** Preserve the packet's `access_boundary` label across handoffs and do not publish restricted packets, transcripts, or internal evidence into public repositories. Decision validation rejects boundary mismatches.
+- **No command execution or Git writes:** Reproduction commands are stored as inert text and never run. The tool never calls `git`, never edits branches or input files, and refuses to write `--out`, `--emit-events`, or `--emit-stream` over any input file.
+- **Identity is not authenticated:** Matching `review/route.py`, author/reviewer/adjudicator names are compared case-insensitively after trimming whitespace. One party using two distinct names appears as two parties; callers must supply trustworthy identities.
+- **Authorized rounds and base revisions are caller-supplied:** The tool checks internal consistency against the event stream, but does not inspect Git ancestry or hosting APIs. Re-generate the packet whenever the head or base branch moves.
+- **Finding IDs are literal:** As in `review/route.py`, findings are tracked by ID rather than prose similarity.
