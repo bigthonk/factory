@@ -90,6 +90,22 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(cli.returncode, 0)
         self.assertEqual(json.loads(cli.stdout), result)
 
+    def test_launcher_signals_override_apparently_current_delivery(self):
+        self.add("cached", cached=True)
+        self.add("off", enabled=False, cached=True, failure="timeout")
+        self.add("both", cached=True, failure="credentials")
+        for name in ("cached", "off", "both"):
+            self.deliver(name)
+        for reason in ("credentials", "denied", "timeout", "unavailable", "other_failure"):
+            self.add(reason, failure=reason)
+            self.deliver(reason)
+        row, = self.read()["timeline"]
+        self.assertEqual(row["outcomes"], dict(stale_cache=2, opted_out=1, credential_failure=1,
+                                              access_denied=1, transport_failure=2, other_failure=1))
+        self.assertEqual(row["audit"], dict(positive=7))
+        self.assertEqual(row["failures"], 7)
+        self.assertEqual(row["event"], "warning")
+
     def test_capture_limit_rejects_overflow_instead_of_dropping_delivery(self):
         self.add("a")
         self.deliver("a", captured=2**53 - 1)
