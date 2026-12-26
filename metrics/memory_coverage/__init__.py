@@ -21,26 +21,31 @@ FAILURES = {
 }
 
 
-def job(*, project, client, issue, attempt, at, enabled, passed, runtime,
-        cached, failure=None):
-    """Bind a runtime_status worker row to an independently inventoried job."""
+def boundary(*, project, client, issue, attempt, at, enabled, runtime, cached, failure=None):
+    """Bind a runtime_status worker row to one launcher boundary."""
     check_project(project)
     row = dict(project=project, client=client, issue=opaque(project, issue),
-               attempt=opaque(project, attempt), at=at, enabled=enabled, passed=passed,
+               attempt=opaque(project, attempt), at=at, enabled=enabled,
                runtime=runtime, cached=cached, failure=failure)
-    validate(row)
+    validate_boundary(row)
     return row
 
 
-def validate(row):
-    fields(row, ("project", "client", "issue", "attempt", "at", "enabled", "passed",
+def job(*, passed, **observation):
+    """Bind a runtime_status worker row to an independently inventoried job."""
+    require(type(passed) is bool)
+    return dict(boundary(**observation), passed=passed)
+
+
+def validate_boundary(row):
+    fields(row, ("project", "client", "issue", "attempt", "at", "enabled",
                  "runtime", "cached", "failure"))
     check_project(row["project"])
     require(isinstance(row["client"], str) and re.fullmatch(r"c[0-9]{1,9}", row["client"]))
     for name in ("issue", "attempt"):
         require(isinstance(row[name], str) and re.fullmatch(r"[0-9a-f]{64}", row[name]))
     require(is_count(row["at"]))
-    for name in ("enabled", "passed", "cached"):
+    for name in ("enabled", "cached"):
         require(type(row[name]) is bool)
     require(row["failure"] is None or (isinstance(row["failure"], str) and row["failure"] in FAILURES))
     r = row["runtime"]
@@ -96,6 +101,11 @@ def classify(row, delivery):
     return "absent_telemetry"
 
 
+def validate(row):
+    require(isinstance(row, dict) and type(row.get("passed")) is bool)
+    validate_boundary({k: v for k, v in row.items() if k != "passed"})
+
+
 def inventory(path, project):
     require(path is not None)
     jobs = {}
@@ -120,12 +130,26 @@ def audit_results(path, project, jobs):
             for attempt, values in items.items()}
 
 
-def report(*, project, jobs, receipts=None, minimum=3, failure_pct=50, missing_pct=50):
-    """Replay one complete, frozen project history. No state or notifications."""
+def check_settings(project, minimum, failure_pct, missing_pct):
     check_project(project)
     require(is_count(minimum) and minimum > 0)
     for limit in (failure_pct, missing_pct):
         require(is_count(limit) and 1 <= limit <= 100)
+
+
+def breaches(failures, observed, missing, minimum, failure_pct, missing_pct):
+    causes = []
+    eligible = observed + missing
+    if observed >= minimum and 100 * failures >= failure_pct * observed:
+        causes.append("failures")
+    if eligible >= minimum and 100 * missing >= missing_pct * eligible:
+        causes.append("missing")
+    return causes
+
+
+def report(*, project, jobs, receipts=None, minimum=3, failure_pct=50, missing_pct=50):
+    """Replay one complete, frozen project history. No state or notifications."""
+    check_settings(project, minimum, failure_pct, missing_pct)
     attempts = inventory(jobs, project)
     audit = audit_results(receipts, project, attempts)
     buckets = defaultdict(list)
@@ -148,11 +172,7 @@ def report(*, project, jobs, receipts=None, minimum=3, failure_pct=50, missing_p
         missing = counts["absent_telemetry"]
         observed = eligible - missing
         failures = observed - counts["fresh"] - counts["no_relevant_match"]
-        causes = []
-        if observed >= minimum and 100 * failures >= failure_pct * observed:
-            causes.append("failures")
-        if eligible >= minimum and 100 * missing >= missing_pct * eligible:
-            causes.append("missing")
+        causes = breaches(failures, observed, missing, minimum, failure_pct, missing_pct)
         event = None
         if causes and client not in active:
             active[client] = hour
