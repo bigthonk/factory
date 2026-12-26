@@ -110,7 +110,11 @@ class Evidence:
             issue = row["issue"]
             task = tasks[issue]
             reasons = row["reasons"]
-            if not any(r["code"] == "no_capacity" for r in reasons):
+            codes = {r["code"] for r in reasons}
+            if "already_claimed" in codes:
+                result["deferred"].append(row)
+                continue
+            if "no_capacity" not in codes:
                 for parent in task["requires"]:
                     if self.queue.get(parent) == "failed":
                         reasons.append(dispatch.reason("failed_prerequisite", "Prerequisite failed", parent))
@@ -119,7 +123,7 @@ class Evidence:
 
             reasons[:] = [r for r in reasons if r["code"] not in
                           ("no_capacity", "held_for_waiting_task")]
-            affordable = not any(r["code"] in ("unknown_estimate", "over_budget") for r in reasons)
+            affordable = codes.isdisjoint(("unknown_estimate", "over_budget"))
             if not self.approved(issue):
                 row["next_waited"] = task["waited"]
             refusal = self.refusal(issue)

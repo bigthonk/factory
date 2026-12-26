@@ -72,9 +72,11 @@ def plan(snapshot, minutes=None, *, review=None, minute=None):
         evidence = coverage.Evidence(review, minute, tasks)
         slots = max(0, snapshot["capacity"] - len(claims))
         snapshot = evidence.with_ownership(snapshot)
-        _, claims, _ = dispatcher.load(snapshot)
-        # Held and failed branches must not inflate a ready root's score.
+        _, owners, _ = dispatcher.load(snapshot)
+        # All owners protect paths. An owner on a held or failed queued
+        # task is not evidence its branch can eventually complete.
         scorable = {i: t for i, t in tasks.items() if evidence.approved(i)}
+        claims = {i: c for i, c in owners.items() if i not in tasks or i in scorable}
     else:
         scorable = tasks
     scores = _scores(scorable, claims, completed, minutes)

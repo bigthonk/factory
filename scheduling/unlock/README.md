@@ -10,7 +10,7 @@ python3 -m unittest discover -s scheduling/unlock
 python3 -m scheduling.unlock.replay
 ```
 
-Expect 4, 17 and 22 tests respectively, all `OK`, then
+Expect 4, 17 and 24 tests respectively, all `OK`, then
 
 ```text
 Synthetic completion times (minutes)
@@ -102,7 +102,10 @@ of the six export fields.
   `completed` IDs satisfy dependencies. Pass active workers in `claims`.
   Include open changes in `prs` using the same claim shape, one per issue,
   even outside the queue. Their scopes add to existing claims without
-  consuming another worker. Prefix **all** paths by repository as above.
+  consuming another worker. Ownership protects paths even when the queued
+  work is held, failed or unknown. Those branches earn no credit. Owners
+  outside the queue are assumed to finish eventually for scoring. Prefix
+  **all** paths by repository as above.
 - `builds` and `reviews` map queued IDs to one current
   [eligible_routes handoff](../../providers/README.md) each. Bind request
   IDs to `build:demo/lib#1` and `review:demo/lib#1` respectively for lib#1.

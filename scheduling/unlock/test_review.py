@@ -128,6 +128,30 @@ class PlacementTests(unittest.TestCase):
         self.assertIn("failed_prerequisite", reasons(result)["join"])
         self.assertEqual(reasons(result)["after"], ["waiting_on_prerequisite"])
 
+    def test_ownership_protects_paths_without_overriding_queue_holds(self):
+        owner = dict(issue="p", reads=[], writes=["src"])
+        for source in ("prs", "claims"):
+            for status in ("failed", "held", None, "approved"):
+                with self.subTest(source=source, status=status):
+                    queue = snapshot(task("a"), task("p"), task("join", "a", "p"),
+                                     task("other", reads=["src/x"]), capacity=3)
+                    review = evidence(queue)
+                    review["queue"]["p"] = status
+                    (review if source == "prs" else queue)[source] = [owner]
+                    result = preview(queue, review)
+                    count = int(status == "approved")
+                    self.assertEqual(result["scores"]["a"],
+                                     dict(dependents=count, critical_minutes=1 + count))
+                    self.assertIn("conflicts_with_claim", reasons(result)["other"])
+                    self.assertIn("waiting_on_prerequisite", reasons(result)["join"])
+
+    def test_claimed_tasks_ignore_failed_prerequisites(self):
+        queue = snapshot(task("p"), task("child", "p"),
+                         claims=[dict(issue="child", reads=[], writes=["src"])])
+        review = evidence(queue)
+        review["queue"]["p"] = "failed"
+        self.assertEqual(reasons(preview(queue, review))["child"], ["already_claimed"])
+
     def test_waiting_review_keeps_hold_and_returns_ahead_of_new_p0(self):
         old = task("old", priority=1, writes=["src"])
         for turn in range(4):
