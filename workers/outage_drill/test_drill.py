@@ -175,6 +175,33 @@ class OutageTests(unittest.TestCase):
         self.assertEqual((row["second"], row["cache"], row["age"]), (TTL, "expired", TTL))
         self.assertEqual(worker.launched[-1].untrusted, ())
 
+    def test_rollback_during_last_lease_check(self):
+        worker = self.worker
+        worker.now = 5
+        worker.dispatch("prime")
+
+        def check(attempt):
+            worker.now = 4
+            return True
+
+        row = worker.dispatch("rewind", owns=check)
+        self.assertEqual((row["second"], row["cache"], row["age"]), (4, "invalid", None))
+        self.assertEqual((row["reason"], row["brief"], row["build"]), ("invalid", False, "pass"))
+        self.assertIsNone(worker.receipt)
+
+    def test_unknown_ownership_never_launches_or_quotes_the_error(self):
+        worker = self.worker
+
+        def failed(attempt):
+            raise RuntimeError(worker.reader)
+
+        worker.dispatch("prime")
+        for attempt, enabled in (("warm", True), ("off", False), ("cold", True)):
+            row = worker.dispatch(attempt, enabled=enabled, owns=failed)
+            self.assertEqual((row["reason"], row["launches"]), ("ownership_unknown", 0))
+            self.assertFalse(worker.reader in str(row))
+        self.assertEqual(len(worker.launched), 1)
+
     def test_other_vault_cannot_reuse_warm_brief(self):
         worker = self.worker
         worker.dispatch("prime")

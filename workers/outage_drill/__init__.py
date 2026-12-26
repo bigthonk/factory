@@ -117,15 +117,24 @@ class Drill:
         row.update(cache=cache, age=age, reason=result.reason, coverage=result.coverage,
                    requests=len(self.server.seen) - count,
                    wait_ms=round((time.monotonic() - start) * 1000, 2))
-        if not result.continue_task or owns(attempt) is not True:
+        if not result.continue_task or result.reason == "ownership_unknown":
+            return row
+        try:
+            current = owns(attempt)
+        except Exception:
+            row["reason"] = "ownership_unknown"
+            return row
+        if current is not True:
             row["reason"] = "superseded"
             return row
 
         # The final ownership check may have crossed the expiry boundary.
-        if result.brief and not 0 <= self.now - checked < TTL:
+        age_at_launch = self.now - checked
+        if result.brief and not 0 <= age_at_launch < TTL:
             self.receipt = None
-            row.update(second=self.now, age=self.now - checked, cache="expired",
-                       reason="expired", coverage="unknown")
+            reason = "invalid" if age_at_launch < 0 else "expired"
+            row.update(second=self.now, age=None if age_at_launch < 0 else age_at_launch,
+                       cache=reason, reason=reason, coverage="unknown")
             result = replace(result, brief="")
 
         request = Request(attempt, TASK["issue"], "default", "Check the export.",
