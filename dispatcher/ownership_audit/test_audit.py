@@ -10,7 +10,7 @@ import unittest
 from dispatcher.ownership_audit.audit import audit
 
 
-SAMPLE = Path(__file__).with_name("sample.json")
+SAMPLE = Path(__file__).resolve().with_name("sample.json")
 
 
 def cohort(*changes):
@@ -50,6 +50,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(issues["move"]["files"], ["docs/api/new.md", "docs/api/old.md"])
 
     def test_repo_generated_policy_and_order(self):
+        self.assertEqual(audit(dict(repo="LOCAL", generated=[], tasks=[]))["repo"], "local")
         original = copy.deepcopy(self.export)
         result = audit(self.export)
         self.assertEqual(self.export, original)
@@ -146,10 +147,14 @@ class AuditTests(unittest.TestCase):
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PYTHONNOUSERSITE": "1"}
+            if "SYSTEMROOT" in os.environ:
+                env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+
             def run(path, raw=None):
                 return subprocess.run([sys.executable, "-m", "dispatcher.ownership_audit", path],
                                       input=raw, text=True, capture_output=True,
-                                      env={"HOME": home, "PYTHONNOUSERSITE": "1"})
+                                      cwd=SAMPLE.parents[2], env=env)
 
             for result in (run(SAMPLE), run("-", json.dumps(self.export))):
                 self.assertEqual(result.returncode, 0, result.stderr)

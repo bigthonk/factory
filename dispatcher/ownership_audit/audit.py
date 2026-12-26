@@ -131,7 +131,7 @@ def audit(export):
     """Return advisory evidence only. Never read the paths named in the export."""
     fields(export, "export", ["repo", "generated", "tasks"], ["landed_prs"])
     repo = export["repo"]
-    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+|local", repo, re.ASCII):
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+|local", repo.lower(), re.ASCII):
         raise ValueError("expected a repository name")
     generated = names(export["generated"], "generated")
     rules = [pattern(path) for path in generated]
