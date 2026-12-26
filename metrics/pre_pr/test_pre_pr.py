@@ -1346,6 +1346,238 @@ class SafetyAndSignalBoundaryTests(unittest.TestCase):
         self.assertEqual(row["intervention"], "inspect_live_worker")
         self.assertFalse(row["safe_to_reclaim"])
 
+    def test_firm_pr_with_conflicting_attempt_owner_marks_both_ambiguous(self):
+        # Regression for Round 4 B2.
+        data = copy.deepcopy(parse_json(SAMPLE.read_text(encoding="utf-8")))
+        data["prs"].append(
+            {"id": "pr-extra", "repo": "demo/alpha", "pr": 99, "minute": 20, "kind": "opened",
+             "issue": "demo/alpha#12", "link_strength": "stated", "attempt": "att-a11-1"}
+        )
+        report = analyze(data)
+        self.assertEqual(report["issues"]["demo/alpha#11"]["classification"], "ambiguous_ownership")
+        self.assertFalse(report["issues"]["demo/alpha#11"]["safe_to_reclaim"])
+        self.assertEqual(report["issues"]["demo/alpha#12"]["classification"], "ambiguous_ownership")
+
+    def test_shared_slot_with_unfinished_build_on_released_attempt_blocks_reclaim(self):
+        # Regression for Round 4 B3.
+        data = _empty_export(now=30, repos=("demo/alpha", "demo/beta"))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-a", "worker": "wa", "slot": "slot-s"},
+            {"id": "a2", "issue": "demo/beta#1", "minute": 1, "kind": "assigned",
+             "attempt": "att-b", "worker": "wb", "slot": "slot-s"},
+            {"id": "a3", "issue": "demo/beta#1", "minute": 7, "kind": "released",
+             "attempt": "att-b", "reason": "abandoned"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-a", "worker": "wa"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-a", "worker": "wa"},
+            {"id": "l3", "issue": "demo/beta#1", "minute": 1, "kind": "claimed",
+             "attempt": "att-b", "worker": "wb"},
+            {"id": "l4", "issue": "demo/beta#1", "minute": 6, "kind": "expired",
+             "attempt": "att-b", "worker": "wb"},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/beta#1", "minute": 4, "attempt": "att-b",
+             "stage": "building", "kind": "build_started"},
+        ]
+        for repo_filter in (None, "demo/alpha"):
+            report = analyze(data, repo_filter=repo_filter)
+            row = report["issues"]["demo/alpha#1"]
+            self.assertEqual(row["classification"], "ambiguous_ownership")
+            self.assertEqual(row["intervention"], "reconcile_ownership")
+            self.assertFalse(row["safe_to_reclaim"])
+            if repo_filter == "demo/alpha":
+                self.assertNotIn("demo/beta", to_json(report))
+
+    def test_unknown_time_expiry_cannot_override_live_deadline_on_predecessor(self):
+        # Regression for Round 4 B4.
+        data = _empty_export(now=20, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "reassigned",
+             "attempt": "att-B", "from_attempt": "att-A", "worker": "w2", "slot": "slot-2"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1", "expires_minute": 30},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 20, "kind": "expired",
+             "attempt": "att-A", "worker": "w1", "time_known": False},
+            {"id": "l3", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2"},
+            {"id": "l4", "issue": "demo/alpha#1", "minute": 15, "kind": "expired",
+             "attempt": "att-B", "worker": "w2"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "ambiguous_ownership")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_missing_progress_after_released_attempt_blocks_intake_intervention(self):
+        # Regression for Round 4 S1.
+        data = _empty_export(now=40, repos=("demo/alpha",))
+        data["progress"] = None
+        data["observed"]["progress"] = None
+        data["assignments"] = [
+            {"id": "a0", "issue": "demo/alpha#1", "minute": 0, "kind": "queued"},
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 1, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 7, "kind": "released",
+             "attempt": "att-1", "reason": "abandoned"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 1, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 6, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "signal_unknown")
+        self.assertEqual(row["intervention"], "refresh_signals")
+
+    def test_unclaimed_replacement_does_not_hide_unfinished_predecessor_build(self):
+        # Regression for Round 4 S2.
+        data = _empty_export(now=40, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 7, "kind": "reassigned",
+             "attempt": "att-B", "from_attempt": "att-A", "worker": "w2", "slot": "slot-2"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 5, "kind": "expired",
+             "attempt": "att-A", "worker": "w1"},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 4, "attempt": "att-A",
+             "stage": "building", "kind": "build_started"},
+        ]
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#1"]
+        self.assertEqual(row["classification"], "live_stalled")
+        self.assertEqual(row["intervention"], "inspect_live_worker")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_prior_merge_after_reopen_does_not_hide_later_assignment(self):
+        # Regression for Round 4 S3.
+        data = _empty_export(now=40, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a0", "issue": "demo/alpha#1", "minute": 10, "kind": "reopened"},
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 20, "kind": "assigned",
+             "attempt": "att-2", "worker": "w2", "slot": "slot-2"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 20, "kind": "claimed",
+             "attempt": "att-2", "worker": "w2"},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 25, "kind": "expired",
+             "attempt": "att-2", "worker": "w2"},
+        ]
+        data["prs"] = [
+            {"id": "p1", "repo": "demo/alpha", "pr": 15, "minute": 15, "kind": "merged",
+             "issue": "demo/alpha#1", "link_strength": "confirmed"},
+        ]
+        report = analyze(data)
+        self.assertEqual(report["issues"]["demo/alpha#1"]["classification"], "orphaned_claim")
+        self.assertNotEqual(report["summary"]["queue_status"], "idle_queue")
+
+    def test_closed_assignment_caps_stalls_at_first_pr_and_reassignment_conflict_not_retroactive(self):
+        # Regression for Round 4 S5: PR opened at 10, released at 50 -> 0 pre-PR blocked minutes.
+        s5 = _empty_export(now=50, repos=("demo/alpha",))
+        s5["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 50, "kind": "released",
+             "attempt": "att-1", "reason": "pr_opened"},
+        ]
+        s5["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1", "expires_minute": 100},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 50, "kind": "completed",
+             "attempt": "att-1", "worker": "w1"},
+        ]
+        s5["prs"] = [
+            {"id": "p1", "repo": "demo/alpha", "pr": 10, "minute": 10, "kind": "opened",
+             "issue": "demo/alpha#1", "link_strength": "stated", "attempt": "att-1"},
+        ]
+        r5 = analyze(s5)
+        self.assertEqual(r5["issues"]["demo/alpha#1"]["classification"], "pr_opened")
+        self.assertEqual(r5["issues"]["demo/alpha#1"]["blocked_slot_minutes"], 0)
+
+        # Regression for Round 4 S6: A claims slot-A at 0 (expires 30), B replaces on slot-B at 10
+        # (expires 30), analyze at 20 -> exactly 10 blocked slot-minutes (NOT 30!).
+        s6 = _empty_export(now=20, repos=("demo/alpha",))
+        s6["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-A", "worker": "w1", "slot": "slot-A"},
+            {"id": "a2", "issue": "demo/alpha#1", "minute": 10, "kind": "reassigned",
+             "attempt": "att-B", "from_attempt": "att-A", "worker": "w2", "slot": "slot-B"},
+        ]
+        s6["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-A", "worker": "w1", "expires_minute": 30},
+            {"id": "l2", "issue": "demo/alpha#1", "minute": 10, "kind": "claimed",
+             "attempt": "att-B", "worker": "w2", "expires_minute": 30},
+        ]
+        r6 = analyze(s6)
+        self.assertEqual(r6["issues"]["demo/alpha#1"]["classification"], "ambiguous_ownership")
+        self.assertEqual(r6["issues"]["demo/alpha#1"]["blocked_slot_minutes"], 10)
+        self.assertEqual(r6["summary"]["blocked_slot_minutes"], 10)
+
+    def test_resolved_cross_issue_conflict_retains_live_lease_duration_after_release(self):
+        # Regression for Round 4 S7: issue 1 [0,21], issue 2 assigned 5, released 10, lease expires 20.
+        data = _empty_export(now=21, repos=("demo/alpha",))
+        data["assignments"] = [
+            {"id": "a1", "issue": "demo/alpha#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-s"},
+            {"id": "a2", "issue": "demo/alpha#2", "minute": 5, "kind": "assigned",
+             "attempt": "att-2", "worker": "w2", "slot": "slot-s"},
+            {"id": "a3", "issue": "demo/alpha#2", "minute": 10, "kind": "released",
+             "attempt": "att-2", "reason": "abandoned"},
+        ]
+        data["leases"] = [
+            {"id": "l1", "issue": "demo/alpha#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1", "expires_minute": 30},
+            {"id": "l2", "issue": "demo/alpha#2", "minute": 5, "kind": "claimed",
+             "attempt": "att-2", "worker": "w2", "expires_minute": 20},
+        ]
+        data["progress"] = [
+            {"id": "p1", "issue": "demo/alpha#1", "minute": 1, "attempt": "att-1",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        report = analyze(data)
+        self.assertEqual(report["summary"]["recovered_blocked_slot_minutes"], 15)
+        self.assertEqual(report["summary"]["blocked_slot_minutes"], 15)
+
+    def test_status_ping_stage_cannot_mask_stalled_worker(self):
+        # Regression for Round 4 S8.
+        data = copy.deepcopy(parse_json(SAMPLE.read_text(encoding="utf-8")))
+        for ev in data["progress"]:
+            if ev["id"] == "pg-7":
+                ev["stage"] = "building"
+        report = analyze(data)
+        row = report["issues"]["demo/alpha#13"]
+        self.assertEqual(row["stage"], "preparing_pr")
+        self.assertEqual(row["classification"], "live_stalled")
+        self.assertEqual(row["intervention"], "inspect_live_worker")
+
+    def test_markdown_shows_revalidation_guidance_and_degraded_empty_repo_intervention(self):
+        # Regression for Round 4 S10.
+        md_default = to_markdown(analyze(parse_json(SAMPLE.read_text(encoding="utf-8"))))
+        self.assertIn("Revalidate lease state atomically", md_default)
+
+        denied = _empty_export(now=60, repos=("demo/alpha",))
+        denied["leases"] = None
+        denied["observed"]["leases"] = "denied"
+        md_denied = to_markdown(analyze(denied))
+        self.assertIn("`check_access_boundary`", md_denied)
+        self.assertNotIn("No intervention needed.", md_denied)
+
 
 class AdapterIntegrationTests(unittest.TestCase):
     def test_from_leases_db_isolated_home_read_only(self):
@@ -1852,19 +2084,100 @@ class AdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(report["issues"]["example/widgets#4"]["classification"], "orphaned_claim")
 
     def test_from_scorecard_events_handles_stopped_without_started_end_to_end(self):
-        # Regression for Round 3 S8.
-        sc_events = [
-            {"id": "e1", "issue": "demo/alpha#1", "minute": 10, "kind": "stopped", "attempt": "att-missing"},
+        # Regressions for Round 3 S8, Round 4 S4 (with queued), and Round 4 S9 (one-shot iterator).
+        for sc_events in (
+            [{"id": "e1", "issue": "demo/alpha#1", "minute": 10, "kind": "stopped", "attempt": "att-missing"}],
+            [
+                {"id": "e1", "issue": "demo/alpha#1", "minute": 0, "kind": "queued"},
+                {"id": "e2", "issue": "demo/alpha#1", "minute": 10, "kind": "stopped", "attempt": "a1"},
+            ],
+        ):
+            assignments, checks = from_scorecard_events(iter(sc_events), repo="demo/alpha")
+            self.assertTrue(assignments)
+            export = _empty_export(now=40, repos=("demo/alpha",))
+            export["assignments"] = assignments
+            export["checks"] = checks
+            report = analyze(export)
+            row = report["issues"]["demo/alpha#1"]
+            self.assertEqual(row["classification"], "signal_unknown")
+            self.assertEqual(row["intervention"], "refresh_signals")
+            self.assertFalse(row["safe_to_reclaim"])
+
+    def test_github_concurrent_suites_and_unresolved_references_suppress_reclaim(self):
+        # Regressions for Round 4 B1 (suite-scoped check names) and B5 (unresolved_references).
+        snapshot = {
+            "": {"complete": True, "items": {"default_branch": "main"}},
+            "issues": {
+                "complete": True,
+                "items": {
+                    "3": {"number": 3, "state": "open", "state_reason": None},
+                },
+            },
+            "issues/events": {"complete": True, "items": {}},
+            "pulls": {
+                "complete": True,
+                "items": {
+                    # B1: closed PR #12 for #3 has suite 1 'tests' running AND suite 2 'tests' passed.
+                    "12": {
+                        "number": 12, "state": "closed", "base": "main", "head": "head-12",
+                        "created_at": "2026-01-09T00:05:00Z", "merged_at": None,
+                        "merge_commit": None, "closes": [3], "mentions": [], "replaces": [],
+                    },
+                    # B5: open PR #9 closes #1 which is absent from GitHub issues list (unresolved_references).
+                    "9": {
+                        "number": 9, "state": "open", "base": "main", "head": "head-9",
+                        "created_at": "2026-01-09T00:05:00Z", "merged_at": None,
+                        "merge_commit": None, "closes": [1], "mentions": [], "replaces": [],
+                    },
+                },
+            },
+            "pulls/12/commits": {"complete": True, "items": {"head-12": {}}},
+            "pulls/9/commits": {"complete": True, "items": {"head-9": {}}},
+            "commits": {"complete": True, "items": {"root": {}}},
+            "commits/head-12/check-runs": {
+                "complete": True,
+                "items": {
+                    "1": {"id": 1, "suite": 1, "name": "tests", "revision": "head-12",
+                          "status": "in_progress", "conclusion": None},
+                    "2": {"id": 2, "suite": 2, "name": "tests", "revision": "head-12",
+                          "status": "completed", "conclusion": "success"},
+                },
+            },
+            "commits/head-9/check-runs": {"complete": True, "items": {}},
+        }
+        gh = from_github_snapshot(snapshot, "example/widgets", 30)
+        self.assertEqual(gh["unresolved_references"][9], ["example/widgets#1"])
+
+        export = _empty_export(now=30, repos=("example/widgets",))
+        export["assignments"] = [
+            {"id": "a1", "issue": "example/widgets#1", "minute": 0, "kind": "assigned",
+             "attempt": "att-1", "worker": "w1", "slot": "slot-1"},
+            {"id": "a3", "issue": "example/widgets#3", "minute": 0, "kind": "assigned",
+             "attempt": "att-3", "worker": "w3", "slot": "slot-3"},
         ]
-        assignments, checks = from_scorecard_events(sc_events, repo="demo/alpha")
-        export = _empty_export(now=20, repos=("demo/alpha",))
-        export["assignments"] = assignments
-        export["checks"] = checks
+        export["leases"] = [
+            {"id": "l1", "issue": "example/widgets#1", "minute": 0, "kind": "claimed",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l1e", "issue": "example/widgets#1", "minute": 5, "kind": "expired",
+             "attempt": "att-1", "worker": "w1"},
+            {"id": "l3", "issue": "example/widgets#3", "minute": 0, "kind": "claimed",
+             "attempt": "att-3", "worker": "w3"},
+            {"id": "l3e", "issue": "example/widgets#3", "minute": 5, "kind": "expired",
+             "attempt": "att-3", "worker": "w3"},
+        ]
+        export["prs"] = gh["prs"]
+        export["checks"] = gh["checks"]
         report = analyze(export)
-        row = report["issues"]["demo/alpha#1"]
-        self.assertEqual(row["classification"], "signal_unknown")
-        self.assertEqual(row["intervention"], "refresh_signals")
-        self.assertFalse(row["safe_to_reclaim"])
+
+        # B1: suite 1 running check was NOT cancelled by suite 2 passed check!
+        self.assertTrue(report["issues"]["example/widgets#3"]["active_build_or_check"])
+        self.assertEqual(report["issues"]["example/widgets#3"]["intervention"], "inspect_live_worker")
+        self.assertFalse(report["issues"]["example/widgets#3"]["safe_to_reclaim"])
+
+        # B5: unresolved reference #1 on PR #9 protects #1 from reclaim!
+        self.assertEqual(report["issues"]["example/widgets#1"]["classification"], "missing_pr_link")
+        self.assertEqual(report["issues"]["example/widgets#1"]["intervention"], "link_existing_pr")
+        self.assertFalse(report["issues"]["example/widgets#1"]["safe_to_reclaim"])
 
     def test_from_scorecard_events_alone_shows_missing_lease_signal(self):
         sc_events = [
@@ -1960,6 +2273,18 @@ class CliTests(unittest.TestCase):
             self.assertEqual(proc_b10.returncode, 2)
             self.assertEqual(proc_b10.stdout, "")
             self.assertNotIn("demo/beta", proc_b10.stderr)
+
+            # Regression for Round 4 N1: unreadable file path must not leak directory name in stderr.
+            missing_path = Path(tmp) / "private-operator-dir" / "missing.json"
+            proc_n1 = subprocess.run(
+                [sys.executable, "-m", "metrics.pre_pr", str(missing_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_n1.returncode, 2)
+            self.assertEqual(proc_n1.stdout, "")
+            self.assertNotIn("private-operator-dir", proc_n1.stderr)
 
 
 if __name__ == "__main__":

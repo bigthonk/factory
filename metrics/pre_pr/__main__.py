@@ -43,7 +43,11 @@ def main(argv=None):
         raw = args.export.read_text(encoding="utf-8")
         data = parse_json(raw)
         report = analyze(data, now_override=args.minute, repo_filter=args.repo)
-    except (OSError, UnicodeDecodeError, PrePrError) as exc:
+    except OSError:
+        parser.error("unable to read export file")
+    except UnicodeDecodeError:
+        parser.error("export file is not valid UTF-8")
+    except PrePrError as exc:
         parser.error(str(exc))
     output = to_json(report) if args.format == "json" else to_markdown(report)
     print(output, end="")

@@ -47,9 +47,10 @@ def _parse_iso(value):
     return dt.astimezone(timezone.utc)
 
 
-def _safe_check_name(pr_num, raw_name):
+def _safe_check_name(pr_num, suite_id, raw_name):
+    """Preserve suite identity alongside PR and check name so concurrent suites never collide."""
     cleaned = re.sub(r"[^A-Za-z0-9._/#:-]+", "_", str(raw_name)).strip("_") or "check"
-    return f"pr-{pr_num}:{cleaned}"
+    return f"pr-{pr_num}:s{suite_id}:{cleaned}"
 
 
 def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None, _after_clock_hook=None):
@@ -133,12 +134,15 @@ def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None, _afte
 def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
     """Consume integrations.github.outcomes.reconstruct into repo-scoped PR and check streams.
 
-    Preserves snapshot completeness, mixed associations, pending check runs, and reopened issues:
+    Preserves snapshot completeness, mixed associations, unresolved references, suite-scoped
+    check runs, and reopened issues:
     - Incomplete pull/issue/event pages yield `prs = None` and `observed_prs = None`.
     - Unknown or incomplete check-run pages yield `checks = None` and `observed_checks = None`.
-    - Individual latest check runs on each PR head are emitted so a failing check never hides
-      another still-running check (B6).
+    - Individual latest head check runs preserve suite identity so concurrent suites never
+      cancel each other and a failing check never hides a running check (B1, B6).
     - Uncertain mentions on a PR that also firmly closes another issue are preserved (B5).
+    - Unresolved `closes`/`mentions` issue references from `unresolved_references` are kept
+      in `mentions` so missing issue pages never drop PR evidence (B5).
     - Issues with `unidentified_links > 0` or `unidentified_commits` emit explicit
       `unidentified_link` PR records so reclaim is suppressed (B8).
     - Earlier merged PRs on issues with `status == "reopened"` are emitted as historical
@@ -166,6 +170,7 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
             "incomplete_sources": sorted(set(incomplete)),
             "unidentified_links": {},
             "reopened_issues": [],
+            "unresolved_references": {},
         }
     prs_complete = True
 
@@ -176,9 +181,11 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
     pr_mentions = {}
     unidentified_links = {}
     reopened_issues = []
+    unresolved_refs = {}
     pr_events = []
     check_events = []
     checks_complete = True
+    repo_slug = repo.replace("/", "-")
 
     for issue_num, row in sorted(reconstructed["issues"].items()):
         issue_id = f"{repo}#{issue_num}"
@@ -197,7 +204,7 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
                 "unidentified_commits": list(row["unidentified_commits"]),
             }
             pr_events.append({
-                "id": f"gh-unid-{repo.replace('/', '-')}-{issue_num}",
+                "id": f"gh-unid-{repo_slug}-{issue_num}",
                 "repo": repo,
                 "pr": None,
                 "minute": observed_minute,
@@ -208,15 +215,24 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
             })
 
     reopened_set = set(reopened_issues)
-    repo_slug = repo.replace("/", "-")
 
     for pr_num, pr_row in sorted(reconstructed["pulls"].items()):
         state = pr_row["state"]
         firm_links = pr_links.get(pr_num, [])
         mentions = sorted(set(pr_mentions.get(pr_num, [])))
+        raw = raw_pulls.get(pr_num, {})
 
-        # If every firm issue tied to a merged PR is currently `reopened`, that merged PR
-        # predates the reopen and must not mark the reopened issue as satisfied (S7).
+        # Preserve unresolved closes/mentions issue references (B5) without inventing
+        # phantom issues in the PR's primary `issue` field.
+        raw_issue_refs = set(raw.get("closes", ())) | set(raw.get("mentions", ()))
+        pr_unresolved = sorted(
+            f"{repo}#{ref}"
+            for ref in pr_row.get("unresolved_references", ())
+            if type(ref) is int and ref >= 1 and ref in raw_issue_refs
+        )
+        if pr_unresolved:
+            unresolved_refs[pr_num] = pr_unresolved
+
         if state == "merged" and firm_links and all(i in reopened_set for i, _ in firm_links):
             kind = "closed"
         elif state == "merged":
@@ -226,7 +242,6 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         else:
             kind = "opened"
 
-        raw = raw_pulls.get(pr_num, {})
         if kind == "merged":
             ts_str = raw.get("merged_at")
         elif kind == "opened":
@@ -258,30 +273,33 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         if len(firm_links) == 1:
             event["issue"], event["link_strength"] = firm_links[0]
             associated_issues.append(firm_links[0][0])
-            # Preserve uncertain mentions for other issues alongside the firm link (B5).
-            extra_mentions = [m for m in mentions if m != firm_links[0][0]]
+            extra_mentions = sorted(
+                (set(mentions) | set(pr_unresolved)) - {firm_links[0][0]}
+            )
             if extra_mentions:
                 event["mentions"] = extra_mentions
-                associated_issues.extend(extra_mentions)
+                associated_issues.extend(m for m in mentions if m != firm_links[0][0])
         elif len(firm_links) > 1:
             event["issue"] = None
             event["link_strength"] = "missing"
-            all_targets = sorted({i for i, _ in firm_links} | set(mentions))
+            all_targets = sorted({i for i, _ in firm_links} | set(mentions) | set(pr_unresolved))
             event["mentions"] = all_targets
-            associated_issues.extend(all_targets)
-        elif len(mentions) == 1:
+            associated_issues.extend({i for i, _ in firm_links} | set(mentions))
+        elif len(mentions) == 1 and not pr_unresolved:
             event["issue"] = mentions[0]
             event["link_strength"] = "uncertain"
             associated_issues.append(mentions[0])
         else:
             event["issue"] = None
             event["link_strength"] = "missing"
-            if mentions:
-                event["mentions"] = mentions
+            combined = sorted(set(mentions) | set(pr_unresolved))
+            if combined:
+                event["mentions"] = combined
                 associated_issues.extend(mentions)
         pr_events.append(event)
 
-        # Inspect individual head check runs directly so a failing check never hides a running one (B6).
+        # Inspect individual head check runs directly, keyed by (suite, name) so concurrent
+        # suites never cancel each other and a failing check never hides a running one.
         head_sha = pr_row["checks"]["revision"]
         verdict = pr_row["checks"]["verdict"]
         check_entry = snapshot.get(f"commits/{quote(head_sha, safe='')}/check-runs")
@@ -296,21 +314,27 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
                 continue
             latest_runs[(run["suite"], run["name"])] = run
 
-        for issue_id in sorted(set(associated_issues)):
-            issue_slug = issue_id.split("#", 1)[1]
-            for (suite_id, run_name), run in sorted(latest_runs.items()):
-                if run["status"] != "completed":
-                    check_kind = "started"
-                elif run["conclusion"] in gh_outcomes.ACCEPTABLE:
-                    check_kind = "passed"
-                else:
-                    check_kind = "failed"
+        # Emit running checks for unresolved refs too (prevents reclaiming active closed PRs).
+        check_targets_all = sorted(set(associated_issues))
+        check_targets_running = sorted(set(associated_issues) | set(pr_unresolved))
+        for (suite_id, run_name), run in sorted(latest_runs.items()):
+            if run["status"] != "completed":
+                check_kind = "started"
+                targets = check_targets_running
+            elif run["conclusion"] in gh_outcomes.ACCEPTABLE:
+                check_kind = "passed"
+                targets = check_targets_all
+            else:
+                check_kind = "failed"
+                targets = check_targets_all
+            for issue_id in targets:
+                issue_slug = issue_id.split("#", 1)[1]
                 check_events.append({
                     "id": f"gh-check-{repo_slug}-{pr_num}-{issue_slug}-{suite_id}-{run['id']}",
                     "issue": issue_id,
                     "minute": observed_minute,
                     "kind": check_kind,
-                    "name": _safe_check_name(pr_num, run_name),
+                    "name": _safe_check_name(pr_num, suite_id, run_name),
                     "revision": head_sha,
                     "time_known": False,
                 })
@@ -325,17 +349,18 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         "incomplete_sources": sorted(set(incomplete)),
         "unidentified_links": unidentified_links,
         "reopened_issues": reopened_issues,
+        "unresolved_references": unresolved_refs,
     }
 
 
 def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
     """Translate standard metrics.scorecard events into `(assignments, checks)`.
 
+    Materializes iterable inputs once so one-shot iterators are never silently consumed.
     Uses `scorecard.collect` and `scorecard.score_issue` so completion is emitted only
     when an issue has a verified, un-reopened acceptance whose changes reached the default
-    branch. Reopened issues emit `"reopened"` (keeping work open and superseding earlier
-    merged PRs), and `stopped` events without a preceding `started` preserve missing-start
-    status cleanly in the analyzer.
+    branch. Reopened issues emit `"reopened"`, and `stopped` events without a preceding
+    `started` preserve missing-start status cleanly in the analyzer.
 
     Defaults to attempt-scoped worker and slot IDs (`attempt-<id>`, `slot-<id>`) so
     unrelated starts never collide on one shared slot and `from_leases_db` composes cleanly
@@ -344,6 +369,7 @@ def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
     """
     if repo is not None:
         require_repo(repo, "repo")
+    events = list(events)
     workers = dict(worker_map or {})
     slots = dict(slot_map or {})
 

@@ -82,11 +82,13 @@ existing interfaces read-only:
     calls `integrations.github.outcomes.reconstruct(snapshot)` and returns a
     structured dict (`prs`, `checks`, `observed_prs`, `observed_checks`,
     `prs_complete`, `checks_complete`, `incomplete_sources`,
-    `unidentified_links`, `reopened_issues`). Incomplete pull/issue/event pages
-    yield `prs = None` (never a verified empty list), unknown or incomplete
-    check-run pages yield `checks = None`, individual head check runs are
-    emitted so a failed check never hides a still-running check, uncertain
-    mentions on a PR that also closes another issue are preserved, issues with
+    `unidentified_links`, `reopened_issues`, `unresolved_references`).
+    Incomplete pull/issue/event pages yield `prs = None` (never a verified
+    empty list), unknown or incomplete check-run pages yield `checks = None`,
+    individual head check runs preserve suite identity (`pr-<n>:s<suite>:<name>`)
+    so concurrent suites never cancel each other and a failed check never hides
+    a still-running check, uncertain mentions and unresolved `closes`/`mentions`
+    references are preserved alongside firm links, issues with
     `unidentified_links` or `unidentified_commits` emit `unidentified_link` PR
     records suppressing reclaim, earlier merged PRs on `reopened` issues are
     emitted as historical `closed` PRs so reopened work is never hidden, closed
@@ -94,7 +96,8 @@ existing interfaces read-only:
     without an explicit `epoch_iso` mapping carry `time_known: false` so
     repeated polls do not reset useful-work age.
   - `from_scorecard_events(events, repo=..., worker_map=..., slot_map=...)`
-    returns `(assignments, checks)` validated via `scorecard.collect` and
+    materializes iterable inputs once (safe for one-shot iterators) and returns
+    `(assignments, checks)` validated via `scorecard.collect` and
     `scorecard.score_issue` so completion is emitted only for verified,
     un-reopened acceptances that reached the default branch. Reopened issues
     emit `"reopened"`, and `stopped` events without a preceding `started`
