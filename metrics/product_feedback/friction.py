@@ -1,0 +1,342 @@
+"""Group explicit failure observations by stage and capability. Rank them for a person to triage."""
+from collections import defaultdict
+
+from integrations.exograph.audit_export import opaque
+from metrics.handoff_audit import inputs
+from metrics.handoff_audit.inputs import RowError, fields, key, stream
+from metrics.memory import report as memory
+from metrics.scorecard import scorecard
+
+from . import sources
+from .sources import CAUSES, LOOKUP_GROUP, LOOKUPS, OUTAGE, RESERVED
+
+SCHEMA = "product-feedback/0-draft"
+TIERS = ("recurring_product", "recurring_open", "recurring_other", "single_issue")
+UNLABELLED = (None, None)
+FOREVER = 2**53 - 1
+
+
+class Issue:
+    """What the exports say about one issue. Everything counts once, however often it was retried."""
+
+    def __init__(self, label, raw, landed, reached, last):
+        self.label, self.raw = label, raw
+        self.score = scorecard.score_issue(raw, landed, reached, last)
+        self.attempts = {n for n, a in raw["attempts"].items() if scorecard.has_run(a)}
+        self.assigned = {}  # attempt -> worker
+        self.authors = set()  # from the review export
+        self.reported = set()  # attempts with a failures record, even an empty one
+        self.looked_up = set()  # attempts with a lookup record
+        self.memory_off = set()
+        self.outages = set()  # attempts that met an outage
+        self.clients, self.models = {}, {}
+        self.seen = {}  # failure -> attempts and rows
+        self.used = set()  # groups this issue is known to have used
+        self.rework = {}  # attempt -> revisions a review asked for
+        self.unnamed = False  # something failed and no failure label names it
+        self.reviewed = 0  # rounds in the review export
+        self.abandoned = None
+        self.outcome = "open"
+
+    def saw(self, failure, source, row, attempt=None):
+        seen = self.seen.setdefault(failure, dict(attempts=set(), rows=defaultdict(list)))
+        seen["rows"][source].append(row)
+        if attempt:
+            seen["attempts"].add(attempt)
+
+    def complete(self, group):
+        """Whether an absent failure means that nobody met it, not that nobody recorded it."""
+        if self.raw["unstarted"] or not self.attempts or self.reported < self.attempts:
+            return False
+        if self.unnamed or self.reviewed < self.raw["reviews"]:
+            return False
+        return group != LOOKUP_GROUP or self.attempts <= self.looked_up | self.memory_off
+
+    def clear_of(self, failures, group):
+        """The issue used the capability, kept complete records and met none of these failures."""
+        return failures.isdisjoint(self.seen) and group in self.used and self.complete(group)
+
+    def assessed_by_outsider(self, by, name):
+        """True, False, or None if nothing says who did the work."""
+        if by.casefold() in self.authors or name(by) in self.assigned.values():
+            return False
+        return True if self.authors or self.attempts <= self.assigned.keys() else None
+
+    def in_outage(self, failure):
+        """Every sighting came from an attempt that also met an outage."""
+        seen = self.seen[failure]
+        return not seen["rows"]["reviews"] and seen["attempts"] <= self.outages
+
+
+def outcome(issue, history, delivered):
+    """A reopened delivery stays accepted, as in the handoff audit, unless it was then abandoned."""
+    accepted = issue.score["accepted_minute"]
+    if accepted is None and not issue.abandoned:
+        return "accepted" if delivered else "open"
+    if issue.abandoned:
+        row, minute = issue.abandoned
+        if accepted is not None and accepted <= minute:
+            raise RowError(f"Invalid labels row {row}.")
+        if accepted is None and not any(e["kind"] == "started" and e["minute"] > minute for e in history):
+            return "abandoned"
+    return "accepted" if delivered else "open"
+
+
+def settle(rows, issue, name, symptoms):
+    """Return the cause that outside evidence supports, or unknown with the reason."""
+    if not rows:
+        return dict(cause="unknown", reason="not_assessed", basis=[], rows=[])
+    numbers = [n for n, _ in rows]
+    outside = [(r, issue.assessed_by_outsider(r["by"], name)) for _, r in rows]
+    independent = [r for r, known in outside if known]
+    supported = [r for r in independent if not set(r["evidence"]) <= symptoms]
+    causes = {r["cause"] for r in supported}
+    if len(causes) == 1:
+        basis = sorted({r["basis"] for r in supported})
+        return dict(cause=causes.pop(), reason=None, basis=basis, rows=numbers)
+    reason = ("contested" if causes else "symptoms_only" if independent
+              else "worker_unknown" if any(known is None for _, known in outside) else "self_assessed")
+    return dict(cause="unknown", reason=reason, basis=[], rows=numbers)
+
+
+def split(issues, failures, group):
+    """Every closed issue falls in exactly one of these."""
+    counts = dict(affected=0, clear=0, incomplete=0, use_unknown=0)
+    for issue in issues:
+        if not failures.isdisjoint(issue.seen):
+            counts["affected"] += 1
+        elif group not in issue.used:
+            counts["use_unknown"] += 1
+        else:
+            counts["clear" if issue.clear_of(failures, group) else "incomplete"] += 1
+    return counts
+
+
+def rework(issues):
+    """Whole-issue totals. Nothing ties them to a single failure."""
+    retries = [i.score["retries"] for i in issues]
+    return dict(
+        retries=memory.known([r["count"] for r in retries]),
+        requested_revisions=memory.known([i.rework.get(a) for i in issues for a in i.attempts]),
+        failed_checks=sum(kind == "failed" for i in issues for _, kind in i.raw["checks"]),
+        reviews=sum(i.raw["reviews"] for i in issues),
+        reopened=sum(i.raw["reopened"] > 0 for i in issues))
+
+
+def describe(failure, label, issues, group, causes):
+    """One failure across the closed issues that recorded it."""
+    affected = [i for i in issues if failure in i.seen]
+    settled = {i: causes(i, failure) for i in affected}
+    product = [i for i in affected if settled[i]["cause"] == "product"]
+    during = [i for i in affected if i.in_outage(failure)]
+    # A service that was down is reason enough not to suspect how lookups behave.
+    outage = [i for i in during if settled[i]["cause"] == "unknown"] if group == LOOKUP_GROUP else []
+    unexplained = [i for i in affected if settled[i]["cause"] == "unknown" and i not in outage]
+    if len(product) > 1:
+        tier, strength = 0, len(product)
+    elif len(product + unexplained) > 1:
+        tier, strength = 1, len(product + unexplained)
+    else:
+        tier, strength = (2 if len(affected) > 1 else 3), len(affected)
+    attempts = [(i, a) for i in affected for a in sorted(i.seen[failure]["attempts"])]
+    clients = [i.clients.get(a) for i, a in attempts]
+    models = [i.models.get(a) for i, a in attempts]
+    tally = {c: sum(s["cause"] == c for s in settled.values()) for c in (*CAUSES, "unknown")}
+    return (tier, -strength, -len(affected), label), dict(
+        failure=label, evidence=TIERS[tier],
+        issues=split(issues, {failure}, group),
+        counterexamples=[i.label for i in issues if i.clear_of({failure}, group)],
+        causes=tally, during_outage=len(during), attempts=len(attempts),
+        clients=dict(distinct=len(set(clients) - {None}), missing_attempts=clients.count(None)),
+        models=dict(distinct=len(set(models) - {None}), missing_attempts=models.count(None)),
+        rework=rework(affected),
+        references=[dict(
+            issue=i.label, outcome=i.outcome, cause=settled[i]["cause"], reason=settled[i]["reason"],
+            basis=settled[i]["basis"],
+            rows={**{s: sorted(r) for s, r in i.seen[failure]["rows"].items() if r},
+                  **({"labels": settled[i]["rows"]} if settled[i]["rows"] else {})}) for i in affected])
+
+
+def read_worker_export(project, as_of):
+    """Validate the bundle the way the audit does and return its issues, rows and gaps."""
+    fields(project, ("events",), ("memory", "audit"))
+    events = stream(project, "events", scorecard.validate, as_of)
+    logged = stream(project, "memory", sources.check_memory, as_of)
+    audit = stream(project, "audit", inputs.validate, as_of)
+    raw, _, landed, reached, last, _ = scorecard.collect([e for _, e in events])
+    issues = {n: Issue(f"issue-{i}", row, landed, reached, last)
+              for i, (n, row) in enumerate(raw.items(), 1)}
+    ran = {(n, a) for n, issue in issues.items() for a in issue.attempts}
+
+    assigned = {key(e) for _, e in logged if e["kind"] == "assigned"}
+    sidecar = memory.Sidecar()
+    for number, e in logged:
+        if key(e) in ran & assigned:
+            try:
+                sidecar.add(e, ran)
+            except memory.InputError:
+                raise RowError(f"Invalid memory row {number}.") from None
+    for (name, attempt), row in sidecar.attempts.items():
+        issues[name].assigned[attempt] = row["worker"]
+        issues[name].models[attempt] = row["model"]
+        if row["memory"] == "off":
+            issues[name].memory_off.add(attempt)
+    # An explicit failure counts even if the attempt has no assignment record.
+    for number, e in logged:
+        if key(e) not in ran:
+            continue
+        issue, attempt = issues[e["issue"]], e["attempt"]
+        if e["kind"] == "failures":
+            issue.reported.add(attempt)
+            for failure in dict.fromkeys(e["failures"]):
+                issue.saw(failure, "memory", number, attempt)
+        elif e["kind"] == "lookup":
+            issue.looked_up.add(attempt)
+            issue.used.add(LOOKUP_GROUP)
+            if e["status"] in LOOKUPS:
+                issue.saw(LOOKUPS[e["status"]], "memory", number, attempt)
+                if LOOKUPS[e["status"]] == OUTAGE:
+                    issue.outages.add(attempt)
+    for (name, attempt), (number, e) in sources.outcomes(audit).items():
+        if (name, attempt) not in ran:
+            continue
+        issue = issues[name]
+        issue.rework[attempt] = e.get("review_rework")
+        if e.get("connected") is False:
+            issue.saw(OUTAGE, "audit", number, attempt)
+            issue.outages.add(attempt)
+        issue.unnamed |= e.get("failed") is True and not any(
+            attempt in s["attempts"] for f, s in issue.seen.items() if f not in RESERVED)
+    gaps = dict(memory_rows_without_an_attempt=sum(key(e) not in ran for _, e in logged),
+                audit_rows_without_an_attempt=sum(key(e) not in ran for _, e in audit))
+    delivered = {n for n, _ in inputs.first_acceptances(events)}
+    histories = defaultdict(list)
+    for _, e in events:
+        histories[e["issue"]].append(e)
+    counts = dict(events=len(events), memory=len(logged), audit=len(audit))
+    return issues, ran, histories, delivered, counts, gaps
+
+
+def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_limit=5):
+    """Join the exports. digest is the project label if audit_export replaced the names."""
+    def name(value):
+        return opaque(digest, value) if digest and value not in RESERVED else value
+
+    issues, ran, histories, delivered, counts, gaps = read_worker_export(project, as_of)
+    findings, counts["reviews"] = sources.read_reviews(reviews, as_of, review_limit)
+    notes = stream({"labels": list(labels)}, "labels", sources.check_label, as_of)
+    by_kind = defaultdict(list)
+    for number, row in notes:
+        by_kind[row["kind"]].append((number, row))
+
+    def once(kind, parts, value):
+        """One label per subject. A second one that disagrees needs a person to settle it."""
+        result = {}
+        for number, row in by_kind[kind]:
+            subject = tuple(row[p] for p in parts)
+            if result.setdefault(subject, (number, value(row)))[1] != value(row):
+                raise RowError(f"Invalid labels row {number}.")
+        return result
+
+    groups = {name(f): v for (f,), (_, v) in
+              once("failure", ("failure",), lambda r: (r["stage"], r["capability"])).items()}
+    groups.update(dict.fromkeys(RESERVED, LOOKUP_GROUP))
+    unmatched = 0
+
+    named = once("finding", ("issue", "finding"), lambda r: r["failure"])
+    gaps.update(reviewed_issues_without_events=0, unlabelled_findings=0)
+    for source, review in findings.items():
+        issue = issues.get(name(source))
+        if issue is None:
+            gaps["reviewed_issues_without_events"] += 1
+            continue
+        issue.reviewed, issue.authors = review["rounds"], review["authors"]
+        for finding, row in review["findings"].items():
+            label = named.get((source, finding))
+            if not row["counts"]:
+                continue
+            if label is None:
+                gaps["unlabelled_findings"] += 1
+                issue.unnamed = True
+            else:
+                for number in row["rows"]:
+                    issue.saw(name(label[1]), "reviews", number)
+    unmatched += sum(f not in findings.get(i, {"findings": ()})["findings"] for i, f in named)
+
+    for (issue, attempt), (_, client) in once("client", ("issue", "attempt"), lambda r: r["client"]).items():
+        if (name(issue), name(attempt)) in ran:
+            issues[name(issue)].clients[name(attempt)] = client
+        else:
+            unmatched += 1
+    for _, row in by_kind["used"]:
+        if (name(row["issue"]), name(row["attempt"])) in ran:
+            issues[name(row["issue"])].used.add((row["stage"], row["capability"]))
+        else:
+            unmatched += 1
+    for number, row in by_kind["abandoned"]:
+        if name(row["issue"]) in issues:
+            issues[name(row["issue"])].abandoned = number, row["minute"]
+        else:
+            unmatched += 1
+    assessments = defaultdict(list)
+    for number, row in by_kind["cause"]:
+        target = issues.get(name(row["issue"]))
+        if target and name(row["failure"]) in target.seen:
+            assessments[target, name(row["failure"])].append((number, row))
+        else:
+            unmatched += 1
+    gaps["labels_without_a_match"] = unmatched
+
+    for source, issue in issues.items():
+        issue.outcome = outcome(issue, histories[source], source in delivered)
+        failed = any(kind == "failed" for _, kind in issue.raw["checks"])
+        issue.unnamed |= failed and issue.seen.keys() <= set(RESERVED)
+        for failure in issue.seen:
+            # Two failures without a label share no capability, so neither is a denominator for the other.
+            if failure in groups:
+                issue.used.add(groups[failure])
+
+    # Whatever the inputs already name shows that something went wrong. It cannot show why.
+    exported = sources.names_in(project)
+    symptoms = sources.names_in([reviews, [dict(r, evidence=[]) for r in labels]])
+    symptoms |= {v for _, r in by_kind["cause"] for v in r["evidence"] if name(v) in exported}
+
+    def causes(issue, failure):
+        return settle(assessments[issue, failure], issue, name, symptoms)
+
+    closed = [i for i in issues.values() if i.outcome != "open"]
+    ranked, labelled = defaultdict(list), {}
+    for issue in issues.values():
+        for failure in issue.seen:
+            labelled.setdefault(failure, len(labelled) + 1)
+    for failure, number in labelled.items():
+        if any(failure in i.seen for i in closed):
+            group = groups.get(failure, UNLABELLED)
+            ranked[group].append((number, failure))
+    result = []
+    for group, members in ranked.items():
+        rows = sorted((describe(f, n, closed, group, causes) for n, f in members), key=lambda r: r[0])
+        inside = {f for _, f in members}
+        affected = split(closed, inside, group)
+        for _, row in rows:
+            row["failure"] = f"failure-{row['failure']}"
+        # The strongest single failure ranks the group. Different failures never add up to a pattern.
+        order = (*rows[0][0][:3], -affected["affected"], group[0] or "", group[1] or "")
+        result.append((order, dict(
+            stage=group[0], capability=group[1], evidence=rows[0][1]["evidence"], issues=affected,
+            open_issues=sum(not inside.isdisjoint(i.seen) for i in issues.values() if i.outcome == "open"),
+            failures=[row for _, row in rows])))
+    result.sort(key=lambda r: r[0])
+    counts["labels"] = len(notes)
+    gaps["failures_without_a_group"] = sum(f not in groups for f in labelled)
+    return dict(
+        schema=SCHEMA, as_of=None if as_of == FOREVER else as_of,
+        issues={k: sum(i.outcome == k for i in issues.values()) for k in ("accepted", "abandoned", "open")},
+        closed=dict(
+            total=len(closed), with_a_named_failure=sum(bool(i.seen) for i in closed),
+            recorded_without_failure=sum(not i.seen and i.complete(LOOKUP_GROUP) for i in closed),
+            incomplete_without_failure=sum(not i.seen and not i.complete(LOOKUP_GROUP) for i in closed),
+            unnamed_failure=sum(i.unnamed for i in closed)),
+        open_with_a_named_failure=sum(bool(i.seen) for i in issues.values() if i.outcome == "open"),
+        sources=counts, missing_sources=[k for k, v in counts.items() if not v], gaps=gaps,
+        ranking=[dict(rank=n, **row) for n, (_, row) in enumerate(result, 1)])

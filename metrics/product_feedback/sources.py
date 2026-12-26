@@ -1,0 +1,134 @@
+"""Read the worker export, the review export and the local labels. Errors never repeat a value."""
+from metrics.handoff_audit.inputs import RowError, fields, require
+from metrics.memory import report as memory
+from metrics.scorecard.scorecard import is_name
+from review.route import holds, route
+
+STAGES = ("claim", "prepare", "lookup", "work", "check", "review", "handoff", "land")
+CAPABILITIES = ("search", "read", "links", "write", "access", "client", "workspace",
+                "build", "review", "repository", "other")
+CAUSES = ("product", "setup", "orchestration")
+BASES = ("reproduced", "compared", "fixed")
+# Failures the memory log and the audit already state. They need no label.
+OUTAGE, DENIED, DEGRADED = "lookup-outage", "lookup-denied", "lookup-degraded"
+LOOKUPS = {"timeout": OUTAGE, "unavailable": OUTAGE, "denied": DENIED, "degraded": DEGRADED}
+RESERVED = (OUTAGE, DENIED, DEGRADED)
+LOOKUP_GROUP = ("lookup", "search")
+
+LABELS = {
+    "failure": ("failure", "stage", "capability"),
+    "finding": ("issue", "finding", "failure"),
+    "used": ("issue", "attempt", "stage", "capability"),
+    "cause": ("issue", "failure", "cause", "basis", "evidence", "by"),
+    "client": ("issue", "attempt", "client"),
+    "abandoned": ("issue",),
+}
+CHOICES = {"stage": STAGES, "capability": CAPABILITIES, "cause": CAUSES, "basis": BASES}
+# The review router ignores extra fields. Here they are refused, so nothing else gets read.
+REVIEWS = {
+    "started": ({"author", "revision"}, set()),
+    "revised": ({"author", "revision"}, set()),
+    "passed": ({"revision"}, set()),
+    "failed": ({"revision"}, set()),
+    "review": ({"reviewer", "revision"}, {"findings", "fixed"}),
+    "adjudication": ({"adjudicator", "revision", "decisions"}, set()),
+    "landed": (set(), set()),
+}
+ENTRIES = {
+    "findings": ({"id", "severity", "scope", "claim"}, {"evidence"}),
+    "fixed": ({"id", "evidence"}, set()),
+    "decisions": ({"id", "decision", "reason"}, {"evidence"}),
+}
+
+
+def check_label(row):
+    kind = row["kind"]
+    require(isinstance(kind, str) and kind in LABELS)
+    fields(row, ("id", "minute", "kind", *LABELS[kind]))
+    for name, value in row.items():
+        if name in CHOICES:
+            require(isinstance(value, str) and value in CHOICES[name])
+        elif name == "evidence":
+            require(isinstance(value, list) and value and all(map(is_name, value)))
+        elif name not in ("minute", "kind", "finding"):
+            require(is_name(value))
+    # Router finding IDs may be any nonempty text.
+    require("finding" not in row or isinstance(row["finding"], str) and row["finding"].strip())
+    require(kind == "cause" or row.get("failure") not in RESERVED)
+
+
+def check_review(row):
+    kind = row["kind"]
+    require(isinstance(kind, str) and kind in REVIEWS and is_name(row["issue"]))
+    required, optional = REVIEWS[kind]
+    fields(row, {"id", "issue", "minute", "kind"} | required, optional)
+    for name, (needed, extra) in ENTRIES.items():
+        require(isinstance(row.get(name, []), list))
+        for entry in row.get(name, []):
+            fields(entry, needed, extra)
+            if entry.get("evidence") is not None:
+                fields(entry["evidence"], ("command", "observed"))
+
+
+def check_memory(row):
+    memory.validate(row)
+    require(not set(row.get("failures", ())) & set(RESERVED))
+
+
+def read_lines(path, label):
+    """Return the records of a JSON Lines file. Rows are counted without blank lines."""
+    return [] if path is None else [row for _, row in memory.load(path, label)]
+
+
+def names_in(value):
+    """Every string in a record, at any depth. Used to recognise names and never printed."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return {name for item in value for name in names_in(item)}
+    return {value} if isinstance(value, str) else set()
+
+
+def read_reviews(rows, as_of, limit):
+    """Return each reviewed issue and the number of records, keeping only IDs, authors and statuses."""
+    issues, found, authors, kept, ids = {}, {}, {}, [], set()
+    for number, row in enumerate(rows, 1):
+        try:
+            require(isinstance(row, dict))
+            check_review(row)
+            require(is_name(row["id"]) and memory.is_count(row["minute"]))
+        except (ValueError, TypeError, KeyError):
+            raise RowError(f"Invalid reviews row {number}.") from None
+        if row["minute"] <= as_of:
+            if row["id"] not in ids:
+                for item in row.get("findings", []):
+                    found.setdefault((row["issue"], item["id"]), []).append(number)
+                if isinstance(row.get("author"), str):
+                    authors.setdefault(row["issue"], set()).add(row["author"].strip().casefold())
+            ids.add(row["id"])
+            kept.append(row)
+    try:
+        summary = route(kept, limit)["issues"]
+    except ValueError:
+        # The router's own message quotes the input.
+        raise RowError("The review export breaks a router rule. Run review/route.py on it locally.") from None
+    for issue, change in summary.items():
+        listed = change["unresolved"] + change["nits"] + change["out_of_scope"] + change["closed"]
+        issues[issue] = dict(
+            rounds=change["review_rounds"], authors=authors[issue],
+            findings={f["id"]: dict(rows=found[issue, f["id"]],
+                                    counts=holds(f) and f["status"] != "dismissed") for f in listed})
+    return issues, len(ids)
+
+
+def outcomes(rows):
+    """One recorded worker outcome per attempt, as the audit requires."""
+    result = {}
+    for number, row in rows:
+        if row["kind"] == "outcome":
+            key = row["issue"], row["attempt"]
+            if key in result:
+                raise RowError(f"Invalid audit row {number}.")
+            result[key] = number, row
+    return result
+
