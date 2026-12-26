@@ -99,7 +99,8 @@ class BriefCandidates(unittest.TestCase):
     def test_invalid_or_withdrawn_decision(self):
         review = self.approve()
         for change in (dict(reviewer=self.context.actor), dict(reviewer="outsider"),
-                       dict(decision="reject"), dict(decision="maybe")):
+                       dict(decision="reject"), dict(decision="maybe"),
+                       dict(digest=None), dict(digest=40), dict(digest="missing")):
             self.assertEqual(self.result(decisions={self.name: replace(review, **change)}).status,
                              "withheld")
         self.assertEqual(self.result(decisions={}).status, "pending")
@@ -140,6 +141,9 @@ class BriefCandidates(unittest.TestCase):
             note = dict(self.saved.candidate, attempt="third", **changes)
             other = located(build(note, sha256(note)), ACCESS.server)
             self.assertEqual(self.result(records=(self.saved, other)).status, "withheld")
+            unresolved = replace(self.facts, context=replace(self.context, sources={}))
+            result = self.result(records=(self.saved, other), support={self.name: unresolved})
+            self.assertEqual((result.status, result.reason), ("withheld", "disputed"))
 
     def test_missing_citation_does_not_mask_policy_rejection(self):
         first, = self.saved.candidate["citations"]
@@ -157,7 +161,7 @@ class BriefCandidates(unittest.TestCase):
                 result = self.result(records=(saved,), support={self.name: facts})
                 self.assertEqual((result.status, result.reason), ("withheld", "policy"))
 
-    def test_malformed_support_is_local_to_its_handoff(self):
+    def test_malformed_support_or_review_is_local_to_its_handoff(self):
         note = dict(self.saved.candidate, topic="order", attempt="third")
         other = located(build(note, sha256(note)), ACCESS.server)
         name = opaque(ACCESS.project, locator(other))
@@ -165,17 +169,25 @@ class BriefCandidates(unittest.TestCase):
                                           actions=[dict(self.action, id="other-edit")]))
         self.path.write_text(json.dumps(self.bundle))
         self.args["records"] = (self.saved, other)
-        for bad in ({}, replace(self.facts, context={})):
+        facts = replace(self.facts, at_use=sha256(asdict(other)),
+                        context=replace(self.context, attempt="third"))
+        for bad in ({}, replace(facts, context={})):
             self.args["support"][name] = bad
             results = propose(self.path, **self.args)
             self.assertCountEqual([r.status for r in results], ["pending", "unknown"])
+        self.args["support"][name] = facts
+        self.args["rules"]["order"] = Scope(("batch-export",), 20)
+        self.args["decisions"][name] = Review(["reviewer"], "approve", "0" * 64)
+        results = propose(self.path, **self.args)
+        self.assertCountEqual([r.reason for r in results], ["review_required", "invalid_review"])
 
     def test_known_controls_and_unknown_support(self):
         self.approve()
         for change in (dict(control=True), dict(current=False), dict(conflicted=True)):
             self.assertEqual(self.result(support={self.name: replace(self.facts, **change)})
                              .status, "withheld")
-        for change in (dict(control=None), dict(current=None), dict(conflicted=None)):
+        for change in (dict(control=None), dict(current=None), dict(conflicted=None),
+                       dict(at_use="malformed"), dict(at_use=123)):
             self.assertEqual(self.result(support={self.name: replace(self.facts, **change)})
                              .status, "unknown")
         for change in (dict(records=None), dict(support={}), dict(rules={}), dict(decisions=None)):
@@ -187,6 +199,7 @@ class BriefCandidates(unittest.TestCase):
             self.assertEqual(self.result(access=replace(ACCESS, repository="*")).status, "withheld")
             for change, reason in ((dict(authorized=False), "denied"),
                                    (dict(authorized=None), "access_unknown"),
+                                   (dict(authorized="yes"), "access_unknown"),
                                    (dict(project="p0"), "fixture")):
                 self.assertEqual(self.result(access=replace(ACCESS, **change)).reason, reason)
 

@@ -69,7 +69,7 @@ class Result:
 
 
 def _index(access, records):
-    by_evidence, disputed = {}, set()
+    by_evidence, disputed, topics = {}, set(), {}
     for saved in records:
         note = saved.candidate
         if (saved.server != access.server or note["vault"] != access.vault
@@ -81,20 +81,31 @@ def _index(access, records):
         if name in by_evidence:
             raise ValueError
         by_evidence[name] = saved
+        topics.setdefault(note["topic"], set()).add(note["finding"])
         targets = disputes(note)
         if targets:
             disputed.update(targets)
             disputed.add(record_id(saved))
+    # Policy can stop at an unresolved citation before comparing history.
+    # Index competing answers independently, including undeclared disputes.
+    for saved in by_evidence.values():
+        if len(topics[saved.candidate["topic"]]) > 1:
+            disputed.add(record_id(saved))
     return by_evidence, disputed
+
+
+def _digest(value):
+    return type(value) is str and re.fullmatch(policy.DIGEST, value) is not None
 
 
 def _review(preview, context, review):
     content, digest = canonical(preview), sha256(preview)
     if review is None:
         return Result("pending", "review_required", content, digest)
-    if (type(review) is not Review or review.reviewer not in context.approvers
+    if (type(review) is not Review or type(review.reviewer) is not str
+            or not _digest(review.digest) or review.reviewer not in context.approvers
             or review.reviewer.casefold() == context.actor.casefold()
-            or review.decision not in ("approve", "reject")):
+            or type(review.decision) is not str or review.decision not in ("approve", "reject")):
         return Result("withheld", "invalid_review")
     if review.digest != digest:
         return Result("pending", "review_mismatch", content, digest)
@@ -117,53 +128,61 @@ class _Snapshot:
 def _candidate(snapshot, issue, pair, row, support, rules, decisions):
     if issue["reopened"]:
         return Result("withheld", "reopened")
-    if pair["verified"] is None or row is None:
+    if row is None:
         return Result("unknown", "verification_missing")
-    if not pair["verified"]:
+    if pair["verified"] is False:
         return Result("withheld", "not_verified")
     name = row["evidence"]
     if name in snapshot.superseded:
         return Result("withheld", "superseded")
-    if pair["stale_action"] is not False:
-        return Result("unknown", "currency_missing")
-
     access = snapshot.access
     saved, facts = snapshot.records.get(name), support.get(name)
-    if saved is None or type(facts) is not Support:
-        return Result("unknown", "support_missing")
-    if facts.control is True or facts.current is False or facts.conflicted is True:
+    if type(facts) is Support and (facts.control is True or facts.current is False
+                                   or facts.conflicted is True):
         return Result("withheld", "ineligible_support")
-    if (facts.control is not False or facts.current is not True
-            or facts.conflicted is not False or not facts.at_use
-            or type(facts.context) is not policy.Context):
-        return Result("unknown", "support_incomplete")
+    if saved is None:
+        return Result("unknown", "support_missing")
     note = saved.candidate
-    if (opaque(access.project, saved.record.author) != row["writer"]
-            or sha256(asdict(saved)) != facts.at_use):
+    if opaque(access.project, saved.record.author) != row["writer"]:
         return Result("withheld", "evidence_changed")
     if opaque(access.project, note["issue"]) in snapshot.reopened:
         return Result("withheld", "reopened")
     if record_id(saved) in snapshot.disputed:
         return Result("withheld", "disputed")
+    scope = rules.get(note["topic"])
+    if scope is not None and (type(scope) is not Scope or not scope.valid()
+                              or snapshot.now >= scope.expires):
+        return Result("withheld", "invalid_or_expired_scope")
+    if note["kind"] != "observation" or not COMMIT.fullmatch(note["revision"]):
+        return Result("withheld", "policy")
+    if type(facts) is not Support:
+        return Result("unknown", "support_missing")
+    if _digest(facts.at_use) and sha256(asdict(saved)) != facts.at_use:
+        return Result("withheld", "evidence_changed")
+    if type(facts.context) is not policy.Context:
+        return Result("unknown", "support_incomplete")
 
     # Exclude only this exact record from duplicate detection. No disagreement
     # (even one acknowledged at write time) can be settled by a sharing vote.
     history = [other.history() for other in snapshot.records.values() if other is not saved]
     gate = policy.evaluate(note, facts.context, history)
     # Missing citations can short-circuit the policy's own revision check.
-    if (note["kind"] != "observation" or note["revision"] != facts.context.revision
-            or not COMMIT.fullmatch(note["revision"])):
+    if note["revision"] != facts.context.revision:
         return Result("withheld", "policy")
     if gate.reasons in (("unverified_citation",), ("history_unavailable",)):
         return Result("unknown", "support_incomplete")
     if (gate.disposition != policy.Disposition.HUMAN_REVIEW
             or gate.reasons[0] != "approval_required"):
         return Result("withheld", "policy")
-    scope = rules.get(note["topic"])
+    if pair["verified"] is None:
+        return Result("unknown", "verification_missing")
+    if pair["stale_action"] is not False:
+        return Result("unknown", "currency_missing")
+    if (facts.control is not False or facts.current is not True
+            or facts.conflicted is not False or not _digest(facts.at_use)):
+        return Result("unknown", "support_incomplete")
     if scope is None:
         return Result("unknown", "scope_missing")
-    if type(scope) is not Scope or not scope.valid() or snapshot.now >= scope.expires:
-        return Result("withheld", "invalid_or_expired_scope")
 
     preview = dict(kind="brief-proposal-v1", project=access.project,
                    service_digest=sha256(access.server), vault=access.vault,
@@ -180,7 +199,7 @@ def propose(path, *, access, now, records, support, rules, decisions):
     Use minutes from the export's origin. Inspect completed acceptances before
     now and include all captures through now, including reopens.
     """
-    if type(access) is not Access or access.authorized is None:
+    if type(access) is not Access or type(access.authorized) is not bool:
         return (Result("unknown", "access_unknown"),)
     if access.authorized is not True:
         return (Result("withheld", "denied"),)
