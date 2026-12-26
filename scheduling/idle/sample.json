@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "minute": 60,
+  "observed": {"queue": 59, "claims": 60, "prs": 60, "slots": 60, "pressure": 59},
+  "slots": {
+    "first": {"provider": "pine", "online": true},
+    "second": {"provider": "oak", "online": true},
+    "third": {"provider": "elm", "online": true}
+  },
+  "queue": [
+    {"issue": "demo/apple#1", "priority": 1, "requires": [], "reads": [], "writes": ["src"],
+     "providers": ["pine"], "approved": true, "turns": 2},
+    {"issue": "demo/berry#1", "priority": 0, "requires": [], "reads": [], "writes": ["src"],
+     "providers": ["pine"], "approved": true, "turns": 3},
+    {"issue": "demo/berry#2", "priority": 0, "requires": ["demo/berry#1"], "reads": [], "writes": ["docs"],
+     "providers": ["oak"], "approved": true, "turns": 1}
+  ],
+  "claims": [],
+  "prs": [],
+  "completed": ["demo/apple#5", "demo/berry#6", "demo/berry#7"],
+  "pressure": {"host_percent": 30, "ci_wait": 0, "pending_reviews": 1,
+               "build_slots": 2, "reviewers_free": 2},
+  "permitted": {"pine": "shared", "oak": "shared"},
+  "pools": {
+    "shared": {"remaining": 8, "observed": 58, "workers": 2, "review_reserve": 1}
+  },
+  "history": {
+    "start": 0, "observed": 60,
+    "events": [
+      {"minute": 13, "issue": "demo/apple#5"},
+      {"minute": 27, "issue": "demo/berry#6"},
+      {"minute": 58, "issue": "demo/berry#7"}
+    ]
+  }
+}
