@@ -139,6 +139,13 @@ class LedgerTests(unittest.TestCase):
         self.assertFalse(observation["reproducible"])
         self.assertFalse(observation["reopened"])
 
+    def test_regression_requires_a_report_instead_of_a_failed_fix_entry(self):
+        regression = self.events[-1]["findings"][0]
+        failed = dict(id="zero", retest_of="r3", passed=False, evidence=regression["evidence"])
+        review = dict(self.events[-1], findings=[], fixed=[failed], verdict="changes-requested")
+        with self.assertRaisesRegex(ValueError, "report a regression as a finding"):
+            ledger(self.events[:-1] + [review])
+
     def test_limits_and_adjudication(self):
         extra = dict(self.events[8], id="repair", revision="e", minute=10)
         review = dict(copy.deepcopy(self.events[7]), id="r6", revision="e", minute=11)

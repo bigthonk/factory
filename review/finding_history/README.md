@@ -17,7 +17,21 @@ Round five reproduces it on `d` before the review verdict arrives.
 The short list for the next repair is
 
 ```json
-{"issues":{"table":{"revision":"d","unresolved":[{"id":"empty","severity":"blocker","report":"r5"}],"last_review_complete":false}}}
+{
+  "issues": {
+    "table": {
+      "revision": "d",
+      "unresolved": [
+        {
+          "id": "empty",
+          "severity": "blocker",
+          "report": "r5"
+        }
+      ],
+      "last_review_complete": false
+    }
+  }
+}
 ```
 
 ## Use with the review router
@@ -60,7 +74,10 @@ order, with file order breaking ties. A weaker report, a different test,
 an author's report or an unconfirmed repeat cannot replace that evidence.
 A negative reproduction of a known defect stays in history without changing
 its status. A new allegation stays open even without proof. A stronger
-rating or fresh reopening needs its own confirmation. `linked` requires a
+rating or a report that reopens a finding needs its own confirmation.
+An adjudicator's `uphold` keeps the existing retest target.
+
+`linked` requires a
 confirmed reproduction, the same canonical finding, the exact source event
 and the same command. `supported` also requires an explicit pass, changed
 observation, complete assessment, open finding and an independent check at a
