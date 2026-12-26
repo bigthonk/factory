@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import errno
 import fcntl
 import hashlib
 import json
@@ -91,6 +92,7 @@ def run(check: Check, state: Path, *, reuse_seconds: float = 0,
     check = _validated(check, Path(state), reuse_seconds, wait_seconds)
     cancel = cancel or Event()
     asked = None
+    _heed(cancel)
     try:
         key, stamps = _snapshot(check, cancel)
         asked = time.monotonic()
@@ -105,10 +107,15 @@ def run(check: Check, state: Path, *, reuse_seconds: float = 0,
         waited = 0.0 if asked is None else time.monotonic() - asked
         return _run(check, cancel, str(exc), waited)[0]
     # No lock is held here, so whatever happens below delays nobody else.
-    if _snapshot_or_none(check, cancel) != (key, stamps):
+    if not _unchanged(check, key, stamps, cancel):
         return _run(check, cancel, "inputs changed while waiting", waited)[0]
     return Report("failed" if found["exit_code"] else "passed", found["exit_code"], source,
                   None, waited, found["seconds"], found["stdout"], found["stderr"])
+
+
+def _heed(cancel):
+    if cancel.is_set():
+        raise Cancelled()
 
 
 def _validated(check, state, *seconds):
@@ -136,13 +143,14 @@ def _validated(check, state, *seconds):
 
 def _run(check, cancel, reason=None, waited=0.0, lock=None) -> Tuple[Report, bool]:
     """Run here. Also say whether the check ended by itself, which a verdict requires."""
+    _heed(cancel)
     program = _find(check.command[0], check)
     try:
         if program is None:
             raise FileNotFoundError(2, "command not found")
         done = _execute(check.command, program, check, cancel, lock=lock)
     except OSError as exc:
-        why = f"could not start the check: {exc.strerror}"
+        why = f"could not run the check: {exc.strerror}"
         return Report("none", None, "ran", why, waited, 0.0), False
     if done.code < 0:
         why = f"the check was killed by signal {-done.code}"
@@ -157,7 +165,7 @@ def _run_and_publish(check, key, stamps, started, waited, cancel) -> Report:
     if not ended:
         return report
     reason = None
-    if _snapshot_or_none(check, cancel) != (key, stamps):
+    if not _unchanged(check, key, stamps, cancel):
         reason = "inputs changed before the check ended"
     else:
         try:
@@ -179,8 +187,7 @@ def _find(name, check) -> Optional[str]:
 
 
 def _execute(command, program, check, cancel, seconds=None, lock=None) -> _Finished:
-    if cancel.is_set():
-        raise Cancelled()
+    _heed(cancel)
     env = {name: value for name, value in check.env.items() if value is not None}
     began = time.monotonic()
     # Files instead of pipes, so a background process that outlives the check cannot block us.
@@ -191,23 +198,37 @@ def _execute(command, program, check, cancel, seconds=None, lock=None) -> _Finis
                         stdout=out, stderr=err, start_new_session=True,
                         pass_fds=() if lock is None else (lock,))
         try:
-            while True:
-                try:
-                    code = process.wait(POLL_SECONDS)
-                except TimeoutExpired:
-                    code = None
-                if cancel.is_set():
-                    raise Cancelled()
-                if code is not None:
-                    break
+            pause = 0.001
+            while (code := _exit_code(process.pid)) is None:
                 if seconds is not None and time.monotonic() - began > seconds:
                     raise TimeoutError(0, "timed out")
+                # Not cancel.wait(), which could deadlock with a signal handler that sets it.
+                time.sleep(pause)
+                _heed(cancel)
+                pause = min(2 * pause, POLL_SECONDS)
+            _heed(cancel)
+            process.wait()
         except BaseException:
             _stop(process)
             raise
         out.seek(0)
         err.seek(0)
         return _Finished(code, out.read(), err.read(), time.monotonic() - began)
+
+
+def _exit_code(pid) -> Optional[int]:
+    """Return a negative number for a signal, or None while the process runs.
+
+    Popen reports 0 when something else collected the status, as the kernel does while
+    SIGCHLD is ignored. That would turn a failure into a success.
+    """
+    try:
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        raise ChildProcessError(errno.ECHILD, "its exit status was lost")
+    if status is None:
+        return None
+    return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
 
 
 def _stop(process):
@@ -252,7 +273,7 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
         "tools": check.tools,
         "programs": programs,
         "env": check.env,
-        "inputs": [_input(text, check, stamps) for text in check.inputs],
+        "inputs": [[text, *_file(_plain(text, check), text, stamps)] for text in check.inputs],
         "exclude": sorted(set(check.exclude)),
         "tree": _tree(check, stamps, cancel),
     }
@@ -260,39 +281,44 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
 
 
 def _require_known_paths(check):
-    """Refuse arguments and variables that name something outside the content we read.
+    """Refuse arguments and variables that visibly name something outside the content we read.
 
     PATH is exempt. The programs we resolve with it are read, and the caller names others.
     """
-    declared = {os.path.normpath(os.path.join(check.root, text)) for text in check.inputs}
+    declared = {_plain(text, check) for text in check.inputs}
     named = [(f"argument {text!r}", text) for text in check.command[1:]]
     named += [(f"variable {name!r}", text) for name, text in check.env.items()
               if text and name != "PATH"]
     for label, text in named:
-        words = [text, *re.split("[=:,]", text)]
-        if text[:1] in ("-", "@"):  # Such as -I../folder. We do not know where the path starts.
-            words += [text[start:] for start in range(1, text.find("/") + 1)]
-        for word in filter(None, words):
-            path = os.path.normpath(os.path.join(check.root, word))
-            if os.path.lexists(path) and path not in declared and not (
-                    _within(path, check.root) and _within(os.path.realpath(path), check.root)):
+        words = {text, *re.split(r"""[\s=:,;|&<>()'"`]""", text)}
+        for word in list(words):
+            if word[:1] in ("-", "@"):  # Such as -I../folder. The path may start anywhere.
+                words.update(word[start:] for start in range(1, word.find("/") + 1))
+        for word in words - {"", os.devnull}:
+            path = os.path.join(check.root, word)
+            ends = os.path.normpath(path), os.path.realpath(path)
+            if os.path.lexists(path) and not all(_within(end, check.root) for end in ends) and (
+                    ends[0] != ends[1] or ends[0] not in declared):
                 raise Unknown(f"{label} names an undeclared path outside the root")
 
 
-def _input(text, check, stamps) -> list:
-    path = os.path.normpath(os.path.join(check.root, text))
-    try:
-        stamps[path] = _stamp(os.lstat(path))  # The path itself may be a link.
-    except OSError as exc:
-        raise Unknown(f"could not read input {text!r}: {exc.strerror}")
-    return [text, *_file(os.path.realpath(path), text, stamps)]
+def _plain(text, check) -> str:
+    """Return an input's path, which must not depend on a link that we would not record."""
+    path = os.path.join(check.root, text)
+    if os.path.normpath(path) != os.path.realpath(path):
+        raise Unknown(f"input {text!r} goes through a link")
+    return os.path.normpath(path)
 
 
-def _snapshot_or_none(check, cancel):
+def _unchanged(check, key, stamps, cancel) -> bool:
     try:
-        return _snapshot(check, cancel)
+        again, later = _snapshot(check, cancel)
     except Unknown:
-        return None
+        return False
+    _heed(cancel)
+    # A folder without a stamp holds excluded content. The key still covers the rest of it.
+    return again == key and all(
+        stamp == later[path] or None in (stamp, later[path]) for path, stamp in stamps.items())
 
 
 def _program(name, check, stamps):
@@ -309,14 +335,23 @@ def _tree(check, stamps, cancel) -> list:
     def fail(exc):
         raise Unknown(f"could not list a directory: {exc.strerror}")
 
-    entries = [["folder", ".", stat.S_IMODE(os.stat(check.root).st_mode)]]
+    entries = []
     for folder, folders, files in os.walk(check.root, onerror=fail):
         names = sorted(folders + files)
+        # Excluded output may come and go, which changes the stamp of the folder it is in.
+        mixed = any(_excluded(_inside(os.path.join(folder, name), check.root), check)
+                    for name in names)
+        try:
+            info = os.lstat(folder)
+        except OSError as exc:
+            fail(exc)
+        relative = "." if folder == str(check.root) else _inside(folder, check.root)
+        entries.append(["folder", relative, stat.S_IMODE(info.st_mode)])
+        stamps[folder] = None if mixed else _stamp(info)
         folders[:] = [name for name in folders
                       if not _excluded(_inside(os.path.join(folder, name), check.root), check)]
         for name in names:
-            if cancel.is_set():
-                raise Cancelled()
+            _heed(cancel)
             path = os.path.join(folder, name)
             relative = _inside(path, check.root)
             if _excluded(relative, check):
@@ -328,11 +363,9 @@ def _tree(check, stamps, cancel) -> list:
                 if stat.S_ISLNK(info.st_mode):
                     entries.append(["link", relative, _link(path, relative, check)])
                     stamps[path] = _stamp(info)
-                elif stat.S_ISDIR(info.st_mode):
-                    entries.append(["folder", relative, stat.S_IMODE(info.st_mode)])
                 elif stat.S_ISREG(info.st_mode):
                     entries.append(["file", relative, *_file(path, relative, stamps)])
-                else:
+                elif not stat.S_ISDIR(info.st_mode):  # The walk visits folders itself.
                     raise Unknown(f"{relative!r} is not a regular file")
             except OSError as exc:
                 raise Unknown(f"could not read {relative!r}: {exc.strerror}")
@@ -512,8 +545,8 @@ def _lock(handle, kind, deadline, cancel):
             left = deadline - time.monotonic()
         if left <= 0:
             raise Unknown("gave up waiting for an identical request")
-        if cancel.wait(min(POLL_SECONDS, left)):
-            raise Cancelled()
+        time.sleep(min(POLL_SECONDS, left))
+        _heed(cancel)
 
 
 def _reusable(record, reuse_seconds) -> bool:
@@ -579,6 +612,7 @@ def main(arguments=None) -> int:
     options, command = parser.parse_args(arguments[:split]), arguments[split + 1:]
 
     cancel, received = Event(), []
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # A parent may have left it ignored.
 
     def stop(number, _):
         received.append(number)

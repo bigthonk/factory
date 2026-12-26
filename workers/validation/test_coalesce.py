@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -11,7 +12,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from unittest.mock import patch
 
-from workers.validation import coalesce
+from workers.validation import coalesce, demo
 from workers.validation.coalesce import Cancelled, Check, run
 from workers.validation.demo import Lab
 
@@ -52,20 +53,26 @@ class ProcessTests(unittest.TestCase):
 
     def test_a_waiter_keeps_the_run_it_joined_when_a_later_one_ends_first(self):
         # A flaky check. Its outcome depends on something no caller declared.
-        flaky = ["/bin/sh", "-c", "echo start $$ >> ../log; until [ -e ../gate ]; do "
-                                  "sleep 0.02; done; exit $(cat ../verdict)"]
+        flaky = ("echo start $$ >> ../log; until [ -e ../gate ]; do sleep 0.02; done\n"
+                 "exit $(cat ../verdict)\n")
+
+        def ask(name):
+            root = self.lab.worktree(name)
+            (root / "flaky.sh").write_text(flaky)
+            return self.lab.ask(root, command=["/bin/sh", "flaky.sh"])
+
         verdict = self.lab.base / "verdict"
         verdict.write_text("3")
-        first = self.lab.ask(self.lab.worktree("one"), command=flaky)
+        first = ask("one")
         self.lab.until_started(1)
-        second = self.lab.ask(self.lab.worktree("two"), command=flaky)
+        second = ask("two")
         self.lab.until_waiting()
         second.send_signal(signal.SIGSTOP)
         try:
             self.lab.open_gate()
             self.assertEqual(self.lab.finish(first)["code"], 3)
             verdict.write_text("0")
-            third = self.lab.finish(self.lab.ask(self.lab.worktree("three"), command=flaky))
+            third = self.lab.finish(ask("three"))
             self.assertEqual((third["source"], third["code"]), ("ran", 0))
         finally:
             second.send_signal(signal.SIGCONT)
@@ -250,6 +257,29 @@ class ProcessTests(unittest.TestCase):
         self.lab.open_gate()
         self.assertEqual(self.lab.finish(second)["verdict"], "passed")
 
+    def test_a_failure_stays_a_failure_when_the_caller_ignores_child_exits(self):
+        # Then the kernel discards exit codes and Popen reports 0 for every child.
+        self.lab.open_gate()
+        ignore = "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); "
+        with patch.object(demo, "LAUNCH", ["-c", ignore + "os.execv(sys.argv[1], sys.argv[1:])",
+                                           sys.executable]):
+            result = self.lab.finish(self.lab.ask(self.lab.worktree("one", exit_code=3)))
+        self.assertEqual((result["verdict"], result["code"]), ("failed", 3))
+
+        library = ignore + """
+from pathlib import Path
+from workers.validation.coalesce import Check, run
+root, state = map(Path, sys.argv[1:])
+for tools in ([], [["/bin/echo", "1"]]):
+    report = run(Check(root, ["/bin/sh", "-c", "exit 3"], "demo", tools), state)
+    print(report.verdict, report.exit_code, report.reason)
+"""
+        output = subprocess.run(
+            [sys.executable, "-c", library, str(self.lab.base / "one"), str(self.lab.state)],
+            cwd=Path(__file__).parents[2], stdout=subprocess.PIPE, timeout=60, check=True).stdout
+        self.assertEqual(output.decode().splitlines(), [
+            "none None could not run the check: its exit status was lost"] * 2)
+
     def test_the_command_keeps_its_own_separator(self):
         root = self.lab.worktree("one")
         result = self.lab.finish(self.lab.ask(root, command=["/bin/echo", "a", "--", "b"]))
@@ -270,9 +300,14 @@ class LocalTests(unittest.TestCase):
         self.counter = self.base / "counter"
 
     def check(self, script="", **changes):
+        # A script, because its text may name outside paths that an argument may not.
+        text = f"echo run >> {self.counter}\n{script}"
+        path = self.root / "check.sh"
+        if not path.exists() or path.read_text() != text:
+            path.write_text(text)
         values = dict(
             root=self.root, scope="demo", tools=[["/bin/echo", "compiler 1"]],
-            command=["/bin/sh", "-c", f"echo run >> {self.counter}\n{script}"],
+            command=["/bin/sh", "check.sh"],
             env={"PATH": os.defpath, "HOME": str(self.base / "home")})
         return Check(**{**values, **changes})
 
@@ -346,24 +381,25 @@ class LocalTests(unittest.TestCase):
         inside = self.root / "input"
         command = self.check().command
         for text in (str(outside), "../outside", f"--config={outside}", f"-I{outside}",
-                     "-I../outside", "-isystem../outside", "@../outside", "../outside::case",
+                     "-I../outside", "-isystem../outside", "-O2 -I../outside",
+                     "cat <../outside 2>/dev/null", "x=$(cat '../outside')", "@../outside", "../outside::case",
                      str(self.base)):
             self.assert_unshared(self.check(command=[*command, text]), "undeclared path")
-        for text in (str(outside), f"{inside}:{outside}"):
+        for text in (str(outside), f"{inside}:{outside}", "-O2 -I../outside"):
             report = self.assert_unshared(
                 self.check(env={"PATH": os.defpath, "SETTINGS": text}), "variable 'SETTINGS'")
             self.assertNotIn(str(outside), report.reason)
         for text in ("input", ".", str(inside), "--config=input", "-Iinput", "/nowhere",
-                     "https://a.example"):
+                     "https://a.example",
+                     "cat <input 2>/dev/null"):
             check = self.check(command=[*command, text])
             self.assertIsNone(run(check, self.state).reason)
 
     def test_declared_inputs_are_content_and_an_undone_edit_shows(self):
-        outside, link = self.base / "outside", self.base / "link"
+        outside = self.base / "outside"
         outside.write_text("1")
-        link.symlink_to(outside)
         command = self.check().command
-        check = self.check(command=[*command, "-I../link"], inputs=["../link"])
+        check = self.check(command=[*command, "-I../outside"], inputs=["../outside"])
 
         def sources():
             return [run(check, self.state, reuse_seconds=600).source for _ in range(2)]
@@ -375,11 +411,33 @@ class LocalTests(unittest.TestCase):
         time.sleep(0.05)  # Longer than one tick of the file system clock.
         undone = self.check(f"echo 3 > {outside}; printf 2 > {outside}", inputs=[str(outside)])
         self.assert_unshared(undone, "inputs changed")
-        relinked = self.check(f"ln -sfn /dev/null {link}; ln -sfn {outside} {link}",
-                              inputs=["../link"])
-        self.assert_unshared(relinked, "inputs changed")
-        for text, reason in (("../missing", "could not read"), ("..", "could not read")):
-            self.assert_unshared(self.check(inputs=[text]), reason)
+        for text in ("../missing", ".."):
+            self.assert_unshared(self.check(inputs=[text]), "could not read")
+
+    def test_an_input_reached_through_a_link_is_unknown(self):
+        # Here ../link/../config is real/config, although its text reduces to ../config.
+        (self.base / "real/folder").mkdir(parents=True)
+        (self.base / "real/config").write_text("bad")
+        (self.base / "config").write_text("good")
+        (self.base / "link").symlink_to("real/folder")
+        (self.base / "alias").symlink_to("config")
+        command = self.check().command
+        for text in ("../link/../config", "../alias"):
+            self.assert_unshared(self.check(inputs=[text]), "goes through a link")
+            check = self.check(command=[*command, text], inputs=["../config"])
+            self.assert_unshared(check, "undeclared path")
+
+    def test_an_undone_change_to_a_folder_shows(self):
+        (self.root / "build").mkdir(mode=0o555)
+        time.sleep(0.05)  # Longer than one tick of the file system clock.
+        for script in ("chmod 755 build; chmod 555 build", "touch new; rm new"):
+            self.assert_unshared(self.check(script), "inputs changed")
+
+    def test_excluded_output_does_not_count_as_a_change(self):
+        check = self.check("mkdir -p out; date > out/log", exclude=["out"])
+        report = run(check, self.state)
+        self.assertEqual((report.source, report.reason), ("ran", None))
+        self.assertEqual(run(check, self.state, reuse_seconds=600).source, "reused")
 
     def test_the_mode_of_the_root_is_an_input(self):
         run(self.check(), self.state)
@@ -391,23 +449,41 @@ class LocalTests(unittest.TestCase):
         run(self.check(), self.state)
         cancel = Event()
         cancel.set()
-        for check in (self.check(), self.check(tools=[])):
+        for check in (self.check(), self.check(tools=[]),
+                      self.check(tools=[], command=["missing-command"])):
             with self.assertRaises(Cancelled):
                 run(check, self.state, reuse_seconds=600, cancel=cancel)
         self.assertEqual(self.count(), 1)
 
-        class Ending(coalesce.Popen):
-            """Cancel after the check ended by itself but before anyone notices."""
+    def test_a_late_cancellation_still_counts(self):
+        def cancel_after(name, call):
+            """Cancel as soon as the given call of a function returned something."""
+            function, returned = getattr(coalesce, name), []
 
-            def wait(self, *arguments):
-                code = super().wait(*arguments)
-                cancel.set()
-                return code
+            def wrapper(*arguments, **options):
+                value = function(*arguments, **options)
+                if value is not None:
+                    returned.append(value)
+                    if len(returned) == call:
+                        cancel.set()
+                return value
+            return patch.object(coalesce, name, wrapper)
 
-        cancel.clear()
-        with patch.object(coalesce, "Popen", Ending), self.assertRaises(Cancelled):
-            run(self.check(tools=[]), self.state, cancel=cancel)
-        self.assertEqual(self.count(), 2)
+        cases = (("_exit_code", 1, dict(tools=[])),  # The check itself.
+                 ("_exit_code", 2, {}),  # The check, after a tool.
+                 ("_tree", 2, {}))  # The snapshot that follows the check.
+        for name, call, changes in cases:
+            with self.subTest(name=name, call=call):
+                cancel = Event()
+                with cancel_after(name, call), self.assertRaises(Cancelled):
+                    run(self.check(**changes), self.state, cancel=cancel)
+                self.assert_nothing_stored()
+        self.assertEqual(self.count(), 3)
+
+        run(self.check(), self.state)
+        cancel = Event()
+        with cancel_after("_tree", 2), self.assertRaises(Cancelled):
+            run(self.check(), self.state, reuse_seconds=600, cancel=cancel)
 
     def test_git_metadata_must_be_declared_irrelevant(self):
         (self.root / "module").mkdir()
@@ -476,7 +552,7 @@ class LocalTests(unittest.TestCase):
     def assert_no_verdict(self, check):
         report = run(check, self.state)
         self.assertEqual((report.verdict, report.exit_code), ("none", None))
-        self.assertIn("could not start", report.reason)
+        self.assertIn("could not run", report.reason)
         self.assert_nothing_stored()
         return report
 
@@ -514,6 +590,15 @@ class LocalTests(unittest.TestCase):
         self.assertIn("could not store the result: disk full", report.reason)
         # The earlier pass is gone, so the newer failure cannot be followed by its reuse.
         self.assertEqual(run(check, self.state, reuse_seconds=600).verdict, "failed")
+
+    @unittest.skipUnless(os.geteuid(), "root can write to a read-only folder")
+    def test_a_state_directory_that_became_read_only_is_not_used(self):
+        run(self.check(), self.state)
+        self.state.chmod(0o500)
+        self.addCleanup(self.state.chmod, 0o700)
+        report = run(self.check(), self.state)
+        self.assertEqual((report.source, report.verdict), ("ran", "passed"))
+        self.assertIn("could not use the state directory", report.reason)
 
     def test_a_replaced_state_directory_cannot_supply_a_result(self):
         check, moved = self.check(), self.base / "moved"

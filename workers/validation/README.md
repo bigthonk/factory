@@ -69,10 +69,11 @@ python3 FACTORY/workers/validation/coalesce.py \
 5. Pass each needed variable with `--env NAME`. The check gets those and
    `PATH`, and no others.
 
-Declare each file outside the root that the check reads with `--input FILE`.
-An argument or variable (except `PATH`) that names any other existing path
-outside the root makes the request unshared. That includes folders, so keep
-shared headers and similar trees inside the root.
+Declare each file outside the root that the check reads with `--input FILE`,
+using a path without links. The wrapper looks for other existing outside paths
+in the arguments and variables (except `PATH`), and does not share if it finds
+one. That includes folders, so keep shared headers inside the root. It cannot
+recognize every way to write a path, or see what a script inside the root reads.
 
 From Python, call `run(Check(...), state)` in `coalesce.py`. It returns a
 `Report` and raises `Cancelled` once the optional `cancel` event is set.
@@ -112,40 +113,43 @@ These run separately and are never stored:
   over a minute
 - an undeclared `.git`, an unreadable or special file, or a link that leaves
   the checked content
-- a missing or irregular outside file, or an undeclared outside path in an
-  argument or variable
+- an outside file that is missing, irregular or reached through a link, or an
+  undeclared outside path found in an argument or variable
 - a state directory that is unusable or open to others
 
-Inputs are read again after the run. If a file changed, even if the edit was
-undone, the result goes only to the caller that ran it. A waiter also checks
-its own inputs again before accepting a result.
+Inputs are read again after the run. If anything changed, even if it was undone,
+the result goes only to the caller that ran it. A waiter also checks its own
+inputs again before accepting a result.
 
 ## Failures, crashes and cancellation
 
 - Callers that join a run receive that run's result, even if a later one ends
   before they notice. A failure stays a failure, and a later caller runs again.
 - A new run discards the previous result first, so an old pass cannot return
-  after a newer failure of the same check.
+  after a newer failure of the same check. A run that is not shared, for example
+  because the state directory became read-only, leaves earlier results alone.
 - A finished pass is ignored by default. `--reuse-seconds N` accepts one that
   recent.
 - The kernel releases the lock when its holders exit, so no stale lock needs
   cleaning up. The running check holds it too. If only the wrapper is killed,
-  waiters let the orphaned check end and then run their own.
+  waiters let the orphaned check end and then run their own. A check that closes
+  the handles it inherits gives this up, and a second run may then overlap it.
 - Cancelling the caller that runs the check stops its process group, and a
   waiter takes over. Cancelling a waiter affects nobody else.
-- A check killed by a signal, or one that cannot start, gives no verdict and
-  stores nothing.
+- A check killed by a signal, or one that cannot start or whose exit status was
+  lost, gives no verdict and stores nothing.
 - After `--wait-seconds` (default 1800) a waiter runs its own check unshared.
 
 ## Limits
 
 - Equivalence is only as good as the declaration. The wrapper is not a sandbox
-  and does not see undeclared reads of other outside files, the network, clock, home directory,
-  caches, services or other programs on `PATH`. It ignores file times, extended
-  attributes, the root's own location, and inherited limits such as `ulimit`
-  and `umask`. Do not share checks that depend on these.
-- A file that is created and deleted again during a run goes unnoticed, and so
-  does a tool whose output changes and changes back. Use `--input` for files.
+  and does not see undeclared reads of other outside files, the network, clock,
+  home directory, caches, services or other programs on `PATH`. It ignores file
+  times, extended attributes, the root's own location, and inherited limits such
+  as `ulimit` and `umask`. Do not share checks that depend on these.
+- Some undone changes go unnoticed, such as those to the mode or entries of a
+  folder that also holds excluded content (usually the root), to the folders
+  above an outside file, or to what a tool reads.
 - A flaky result is shared with everyone waiting for that run.
 - Output appears only at the end, is held in memory, and may mention the
   worktree that ran the check.

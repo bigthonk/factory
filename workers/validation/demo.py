@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 COALESCE = Path(__file__).with_name("coalesce.py")
+LAUNCH = []  # Interpreter arguments before the script.
 PATIENCE = 60
 WORK_SECONDS = 1
 
@@ -80,7 +81,7 @@ class Lab:
         errors = self.base / f"{len(self.requests)}.err"
         with open(errors, "w") as file:
             process = subprocess.Popen(
-                [sys.executable, str(COALESCE), "--state", str(self.state), "--scope", scope,
+                [sys.executable, *LAUNCH, str(COALESCE), "--state", str(self.state), "--scope", scope,
                  "--root", str(root), "--tool", str(self.toolchain), "--env", "FEATURE",
                  "--env", "HOME", *options, "--", *(command or self.command(*flags))],
                 env=env, stdout=subprocess.PIPE, stderr=file)
