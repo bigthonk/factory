@@ -45,7 +45,7 @@ def canonical(event, aliases):
         for item in route.entries(event, key):
             raw = label(item, "id")
             stable = aliases.get(raw, raw)
-            if "same_as" in item:
+            if item.get("same_as") is not None:
                 prior = label(item, "same_as")
                 if key != "findings" or prior not in aliases:
                     raise ValueError("expected a link to an earlier report")
@@ -60,9 +60,9 @@ def canonical(event, aliases):
 
 class Ledger:
     def __init__(self, start):
-        self.change = route.Change(start, limit=5)
-        self.task_type = label(start, "task_type") if start.get("task_type") is not None else None
         self.aliases = {}
+        self.change = route.Change(canonical(start, self.aliases), limit=5)
+        self.task_type = label(start, "task_type") if start.get("task_type") is not None else None
         self.rounds = []
         self.findings = {}
 

@@ -147,6 +147,17 @@ class YieldTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report(self.events + [conflict])
 
+    def test_null_alias_leaves_existing_bindings_alone(self):
+        expected = report(self.events)
+        for index in (1, 7):
+            self.events[index]["findings"][0]["same_as"] = None
+        self.assertEqual(report(self.events), expected)
+
+    def test_start_cannot_carry_finding_data(self):
+        for field in ("findings", "fixed", "decisions"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                report([dict(self.events[0], **{field: []})])
+
     def test_reject_invalid_links_and_evidence(self):
         start, review = self.events[:2]
         finding, style = review["findings"]
