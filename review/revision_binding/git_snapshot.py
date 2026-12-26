@@ -437,6 +437,13 @@ class ReadOnlyGitContext:
             if merge_status == "ok" and candidate_tree is not None
             else None
         )
+        # Revalidate base and head refs after computation so concurrent ref updates cannot
+        # synthesize a (base, head) pair that was never simultaneously current.
+        if self.resolve_commit(base_ref) != base_oid or self.resolve_commit(head_ref) != head_oid:
+            raise GitUnavailable(
+                "moving_refs",
+                "base or head ref moved during inspection; retry once refs are stable",
+            )
         return {
             "git_status": merge_status,
             "object_format": self.object_format,

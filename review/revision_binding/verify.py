@@ -195,22 +195,41 @@ def _validate_review_findings(artifact):
     return findings, fixed, blocking_ids, errors
 
 
-def _collect_dismissals(dismissals):
-    """Index external dismissal records by review_id."""
+def _collect_dismissals(dismissals, target_boundary):
+    """Index boundary-verified dismissal records by review_id.
+
+    Foreign-boundary dismissals are rejected into ``boundary_rejected`` and never
+    suppress local reviews. Dismissals lacking an access_boundary (or when target_boundary
+    is absent) are recorded in ``missing_data`` and never suppress local negative reviews.
+    """
     if not isinstance(dismissals, (list, tuple)):
         raise ValueError("dismissals must be a list")
-    indexed = {}
+    active = {}
+    boundary_rejected = []
+    missing_data = []
+    seen_all = set()
     for entry in dismissals:
         if not isinstance(entry, dict) or not _nonempty_str(entry.get("review_id")):
             raise ValueError("each dismissal must be an object with non-empty 'review_id'")
         review_id = entry["review_id"]
-        if review_id in indexed:
+        if review_id in seen_all:
             raise ValueError(f"duplicate dismissal for review_id {review_id!r}")
-        indexed[review_id] = {
+        seen_all.add(review_id)
+        boundary_err = _boundary_check(entry, target_boundary)
+        if boundary_err is not None:
+            status, reason = boundary_err
+            record = {"review_id": review_id, "reasons": [reason]}
+            if status == "boundary_rejected":
+                boundary_rejected.append(record)
+            else:
+                missing_data.append(record)
+            continue
+        active[review_id] = {
             "by": entry.get("by") if _nonempty_str(entry.get("by")) else None,
             "reason": entry.get("reason") if _nonempty_str(entry.get("reason")) else "dismissed",
+            "access_boundary": target_boundary,
         }
-    return indexed
+    return active, boundary_rejected, missing_data
 
 
 def _safe_diff_tree_paths(ctx, tree_a, tree_b):
@@ -329,7 +348,7 @@ def _compute_git_changes(ctx, target, reviewed_base, reviewed_head, reviewed_can
     }
 
 
-def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
+def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids, independence_verified):
     if not isinstance(artifact, dict):
         raise ValueError("each review artifact must be a JSON object")
     art_id = artifact.get("id")
@@ -513,6 +532,12 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
         return base_entry
 
     if verdict in POSITIVE_VERDICTS:
+        if not independence_verified:
+            base_entry["status"] = "missing_data"
+            base_entry["counts_as_current"] = False
+            base_entry["must_repeat"] = True
+            base_entry["invalidation_reasons"] = ["missing_author_observations"]
+            return base_entry
         base_entry["status"] = "current_positive"
         base_entry["counts_as_current"] = True
         base_entry["must_repeat"] = False
@@ -879,11 +904,13 @@ def verify_binding(
     dismissals=(),
     generated_inputs=None,
     access_boundary=None,
-    authors=(),
+    authors=None,
 ):
     """Verify review and deterministic check artifacts against an exact Git target.
 
     Returns a JSON-serializable report. Never approves, merges, or mutates Git state.
+    Independent non-empty ``authors`` observations are required for any positive review
+    to establish reviewer independence and satisfy ``review_status == 'current'``.
     """
     if not isinstance(reviews, (list, tuple)):
         raise ValueError("reviews must be a list")
@@ -891,18 +918,22 @@ def verify_binding(
         raise ValueError("deterministic_evidence must be a list")
     if not isinstance(dismissals, (list, tuple)):
         raise ValueError("dismissals must be a list")
-    if not isinstance(authors, (list, tuple, set)):
+    if authors is not None and not isinstance(authors, (list, tuple, set)):
         raise ValueError("authors must be a sequence of author identities")
     if access_boundary is not None and not _nonempty_str(access_boundary):
         raise ValueError("access_boundary must be a non-empty string when provided")
 
     author_ids = set()
-    for author in authors:
-        if not _nonempty_str(author):
-            raise ValueError("each author entry must be a non-empty string")
-        author_ids.add(_identity(author))
+    if authors is not None:
+        for author in authors:
+            if not _nonempty_str(author):
+                raise ValueError("each author entry must be a non-empty string")
+            author_ids.add(_identity(author))
+    independence_verified = bool(author_ids)
 
-    dismissal_map = _collect_dismissals(dismissals)
+    dismissal_map, rejected_dismissals, missing_dismissals = _collect_dismissals(
+        dismissals, access_boundary
+    )
     norm_inputs = normalize_generated_inputs(generated_inputs, allow_scope=True)
 
     seen_review_ids = set()
@@ -930,7 +961,9 @@ def verify_binding(
                 generated_inputs=norm_inputs,
             )
             for art in reviews:
-                review_entries.append(_evaluate_review(ctx, art, target, dismissal_map, author_ids))
+                review_entries.append(
+                    _evaluate_review(ctx, art, target, dismissal_map, author_ids, independence_verified)
+                )
             for art in deterministic_evidence:
                 check_entries.append(_evaluate_check(ctx, art, target))
     except GitUnavailable as exc:
@@ -953,7 +986,9 @@ def verify_binding(
             "generated_inputs": norm_inputs,
         }
         for art in reviews:
-            review_entries.append(_evaluate_review(None, art, target, dismissal_map, author_ids))
+            review_entries.append(
+                _evaluate_review(None, art, target, dismissal_map, author_ids, independence_verified)
+            )
         for art in deterministic_evidence:
             check_entries.append(_evaluate_check(None, art, target))
 
@@ -968,7 +1003,7 @@ def verify_binding(
         review_status = "conflict"
     elif rev_summary["current_negative"]:
         review_status = "negative"
-    elif rev_summary["missing"]:
+    elif rev_summary["missing"] or missing_dismissals:
         review_status = "missing_data"
     elif rev_summary["current_positive"]:
         review_status = "current"
@@ -1029,6 +1064,7 @@ def verify_binding(
         "overall_status": overall_status,
         "review_status": review_status,
         "deterministic_status": deterministic_status,
+        "reviewer_independence_verified": independence_verified,
         "recommendation": recommendation,
         "dismissed_review_ids": dismissed_review_ids,
         "target": target,
@@ -1059,6 +1095,7 @@ def verify_binding(
                     for r in rev_summary["missing"]
                 ],
                 "deterministic": chk_summary["missing"],
+                "dismissals": missing_dismissals,
             },
             "boundary_rejected_evidence": {
                 "reviews": [
@@ -1066,6 +1103,7 @@ def verify_binding(
                     for r in rev_summary["boundary_rejected"]
                 ],
                 "deterministic": chk_summary["boundary_rejected"],
+                "dismissals": rejected_dismissals,
             },
         },
     }

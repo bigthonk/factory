@@ -238,15 +238,20 @@ independent stale/changed/missing reasons are preserved in the report).
 
 - **Boundary isolation:** Both an independently supplied target
   `access_boundary` (`--boundary` on the CLI) and a matching artifact
-  `access_boundary` are required. Mismatched boundaries are classified
-  `boundary_rejected`; missing target or artifact boundaries are classified
-  `missing_data`.
-- **Independent reviewer check:** Supply trusted author identities independently
-  via `--author` on the CLI (`authors` inside `artifacts.json` is rejected).
-  Malformed author entries raise an error rather than silently disabling
-  independence checks. An author's positive or commenting review is classified
-  `boundary_rejected` (`non_independent_reviewer`), while a current negative
-  review with blocking findings is never suppressed into a passing status.
+  `access_boundary` are required on reviews, checks, and external dismissal
+  records. Mismatched boundaries are classified `boundary_rejected` (a foreign
+  dismissal never suppresses a local negative review); missing target or
+  artifact/dismissal boundaries are classified `missing_data`.
+- **Independent reviewer check:** Independent author observations (`--author` on
+  the CLI, or non-empty `authors` in Python; `authors` inside `artifacts.json`
+  is rejected) are required before any positive review can count as
+  `current_positive`. Omitting `--author` reports
+  `reviewer_independence_verified: false` and classifies positive reviews as
+  `missing_data` (`missing_author_observations`, CLI exit `2`). Malformed author
+  entries raise an error rather than silently disabling independence checks. An
+  author's positive or commenting review is classified `boundary_rejected`
+  (`non_independent_reviewer`), while a current negative review with blocking
+  findings is never suppressed into a passing status.
 - **Contained input hashing:** `hash_generated_inputs()` traverses every
   component of `inputs_root` and each relative path via `dir_fd` with
   `O_NOFOLLOW`, rejects `.git` components anywhere in `inputs_root` or relative
@@ -300,6 +305,12 @@ No shared schema files are modified. To carry exact revision bindings in future
 - **Submodules and Git LFS:** Candidate tree comparison tracks superproject
   gitlink OIDs and LFS pointer blobs, not nested submodule working trees or
   external LFS object contents.
+- **Point-in-time ref stability:** `capture_target()` and
+  `capture_composition_input()` revalidate resolved refs after computation and
+  reject moving refs as `missing_data` (`moving_refs`) so concurrent ref updates
+  cannot synthesize a `(base, head)` pair that was never simultaneously current.
+  Verification remains a point-in-time observation: refs can still move after
+  the command exits, so pin full commit OIDs at enforcement time.
 - **No enforcement:** This tool reports verification state only. Enforcing
   approvals, required checks, or branch protection remains the operator's
   responsibility outside this module.

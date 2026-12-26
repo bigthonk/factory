@@ -93,6 +93,13 @@ def _cmd_verify(args):
         raise ValueError("artifacts file must contain a JSON object")
     if "authors" in payload:
         raise ValueError("supply trusted author identities via --author rather than artifacts.json")
+    dismissals = payload["dismissals"] if "dismissals" in payload else []
+    if not isinstance(dismissals, list):
+        raise ValueError("dismissals must be a list")
+    cli_dismissals = [
+        {"review_id": rid, "access_boundary": args.boundary, "reason": "dismissed via CLI"}
+        for rid in (args.dismissal or [])
+    ]
     report = verify_binding(
         args.repo,
         args.base,
@@ -101,10 +108,10 @@ def _cmd_verify(args):
         deterministic_evidence=(
             payload["deterministic_evidence"] if "deterministic_evidence" in payload else []
         ),
-        dismissals=payload["dismissals"] if "dismissals" in payload else [],
+        dismissals=list(dismissals) + cli_dismissals,
         generated_inputs=gen_inputs,
         access_boundary=args.boundary,
-        authors=list(args.author or []),
+        authors=args.author if args.author else None,
     )
     if args.brief:
         print(_format_brief(report))
@@ -216,7 +223,12 @@ def run_synthetic_demo():
         scenarios["dismissed_review"] = verify_binding(
             repo, "main", "feature",
             reviews=[rev_v1], deterministic_evidence=[unit_check, dco_check],
-            dismissals=[{"review_id": "rev-1", "by": "maintainer", "reason": "stale context"}],
+            dismissals=[{
+                "review_id": "rev-1",
+                "access_boundary": boundary,
+                "by": "maintainer",
+                "reason": "stale context",
+            }],
             generated_inputs=live_inputs(), access_boundary=boundary, authors=["worker-a"],
         )
 
@@ -302,7 +314,8 @@ def main(argv=None):
     ver.add_argument("--head", required=True, help="Unambiguous head revision, full ref, or commit OID")
     ver.add_argument("--artifacts", required=True, help="JSON file with historical reviews, deterministic_evidence, dismissals")
     ver.add_argument("--boundary", default=None, help="Independent target access boundary identifier")
-    ver.add_argument("--author", action="append", help="Independent author identity (repeatable)")
+    ver.add_argument("--author", action="append", help="Independent author identity (required for current positive review; repeatable)")
+    ver.add_argument("--dismissal", action="append", help="Independent dismissed review ID scoped to --boundary (repeatable)")
     ver.add_argument("--inputs-root", default=None, help="Contained non-symlink root directory for generated inputs")
     ver.add_argument("--input", action="append", help="Current generated input as NAME=RELPATH[:all|review|checks]")
     ver.add_argument("--brief", action="store_true", help="Print a concise one-line summary")
