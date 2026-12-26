@@ -216,6 +216,17 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
             mod.build_packet(tampered_id, context)
 
+        # R4 N1 tampering guard: unexpected fields on placeholder event or its sole finding fail closed.
+        tampered_top = copy.deepcopy(combined)
+        tampered_top[-2]["extra"] = "injected"
+        with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
+            mod.build_packet(tampered_top, context)
+
+        tampered_inner = copy.deepcopy(combined)
+        tampered_inner[-2]["findings"][0]["extra"] = "injected"
+        with self.assertRaisesRegex(ValueError, "not in authorized_rounds"):
+            mod.build_packet(tampered_inner, context)
+
         # Valid decision upholding missing verdict transitions to fix.
         uphold_dec = mod.load_json(folder / "decision_valid.json")
         uphold_dec["verdict"] = "uphold_fixes_required"
@@ -631,6 +642,125 @@ class ChronologicalReconciliationTests(unittest.TestCase):
         self.assertIn("`adjudication_uphold`", md)
         self.assertIn(distinctive_reason, md)
 
+    def test_r4_s1_cross_issue_placeholder_collision_roundtrips_in_both_full_and_isolated_streams(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        base_events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+        valid_dec = mod.load_json(folder / "decision_valid.json")
+
+        # Another issue occupies the -1 placeholder event ID.
+        events = [
+            {"id": "missing-missing-fifth-verdict-round-5-1", "minute": 0, "issue": "other",
+             "kind": "started", "author": "worker-x", "revision": "x1"},
+            *base_events,
+        ]
+        res = mod.validate_and_translate(events, context, valid_dec)
+        self.assertEqual(res["status"], "accepted")
+        # Full-stream translated event gets -2 to stay globally unique.
+        self.assertEqual(res["events"][0]["id"], "missing-missing-fifth-verdict-round-5-2")
+        # Issue-scoped reconciled_stream gets -1 so isolated regeneration succeeds cleanly.
+        iso_placeholders = [e for e in res["reconciled_stream"] if e["id"].startswith("missing-missing-fifth-verdict-round-5-")]
+        self.assertEqual(len(iso_placeholders), 1)
+        self.assertEqual(iso_placeholders[0]["id"], "missing-missing-fifth-verdict-round-5-1")
+
+        # Regeneration succeeds on BOTH full multi-issue stream AND isolated issue stream.
+        pkt_full = mod.build_packet(events + res["events"], context)
+        self.assertEqual(pkt_full["disposition_needed"]["status"], "already_adjudicated")
+        pkt_iso = mod.build_packet(res["reconciled_stream"], context)
+        self.assertEqual(pkt_iso["disposition_needed"]["status"], "already_adjudicated")
+
+    def test_r4_s4_reopened_historical_closure_by_later_author_still_flagged(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # reviewer-2 closed lease-renewal-race in mv-06; mv-09 reopens it; reviewer-2 later authors mv-13.
+        for ev in events:
+            if ev["id"] == "mv-09":
+                ev["findings"].append({
+                    "id": "lease-renewal-race",
+                    "severity": "blocker",
+                    "scope": "in",
+                    "claim": "Lease renewal race reproduced again on r3",
+                    "evidence": {"command": "ops-board --stale-lease --retry", "observed": "reopened crash"},
+                })
+            if ev["id"] == "mv-13":
+                ev["author"] = "reviewer-2"
+
+        pkt = mod.build_packet(events, context)
+        self.assertIn("lease-renewal-race", [f["id"] for f in pkt["unresolved_findings"]])
+        self.assertFalse(pkt["owner_independence"]["independence_complete"])
+        self.assertTrue(
+            any("mv-06" in err and "lease-renewal-race" in err and "reviewer-2" in err
+                for err in pkt["owner_independence"]["historical_independence_errors"])
+        )
+        self.assertEqual(pkt["disposition_needed"]["allowed_verdicts"], [])
+
+    def test_r4_s3_per_finding_required_matches_packet_eligibility_for_already_adjudicated_below_limit_and_landed(self):
+        folder = mod.FIXTURES_DIR / "journal_discrepancy"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # 1. Already adjudicated (both findings upheld on r5).
+        res = mod.validate_and_translate(events, context, mod.load_json(folder / "decision_valid.json"))
+        pkt_adj = mod.build_packet(res["reconciled_stream"], context)
+        self.assertEqual(pkt_adj["disposition_needed"]["status"], "already_adjudicated")
+        self.assertFalse(pkt_adj["disposition_needed"]["adjudication_required"])
+        self.assertEqual(pkt_adj["disposition_needed"]["required_finding_ids"], [])
+        self.assertTrue(all(not f["disposition_needed"]["required"] for f in pkt_adj["unresolved_findings"]))
+
+        # 2. Below review limit (limit=6 with 5 rounds).
+        ctx_below = copy.deepcopy(context)
+        ctx_below["limit"] = 6
+        pkt_below = mod.build_packet(events, ctx_below)
+        self.assertEqual(pkt_below["disposition_needed"]["status"], "not_at_limit")
+        self.assertFalse(pkt_below["disposition_needed"]["adjudication_required"])
+        self.assertTrue(all(not f["disposition_needed"]["required"] for f in pkt_below["unresolved_findings"]))
+
+        # 3. Landed issue with open blockers.
+        landed_events = list(events) + [
+            {"id": "jd-land", "minute": 50, "issue": "journal-discrepancy", "kind": "landed"}
+        ]
+        pkt_landed = mod.build_packet(landed_events, context)
+        self.assertEqual(pkt_landed["disposition_needed"]["status"], "landed")
+        self.assertFalse(pkt_landed["disposition_needed"]["adjudication_required"])
+        self.assertTrue(all(not f["disposition_needed"]["required"] for f in pkt_landed["unresolved_findings"]))
+
+    def test_r4_s5_escalated_blocker_without_blocker_evidence_not_masked_by_nit_evidence(self):
+        folder = mod.FIXTURES_DIR / "repeated_nits"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+
+        # Give round 1 nit formatting evidence, then escalate round 5 to an in-scope blocker with NO evidence.
+        events[2]["findings"][0]["evidence"] = {
+            "command": "fmt --check-commas",
+            "observed": "missing trailing comma",
+        }
+        events[-1]["findings"][0] = {
+            "id": "trailing-comma",
+            "severity": "blocker",
+            "scope": "in",
+            "claim": "Parser crashes without trailing comma",
+        }
+
+        pkt = mod.build_packet(events, context)
+        blocker = pkt["unresolved_findings"][0]
+        self.assertEqual(blocker["id"], "trailing-comma")
+        self.assertEqual(blocker["severity"], "blocker")
+        self.assertFalse(blocker["reproduced"])
+        self.assertEqual(blocker["evidence_status"], "historical_only")
+        self.assertEqual(blocker["reproduction_commands"], [])
+        self.assertEqual(len(blocker["historical_reproduction_commands"]), 1)
+        self.assertTrue(blocker["historical_reproduction_commands"][0]["inert"])
+        self.assertTrue(
+            any(g["field"] == "finding:trailing-comma.evidence" and "earlier lower-rated evidence" in g["detail"]
+                for g in pkt["missing_data"])
+        )
+        md = mod.render_markdown(pkt)
+        self.assertIn("`historical_only`", md)
+        self.assertIn("historical/lower-rated", md)
+        self.assertIn("earlier lower-rated evidence", md)
+
 
 class GuardrailAndEdgeCaseTests(unittest.TestCase):
     def _base_scenario(self):
@@ -954,20 +1084,36 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
         restricted_ctx = copy.deepcopy(context)
         restricted_ctx["access_boundary"] = "restricted-synthetic"
 
-        # Mismatched public decision against restricted packet preserves boundary label and redacts evidence.
-        res = mod.validate_and_translate(events, restricted_ctx, decision)
+        # Mismatched public decision (even with empty decisions list) preserves boundary label and leaks nothing.
+        mismatched_empty = copy.deepcopy(decision)
+        mismatched_empty["decisions"] = []
+        res = mod.validate_and_translate(events, restricted_ctx, mismatched_empty)
         self.assertEqual(res["status"], "rejected")
         self.assertEqual(res["access_boundary"], "restricted-synthetic")
+        self.assertEqual(_error_codes(res), {"access_boundary_mismatch"})
         self.assertTrue(res["route_before"]["redacted"])
         self.assertTrue(res["route_after"]["redacted"])
         serialized = json.dumps(res)
         for sensitive in (
+            "final-write-journal",
+            "partial-export-header",
             "Final attempt write",
             "ledger --run-attempt",
             "attempt number reused",
             "External deletion during commit",
         ):
             self.assertNotIn(sensitive, serialized)
+
+        # R4 B1: Non-dict decision artifact (e.g. None) must also redact all restricted evidence.
+        res_none = mod.validate_and_translate(events, restricted_ctx, None)
+        self.assertEqual(res_none["status"], "rejected")
+        self.assertEqual(res_none["access_boundary"], "restricted-synthetic")
+        self.assertTrue(res_none["route_before"]["redacted"])
+        self.assertTrue(res_none["route_after"]["redacted"])
+        self.assertIn("invalid_artifact", _error_codes(res_none))
+        serialized_none = json.dumps(res_none)
+        for sensitive in ("final-write-journal", "Final attempt write", "ledger --run-attempt"):
+            self.assertNotIn(sensitive, serialized_none)
 
         # Non-boundary rejection still preserves the packet access boundary label.
         inc = mod.load_json(mod.FIXTURES_DIR / "journal_discrepancy" / "decision_incomplete.json")
@@ -1006,6 +1152,22 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
                     mod._atomic_write_many([(first_existing, "NEW_CONTENT\n"), (second_new, "b\n")])
             self.assertEqual(first_existing.read_text(encoding="utf-8"), "ORIGINAL_CONTENT\n")
             self.assertFalse(second_new.exists())
+            self.assertEqual([p.name for p in root.iterdir()], ["first_existing.jsonl"])
+
+            # R4 S2: Backup mkstemp failure cleans up already-staged temp evidence file.
+            real_mkstemp = tempfile.mkstemp
+            mk_calls = []
+
+            def fail_backup_mkstemp(*args, **kwargs):
+                mk_calls.append((args, kwargs))
+                if len(mk_calls) == 2:
+                    raise OSError("injected backup mkstemp failure")
+                return real_mkstemp(*args, **kwargs)
+
+            with mock.patch.object(mod.tempfile, "mkstemp", side_effect=fail_backup_mkstemp):
+                with self.assertRaises(OSError):
+                    mod._atomic_write_many([(first_existing, "RESTRICTED_SENTINEL\n")])
+            self.assertEqual(first_existing.read_text(encoding="utf-8"), "ORIGINAL_CONTENT\n")
             self.assertEqual([p.name for p in root.iterdir()], ["first_existing.jsonl"])
 
     def test_r2_s3_validation_never_discloses_unrelated_issue_evidence(self):
@@ -1276,23 +1438,27 @@ class CliIsolationTests(unittest.TestCase):
                 self.assertNotIn(sentinel, res_scoped.stdout)
                 self.assertNotIn(sentinel, scoped_out.read_text(encoding="utf-8"))
 
-            # R3 S3 via CLI: boundary mismatch rejection preserves boundary label and redacts restricted evidence.
+            # R3 S3 & R4 B1 via CLI: boundary mismatch with empty decisions redacts evidence and finding IDs.
             jd = mod.FIXTURES_DIR / "journal_discrepancy"
             restricted_ctx = mod.load_json(jd / "context.json")
             restricted_ctx["access_boundary"] = "restricted-synthetic"
             rctx_path = home / "restricted_context.json"
             rctx_path.write_text(json.dumps(restricted_ctx, indent=2), encoding="utf-8")
+            empty_dec = mod.load_json(jd / "decision_valid.json")
+            empty_dec["decisions"] = []
+            edec_path = home / "empty_public_decision.json"
+            edec_path.write_text(json.dumps(empty_dec, indent=2), encoding="utf-8")
             res_bm = self._run_cli(
                 ["validate", "--events", str(jd / "events.jsonl"),
-                 "--context", str(rctx_path), "--decision", str(jd / "decision_valid.json")],
+                 "--context", str(rctx_path), "--decision", str(edec_path)],
                 home,
             )
             self.assertEqual(res_bm.returncode, 1)
             bm_json = json.loads(res_bm.stdout)
             self.assertEqual(bm_json["access_boundary"], "restricted-synthetic")
             self.assertTrue(bm_json["route_before"]["redacted"])
-            self.assertNotIn("ledger --run-attempt", res_bm.stdout)
-            self.assertNotIn("Final attempt write", res_bm.stdout)
+            for leaked in ("final-write-journal", "partial-export-header", "ledger --run-attempt", "Final attempt write"):
+                self.assertNotIn(leaked, res_bm.stdout)
 
             # R3 N2 via CLI: non-default review limit (limit=3) round-trips cleanly with review/route.py --limit 3.
             lim3_events = [

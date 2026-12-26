@@ -21,17 +21,15 @@ python3 -m review.adjudication_packet generate \
   --context review/adjudication_packet/fixtures/journal_discrepancy/context.json \
   --format markdown
 
-# Validate a structured decision and emit a chronologically reconciled review/route.py stream
+# Validate a structured decision and feed the reconciled stream into the existing router
+# only when validation succeeds (pass --limit <N> whenever context.json uses a non-default limit)
 mkdir -p review/adjudication_packet/.local
 python3 -m review.adjudication_packet validate \
   --events review/adjudication_packet/fixtures/missing_fifth_verdict/events.jsonl \
   --context review/adjudication_packet/fixtures/missing_fifth_verdict/context.json \
   --decision review/adjudication_packet/fixtures/missing_fifth_verdict/decision_valid.json \
-  --emit-stream review/adjudication_packet/.local/combined-events.jsonl
-
-# Feed the translated stream back into the existing router
-# (pass --limit <N> whenever context.json uses a non-default review limit)
-python3 review/route.py review/adjudication_packet/.local/combined-events.jsonl --brief
+  --emit-stream review/adjudication_packet/.local/combined-events.jsonl \
+  && python3 review/route.py review/adjudication_packet/.local/combined-events.jsonl --brief
 ```
 
 Run the test suites from the repository root:
@@ -52,8 +50,8 @@ python3 -m unittest discover -s review/adjudication_packet
      - `fix` when any finding/hold is upheld **or** when head checks are `failed` (even if all findings were cleared),
      - `check` when all findings are cleared and head checks are `missing`,
      - `operator decision` only when all findings are cleared, head checks `passed`, and `base_status` is `unchanged`.
-   - Translated missing-verdict placeholders (`missing-<issue>-round-<N>-<seq>`) can be fed back into `generate` with the original `context.json` without losing missing-verdict provenance. Placeholder matching reconstructs the expected collision-free event ID and finding tracking ID against genuine stream events and completed-round findings, and rejects colliding, mismatched-ID, or altered events. (Note: events are not cryptographically signed; an exact field-for-field forge with matching IDs and claim would match.)
-   - Exit `1`: rejected (stays pending, emits zero events). Preserves the packet's `access_boundary` label on rejected results, and redacts evidence-bearing `route_before`/`route_after` summaries whenever access-boundary verification fails. Inspect `errors` for independence, revision/base freshness, access boundary, or coverage failures.
+   - Translated missing-verdict placeholders (`missing-<issue>-round-<N>-<seq>`) can be fed back into `generate` with the original `context.json` without losing missing-verdict provenance (including after issue-scoped `--emit-stream` exports). Placeholder matching verifies the exact event and finding schema (rejecting unexpected fields), deterministic collision-free event ID and finding tracking ID, reviewer, revision, empty `fixed`, and exact missing-verdict claim. (Note: events are not cryptographically signed; an exact field-for-field forge with matching IDs and claim would match.)
+   - Exit `1`: rejected (stays pending, emits zero events, and leaves any pre-existing output file untouched — chain downstream `review/route.py` calls with `&&` so stale exports are never replayed). Access-boundary verification runs before any evidence-bearing diagnostics: boundary failures preserve the packet's `access_boundary` label while redacting `route_before`/`route_after` and withholding restricted finding IDs, claims, and commands. Inspect `errors` for independence, revision/base freshness, access boundary, or coverage failures.
    - Exit `2`: malformed input, duplicate JSON keys, unauthorized review event, unsafe output destination (including hard-linked inputs or colliding outputs), or usage error.
 5. **Operator policy decides landing:** Even when `review/route.py` reports `operator decision`, landing still requires the operator's own trusted approval policy outside this tool.
 
@@ -65,7 +63,7 @@ The packet and validator never collapse missing observations into clean or negat
 | --- | --- | --- | --- |
 | Fifth review round | `status: "missing_verdict"`, `verdict_completeness: "missing_data"`, listed in `missing_verdicts` and `missing_data` | `status: "completed"` with `findings: []` and `verdict_completeness: "complete_no_unresolved"` | Incomplete if `missing_verdict_decisions` omits the round; valid decisions translate into a deterministic placeholder + adjudication so `route.py` enforces the limit honestly |
 | Head checks | `checks_on_head: "missing"` in `missing_data` | `checks_on_head: "failed"` or `"passed"` | Clearing findings yields `check` when checks are missing, `fix` when checks failed, and `operator decision` only when checks passed |
-| Finding evidence | `evidence_status: "missing"`, `reproduced: false`, listed in `missing_data` | `evidence_status: "recorded"` with inert command and observed output | Unproven blockers remain unresolved and still require explicit adjudication |
+| Finding evidence | `evidence_status: "missing"` or `"historical_only"` (earlier lower-rated evidence only), `reproduced: false`, listed in `missing_data` | `evidence_status: "recorded"` with inert command supporting the current severity/scope | Unproven or escalated blockers without supporting evidence remain unresolved and are flagged in `missing_data` |
 | Base revision | `base_status: "missing"` in `missing_data` | `base_status: "unchanged"` or `"changed"` | Missing base fails closed (`missing_base_revision`); changed base blocks `clear_findings` until rebased |
 | Acceptance criteria | `acceptance_criteria_status: "missing"` vs `"empty"` | `acceptance_criteria_status: "present"` | Missing or empty acceptance criteria fail closed during validation |
 | Access boundary | `access_boundary_status: "missing"` in `missing_data` | `access_boundary_status: "present"` | Missing packet boundary fails closed (`missing_packet_access_boundary`) |
