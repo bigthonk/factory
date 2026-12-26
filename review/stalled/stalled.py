@@ -10,7 +10,8 @@ NO_VERDICT = ("CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "STALE")
 FOREVER = float("inf")
 
 # One thing in the way. `rank` is the order to clear them in. `patience` is how long someone may
-# hold it: None means nobody holds it, so it is a stall at once. `since` restarts that clock.
+# hold it: None means nobody holds it, so it is a stall at once. `since` is when that began, or None
+# for the last progress. If a step covers several things, the one outstanding longest sets it.
 Step = namedtuple("Step", "rank category role action reason patience since")
 
 
@@ -42,35 +43,48 @@ def results(pull):
         retry = [suite.created for suite in pull.suites if suite.group == group and suite.status != "COMPLETED"
                  and not suite.runs and failed and all(run.completed and suite.created >= run.completed for run in failed)]
         if retry:
-            found["pending"].append((name, max(retry)))
+            found["pending"].append((name, min(retry)))
             continue
-        since = max((run.completed for run in failed if run.completed), default=None)
+        since = min((run.completed for run in failed if run.completed), default=None)
+        streak = []  # Failing again does not give the owner more time.
+        for run in runs:
+            if run.conclusion == "FAILURE" and run.completed:
+                streak.append(run.completed)
+            elif run.conclusion == "SUCCESS":
+                streak = []
         kinds = {run.conclusion for run in failed}
         failures = past.count("FAILURE") + sum(run.conclusion == "FAILURE" for run in failed)
         if "FAILURE" in kinds:
             flaky = "SUCCESS" in past
-            found["flaky" if flaky and failures == 1 else "unstable" if flaky else "failed"].append((name, since))
+            found["flaky" if flaky and failures == 1 else "unstable" if flaky else "failed"].append(
+                (name, min(streak, default=since)))
         elif "ACTION_REQUIRED" in kinds:
             found["approval"].append((name, since))
         elif kinds:
             again = any(conclusion in NO_VERDICT for conclusion in past)
             found["repeated" if again else "no verdict"].append((name, since))
         elif len(done) < len(live):
-            found["pending"].append((name, max((run.started for run in live if run.started), default=None)))
+            ended = [run.completed for run in runs if run.completed]  # A queued rerun began after these.
+            found["pending"].append((name, min(run.started or max([run.created, *ended])
+                                               for run in live if run.status != "COMPLETED")))
         else:
             found["passed"].append((name, None))
-            if any(conclusion not in GOOD for conclusion in past if conclusion):
-                found["recovered"].append((name, None))
+            if "FAILURE" in past:
+                passed = any(run.conclusion == "SUCCESS" for run in done)
+                found["recovered" if passed else "sidestepped"].append((name, None))
     for name, state, at in pull.statuses:
         outcome = {"SUCCESS": "passed", "FAILURE": "failed", "ERROR": "no verdict"}.get(state, "pending")
         found[outcome].append((name, at))
     for suite in pull.suites:
+        if suite.status != "COMPLETED":
+            if not suite.unfinished:  # Between jobs, or none has started. An unfinished job speaks for itself.
+                ended = [run.completed for run in pull.runs if run.group == suite.group and run.completed]
+                found["pending"].append((suite.name, max([suite.created, *ended])))
+            continue
         newest = max(other.created for other in pull.suites if other.group == suite.group)
         if suite.runs or suite.created < newest:
             continue
-        if suite.status != "COMPLETED":
-            found["pending"].append((suite.name, suite.created))
-        elif suite.conclusion == "ACTION_REQUIRED":
+        if suite.conclusion == "ACTION_REQUIRED":
             found["approval"].append((suite.name, suite.created))
         elif suite.conclusion not in GOOD:
             found["never ran"].append((suite.name, None))
@@ -84,7 +98,7 @@ def names(entries):
 
 def check_steps(pull, found, patience):
     def since(outcome):
-        return max((at for _, at in found[outcome] if at), default=None)
+        return min((at for _, at in found[outcome] if at), default=None)
 
     head = short(pull.head)
     optional = "; GitHub would still allow a merge" if pull.merge_state == "UNSTABLE" else ""
@@ -120,22 +134,26 @@ def check_steps(pull, found, patience):
 
 def review_steps(pull, patience):
     head = short(pull.head)
-    held = patience if pull.asked else None
-    asked = "a review was requested" if pull.asked else "nobody has been asked"
+    held = None if pull.asked is False else patience
+    asked = {True: "a review was requested", False: "nobody has been asked",
+             None: "whether anyone was asked is not known"}[pull.asked]
     changes = [(commit, at) for state, commit, at in pull.opinions if state == "CHANGES_REQUESTED"]
     current = [at for commit, at in changes if commit == pull.head]
     if current:
         yield Step(40, "unresolved_review", "owner", "address the requested changes",
-                   "a reviewer asked for changes on the current head " + head, patience, max(current))
+                   "a reviewer asked for changes on the current head " + head, patience, min(current))
     elif changes:
         yield Step(90, "unresolved_review", "reviewer", "check whether %s settles the requested changes" % head,
                    "changes were requested on an older head, and %s" % asked, held, pull.asked_at)
     if pull.owner_threads:
         yield Step(50, "unresolved_review", "owner", "answer or resolve %d review thread(s)" % len(pull.owner_threads),
-                   "the last word is not known to be the owner's", patience, max(pull.owner_threads))
+                   "the last word is not known to be the owner's", patience, min(pull.owner_threads))
     if pull.reviewer_threads:
         yield Step(93, "unresolved_review", "reviewer", "resolve or answer %d review thread(s)" % len(pull.reviewer_threads),
-                   "the owner replied last", patience, max(pull.reviewer_threads))
+                   "the owner replied last", patience, min(pull.reviewer_threads))
+    if pull.unread_threads:
+        yield Step(86, "unresolved_review", "operator", "see whose turn it is on %d review thread(s)" % pull.unread_threads,
+                   "still open, but the last comment could not be read", None, None)
     if changes or "reviews" in pull.unknown:
         return
     if pull.decision == "CHANGES_REQUESTED":
@@ -173,8 +191,10 @@ def dependency_steps(pull, graph, patience):
         # A parent in this export has its own entry, so waiting for it hides nothing.
         yield Step(70, "pending_dependency", parent, "land " + parent, "this change is stacked on it",
                    FOREVER if parent in graph.pulls else patience, None)
+    first = graph.settle(without=pull.key) if pull.blockers else ()  # A closer that needs this one cannot go first.
     for issue, needed in pull.blockers:
         via = graph.closers(needed)
+        via = [closer for closer in via if closer in first] or via
         yield Step(71, "pending_dependency", " or ".join(via) or "operator",
                    "land " + " or ".join(via) if via else "get %s moving, or drop the dependency" % needed,
                    "%s is blocked by open issue %s" % (issue, needed), FOREVER if via else patience, None)
@@ -193,7 +213,10 @@ class Graph:
     """What waits for what. An edge from X to Y means that Y needs X first."""
 
     def __init__(self, pulls):
-        self.pulls, self.edges = pulls, defaultdict(set)
+        self.pulls, self.edges, self.closing = pulls, defaultdict(set), defaultdict(list)
+        for key in sorted(pulls):
+            for issue in dict.fromkeys(pulls[key].closes):
+                self.closing[issue].append(key)
         for pull in pulls.values():
             for parent in pull.parents:
                 self.edges[parent].add(pull.key)
@@ -204,19 +227,23 @@ class Graph:
                 self.edges[issue].add(later)
                 self.edges[issue].update(key for key in self.closers(later) if issue not in pulls[key].closes)
 
-        # Whatever can land once the changes it needs have landed. Any one closer settles an issue.
-        self.landable, size = set(), -1
-        while size < len(self.landable):
-            size = len(self.landable)
-            self.landable |= {pull.key for pull in pulls.values() if self.ready(pull)}
+        self.landable = self.settle()
 
-    def ready(self, pull):
+    def settle(self, without=None):
+        """Return what can land once the changes it needs have landed. Any one closer settles an issue."""
+        landable, size = set(), -1
+        while size < len(landable):
+            size = len(landable)
+            landable |= {key for key, pull in self.pulls.items() if key != without and self.ready(pull, landable)}
+        return landable
+
+    def ready(self, pull, landable):
         needs = [self.closers(needed) for _, needed in pull.blockers]
-        return (all(parent in self.landable or parent not in self.pulls for parent in pull.parents)
-                and all(not via or self.landable.intersection(via) for via in needs))
+        return (all(parent in landable or parent not in self.pulls for parent in pull.parents)
+                and all(not via or landable.intersection(via) for via in needs))
 
     def closers(self, issue):
-        return sorted(pull.key for pull in self.pulls.values() if issue in pull.closes)
+        return self.closing.get(issue, [])
 
     def after(self, key):
         """Return everything that waits for `key`, directly or not. A loop includes `key` itself."""
@@ -254,6 +281,8 @@ def assess(pull, graph, now, patience):
                              "nobody is assigned and no personal account wrote it", None, None))
     if found["recovered"]:
         notes.append("%s failed on this head, then passed on a rerun" % names(found["recovered"]))
+    if found["sidestepped"]:
+        notes.append("%s failed on this head, and a later run was skipped or neutral" % names(found["sidestepped"]))
     if not any(found.values()) and "checks" not in pull.unknown:
         notes.append("no checks are reported on this head")
     if not steps and not pull.unknown:
@@ -271,10 +300,14 @@ def assess(pull, graph, now, patience):
     idle = (now - last).total_seconds() / 3600
     if steps:
         first = steps[0]
-        held = (now - max(last, min(first.since or last, now))).total_seconds() / 3600
+        start = min(first.since or last, now)
+        if first.role in ("reviewer", "operator"):  # Their turn comes only after the work before it.
+            start = max(start, last)
+        held = (now - start).total_seconds() / 3600
         status = "waiting" if first.patience is not None and held < first.patience else "actionable"
     else:
-        first = Step(0, "unknown", "operator", "look on GitHub, or export again with access, for " + ", ".join(sorted(pull.unknown)),
+        first = Step(0, "unknown", "operator",
+                     "look on GitHub, or export again with access, for " + ", ".join(sorted(pull.unknown)),
                      "nothing seen blocks it, but not everything was seen", None, None)
         status = "unknown"
     pulls, issues = graph.downstream(pull.key)

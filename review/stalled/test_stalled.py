@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from export import TOPICS, read, when
+from export import ESSENTIAL, TOPICS, read, when
 from stalled import render, triage
 from synthetic import AS_OF, SAMPLE, at, issue, linked, page, pull, review, run, sample, suite, thread
 
@@ -128,6 +128,33 @@ class CheckTests(Case):
     def test_check_running_past_patience_is_actionable(self):
         self.expect(checks(run(1, conclusion=None)), "actionable", "pending_checks", "ci")
 
+    def test_a_new_job_does_not_reset_the_clock_of_an_old_one(self):
+        old, new = run(1, conclusion=None), run(2, name="lint", conclusion=None, start=at(10, 11))
+        self.expect(checks(old, new), "actionable", "pending_checks", "ci")
+        self.expect(checks(old, run(2, name="lint", start=at(10, 10), end=at(10, 11))), "actionable", "pending_checks", "ci")
+        self.expect(checks(new), "waiting", "pending_checks", "ci")
+
+    def test_another_result_or_failing_again_does_not_give_the_owner_more_time(self):
+        first = run(1, conclusion="FAILURE")
+        for later in (run(2, name="lint", start=at(10, 10), end=at(10, 11)),
+                      run(2, conclusion="FAILURE", start=at(10, 10), end=at(10, 11))):
+            self.expect(checks(first, later), "actionable", "failing_checks", "owner", "fix")
+        self.expect(checks(run(1, conclusion="FAILURE", start=at(10, 10), end=at(10, 11))),
+                    "waiting", "failing_checks", "owner")
+
+    def test_a_queued_rerun_is_timed_from_the_end_of_the_last_run(self):
+        queued = dict(run(2, conclusion=None), startedAt=None, status="QUEUED")
+        self.expect(checks(run(1, conclusion="FAILURE", end=at(10, 11)), queued), "waiting", "pending_checks", "ci")
+        self.expect(checks(run(1, conclusion="FAILURE"), queued), "actionable", "pending_checks", "ci")
+
+    def test_a_workflow_between_jobs_is_not_finished(self):
+        def found(conclusion, end):
+            done = run(1, conclusion=conclusion, start=at(9, 1), end=end)
+            return row(pull(1, suites=[suite(done, status="IN_PROGRESS", conclusion=None)]))
+        self.expect(found("SUCCESS", at(10, 11)), "waiting", "pending_checks", "ci", 'finish "tests"')
+        self.expect(found("SUCCESS", at(9, 2)), "actionable", "pending_checks", "ci")
+        self.expect(found("FAILURE", at(9, 2)), "actionable", "failing_checks", "owner", 'fix "unit"')
+
     def test_failing_twice_is_genuine(self):
         found = checks(run(1, conclusion="FAILURE"), run(2, conclusion="FAILURE", start=at(9, 3), end=at(9, 4)))
         self.expect(found, "actionable", "failing_checks", "owner", "fix")
@@ -145,6 +172,17 @@ class CheckTests(Case):
         found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE")),
                                     suite(run(2, start=at(9, 5), end=at(9, 6)), workflow="docs")]))
         self.expect(found, "actionable", "failing_checks", "owner", "fix")
+
+    def test_two_workflows_with_one_name_stay_apart(self):
+        found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE"), number=1),
+                                    suite(run(2, start=at(9, 5), end=at(9, 6)), number=2, created=at(9, 5))]))
+        self.expect(found, "actionable", "failing_checks", "owner", "fix")
+
+    def test_a_skipped_rerun_is_not_called_a_pass(self):
+        found = checks(run(1, conclusion="FAILURE"), run(2, conclusion="SKIPPED", start=at(9, 3), end=at(9, 4)))
+        self.assertEqual(['"unit" failed on this head, and a later run was skipped or neutral'], found["notes"])
+        found = checks(run(1, conclusion="CANCELLED"), run(2, start=at(9, 3), end=at(9, 4)))
+        self.assertEqual([], found["notes"])
 
     def test_a_newer_unfinished_suite_is_a_retry(self):
         found = row(pull(1, suites=[suite(run(1, conclusion="FAILURE")),
@@ -219,8 +257,45 @@ class ReviewTests(Case):
     def test_a_refused_review_commit_is_not_called_an_older_head(self):
         raw = pull(1, reviews=[{"state": "CHANGES_REQUESTED", "submittedAt": at(9, 3), "commit": None}])
         path = ["repository", "pullRequests", "nodes", 0, "latestOpinionatedReviews", "nodes", 0, "commit"]
-        found = report(page(raw, errors=[{"path": path}]))["unknown"][0]
-        self.assertEqual((["reviews"], []), (list(found["unknown"]), found["then"]))
+        for refused in (path, path + ["oid"]):
+            raw["latestOpinionatedReviews"]["nodes"][0]["commit"] = {"oid": None}
+            found = report(page(copy.deepcopy(raw), errors=[{"path": refused}]))["unknown"][0]
+            self.assertEqual((["reviews"], []), (list(found["unknown"]), found["then"]))
+
+    def test_refused_requests_do_not_mean_that_nobody_was_asked(self):
+        raw = pull(1, reviews=[review("CHANGES_REQUESTED", "old")], requested=at(10, 11), reviewRequests=None)
+        found = by_pull(report(page(raw, errors=[{
+            "path": ["repository", "pullRequests", "nodes", 0, "reviewRequests"]}])))["demo/app#1"]
+        self.expect(found, "waiting", "unresolved_review", "reviewer")
+        self.assertIn("whether anyone was asked is not known", found["reason"])
+        self.assertEqual(["reviews"], list(found["unknown"]))
+
+    def test_an_open_thread_with_no_readable_comment_still_blocks(self):
+        found = row(pull(1, threads=[{"isResolved": False, "comments": {"nodes": []}}]))
+        self.expect(found, "actionable", "unresolved_review", "operator", "whose turn")
+        self.assertEqual(["review threads"], list(found["unknown"]))
+
+    def test_the_oldest_open_thread_sets_the_clock(self):
+        self.expect(row(pull(1, threads=[thread(), thread(created=at(10, 11))])),
+                    "actionable", "unresolved_review", "owner")
+        self.expect(row(pull(1, threads=[thread(created=at(10, 11))])), "waiting", "unresolved_review", "owner")
+
+        for second, status in ((at(9, 5), "actionable"), (at(10, 11), "waiting")):
+            changes = [review("CHANGES_REQUESTED", "head-1", at(10, 11)), review("CHANGES_REQUESTED", "head-1", second)]
+            self.expect(row(pull(1, reviews=changes)), status, "unresolved_review", "owner")
+
+    def test_a_reviewer_gets_time_from_the_last_progress(self):
+        late = dict(reviews=[], requested=at(9, 1))
+        self.expect(row(pull(1, **late)), "actionable", "missing_review", "reviewer")
+        self.expect(row(pull(1, committed=at(10, 11), **late)), "waiting", "missing_review", "reviewer")
+        answered = [thread("author", created=at(9, 5)), thread("author", created=at(10, 11))]
+        self.expect(row(pull(1, threads=answered)), "actionable", "unresolved_review", "reviewer")
+
+    def test_unread_dismissals_are_a_gap(self):
+        raw = pull(1, reviews=[], withdrawn=[("CHANGES_REQUESTED", "old")])
+        raw["dismissed"]["pageInfo"]["hasPreviousPage"] = True
+        found = row(raw)
+        self.assertEqual(("unknown", ["reviews"]), (found["status"], list(found["unknown"])))
 
     def test_thread_turn_follows_the_last_comment(self):
         self.expect(row(pull(1, threads=[thread()])), "actionable", "unresolved_review", "owner")
@@ -275,7 +350,9 @@ class DependencyTests(Case):
         second = pull(2, closes=[issue(9, blocked_by=[linked(8)])])
         self.expect(row(second, first), "actionable", "pending_dependency", "operator", "loop")
         self.expect(row(second, first, pull(3, closes=[issue(8)])), "waiting", "pending_dependency",
-                    "demo/app#1 or demo/app#3")
+                    "demo/app#3", "land demo/app#3")  # Not #1, which needs #2 first.
+        self.expect(row(pull(4, closes=[issue(9, blocked_by=[linked(8)])]), pull(3, closes=[issue(8)]),
+                        pull(5, closes=[issue(8)])), "waiting", "pending_dependency", "demo/app#3 or demo/app#5")
 
     def test_unread_parents_make_counts_inexact(self):
         child = pull(2, base="part", parents=[{"number": 1, "state": "OPEN"}])
@@ -335,7 +412,7 @@ class OtherTests(Case):
                 self.assertEqual([topic], list(result["unknown"][0]["unknown"]))
 
     def test_refusing_any_single_field_is_never_silent(self):
-        """Blank each field in turn. The change must gain a gap, or the export must be rejected."""
+        """Blank each field in turn. The change gains a gap, or its list does. The next change is unharmed."""
         full = pull(1, assignees={"nodes": [{"login": "worker"}]}, threads=[thread("worker")], requested=at(9, 1),
                     base="part", parents=[{"number": 9, "state": "OPEN"}], withdrawn=[("APPROVED", "old")],
                     closes=[issue(8, blocked_by=[linked(7)], blocking=[linked(6)])],
@@ -349,7 +426,7 @@ class OtherTests(Case):
                 if isinstance(value, (dict, list)):
                     yield from paths(value, prefix + (key,))
 
-        rejected = total = 0
+        missing = set()
         for path in paths(full):
             raw = copy.deepcopy(full)
             node = raw
@@ -357,15 +434,15 @@ class OtherTests(Case):
                 node = node[step]
             node[path[-1]] = None
             errors = [{"path": ["repository", "pullRequests", "nodes", 0, *path]}]
-            total += 1
             with self.subTest(path=path):
-                try:
-                    found = by_pull(report(page(raw, errors=errors)))["demo/app#1"]
-                except ValueError:
-                    rejected += 1
+                result = report(page(raw, pull(2), errors=errors))
+                self.assertEqual("awaiting_merge", by_pull(result)["demo/app#2"]["category"])
+                if "demo/app#1" in by_pull(result):
+                    self.assertTrue(by_pull(result)["demo/app#1"]["unknown"])
                 else:
-                    self.assertTrue(found["unknown"])
-        self.assertGreater(total, rejected * 2)
+                    missing.add(path[0])
+                    self.assertEqual(["demo/app"], result["incomplete_lists"])
+        self.assertEqual(ESSENTIAL, missing)
 
     def test_a_field_the_export_lacks_is_unknown(self):
         for field, topic in TOPICS.items():
@@ -377,6 +454,9 @@ class OtherTests(Case):
     def test_refused_author_leaves_ownership_unknown_but_a_deleted_one_does_not(self):
         raw = pull(1, author=None, mergeStateStatus="BEHIND")
         self.assertEqual("missing_owner", row(raw)["category"])
+        undated = pull(1)
+        undated["commits"]["nodes"][0]["commit"]["committedDate"] = None
+        self.assertEqual(["progress"], list(row(undated)["unknown"]))
         path = ["repository", "pullRequests", "nodes", 0, "author"]
         found = report(page(copy.deepcopy(raw), errors=[{"path": path}]))["actionable"][0]
         self.assertEqual(("behind_base", ["ownership"]), (found["category"], list(found["unknown"])))

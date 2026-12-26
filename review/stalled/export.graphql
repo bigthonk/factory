@@ -58,7 +58,8 @@ query($owner: String!, $name: String!, $endCursor: String) {
         requested: timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) {
           nodes { ... on ReviewRequestedEvent { createdAt } }
         }
-        dismissed: timelineItems(last: 20, itemTypes: [REVIEW_DISMISSED_EVENT]) {
+        dismissed: timelineItems(last: 50, itemTypes: [REVIEW_DISMISSED_EVENT]) {
+          pageInfo { hasPreviousPage }
           nodes { ... on ReviewDismissedEvent { previousReviewState review { commit { oid } } } }
         }
         commits(last: 1) {
@@ -74,7 +75,7 @@ query($owner: String!, $name: String!, $endCursor: String) {
                   conclusion
                   createdAt
                   app { slug }
-                  workflowRun { event workflow { name } }
+                  workflowRun { event workflow { databaseId name } }
                   checkRuns(first: 50, filterBy: {checkType: ALL}) {
                     pageInfo { hasNextPage }
                     nodes { databaseId name status conclusion startedAt completedAt }

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 SAMPLE = Path(__file__).with_name("fixtures") / "export.json"
+WORKFLOWS = {"tests": 1, "docs": 2}
 AS_OF = "2026-02-10T12:00:00Z"
 REPOSITORY = "demo/app"
 
@@ -21,9 +22,11 @@ def run(order, name="unit", conclusion="SUCCESS", start=at(9, 1), end=at(9, 2)):
             "conclusion": conclusion, "startedAt": start, "completedAt": end if conclusion else None}
 
 
-def suite(*runs, workflow="tests", status="COMPLETED", conclusion="SUCCESS", created=at(9, 1), app="github-actions"):
+def suite(*runs, workflow="tests", status="COMPLETED", conclusion="SUCCESS", created=at(9, 1), app="github-actions",
+          number=None):
     return {"status": status, "conclusion": conclusion, "createdAt": created, "app": {"slug": app},
-            "workflowRun": {"event": "pull_request", "workflow": {"name": workflow}} if workflow else None,
+            "workflowRun": {"event": "pull_request", "workflow": {
+                "databaseId": number or WORKFLOWS[workflow], "name": workflow}} if workflow else None,
             "checkRuns": listing(*runs)}
 
 
@@ -61,8 +64,9 @@ def pull(number, base="main", parents=(), suites=None, reviews=None, threads=(),
         "reviewThreads": listing(*threads),
         "progress": {"nodes": [{"__typename": kind, "createdAt": time} for kind, time in moved]},
         "requested": {"nodes": [{"createdAt": requested}] if requested else []},
-        "dismissed": {"nodes": [{"previousReviewState": state, "review": {"commit": commit and {"oid": commit}}}
-                                for state, commit in withdrawn]},
+        "dismissed": {"pageInfo": {"hasPreviousPage": False}, "nodes": [
+            {"previousReviewState": state, "review": {"commit": commit and {"oid": commit}}}
+            for state, commit in withdrawn]},
         "commits": {"nodes": [{"commit": {
             "oid": head, "committedDate": committed, "status": statuses and {"contexts": statuses},
             "checkSuites": listing(*([suite(run(number * 10))] if suites is None else suites))}}]},
