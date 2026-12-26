@@ -43,7 +43,7 @@ The current attempt is compared with all attempts since the last progress, so go
 
 **Only a complete result shows that a failure is absent.** If either of two near-identical attempts has no complete result, a failure seen in just one of them gives `cannot tell`. The same goes for the attempt after an outage that nobody reran.
 
-**Progress starts a new history.** Failing checks now pass, the base changes, an unresolved finding is confirmed as fixed, or a complete result lacks an earlier failure and shows no new one. `restart` names the reason. When checks pass and nothing was known to fail before, findings keep their history.
+**Progress starts a new history.** Failing checks now pass, the base changes, an unresolved finding is confirmed as fixed, or a complete result lacks an earlier failure and shows no new one. `restart` names the reason. The result must be better than every attempt in the current history, so undoing a step back is not progress. A full pass always ends the history of check failures. If nothing was known to fail before it, findings keep their history.
 
 **Progress after a gap.** An attempt with an unknown base, an incomplete result or an unchecked finding may have come before or after the progress that a later attempt shows. A repeat of such an attempt gives `cannot tell`.
 
@@ -115,8 +115,9 @@ The same author wrote the cases, the labels and the rules, and some cases are th
 - An error whose values or spacing change with each attempt looks like a different failure, even if the cause is the same.
 - If one failure hides others, as in a runner that stops early, recording the result as `complete` can look like progress.
 - Two errors that differ only in a removed value, such as a source line number, count as the same failure.
+- A warning rests on the failures that were recorded. If one of them repeats, progress on unrecorded ones does not cancel it.
 - Two changes that swap failures, one fixed and one new, do not count as progress.
 - Trailing whitespace in patches is ignored. Binary changes, and patches too large to align, give `cannot tell`.
 - Finding IDs must be reused for the same problem, as the router requires.
-- A patch that was cut off is rejected if the cut is inside a file's header or a hunk. A cut between two hunks or files does not show.
+- A patch that was cut off is rejected if the cut is inside a file's header, a hunk or a line. A cut between two hunks or files does not show.
 - It trusts the recorded base, patch and results. It never runs a check or reads a checkout.

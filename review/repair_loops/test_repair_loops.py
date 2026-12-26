@@ -246,6 +246,10 @@ class LoopTests(unittest.TestCase):
         stream.push(base="b2").failed(failure())
         self.assertEqual(stream.statuses(), ["no warning", "cannot tell", "cannot tell"])
         self.assertEqual(stream.row()["attempts"][2]["undecided"][0]["compared_with"], ["r2"])
+        # What failed on the old base is not outstanding on the new one.
+        moved = Stream().push(base="b1").failed(failure(), failure("KeyError: 'x'"))
+        moved.push(base="b2").failed(failure(), complete=None).push(base="b2").failed(failure())
+        self.assertEqual(moved.statuses(), ["no warning", "no warning", "repeat"])
         passed = Stream().push(base="b1").push(base=None).failed(failure()).push(base="b2").passed()
         self.assertEqual(passed.push(base="b2").failed(failure()).statuses()[3], "no warning")
 
@@ -265,6 +269,51 @@ class LoopTests(unittest.TestCase):
             row = stream.row()["attempts"][2]
             self.assertEqual((row["restart"], row["status"]), ("the checks passed", "cannot tell"))
             self.assertEqual(row["undecided"][0]["compared_with"], ["r2"])
+
+    def test_undoing_a_step_back_is_not_progress(self):
+        one, two = failure(), failure("KeyError: 'x'")
+        stream = Stream().push().failed(one).push().failed(one, two).push().failed(one)
+        self.assertEqual(stream.statuses(), ["no warning", "repeat", "repeat"])
+        self.assertEqual(stream.row()["warnings"][-1]["warned_before"], ["r2"])
+        stream = Stream().push().passed().review("F").push().failed(one).push().passed().review("F")
+        self.assertEqual(stream.row()["recommendation"], "independent review")
+        self.assertEqual(stream.push().failed(one).review(fixed=["F"]).statuses()[3], "no warning")
+
+    def test_only_failures_that_are_surely_gone_count_as_fixed(self):
+        one, two, three = failure(), failure("KeyError: 'x'"), failure("ValueError: y")
+        unnamed = failure(test=None)
+        fixed_id = Stream().push().failed(three).row()["attempts"][0]["failures"][0]["id"]
+        unstable = Stream().push().failed(one, two, three).push().failed(one).failed(one, two)
+        nameless = Stream().push().failed(one, unnamed, three).push().failed(one).failed(unnamed)
+        for stream in (unstable, nameless):
+            self.assertEqual(stream.row()["attempts"][1]["restart"], f"fixed without a new failure: {fixed_id}")
+        # The third attempt undoes the second. An unstable failure does not make it better than the first.
+        stream = Stream().push().failed(one, two).push().failed(one, two, three)
+        stream.push().failed(one).failed(one, two)
+        self.assertIsNone(stream.row()["attempts"][2]["restart"])
+
+    def test_attempt_without_a_result_may_have_been_as_good(self):
+        one, two = failure(), failure("KeyError: 'x'")
+        stream = Stream().push().push().failed(one, two).push().failed(one)
+        self.assertEqual(stream.statuses()[2], "cannot tell")
+        self.assertEqual(stream.row()["attempts"][2]["undecided"][0]["compared_with"], ["r1", "r2"])
+
+    def test_partial_fix_after_a_regression_is_progress(self):
+        one, two = failure(), failure("KeyError: 'x'")
+        stream = Stream().push().passed().push().failed(one, two).push().failed(one)
+        self.assertEqual(stream.statuses(), ["no warning"] * 3)
+        self.assertIn("fixed", stream.row()["attempts"][2]["restart"])
+
+    def test_every_kind_of_progress_sets_its_own_boundary(self):
+        one, two = failure(), failure("KeyError: 'x'")
+        stream = Stream().push().failed(one, two).push().failed(one, complete=False).review("F")
+        row = stream.push().failed(one).review(fixed=["F"]).row()["attempts"][2]
+        self.assertEqual(row["status"], "no warning")
+        self.assertRegex(row["restart"], "^fixed without a new failure: .*; finding fixed: F$")
+        # A full pass still separates the check failures before and after it.
+        stream = Stream().push().passed().review("F").push().push().passed()
+        stream.push().failed(one).review(fixed=["F"])
+        self.assertEqual(stream.statuses()[3], "no warning")
 
     def test_partial_pass_cannot_advance_the_router(self):
         for complete in (False, None):
@@ -306,6 +355,9 @@ class LoopTests(unittest.TestCase):
         # It does not stand in for another failure that was fixed either.
         other = Stream().push().failed(named, failure(test="t.test_two")).push().failed(named).failed(unnamed)
         self.assertIn("fixed", other.row()["attempts"][1]["restart"])
+        # With two candidates, neither of them stable, nothing is confirmed.
+        unclear = Stream().push().failed(named).failed(failure(test="t.test_two")).failed(unnamed)
+        self.assertEqual(unclear.push().failed(unnamed).statuses()[1], "cannot tell")
         # A rerun that loses the name does not make the failure unstable.
         rerun = Stream().push().failed(named).push().failed(named).failed(unnamed)
         self.assertEqual(rerun.statuses()[1], "repeat")
@@ -328,6 +380,10 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(stream.push().failed(one).statuses(), ["no warning", "no warning", "repeat"])
         stream = Stream().push().failed(one).push().failed(one).passed().push().passed()
         self.assertEqual(stream.row()["attempts"][2]["restart"], "the checks passed")
+        # Neither does it make the attempt better than one that had it for certain.
+        stream = Stream().push().failed(one).push().failed(one, two).push().failed(two).failed(one, two)
+        self.assertIsNone(stream.row()["attempts"][2]["restart"])
+        self.assertEqual(stream.statuses()[2], "repeat")
         # Only a complete result can show that a failure is unstable.
         partial = Stream().push().failed(one).failed(two, complete=False).push().failed(one)
         self.assertEqual(partial.statuses()[1], "repeat")
@@ -486,6 +542,7 @@ class SignatureTests(unittest.TestCase):
             ("<A at 0x7f00aa11> broke", "<A at 0x7f00bb22> broke"),
             ("2026-01-01T10:00:00Z boom", "2026-01-02T11:30:09.120Z boom"),
             ("no /tmp/tmpab12cd34/x.json", "no /tmp/tmpzz98yy76/x.json"),
+            ("'/var/folders/a1/b2/T/tmpab12cd34'", "'/var/folders/a1/b2/T/tmpzz98yy76'"),
             ("no /tmp/tmp.aB3dE5gH7j", "no /tmp/tmp.Zz9yX8wV7u"),
             ("src/a.py:10:5: bad", "src/a.py:12:5: bad"),
             ("\x1b[31mbad\x1b[0m in 0.12s\r\n", "bad in 3.40s"),
@@ -504,6 +561,8 @@ class SignatureTests(unittest.TestCase):
             ("/tmp/tmpab12cd34/x.json", "/tmp/tmpab12cd34/y.json"),
             ("data/tmp.sqlite", "data/tmp.pickle"), ("/tmp/tmp.properties", "/tmp/tmp.dictionary"),
             ("/srv/tmp_storage", "/srv/tmp_working"),
+            ("no src/tmp/tmpcustomer/data.json", "no src/tmp/tmpcontract/data.json"),
+            ("no ./tmp/tmpcustomer", "no ./tmp/tmpcontract"),
         ]
         for one, two in pairs:
             self.assertNotEqual(normalize(one), normalize(two))
@@ -551,6 +610,14 @@ class PatchTests(unittest.TestCase):
         for text in (short, short[:-1], "@@ -1 +1 @@\n", diff("x")[:-1], diff("total = 1")[:-4],
                      diff("x").replace("-line 5", "*line 5"),
                      diff("x") + "surprise\n", "diff --cc src/a.py\n"):
+            with self.assertRaises(ValueError):
+                patches.parse(text)
+
+    def test_file_needs_a_path_and_a_change(self):
+        hunk = "@@ -1 +1 @@\n-old\n+new\n"
+        patches.parse("diff --git a/x b/x\n" + hunk)
+        for text in ("diff --git \n" + hunk, "diff --git a/ b/\n" + hunk, "diff --git x x\n" + hunk,
+                     "diff --git a/x b/x\n@@ -1 +1 @@\n same\n", "diff --git a/x b/x\n@@ -1,0 +1,0 @@\n"):
             with self.assertRaises(ValueError):
                 patches.parse(text)
 
@@ -634,9 +701,12 @@ class CommandTests(unittest.TestCase):
         result = self.run_module("review.repair_loops")
         self.assertEqual(result.returncode, 0, result.stderr)  # a warning is not an error
         self.assertEqual(json.loads(result.stdout)["mode"], "advice only")
-        for bad in (("missing.jsonl",), ("--repeats", "1")):
-            result = self.run_module("review.repair_loops", *bad)
-            self.assertEqual((result.returncode, result.stdout), (2, ""))
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home, "events.jsonl")
+            path.write_text(json.dumps(Stream().push("diff --git \n@@ -1 +1 @@\n-old\n+new\n").events[0]))
+            for bad in (("missing.jsonl",), ("--repeats", "1"), (str(path),)):
+                result = self.run_module("review.repair_loops", *bad)
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
 
 
 if __name__ == "__main__":

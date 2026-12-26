@@ -1,7 +1,6 @@
 """Find repair attempts that repeat a failure with nearly the same patch. Advice only."""
 from collections import namedtuple
 import hashlib
-from itertools import takewhile
 import json
 import re
 
@@ -24,9 +23,10 @@ VOLATILE = [(re.compile(pattern, flags), replacement) for pattern, replacement, 
     (r"^[ \t]*\[?\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\]?", "", re.M),
     (r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", "<uuid>", re.I),
     (r"\bat 0x[0-9a-f]{6,}\b", "at <address>", re.I),
-    # Generated names directly inside a system temporary directory. Elsewhere tmp.sqlite is just a name.
-    (r"(?:(?<=/tmp)|(?<=/T))/(?:tmp[a-z0-9_]{8}|tmp\.(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{10}"
-     r"|pytest-of-[^\s/]+/pytest-\d+)(?![\w.])", "/<temporary>", 0),
+    # Generated names directly inside a system temporary directory. In a project, tmp is just a name.
+    (r"(?:(?<=[\s\"'`=:(\[<,])|^)((?:/private)?(?:/tmp|/var/tmp|/var/folders/[^\s/]+/[^\s/]+/T))/"
+     r"(?:tmp[a-z0-9_]{8}|tmp\.(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{10}|pytest-of-[^\s/]+/pytest-\d+)(?![\w.])",
+     r"\1/<temporary>", 0),
     (r"(File \"[^\"\n]+\", line )\d+", r"\1<line>", 0),
     (r"(\.(?:py|js|jsx|ts|tsx|go|rs|c|cc|cpp|h|java|kt|rb|php|cs|swift|sh)):\d+(?::\d+)?\b",
      r"\1:<line>", 0),
@@ -159,10 +159,9 @@ class Attempt:
         # Unstable means absent from a complete result for the very same revision.
         self.unstable = {f for run in self.runs for f in run.failures if any(
             other.complete and absent(f, run.failures, other.failures) for other in self.runs)}
-        # A rerun that lost the test name shows the failure again, not a second one.
+        # A rerun that lost the test name shows one of the named failures again, not another one.
         self.unnamed = {f for f in every - self.unstable if f.test is None and any(
-            namesake(f, g) and not any({f, g} <= run.failures for run in self.runs)
-            for g in every - self.unstable)}
+            namesake(f, g) and not any({f, g} <= run.failures for run in self.runs) for g in every)}
         self.failures = every - self.unstable - self.unnamed
 
     def signals(self):
@@ -193,6 +192,12 @@ class Attempt:
 
     def clean(self):
         return self.settled() and not self.failures and not self.unstable
+
+    def beats(self, earlier):
+        """Whether an earlier attempt surely had a failure that this one lacks."""
+        return self.clean() and earlier.unidentified() or any(
+            absent(f, earlier.failures, self.failures | self.unstable)
+            for f in earlier.failures - self.unnamed)
 
     def unidentified(self):
         return any(run.unidentified for run in self.runs)
@@ -260,49 +265,51 @@ class History:
     def __init__(self, threshold):
         self.threshold = threshold
         self.window, self.warnings, self.avoidable = [], [], []
-        self.recovered = 0  # attempts in the window that came before a full pass
+        self.recovered = 0  # attempts in the window up to the last full pass
         self.doubtful = set()  # attempts that may have come before the progress that restarted the window
         self.base, self.outstanding, self.unexplained = None, set(), False
 
     def progress(self, attempt):
         """Start over if the attempt made progress, and return the reason."""
         failing, settled = attempt.failures, attempt.settled()
-        if attempt.base is not None:
-            changed = self.base is not None and attempt.base != self.base
-            self.base = attempt.base
-            if changed:
-                self.outstanding, self.unexplained = failing, attempt.unidentified()
-                self.restart(lambda earlier: earlier.base is not None)
-                return "the base changed"
-        seen = failing | attempt.unstable
-        gone = {f for f in self.outstanding - attempt.unnamed if absent(f, self.outstanding, seen)}
-        new, unexplained = failing - self.outstanding, self.unexplained
-        if settled:  # an unstable failure is neither fixed nor confirmed
-            self.outstanding = failing | self.outstanding & attempt.unstable
-            self.unexplained = unexplained and bool(attempt.unstable)
-        else:
-            # A record that gains or loses its test name is not a second failure.
-            known = self.outstanding - failing
-            self.outstanding = self.outstanding | {
-                f for f in failing if not any(namesake(f, g) for g in known)}
-            self.unexplained |= attempt.unidentified()
-        reason = None
-        if attempt.clean() and (gone or unexplained):
-            reason = "the checks passed"
-            self.restart(lambda earlier: gone & earlier.failures or earlier.unidentified())
-        elif settled and gone and not new:
-            reason = "fixed without a new failure: " + ", ".join(sorted(f.describe()["id"] for f in gone))
-            self.restart(lambda earlier: gone & earlier.failures)
-        elif attempt.fixed:
-            reason = "finding fixed: " + ", ".join(sorted(attempt.fixed))
-            self.restart(lambda earlier: attempt.fixed & set(earlier.reported))
-        return reason
+        outstanding, unexplained = self.outstanding, self.unexplained
+        gone = {f for f in outstanding - attempt.unnamed
+                if absent(f, outstanding, failing | attempt.unstable)}
+        rebased = attempt.base is not None and self.base not in (None, attempt.base)
+        reasons = []  # (reason, how many attempts surely came before this progress)
+        if rebased:
+            reasons.append(("the base changed", self.up_to(lambda earlier: earlier.base is not None)))
+        # Undoing a step back is not progress. The result must beat every attempt since the last one.
+        # An earlier full pass is no rival for a result that fails again.
+        rivals = [(i, earlier) for i, earlier in enumerate(self.window)
+                  if (attempt.clean() or i >= self.recovered) and not attempt.beats(earlier)]
+        if settled and not any(earlier.settled() and not earlier.unstable for _, earlier in rivals):
+            before = rivals[0][0] if rivals else len(self.window)
+            if attempt.clean() and (gone or unexplained):
+                reasons.append(("the checks passed", before))
+            elif gone and not failing - outstanding:
+                names = ", ".join(sorted(f.describe()["id"] for f in gone))
+                reasons.append(("fixed without a new failure: " + names, before))
+        if attempt.fixed:
+            reasons.append(("finding fixed: " + ", ".join(sorted(attempt.fixed)),
+                            self.up_to(lambda earlier: attempt.fixed & set(earlier.reported))))
 
-    def restart(self, before):
-        """Drop the attempts up to the last one that surely came before the progress."""
-        kept = list(takewhile(lambda earlier: not before(earlier), reversed(self.window)))
-        self.window, self.recovered = kept[::-1], 0
-        self.doubtful |= {earlier.revision for earlier in kept}
+        self.base = attempt.base or self.base
+        if settled or rebased:  # an unstable failure is neither fixed nor confirmed
+            self.outstanding = failing | outstanding & attempt.unstable
+            self.unexplained = attempt.unidentified() or unexplained and bool(attempt.unstable)
+        else:
+            self.outstanding = outstanding | failing
+            self.unexplained = unexplained or attempt.unidentified()
+        if reasons:
+            dropped = max(before for _, before in reasons)
+            self.window, self.recovered = self.window[dropped:], max(0, self.recovered - dropped)
+            self.doubtful |= {earlier.revision for earlier in self.window}
+        return "; ".join(reason for reason, _ in reasons) or None
+
+    def up_to(self, test):
+        """The number of attempts in the window up to the last one that meets a condition."""
+        return max((i + 1 for i, earlier in enumerate(self.window) if test(earlier)), default=0)
 
     def comparable(self, kind):
         """A full pass ends the history of check failures, but not of findings."""
@@ -312,7 +319,7 @@ class History:
         attempt.judge()
         attempt.reset = self.progress(attempt)
         if attempt.clean():
-            self.recovered = len(self.window)
+            self.recovered = len(self.window) + 1  # the attempt itself joins the window below
         # Failures of earlier attempts matter too: an incomplete result may hide them.
         earlier_signals = [s for kind in ("check", "finding") for earlier in self.comparable(kind)
                            for s in earlier.signals() if s.kind == kind]

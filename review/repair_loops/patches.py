@@ -28,6 +28,8 @@ class Patch:
 
 def path_of(header):
     """The path in 'a/X b/X', or the whole header when the two sides differ."""
+    if not re.fullmatch(r'"?a/.+ "?b/.+', header):
+        raise ValueError("expected 'a/' and 'b/' paths in the patch")
     middle = len(header) // 2
     old, new = header[:middle], header[middle + 1:]
     old, new = re.sub(r'^("?)a/', r"\1", old), re.sub(r'^("?)b/', r"\1", new)
@@ -45,6 +47,12 @@ def parse(text):
         raise ValueError("patch does not end with a newline, so it may have been cut off")
     patch = Patch()
     path, position, old_left, new_left, binary, unfinished = None, 0, 0, 0, False, False
+    changes = 0  # lines recorded before the current file
+
+    def finish():
+        if path is not None and (unfinished or not binary and len(patch.lines) == changes):
+            raise ValueError("patch names a file without its changes")
+
     # splitlines() would also split at form feeds inside a line.
     for line in text[:-1].split("\n"):
         sign, content = line[:1], line[1:].rstrip()
@@ -61,8 +69,8 @@ def parse(text):
             if old_left < 0 or new_left < 0:
                 raise ValueError("patch has a malformed hunk")
         elif line.startswith("diff --git "):
-            if unfinished:
-                raise ValueError("patch names a file without its changes")
+            finish()
+            changes = len(patch.lines)
             path, binary, unfinished = path_of(line[len("diff --git "):]), False, True
             patch.paths.add(path)
         elif path is None:
@@ -85,8 +93,7 @@ def parse(text):
             unfinished = not without_content(line)
     if old_left or new_left:
         raise ValueError("patch ends inside a hunk")
-    if unfinished:
-        raise ValueError("patch names a file without its changes")
+    finish()
     return patch
 
 
