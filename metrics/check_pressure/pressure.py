@@ -159,7 +159,7 @@ def mark_duplicates(jobs, pairs, heads):
         if (not copy or not keep or copy.head not in heads
                 or heads[copy.head][0] != copy.head_sha
                 or copy.head != keep.head or copy.head_sha != keep.head_sha
-                or copy.check != keep.check or copy.pool != keep.pool
+                or copy.check != keep.check or not copy.pool or copy.pool != keep.pool
                 or copy.run_id == keep.run_id or copy.attempt != 1 or keep.attempt != 1
                 or copy.result != "success" or keep.result != "success"
                 or copy.created is None or keep.created is None or copy.created < keep.created

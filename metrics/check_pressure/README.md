@@ -59,7 +59,7 @@ is identifiable, while queue delay and the special pool estimate are unknown.
    retained job satisfies the same check and the second submission could be
    deferred. Each pair gives repository and job IDs to `keep` and `defer`.
    Only successful first submissions in different runs with matching PR,
-   current SHA, check and labels qualify. The copy cannot be created earlier.
+   current SHA, check and known runner labels qualify. The copy cannot be created earlier.
    Conflicts, chains and retries of the paired check are rejected. Use
    `[]` for no known candidates and omit the list for unknown coverage.
 4. Substitute the two local paths in the report command. Keep both inputs and

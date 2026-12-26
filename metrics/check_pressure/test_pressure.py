@@ -149,6 +149,12 @@ class PressureTests(unittest.TestCase):
         self.assertEqual(self.pools["native",]["reason"], "missing timing")
         self.assertIsNone(self.heads[1]["critical_queue_s"])
 
+    def test_unknown_labels_cannot_confirm_matching_duplicate_pools(self):
+        del self.raw[2]["labels"]
+        del self.raw[4]["labels"]
+        with self.assertRaises(ExportError):
+            self.analyze()
+
     def test_unsettled_outcomes_make_other_wait_overlap_unknown(self):
         self.raw[6]["conclusion"] = None
         self.raw[3].update(conclusion=None, status="in_progress", completed_at=None)
