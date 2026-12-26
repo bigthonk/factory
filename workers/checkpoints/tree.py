@@ -5,7 +5,7 @@ import re
 import subprocess
 
 
-def _git(workspace, *args):
+def _git(workspace, *args, allow_absent=False):
     # No inherited repository overrides, global configuration or raw diagnostics.
     env = {
         "PATH": os.defpath,
@@ -25,7 +25,8 @@ def _git(workspace, *args):
         if len(data) > 32768:
             child.kill()
             raise ValueError("git output too large")
-        if child.wait():
+        code = child.wait()
+        if code and not (allow_absent and code == 1 and not data):
             raise ValueError("git observation failed")
     return data.decode("ascii")
 
@@ -37,7 +38,7 @@ def _commit(workspace, ref):
     return value.strip()
 
 
-def _paths(paths):
+def valid_paths(paths):
     if type(paths) is not list or len(paths) > 128:
         return False
     for path in paths:
@@ -48,11 +49,26 @@ def _paths(paths):
     return paths == sorted(set(paths))
 
 
+def valid_revision(value):
+    return type(value) is str and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value)
+
+
 def valid_tree(tree):
-    return (type(tree) is dict and set(tree) == {"revision", "base", "dirty", "changed_paths"}
-            and all(type(value) is str and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value)
-                    for value in (tree["revision"], tree["base"]))
-            and type(tree["dirty"]) is bool and _paths(tree["changed_paths"]))
+    return (type(tree) is dict and set(tree) - {"repository"} ==
+            {"revision", "base", "dirty", "changed_paths"}
+            and ("repository" not in tree or
+                 (type(tree["repository"]) is str and
+                  re.fullmatch(r"[a-z][a-z0-9-]{0,39}", tree["repository"])))
+            and all(map(valid_revision, (tree["revision"], tree["base"])))
+            and type(tree["dirty"]) is bool and valid_paths(tree["changed_paths"]))
+
+
+def changed_paths(workspace, base, revision):
+    diff = _git(workspace, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                "--ignore-submodules=none", "--name-only", "-z", base, revision, "--")
+    if diff and not diff.endswith("\0"):
+        raise ValueError("incomplete diff")
+    return set(filter(None, diff.split("\0")))
 
 
 def observe(workspace, branch):
@@ -65,18 +81,21 @@ def observe(workspace, branch):
     try:
         base = _commit(workspace, "refs/heads/" + branch)
         revision = _commit(workspace, "HEAD")
-        diff = _git(workspace, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                    "--ignore-submodules=none", "--name-only", "-z", base, revision, "--")
+        paths = changed_paths(workspace, base, revision)
         status = _git(workspace, "status", "--porcelain=v1", "-z", "--no-renames",
                       "--ignore-submodules=none", "--untracked-files=all")
-        if any(data and not data.endswith("\0") for data in (diff, status)):
+        if status and not status.endswith("\0"):
             return None
-        paths = set(filter(None, diff.split("\0")))
         for entry in filter(None, status.split("\0")):
             if not re.fullmatch(r"[ MADRCUT?!m]{2} .+", entry):
                 return None
             paths.add(entry[3:])
         tree = dict(base=base, revision=revision, dirty=bool(status), changed_paths=sorted(paths))
+        # A dispatcher-assigned namespace distinguishes forks with identical commits.
+        config = _git(workspace, "config", "--local", "--get-all", "factory.repository",
+                      allow_absent=True)
+        if config:
+            tree["repository"] = config.removesuffix("\n")
         return tree if valid_tree(tree) else None
     except (ValueError, OSError):
         return None
