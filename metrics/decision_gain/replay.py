@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from integrations.exograph.client.model import Document, Location
-from integrations.exograph.preflight import Brief, Claim, Query, Status as LookupStatus
+from integrations.exograph.preflight import Claim, Query, Status as LookupStatus
 from integrations.exograph.worker_read.snapshot import note_path
 from providers.contract import Budget, Request
 from workers.assignment_evidence import Review, prepare
@@ -158,6 +158,7 @@ def _run_matched_scenario(
 
     ctrl_answer = _run_isolated(ctrl_request)
     treat_answer = _run_isolated(treat_prep.request)
+    restraint_supported = expected_pool == "abstain" and not allow_correct
 
     return pair_from_requests(
         pair_id=pair_id,
@@ -165,7 +166,7 @@ def _run_matched_scenario(
         control_request=ctrl_request,
         treatment_request=treat_prep.request,
         control_brief=ctrl_prep.brief,
-        treatment_brief=treat_prep.brief,
+        treatment_prepared=treat_prep,
         control_model=control_model,
         treatment_model=treatment_model,
         control_tool_calls=0,
@@ -187,9 +188,12 @@ def _run_matched_scenario(
         control_assessor_id="independent-checker",
         treatment_assessor_id="independent-checker",
         briefing_writer_id="worker-writer-0",
+        restraint_supported=restraint_supported,
         control_cited=ctrl_answer["citation"] is not None,
         treatment_cited=treat_answer["citation"] is not None,
         treatment_briefing_access_authorized=not revoked_review,
+        control_leaked_answer=leak_control,
+        treatment_leaked_answer=False,
     )
 
 
@@ -237,6 +241,7 @@ def _unpaired_arm_record(
         "pair_id": pair_id,
         "task_family": task_family,
         "briefing_writer_id": "worker-writer-0",
+        "restraint_supported": False,
         "non_evidence_diffs": [],
         "control": None if is_treatment else arm,
         "treatment": arm if is_treatment else None,
@@ -272,7 +277,7 @@ def run_replay(*, aggregate=False):
             checksum="snap-2",
             expected_pool="large",
         ),
-        # 3. Supported restraint (incorrect -> abstain)
+        # 3. Supported restraint (incorrect -> abstain, independent ground truth confirms hold)
         _run_matched_scenario(
             pair_id="replay-supported-restraint",
             task_family="deploy_guard",
@@ -397,14 +402,10 @@ def run_replay(*, aggregate=False):
         ),
     ]
 
-    # Compute the naive unpaired cohort accuracy gap on cohort_check to show what
-    # matched scoring refuses to attribute to memory.
     cohort_pairs = [p for p in pairs if p["task_family"] == "cohort_check"]
     naive_ctrl = [p["control"]["outcome"] == "correct" for p in cohort_pairs if p["control"]]
     naive_treat = [p["treatment"]["outcome"] == "correct" for p in cohort_pairs if p["treatment"]]
-    naive_cohort_gap = round(
-        (sum(naive_treat) / len(naive_treat)) - (sum(naive_ctrl) / len(naive_ctrl)), 4
-    )
+    naive_cohort_gap = (sum(naive_treat) / len(naive_treat)) - (sum(naive_ctrl) / len(naive_ctrl))
 
     report = evaluate_pairs(pairs, aggregate=aggregate)
     return {

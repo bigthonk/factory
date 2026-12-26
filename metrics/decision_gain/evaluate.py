@@ -16,12 +16,19 @@ FIXTURE = Path(__file__).with_name("fixtures") / "trials.jsonl"
 LOOKUP_STATUSES = frozenset(item.value for item in LookupStatus)
 OUTPUT_MODES = ("text", "findings")
 OUTCOMES = ("correct", "incorrect", "abstain")
-CATEGORIES = ("correct_change", "supported_restraint", "regression", "unchanged")
+CATEGORIES = (
+    "correct_change",
+    "supported_restraint",
+    "regression",
+    "unchanged",
+    "unsupported_abstention",
+)
 BUDGET_KEYS = ("tool_calls", "attempt_seconds", "attempt_tokens")
 PAIR_KEYS = (
     "pair_id",
     "task_family",
     "briefing_writer_id",
+    "restraint_supported",
     "non_evidence_diffs",
     "control",
     "treatment",
@@ -48,10 +55,9 @@ ARM_KEYS = (
     "assessor_id",
 )
 
-TRANSITION_CATEGORY = {
+FIXED_TRANSITION_CATEGORY = {
     ("abstain", "correct"): "correct_change",
     ("incorrect", "correct"): "correct_change",
-    ("incorrect", "abstain"): "supported_restraint",
     ("correct", "correct"): "unchanged",
     ("abstain", "abstain"): "unchanged",
     ("incorrect", "incorrect"): "unchanged",
@@ -64,7 +70,9 @@ ALL_TRANSITIONS = tuple(f"{c}->{t}" for c in OUTCOMES for t in OUTCOMES)
 
 CONTAMINATION_REASONS = (
     "access_boundary_violation",
+    "citation_without_delivery",
     "control_memory_leak",
+    "cross_pair_exposure",
     "model_mismatch",
     "non_evidence_difference",
     "non_independent_outcome",
@@ -86,6 +94,7 @@ MISSING_REASONS = (
     "missing_model",
     "missing_outcome_independence",
     "missing_prior_exposure",
+    "missing_restraint_assessment",
     "missing_runtime_config",
     "missing_session_identity",
     "missing_task_input_digest",
@@ -116,8 +125,15 @@ def is_safe_label(value):
     )
 
 
-def _check_opt_label(value, field, where):
-    if value is not None and not is_safe_label(value):
+def _is_public_group_label(value):
+    return is_safe_label(value) and not value.startswith("sha256:")
+
+
+def _check_opt_label(value, field, where, *, public_group=False):
+    if value is None:
+        return
+    valid = _is_public_group_label(value) if public_group else is_safe_label(value)
+    if not valid:
         raise InputError(f"{where}: invalid {field}")
 
 
@@ -146,8 +162,9 @@ def _validate_arm(arm, arm_name, attempts, where):
         raise InputError(f"{loc}: duplicate attempt_id")
     attempts.add(arm["attempt_id"])
 
-    for field in ("worker_id", "session_id", "policy", "model", "assessor_id"):
+    for field in ("worker_id", "session_id", "policy", "assessor_id"):
         _check_opt_label(arm[field], field, loc)
+    _check_opt_label(arm["model"], "model", loc, public_group=True)
 
     digest = arm["task_input_digest"]
     if digest is not None and (type(digest) is not str or not DIGEST_RE.fullmatch(digest)):
@@ -188,9 +205,10 @@ def _validate_pair_row(row, where, pair_ids, attempts):
     if row["pair_id"] in pair_ids:
         raise InputError(f"{where}: duplicate pair_id")
     pair_ids.add(row["pair_id"])
-    if not is_safe_label(row["task_family"]):
+    if not _is_public_group_label(row["task_family"]):
         raise InputError(f"{where}: invalid task_family")
     _check_opt_label(row["briefing_writer_id"], "briefing_writer_id", where)
+    _check_opt_bool(row["restraint_supported"], "restraint_supported", where)
     diffs = row["non_evidence_diffs"]
     if type(diffs) is not list or any(not is_safe_label(item) for item in diffs):
         raise InputError(f"{where}: invalid non_evidence_diffs")
@@ -229,6 +247,8 @@ def load_pairs(path):
                 except ValueError as error:
                     raise InputError(f"line {number}: malformed JSON") from error
                 rows.append((number, row))
+    except UnicodeDecodeError as error:
+        raise InputError("invalid UTF-8 encoding") from error
     except OSError as error:
         raise InputError("unable to read input file") from error
     if not rows:
@@ -249,7 +269,53 @@ def _format_budget(budget):
     return ",".join(parts)
 
 
-def classify_pair(pair, alias):
+def _index_cross_pair_contamination(pairs):
+    """Detect cross-pair session reuse and same-(worker, task_digest) exposure."""
+    pairs_by_session = defaultdict(set)
+    pairs_by_worker_digest = defaultdict(set)
+    writers_by_digest = defaultdict(set)
+
+    for idx, pair in enumerate(pairs):
+        writer = pair["briefing_writer_id"]
+        for arm in (pair["control"], pair["treatment"]):
+            if arm is None:
+                continue
+            sid = arm["session_id"]
+            if sid is not None:
+                pairs_by_session[sid].add(idx)
+            wid = arm["worker_id"]
+            digest = arm["task_input_digest"]
+            if wid is not None and digest is not None:
+                pairs_by_worker_digest[(wid, digest)].add(idx)
+            if writer is not None and digest is not None:
+                writers_by_digest[digest].add((writer, idx))
+
+    reused_session_pairs = set()
+    for pair_indices in pairs_by_session.values():
+        if len(pair_indices) > 1:
+            reused_session_pairs.update(pair_indices)
+
+    cross_exposed_pairs = set()
+    for pair_indices in pairs_by_worker_digest.values():
+        if len(pair_indices) > 1:
+            cross_exposed_pairs.update(pair_indices)
+
+    for idx, pair in enumerate(pairs):
+        for arm in (pair["control"], pair["treatment"]):
+            if arm is None:
+                continue
+            wid = arm["worker_id"]
+            digest = arm["task_input_digest"]
+            if wid is not None and digest is not None:
+                for writer_id, writer_pair_idx in writers_by_digest.get(digest, ()):
+                    if wid == writer_id and writer_pair_idx != idx:
+                        cross_exposed_pairs.add(idx)
+                        cross_exposed_pairs.add(writer_pair_idx)
+
+    return reused_session_pairs, cross_exposed_pairs
+
+
+def classify_pair(pair, alias, *, cross_session_reuse=False, cross_pair_exposed=False):
     """Classify one validated pair into scored, contaminated, or incomplete."""
     control = pair["control"]
     treatment = pair["treatment"]
@@ -260,6 +326,10 @@ def classify_pair(pair, alias):
 
     if pair["non_evidence_diffs"]:
         contamination.add("non_evidence_difference")
+    if cross_session_reuse:
+        contamination.add("shared_worker_or_session")
+    if cross_pair_exposed:
+        contamination.add("cross_pair_exposure")
 
     participants = {
         ident
@@ -312,6 +382,13 @@ def classify_pair(pair, alias):
             and treatment["briefing_access_authorized"] is None
         ):
             missing.add("missing_access_authorization")
+        if treatment["cited"] is True and treatment["briefing_delivered"] is False:
+            contamination.add("citation_without_delivery")
+            if (
+                treatment["lookup_status"] == "denied"
+                or treatment["briefing_access_authorized"] is False
+            ):
+                contamination.add("access_boundary_violation")
         if treatment["prior_exposure"] is True or (
             writer is not None and treatment["worker_id"] == writer
         ):
@@ -380,7 +457,15 @@ def classify_pair(pair, alias):
             if c_val is not None and t_val is not None and c_val != t_val:
                 contamination.add("tool_budget_mismatch")
 
-    if "prior_exposure" in contamination:
+        if (
+            control["outcome"] == "incorrect"
+            and treatment["outcome"] == "abstain"
+            and treatment["briefing_delivered"] is True
+            and pair["restraint_supported"] is None
+        ):
+            missing.add("missing_restraint_assessment")
+
+    if "prior_exposure" in contamination or "cross_pair_exposure" in contamination:
         prior_exposure_state = "exposed"
     elif (
         control is None
@@ -404,8 +489,15 @@ def classify_pair(pair, alias):
         transition = None
     else:
         status = "scored"
-        category = TRANSITION_CATEGORY[(control["outcome"], treatment["outcome"])]
-        transition = f"{control['outcome']}->{treatment['outcome']}"
+        pair_outcomes = (control["outcome"], treatment["outcome"])
+        transition = f"{pair_outcomes[0]}->{pair_outcomes[1]}"
+        if pair_outcomes == ("incorrect", "abstain"):
+            if treatment["briefing_delivered"] is True and pair["restraint_supported"] is True:
+                category = "supported_restraint"
+            else:
+                category = "unsupported_abstention"
+        else:
+            category = FIXED_TRANSITION_CATEGORY[pair_outcomes]
 
     return {
         "pair": alias,
@@ -437,7 +529,7 @@ def wilson_interval(successes, total, z=Z_95):
     denom = total + z2
     center = (successes + z2 / 2.0) / denom
     margin = z * sqrt(total * p * (1.0 - p) + z2 / 4.0) / denom
-    return [round(max(0.0, center - margin), 4), round(min(1.0, center + margin), 4)]
+    return [max(0.0, center - margin), min(1.0, center + margin)]
 
 
 def newcombe_paired_ci(both_yes, treat_only, ctrl_only, neither, z=Z_95):
@@ -447,17 +539,8 @@ def newcombe_paired_ci(both_yes, treat_only, ctrl_only, neither, z=Z_95):
         return None
     p1 = (both_yes + treat_only) / total
     p2 = (both_yes + ctrl_only) / total
-    z2 = z * z
-    denom = total + z2
-
-    def _raw_wilson(k):
-        p = k / total
-        c = (k + z2 / 2.0) / denom
-        m = z * sqrt(total * p * (1.0 - p) + z2 / 4.0) / denom
-        return max(0.0, c - m), min(1.0, c + m)
-
-    l1, u1 = _raw_wilson(both_yes + treat_only)
-    l2, u2 = _raw_wilson(both_yes + ctrl_only)
+    l1, u1 = wilson_interval(both_yes + treat_only, total, z=z)
+    l2, u2 = wilson_interval(both_yes + ctrl_only, total, z=z)
 
     prod = (
         (both_yes + treat_only)
@@ -477,7 +560,7 @@ def newcombe_paired_ci(both_yes, treat_only, ctrl_only, neither, z=Z_95):
     d_low = sqrt(max(0.0, (p1 - l1) ** 2 - 2.0 * phi * (p1 - l1) * (u2 - p2) + (u2 - p2) ** 2))
     d_high = sqrt(max(0.0, (u1 - p1) ** 2 - 2.0 * phi * (u1 - p1) * (p2 - l2) + (p2 - l2) ** 2))
     diff = p1 - p2
-    return [round(max(-1.0, diff - d_low), 4), round(min(1.0, diff + d_high), 4)]
+    return [max(-1.0, diff - d_low), min(1.0, diff + d_high)]
 
 
 def exact_two_sided_binomial_p(a, b):
@@ -486,8 +569,11 @@ def exact_two_sided_binomial_p(a, b):
     if total == 0:
         return 1.0
     smaller = min(a, b)
-    tail = sum(comb(total, k) for k in range(smaller + 1)) / (2**total)
-    return round(min(1.0, 2.0 * tail), 6)
+    numerator = 2 * sum(comb(total, k) for k in range(smaller + 1))
+    denominator = 1 << total
+    if numerator >= denominator:
+        return 1.0
+    return numerator / denominator
 
 
 def _rate_block(count, total):
@@ -495,19 +581,9 @@ def _rate_block(count, total):
         return {"count": 0, "rate": None, "wilson_95": None}
     return {
         "count": count,
-        "rate": round(count / total, 4),
+        "rate": count / total,
         "wilson_95": wilson_interval(count, total),
     }
-
-
-def _gain_status(estimate):
-    if estimate is None:
-        return "missing_data"
-    if estimate > 0:
-        return "positive"
-    if estimate < 0:
-        return "negative"
-    return "zero"
 
 
 def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
@@ -523,19 +599,40 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
             "regressed_count": 0,
             "includes_zero": None,
             "small_sample": True,
+            "uncertainty_flags": ["missing_data"],
         }
-    estimate = round((improved - regressed) / total, 4)
+    delta = improved - regressed
+    if delta > 0:
+        status = "positive"
+    elif delta < 0:
+        status = "negative"
+    else:
+        status = "zero"
+    estimate = delta / total
     ci = newcombe_paired_ci(both_yes, improved, regressed, neither)
+    p_value = exact_two_sided_binomial_p(improved, regressed)
+    includes_zero = ci[0] <= 0.0 <= ci[1]
+    small_sample = total < SMALL_SAMPLE_THRESHOLD
+
+    flags = []
+    if small_sample:
+        flags.append("small_sample")
+    if includes_zero:
+        flags.append("ci_includes_zero")
+    if p_value >= 0.05:
+        flags.append("exact_p_ge_0.05")
+
     return {
-        "status": _gain_status(estimate),
+        "status": status,
         "estimate": estimate,
         "newcombe_95": ci,
-        p_key: exact_two_sided_binomial_p(improved, regressed),
+        p_key: p_value,
         "discordant_pairs": improved + regressed,
         "improved_count": improved,
         "regressed_count": regressed,
-        "includes_zero": ci[0] <= 0.0 <= ci[1],
-        "small_sample": total < SMALL_SAMPLE_THRESHOLD,
+        "includes_zero": includes_zero,
+        "small_sample": small_sample,
+        "uncertainty_flags": flags,
     }
 
 
@@ -563,16 +660,14 @@ def _summarize_group(entries):
     categories = {cat: _rate_block(cat_counts[cat], n) for cat in CATEGORIES}
     transitions = {trans: trans_counts[trans] for trans in ALL_TRANSITIONS}
 
-    # 2x2 paired table for binary correctness (treatment correct vs control correct)
     both_correct = trans_counts["correct->correct"]
     treat_only_correct = trans_counts["abstain->correct"] + trans_counts["incorrect->correct"]
     ctrl_only_correct = trans_counts["correct->incorrect"] + trans_counts["correct->abstain"]
     neither_correct = n - both_correct - treat_only_correct - ctrl_only_correct
 
-    # Mutually exclusive directional improvement vs regression across all 9 cells
     dir_improved = cat_counts["correct_change"] + cat_counts["supported_restraint"]
     dir_regressed = cat_counts["regression"]
-    dir_unchanged = cat_counts["unchanged"]
+    dir_neutral = cat_counts["unchanged"] + cat_counts["unsupported_abstention"]
 
     scored_models = Counter(e["control_model"] for e in scored)
     all_arm_models = Counter()
@@ -634,7 +729,7 @@ def _summarize_group(entries):
                 0,
                 dir_improved,
                 dir_regressed,
-                dir_unchanged,
+                dir_neutral,
                 "sign_test_exact_p",
             ),
         },
@@ -660,7 +755,16 @@ def _summarize_group(entries):
 def evaluate_pairs(pairs, *, aggregate=False):
     """Validate and score matched trial pairs, returning a shareable report dict."""
     validated = validate_pairs(pairs)
-    classified = [classify_pair(pair, f"pair-{idx}") for idx, pair in enumerate(validated, 1)]
+    reused_sessions, cross_exposed = _index_cross_pair_contamination(validated)
+    classified = [
+        classify_pair(
+            pair,
+            f"pair-{idx}",
+            cross_session_reuse=(idx - 1) in reused_sessions,
+            cross_pair_exposed=(idx - 1) in cross_exposed,
+        )
+        for idx, pair in enumerate(validated, 1)
+    ]
 
     by_family = defaultdict(list)
     for entry in classified:
@@ -681,13 +785,21 @@ def evaluate_pairs(pairs, *, aggregate=False):
 
 
 def _fmt_pct(value):
-    return "n/a" if value is None else f"{value * 100:.1f}%"
+    if value is None:
+        return "n/a"
+    if 0.0 < value < 0.0005:
+        return f"{value * 100:.4f}%"
+    return f"{value * 100:.1f}%"
 
 
 def _fmt_signed_pct(value):
     if value is None:
         return "n/a (missing data)"
+    if value == 0.0:
+        return "0.0%"
     sign = "+" if value > 0 else ""
+    if 0.0 < abs(value) < 0.0005:
+        return f"{sign}{value * 100:.4f}%"
     return f"{sign}{value * 100:.1f}%"
 
 
@@ -699,7 +811,19 @@ def _fmt_ci(ci, signed=False):
 
 
 def _fmt_p(value):
-    return "n/a" if value is None else f"{value:.4f}"
+    if value is None:
+        return "n/a"
+    if value < 0.0001:
+        return f"{value:.2e}"
+    return f"{value:.4f}"
+
+
+def _fmt_p_short(value):
+    if value is None:
+        return "n/a"
+    if value < 0.001:
+        return f"{value:.2e}"
+    return f"{value:.3f}"
 
 
 def _fmt_map(mapping):
@@ -718,13 +842,31 @@ def _md_table(headers, rows):
     return lines
 
 
+def _fmt_uncertainty_flags(flags, scored_count, threshold):
+    if not flags:
+        return "none"
+    labels = []
+    for flag in flags:
+        if flag == "missing_data":
+            labels.append("missing data (not negative)")
+        elif flag == "small_sample":
+            labels.append(f"small sample (n={scored_count} < {threshold})")
+        elif flag == "ci_includes_zero":
+            labels.append("95% CI includes zero")
+        elif flag == "exact_p_ge_0.05":
+            labels.append("exact p >= 0.05")
+        else:
+            labels.append(flag)
+    return "; ".join(labels)
+
+
 def _fmt_gain_cell(block, p_key):
     if block["estimate"] is None:
         return "missing data"
     return (
         f"{_fmt_signed_pct(block['estimate'])} "
         f"{_fmt_ci(block['newcombe_95'], signed=True)}, "
-        f"p={block[p_key]:.3f} ({block['status']})"
+        f"p={_fmt_p_short(block[p_key])} ({block['status']})"
     )
 
 
@@ -735,6 +877,7 @@ def format_markdown(report):
     net_c = overall["metrics"]["net_correct_gain"]
     net_d = overall["metrics"]["net_directional_gain"]
     vis = overall["visibility"]
+    threshold = report["small_sample_threshold"]
 
     lines = [
         "# Briefing decision gain report",
@@ -761,14 +904,11 @@ def format_markdown(report):
         f"95% Newcombe {_fmt_ci(net_d['newcombe_95'], signed=True)}; "
         f"exact sign p={_fmt_p(net_d['sign_test_exact_p'])})",
         f"- Cited on unchanged-correct pairs: {vis['cited_on_unchanged_correct']}",
+        f"- Uncertainty (net correct gain): "
+        f"{_fmt_uncertainty_flags(net_c['uncertainty_flags'], pc['scored'], threshold)}",
+        f"- Uncertainty (net directional gain): "
+        f"{_fmt_uncertainty_flags(net_d['uncertainty_flags'], pc['scored'], threshold)}",
     ]
-    if pc["scored"] == 0:
-        lines.append("- Uncertainty note: no scored pairs; result is missing data, not negative.")
-    elif net_d["small_sample"] or net_d["includes_zero"] or net_d["sign_test_exact_p"] >= 0.05:
-        lines.append(
-            f"- Uncertainty note: small sample (n={pc['scored']} < {report['small_sample_threshold']}), "
-            f"95% CI includes zero, or exact p >= 0.05; treat point estimates as inconclusive."
-        )
 
     lines.extend(["", "## Outcome breakdown (scored pairs)", ""])
     cat_rows = []
@@ -802,6 +942,12 @@ def format_markdown(report):
         fnc = summary["metrics"]["net_correct_gain"]
         fnd = summary["metrics"]["net_directional_gain"]
         fvis = summary["visibility"]
+        if fpc["scored"] == 0:
+            unc_text = "missing data (not negative)"
+        else:
+            c_txt = _fmt_uncertainty_flags(fnc["uncertainty_flags"], fpc["scored"], threshold)
+            d_txt = _fmt_uncertainty_flags(fnd["uncertainty_flags"], fpc["scored"], threshold)
+            unc_text = c_txt if c_txt == d_txt else f"correct: {c_txt} / directional: {d_txt}"
         fam_rows.append([
             family,
             f"{fpc['scored']}/{fpc['total']} ({fpc['contaminated']} contam, {fpc['incomplete']} inc)",
@@ -809,8 +955,10 @@ def format_markdown(report):
             fc["supported_restraint"]["count"],
             fc["regression"]["count"],
             fc["unchanged"]["count"],
+            fc["unsupported_abstention"]["count"],
             _fmt_gain_cell(fnc, "mcnemar_exact_p"),
             _fmt_gain_cell(fnd, "sign_test_exact_p"),
+            unc_text,
             _fmt_map(fvis["scored_models"]),
             _fmt_map(fvis["scored_tool_budgets"]),
             f"clean={fvis['prior_exposure_pairs']['clean']}, "
@@ -825,8 +973,10 @@ def format_markdown(report):
             "Supported restraint",
             "Regression",
             "Unchanged",
+            "Unsupported abstention",
             "Net correct gain (95% CI)",
             "Net directional gain (95% CI)",
+            "Uncertainty",
             "Scored models",
             "Scored tool budgets",
             "Prior exposure",

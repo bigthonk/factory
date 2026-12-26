@@ -34,7 +34,8 @@ python3 -m metrics.decision_gain --replay
 - `python3 -m metrics.decision_gain --format json` prints the published
   [JSON report](fixtures/report.json) byte for byte.
 - Add `--input path/to/pairs.jsonl` to evaluate a local offline file. Invalid
-  inputs exit with status 2 and never echo raw input values or file paths.
+  inputs (including malformed JSON or invalid UTF-8) exit with status 2 and
+  never echo raw input values or file paths.
 - Add `--aggregate` to emit aggregate counts, intervals, and visibility
   summaries without per-pair audit rows.
 - `python3 -m metrics.decision_gain --replay` runs the live synthetic replay
@@ -51,13 +52,21 @@ both an incorrect decision and missing data.
 | --- | --- | --- | --- |
 | **`correct`** | `unchanged` (includes lucky guess) | `regression` | `regression` |
 | **`abstain`** | `correct_change` | `unchanged` | `regression` |
-| **`incorrect`** | `correct_change` | `supported_restraint` | `unchanged` |
+| **`incorrect`** | `correct_change` | `supported_restraint` or `unsupported_abstention` | `unchanged` |
 
 - **`correct_change`**: treatment reached a verified correct decision where the
   no-memory control abstained or chose wrongly.
-- **`supported_restraint`**: control chose wrongly without memory and treatment
-  explicitly abstained instead of making the wrong decision. Reported separately
-  from `correct_change` so abstaining never inflates accuracy.
+- **`supported_restraint`**: control chose wrongly without memory, a briefing
+  was delivered to treatment, treatment explicitly abstained, and the
+  independent evaluation recorded `restraint_supported: true`. Reported
+  separately from `correct_change` so abstaining never inflates accuracy.
+- **`unsupported_abstention`**: control chose wrongly and treatment abstained,
+  but either no briefing was delivered or independent evaluation recorded
+  `restraint_supported: false` (for example, a valid concrete answer existed).
+  Stays in the intent-to-treat scored set with zero directional gain credit.
+  If a briefing was delivered on `incorrect -> abstain` and
+  `restraint_supported` is `null`, the pair is marked `incomplete`
+  (`missing_restraint_assessment`).
 - **`regression`**: treatment moved to a worse outcome than control (lost a
   correct decision or turned an abstention into a wrong action).
 - **`unchanged`**: both arms reached the same outcome. Treatment citations on
@@ -77,17 +86,26 @@ Every pair belongs to exactly one bucket so pair counts satisfy
      `lookup_status: "disabled"`.
    - `treatment_answer_leak`: treatment arm had an out-of-band answer leak.
    - `access_boundary_violation`: a briefing was delivered to treatment despite
-     `briefing_access_authorized: false` or `lookup_status: "denied"`.
-     (A `denied` lookup or rejected review that delivers nothing preserves the
-     access boundary and stays in the intent-to-treat scored set.)
+     `briefing_access_authorized: false` or `lookup_status: "denied"`, or
+     treatment cited memory despite a denied/unauthorized lookup without
+     delivery. (A `denied` lookup or rejected review that delivers nothing and
+     is not cited preserves the access boundary and stays in the
+     intent-to-treat scored set.)
+   - `citation_without_delivery`: treatment cited a memory record even though
+     `briefing_delivered` is `false`.
    - `prior_exposure`: either arm had `prior_exposure: true` or ran under the
      same `worker_id` as `briefing_writer_id`.
+   - `cross_pair_exposure`: the same `(worker_id, task_input_digest)` appears
+     across multiple pairs, or a recorded briefing writer for a task digest
+     appears as a worker on another pair with that digest. Because pair order
+     is not a causal timeline, all affected pairs are excluded.
    - `shared_worker_or_session`: control and treatment shared `worker_id` or
-     `session_id`.
+     `session_id`, or any `session_id` was reused across pairs.
    - `task_input_mismatch`: control and treatment had different
      `task_input_digest` values.
    - `non_evidence_difference`: differences in `policy`, `permission`,
-     `output_mode`, total budget caps, or non-empty `non_evidence_diffs`.
+     `output_mode`, total budget caps, unverified memory fields, or non-empty
+     `non_evidence_diffs`.
    - `model_mismatch`: control and treatment used different `model` labels.
    - `tool_budget_mismatch`: control and treatment differed on `tool_calls`,
      `attempt_seconds`, or `attempt_tokens`.
@@ -95,17 +113,20 @@ Every pair belongs to exactly one bucket so pair counts satisfy
      matched either arm's `worker_id` or `briefing_writer_id`.
 2. **`incomplete` (missing data)**: no contamination was detected, but one arm
    is absent (`missing_control_arm`, `missing_treatment_arm`), an outcome is
-   unobserved (`missing_control_outcome`, `missing_treatment_outcome`), or
-   comparability/cleanliness metadata is missing (`missing_model`,
-   `missing_tool_budget`, `missing_prior_exposure`, `missing_leak_check`,
-   `missing_outcome_independence`, `missing_access_authorization`, etc.).
+   unobserved (`missing_control_outcome`, `missing_treatment_outcome`),
+   restraint justification is unobserved on a delivered `incorrect -> abstain`
+   pair (`missing_restraint_assessment`), or comparability/cleanliness metadata
+   is missing (`missing_model`, `missing_tool_budget`, `missing_prior_exposure`,
+   `missing_leak_check`, `missing_outcome_independence`,
+   `missing_access_authorization`, etc.).
 3. **`scored`**: clean, complete matched pairs that enter all rates and
    paired-gain intervals.
 
 When a task family or dataset has zero scored pairs, every rate and paired gain
 is reported as `null` / `missing data` with `status: "missing_data"` — never as
 `0%` or `"negative"`. A `"negative"` status requires at least one scored pair
-with net regressions exceeding gains.
+with net regressions exceeding gains (derived from exact integer counts before
+any display rounding).
 
 ## Small-sample uncertainty
 
@@ -114,17 +135,21 @@ Reports are broken down by `task_family` and overall, keeping `model`,
 
 - **95% Wilson score intervals** for per-arm correct rates and each outcome
   category rate (`correct_change`, `supported_restraint`, `regression`,
-  `unchanged`).
+  `unchanged`, `unsupported_abstention`).
 - **Net correct gain** (`P(treatment correct) - P(control correct)`) with a
   **95% Newcombe (Method 10) paired interval** and **exact two-sided McNemar
   p-value** over discordant pairs.
 - **Net directional gain** (`(correct_change + supported_restraint - regression) / n`)
   with a **95% Newcombe paired interval** and **exact two-sided sign test
   p-value**.
-- An explicit uncertainty warning whenever `scored < 20`, the 95% interval
-  includes zero, or the exact two-sided p-value is at least `0.05`. At very
-  small `n` (such as `n = 2`), exact p-values govern significance even if an
-  asymptotic Wilson-Newcombe bound stops short of zero.
+- Full floating-point precision is retained through inference and JSON output;
+  rounding is applied only for Markdown display (using scientific notation for
+  small probabilities so nonzero exact p-values never print as `0.0000`).
+- Per-metric and per-family uncertainty flags list only the conditions that
+  actually hold: `small_sample` (`scored < 20`), `ci_includes_zero`,
+  `exact_p_ge_0.05`, or `missing_data`. At very small `n` (such as `n = 2`),
+  exact p-values govern significance even if a Wilson-Newcombe bound stops
+  short of zero.
 
 ## Using this from the existing workflow
 
@@ -142,14 +167,15 @@ ctrl_prep = prepare(ctrl_req, query, vault=vault, document=doc,
 treat_prep = prepare(treat_req, query, vault=vault, document=doc,
                      catalog=catalog, review=review, now=now, enabled=True)
 
-# Run both requests in isolated workers, then grade outcomes independently.
+# Run both requests in isolated workers, audit for out-of-band leaks,
+# and grade outcomes (plus restraint_supported when relevant) independently.
 pair = pair_from_requests(
     pair_id="pair-1",
     task_family="pool_selection",
     control_request=ctrl_prep.request,
     treatment_request=treat_prep.request,
     control_brief=ctrl_prep.brief,
-    treatment_brief=treat_prep.brief,
+    treatment_prepared=treat_prep,
     control_model="grove/lark-1",
     treatment_model="grove/lark-1",
     control_tool_calls=0,
@@ -167,18 +193,33 @@ pair = pair_from_requests(
     control_assessor_id="checker-1",
     treatment_assessor_id="checker-1",
     briefing_writer_id="writer-0",
+    restraint_supported=restraint_warranted,
     control_cited=ctrl_cited,
     treatment_cited=treat_cited,
     treatment_briefing_access_authorized=review_was_authorized,
+    control_leaked_answer=ctrl_leak_checked_clean,
+    treatment_leaked_answer=treat_leak_checked_clean,
 )
 report = evaluate_pairs([pair], aggregate=True)
 ```
 
-`pair_from_requests` hashes non-memory `Request` fields into a `sha256:`
-`task_input_digest`, flags any leaked `memory_brief`/`memory_review` fields on
-the control request, detects non-evidence prompt/budget/permission changes, and
-never copies raw instructions, untrusted data, or briefing text into the output
-record.
+`pair_from_requests` enforces the `workers.assignment_evidence.prepare` review
+boundary:
+
+- Hashes non-memory `Request` fields into a `sha256:` `task_input_digest`.
+- Accepts treatment memory fields as verified delivery only when
+  `treatment_brief.status is Status.OK`, `treatment_brief.warnings` is empty,
+  and both `memory_brief` and `memory_review` match the trusted preparation
+  result (`treatment_prepared.request` or an explicit valid review JSON).
+  Stale, degraded, warning-bearing, missing-review, or modified memory fields
+  are flagged as `unverified_memory_field` (`non_evidence_difference`).
+- Flags any `memory_brief`/`memory_review` present on the control request as a
+  control leak.
+- Defaults `control_leaked_answer` and `treatment_leaked_answer` to `None` so
+  unperformed leak audits become `missing_leak_check` rather than silently
+  passing as clean.
+- Never copies raw instructions, untrusted payloads, or briefing text into the
+  output record.
 
 This proposal uses a local JSONL pair schema (`decision-gain/0-draft`) and makes
 no changes to shared schemas, event logs, or installers.
@@ -189,10 +230,15 @@ no changes to shared schemas, event logs, or installers.
   `NaN`/`Infinity`, and any unknown field so raw prompts, notes, or transcripts
   cannot be smuggled into input rows.
 - Identifiers must match a bounded ASCII label pattern with no whitespace or
-  path traversal (`..`). Digests must be `sha256:<64 hex>`.
-- Reports emit fixed category/reason names, visible model and budget labels,
-  counts, intervals, and sequential pair aliases (`pair-1`, `pair-2`, ...).
-  Worker, session, assessor, and writer IDs and input digests are never emitted.
+  path traversal (`..`). Digests must be `sha256:<64 hex>` and are rejected in
+  visible grouping fields (`task_family`, `model`).
+- Reports never emit `worker_id`, `session_id`, `assessor_id`,
+  `briefing_writer_id`, `attempt_id`, `pair_id`, or `task_input_digest` fields.
+  Per-pair rows use sequential aliases (`pair-1`, `pair-2`, ...).
+- Visible grouping labels (`task_family`, `model`, and tool budget profiles)
+  are emitted verbatim so reports remain readable by cohort. Callers must keep
+  `task_family` and `model` pre-sanitized and free of operator or worker
+  identities.
 - Use `--aggregate` before sharing summaries, and inspect small cells for
   disclosure risk. Keep real trial logs outside public repositories.
 
@@ -204,22 +250,22 @@ across 5 task families (**10 scored, 5 contaminated, 4 incomplete**):
 | Family | Total | Scored | Contaminated | Incomplete | Story |
 | --- | --- | --- | --- | --- | --- |
 | `pool_selection` | 6 | 4 | 1 | 1 | 2 `correct_change` (`abstain->correct`, `incorrect->correct`), 1 lucky guess (`correct->correct`, cited without gain), 1 misleading stale note (`correct->incorrect`), 1 `control_memory_leak`, 1 `missing_treatment_outcome`. |
-| `deploy_guard` | 5 | 3 | 2 | 0 | 2 `supported_restraint` (`incorrect->abstain`), 1 misleading note breaking restraint (`abstain->incorrect`), 1 `prior_exposure`, 1 `access_boundary_violation`. |
-| `stale_routing` | 2 | 2 | 0 | 0 | 2 regressions (`correct->incorrect`, `abstain->incorrect`): explicit negative result (`-50.0%` correct, `-100.0%` directional, exact sign `p=0.500`). |
+| `deploy_guard` | 5 | 3 | 2 | 0 | 2 `supported_restraint` (`incorrect->abstain`, `restraint_supported: true`), 1 misleading note breaking restraint (`abstain->incorrect`), 1 `prior_exposure`, 1 `access_boundary_violation`. |
+| `stale_routing` | 2 | 2 | 0 | 0 | 2 regressions (`correct->incorrect`, `abstain->incorrect`): explicit negative result (`-50.0%` correct, `-100.0%` directional, exact sign `p=0.500`, flagged small sample and `p >= 0.05`). |
 | `cohort_confounder` | 5 | 1 | 2 | 2 | 1 clean denied-lookup pair (`abstain->abstain`, boundary preserved), 1 `model_mismatch` + `tool_budget_mismatch`, 1 `non_independent_outcome`, 1 control-only and 1 treatment-only unpaired trial. |
 | `unobserved_family` | 1 | 0 | 0 | 1 | Missing `prior_exposure` and treatment outcome: reported as `missing data`, distinct from `stale_routing`'s negative result. |
 
 Overall across the 10 scored pairs: `control_correct = 3/10`,
 `treatment_correct = 3/10`, `correct_change = 2`, `supported_restraint = 2`,
-`regression = 4`, `unchanged = 2`, `net_correct_gain = 0.0%`,
-`net_directional_gain = 0.0%`.
+`regression = 4`, `unchanged = 2`, `unsupported_abstention = 0`,
+`net_correct_gain = 0.0%`, `net_directional_gain = 0.0%`.
 
 ## Limitations and unverified conditions
 
 - **Input integrity relies on the harness**: the scorer validates fields,
-  digests, and cross-checks recorded flags, but cannot independently verify
-  whether an external harness omitted an undocumented side channel or misstated
-  `prior_exposure` or `outcome_independent`.
+  digests, cross-pair exposure within the supplied dataset, and review
+  boundaries, but cannot detect undocumented external side channels or
+  unrecorded trials outside the supplied file.
 - **Intent-to-treat vs delivery effect**: failed, timed-out, or denied
   treatment lookups remain in the scored set so outage costs are not hidden.
   Separating delivery failure from note quality requires reading the visible

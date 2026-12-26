@@ -3,10 +3,11 @@ import hashlib
 import json
 
 from integrations.exograph.preflight import Brief, Status as LookupStatus
-from providers.contract import Request
+from providers.contract import Request, strict_json
+from workers.assignment_evidence import Prepared
 
 RESERVED_MEMORY_KEYS = ("memory_brief", "memory_review")
-DELIVERABLE_STATUSES = frozenset((LookupStatus.OK, LookupStatus.STALE, LookupStatus.DEGRADED))
+REVIEW_SCOPE_KEYS = frozenset(("repository", "revision", "expires_at"))
 
 
 def _non_memory_untrusted(request: Request):
@@ -23,6 +24,25 @@ def _memory_fields(request: Request):
         for key, value in request.untrusted
         if key in RESERVED_MEMORY_KEYS
     }
+
+
+def _valid_review_json(text):
+    if type(text) is not str:
+        return False
+    try:
+        parsed = strict_json(text)
+    except ValueError:
+        return False
+    if type(parsed) is not dict or set(parsed) != REVIEW_SCOPE_KEYS:
+        return False
+    return (
+        type(parsed["repository"]) is str
+        and bool(parsed["repository"].strip())
+        and type(parsed["revision"]) is str
+        and bool(parsed["revision"].strip())
+        and type(parsed["expires_at"]) is int
+        and 0 < parsed["expires_at"] < 2**53
+    )
 
 
 def task_input_digest(request: Request) -> str:
@@ -46,7 +66,9 @@ def pair_from_requests(
     control_request: Request,
     treatment_request: Request,
     control_brief: Brief,
-    treatment_brief: Brief,
+    treatment_brief: Brief = None,
+    treatment_prepared: Prepared = None,
+    expected_memory_review=None,
     control_model,
     treatment_model,
     control_tool_calls,
@@ -64,26 +86,44 @@ def pair_from_requests(
     control_assessor_id,
     treatment_assessor_id,
     briefing_writer_id=None,
+    restraint_supported=None,
     control_cited=False,
     treatment_cited=None,
     treatment_briefing_access_authorized=None,
-    control_leaked_answer=False,
-    treatment_leaked_answer=False,
+    control_leaked_answer=None,
+    treatment_leaked_answer=None,
     control_memory_enabled=False,
     treatment_memory_enabled=True,
     extra_non_evidence_diffs=(),
 ):
     """Build a privacy-preserving trial pair record from two Factory Request/Brief arms.
 
-    Inspects both Request objects to compute non-memory task input digests, detect
-    non-evidence differences, verify whether reserved memory fields leaked into the
-    control arm, and verify that treatment delivery matches the preflight Brief.
-    Raw instructions, untrusted payloads, and brief text are never copied into the output.
+    Enforces the workers.assignment_evidence review boundary: treatment memory fields
+    are accepted as verified delivery only when the preflight Brief is OK with no
+    warnings and both memory_brief and memory_review match the trusted preparation
+    result. Leak checks default to None (unverified -> missing_leak_check) unless
+    explicitly supplied or directly observed via leaked memory fields on control.
+    Raw instructions, untrusted payloads, and brief text are never copied into output.
     """
     if not isinstance(control_request, Request) or not isinstance(treatment_request, Request):
         raise TypeError("control_request and treatment_request must be Request instances")
-    if not isinstance(control_brief, Brief) or not isinstance(treatment_brief, Brief):
-        raise TypeError("control_brief and treatment_brief must be Brief instances")
+    if not isinstance(control_brief, Brief):
+        raise TypeError("control_brief must be a Brief instance")
+
+    expected_prep_mem = None
+    if treatment_prepared is not None:
+        if not isinstance(treatment_prepared, Prepared):
+            raise TypeError("treatment_prepared must be a Prepared instance")
+        if treatment_brief is None:
+            treatment_brief = treatment_prepared.brief
+        elif treatment_brief != treatment_prepared.brief:
+            raise ValueError("treatment_brief does not match treatment_prepared.brief")
+        expected_prep_mem = _memory_fields(treatment_prepared.request)
+        if expected_memory_review is None:
+            expected_memory_review = expected_prep_mem.get("memory_review")
+
+    if not isinstance(treatment_brief, Brief):
+        raise TypeError("provide treatment_brief or treatment_prepared")
     if control_request.id == treatment_request.id:
         raise ValueError("control and treatment requests must have distinct attempt IDs")
 
@@ -109,22 +149,28 @@ def pair_from_requests(
     effective_control_leaked = True if control_has_memory else control_leaked_answer
 
     treatment_mem = _memory_fields(treatment_request)
-    treatment_brief_text = treatment_mem.get("memory_brief")
-    if treatment_brief_text is not None:
+    if not treatment_mem:
+        treatment_delivered = False
+    else:
+        review_matches = (
+            expected_memory_review is not None
+            and _valid_review_json(expected_memory_review)
+            and treatment_mem.get("memory_review") == expected_memory_review
+        )
+        prepared_matches = expected_prep_mem is None or treatment_mem == expected_prep_mem
         if (
-            treatment_brief.status in DELIVERABLE_STATUSES
+            set(treatment_mem) == set(RESERVED_MEMORY_KEYS)
+            and treatment_brief.status is LookupStatus.OK
+            and not treatment_brief.warnings
             and bool(treatment_brief.text)
-            and treatment_brief_text == treatment_brief.text
+            and treatment_mem.get("memory_brief") == treatment_brief.text
+            and review_matches
+            and prepared_matches
         ):
             treatment_delivered = True
         else:
             treatment_delivered = False
             non_evidence_diffs.append("unverified_memory_field")
-    elif "memory_review" in treatment_mem:
-        treatment_delivered = False
-        non_evidence_diffs.append("unverified_memory_field")
-    else:
-        treatment_delivered = False
 
     def _build_arm(
         request,
@@ -173,6 +219,7 @@ def pair_from_requests(
         "pair_id": pair_id,
         "task_family": task_family,
         "briefing_writer_id": briefing_writer_id,
+        "restraint_supported": restraint_supported,
         "non_evidence_diffs": sorted(set(non_evidence_diffs)),
         "control": _build_arm(
             control_request,
