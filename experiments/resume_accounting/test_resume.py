@@ -76,12 +76,29 @@ class Accounting(unittest.TestCase):
             (dict(held=None), "unknown reservations"),
             (dict(weekly=None), "unknown allowance"),
             (dict(held=7), "insufficient headroom"),
-            (dict(weekly=7), "insufficient headroom"),  # 7 - 2 < 3 estimate + 3 protected
+            (dict(weekly=7), "insufficient headroom"),  # 7 - 2 < 3 estimate + 3 reserve
         )):
             with self.open() as run:
                 self.assertEqual(run.advance(replace(RETRY, minute=301+i, **fields)), reason)
                 self.assertEqual(run.report()["committed_tokens"], 2)
                 self.assertEqual(run.report()["dispositions"], [])
+
+    def test_partial_observation_keeps_known_window_across_restart(self):
+        with self.open(create=True) as run:
+            run.advance(replace(RESET, weekly=None, mode="reserved"))
+            self.assertEqual(run.report()["remaining"], {"5h": 12, "week": None})
+            self.assertEqual(run.report()["decisions"], ["unknown allowance"])
+        with self.open() as run:
+            run.advance(replace(RETRY, offer=False))
+            self.assertEqual(run.scheduler.planner.forecast("shared")["5h"].rate, 0)
+            run.advance(replace(RETRY, minute=302, short=None))
+            self.assertEqual(run.report()["remaining"], {"5h": None, "week": 29})
+            self.assertEqual(run.report()["committed_tokens"], 0)
+
+    def test_invalid_allocation_is_rejected_at_construction(self):
+        for fields in (dict(mode="invalid"), dict(tokens=-1), dict(seconds=False)):
+            with self.assertRaises(ValueError):
+                replace(FIRST, **fields)
 
     def test_request_limit_does_not_refill_or_become_negative_evidence(self):
         data = json.loads(CANDIDATE)

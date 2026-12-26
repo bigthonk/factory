@@ -14,6 +14,7 @@ from scheduling.exploration.candidate import parse
 from scheduling.exploration.scheduler import Allocation
 from scheduling.pressure.gate import Work
 from scheduling.quota.planner import natural
+from scheduling.runway.replay import samples
 from workers.checkpoints import handoff, save
 
 
@@ -43,6 +44,10 @@ class Tick:
                 or not all(isinstance(key, str) and re.fullmatch(r"explore-[1-9][0-9]*", key)
                            for key in self.completions)):
             raise ValueError("invalid simulation tick")
+        self.allocation()  # Validate trusted controls before touching the scheduler.
+
+    def allocation(self):
+        return Allocation(self.mode, "plan", 1, self.tokens, self.seconds)
 
 
 PRIORITY = Work("blue", "priority", "codex", "build")
@@ -90,12 +95,14 @@ class Replay:
         now = tick.minute
         if self.arrived is not None and now != s.now + 1:
             raise ValueError("observe the priority release boundary")
-        limit = Allocation(tick.mode, "plan", 1, tick.tokens, tick.seconds)
         # begin settles the preceding slice against its original observations.
-        missing = tick.short is None or tick.weekly is None
-        observe(s, now, tick.short, tick.weekly, reset=tick.reset, held=tick.held,
-                rows=[] if missing else None, priority=tick.priority or self.arrived is not None)
-        s.allocations[ROUTE] = limit
+        balances = {"5h": tick.short, "week": tick.weekly}
+        rows = [dict(row, units="tokens")
+                for row in samples(now, tick.short, tick.weekly, tick.reset)
+                if balances[row["window"]] is not None]
+        observe(s, now, rows=rows, held=tick.held,
+                priority=tick.priority or self.arrived is not None)
+        s.allocations[ROUTE] = tick.allocation()
         if self.arrived is not None:
             self._try_priority(now * 60)
         decision = s.claim(now, *ROUTE, self.candidate.envelope) if tick.offer else "idle"
