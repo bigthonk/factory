@@ -1,6 +1,7 @@
 """Offline replays of fictional head, check and composition observations."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -147,6 +148,9 @@ class Replay(unittest.TestCase):
                 self.assertEqual(self.held()["notes"], expected)
 
     def test_missing_inventory_vs_no_known_compositions(self):
+        for heads in (["invalid"], [{"branch": 123}], [self.heads["api"]] * 2):
+            with self.subTest(heads=heads), self.assertRaises(ValueError):
+                plan(dict(self.data, heads=heads))
         for field in ("heads", "reports"):
             self.assertEqual(plan(dict(self.data, **{field: None}))["status"], "unknown_inventory")
             for value in ({}, "invalid"):
@@ -221,11 +225,14 @@ class Replay(unittest.TestCase):
 
     def test_cli_read_only_and_invalid_inputs(self):
         with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "USERPROFILE": home, "PYTHONPATH": str(HERE.parents[1])}
+            if "SYSTEMROOT" in os.environ:
+                env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+
             def run(payload):
                 return subprocess.run(
                     [sys.executable, "-B", "-m", "review.landing_order"],
-                    input=payload, text=True, capture_output=True, cwd=home,
-                    env={"HOME": home, "PYTHONPATH": str(HERE.parents[1])})
+                    input=payload, text=True, capture_output=True, cwd=home, env=env)
 
             good = run(json.dumps(self.data))
             self.assertEqual(good.returncode, 0, good.stderr)

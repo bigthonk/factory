@@ -191,8 +191,9 @@ def plan(data):
     if heads is None or reports is None:
         return reject("unknown_inventory")
     branches = [h.get("branch") for h in heads if isinstance(h, dict)]
-    if (len(heads) != len(branches) or not names(branches)
-            or set(branches) != set(pin["revisions"]) - {pin["base"]}):
+    if len(heads) != len(branches) or not names(branches):
+        raise ValueError
+    if set(branches) != set(pin["revisions"]) - {pin["base"]}:
         return reject("inconsistent_inventory")
 
     clean, failures = composition(reports, pin, work)
