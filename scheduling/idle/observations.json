@@ -1,0 +1,38 @@
+{
+  "intake": {"observed": 60, "complete": true, "data": true},
+  "processes": {
+    "observed": 59, "complete": true,
+    "data": {
+      "first": {"role": "implementation", "project": "demo/apple", "issue": "work-02"},
+      "second": {"role": "checks", "project": "demo/apple", "issue": "work-00"},
+      "third": {"role": "review", "project": "demo/apple", "issue": "work-01"}
+    }
+  },
+  "capacity": {
+    "observed": 59, "complete": true,
+    "data": {
+      "slots": {
+        "first": {"home": "demo/berry", "borrowers": ["demo/apple"], "provider": "pine", "online": true},
+        "second": {"home": "demo/apple", "borrowers": ["demo/berry"], "provider": "pine", "online": true},
+        "third": {"home": "demo/apple", "borrowers": [], "provider": "oak", "online": true}
+      },
+      "routes": {
+        "demo/apple": {"providers": ["oak"], "turns": 2},
+        "demo/berry": {"providers": ["pine"], "turns": 1}
+      },
+      "pressure": {"host_percent": 30, "ci_wait": 0, "pending_reviews": 1,
+                   "build_slots": 0, "reviewers_free": 2},
+      "permitted": {"pine": "shared", "oak": "shared"},
+      "pools": {"shared": {"remaining": 8, "observed": 58, "workers": 2, "review_reserve": 1}}
+    }
+  },
+  "history": {
+    "start": 0, "observed": 60,
+    "events": [
+      {"id": "a", "project": "demo/apple", "issue": "work-00", "kind": "started", "minute": 3},
+      {"id": "b", "project": "demo/apple", "issue": "work-01", "kind": "started", "minute": 5},
+      {"id": "c", "project": "demo/apple", "issue": "work-02", "kind": "started", "minute": 6},
+      {"id": "d", "project": "demo/apple", "issue": "work-01", "kind": "review", "minute": 59}
+    ]
+  }
+}
