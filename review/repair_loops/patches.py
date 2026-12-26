@@ -11,6 +11,9 @@ HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 ATTRIBUTES = ("old mode ", "new mode ", "new file mode ", "deleted file mode ",
               "rename from ", "rename to ", "copy from ", "copy to ")
 IGNORED = ("index ", "--- ", "+++ ", "similarity index ", "dissimilarity index ")
+# Header lines that never come last. After an index line only an empty file has no hunk.
+UNFINISHED = ("old mode ", "new file mode ", "deleted file mode ", "rename from ", "copy from ", *IGNORED)
+EMPTY = re.compile(r"index (0+|e69de29\w*|473a0f4\w*)\.\.(0+|e69de29\w*|473a0f4\w*)( \d+)?$")
 
 
 class Patch:
@@ -31,7 +34,7 @@ def path_of(header):
 
 def parse(text):
     patch = Patch()
-    path, position, old_left, new_left, binary = None, 0, 0, 0, False
+    path, position, old_left, new_left, binary, unfinished = None, 0, 0, 0, False, False
     # splitlines() would also split at form feeds inside a line.
     for line in text[:-1 if text.endswith("\n") else None].split("\n"):
         sign, content = line[:1], line[1:].rstrip()
@@ -48,23 +51,32 @@ def parse(text):
             if old_left < 0 or new_left < 0:
                 raise ValueError("patch has a malformed hunk")
         elif line.startswith("diff --git "):
-            path, binary = path_of(line[len("diff --git "):]), False
+            if unfinished:
+                raise ValueError("patch names a file without its changes")
+            path, binary, unfinished = path_of(line[len("diff --git "):]), False, True
             patch.paths.add(path)
         elif path is None:
             if line.strip():
                 raise ValueError("expected a patch from 'git diff'")
         elif HUNK.match(line):
             start, old, new = HUNK.match(line).groups()
+            unfinished = False
             old_left, new_left = int(old or 1), int(new or 1)
             position = int(start) + (old_left == 0)  # an empty range names the line before it
         elif line.startswith(ATTRIBUTES):
             patch.lines.append((path, 0, "=", line))
+            unfinished = line.startswith(UNFINISHED)
         elif line.startswith(("Binary files ", "GIT binary patch")):
             patch.opaque = binary = True
-        elif line.strip() and not binary and not line.startswith(IGNORED):
-            raise ValueError("unexpected line in patch")
+            unfinished = False
+        elif line.strip() and not binary:
+            if not line.startswith(IGNORED):
+                raise ValueError("unexpected line in patch")
+            unfinished = not EMPTY.match(line)
     if old_left or new_left:
         raise ValueError("patch ends inside a hunk")
+    if unfinished:
+        raise ValueError("patch names a file without its changes")
     return patch
 
 

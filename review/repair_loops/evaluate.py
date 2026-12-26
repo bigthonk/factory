@@ -11,6 +11,10 @@ FIXTURES = Path(__file__).with_name("fixtures")
 
 def score(events, labels, threshold):
     """A label lists the revisions that repeated a failure without a new hypothesis."""
+    if not isinstance(labels, dict) or not all(
+            isinstance(row, dict) and isinstance(row.get("repeats"), list)
+            and all(isinstance(name, str) for name in row["repeats"]) for row in labels.values()):
+        raise ValueError("each label needs a list of revisions in 'repeats'")
     report = detect(events, threshold)
     if report["issues"].keys() != labels.keys():
         raise ValueError("labels and events name different issues")

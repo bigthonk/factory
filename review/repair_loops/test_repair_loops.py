@@ -57,6 +57,11 @@ class Stream:
                                   for key in ids],
                         fixed=[dict(id=key, evidence=ran) for key in fixed])
 
+    def decide(self, decision, revision=None, adjudicator="judge"):
+        ran = {"command": "tool --check", "observed": f"exit {len(self.events)}"}
+        return self.add("adjudication", adjudicator=adjudicator, revision=revision or f"r{self.count}",
+                        decisions=[{"id": "F", "decision": decision, "reason": "Checked", "evidence": ran}])
+
     def row(self, **options):
         return detect(self.events, **options)["issues"]["A"]
 
@@ -143,6 +148,9 @@ class SampleTests(unittest.TestCase):
             self.assertEqual(found, result["labelled"])
         with self.assertRaises(ValueError):
             score(self.events, dict(self.labels, extra={"repeats": []}), 2)
+        for labels in ([], {"A": []}, {"A": {}}, {"A": {"repeats": "r1"}}, {"A": {"repeats": [1]}}):
+            with self.assertRaises(ValueError):
+                score([], labels, 2)
 
     def test_same_file_works_in_the_router_and_is_unchanged(self):
         before = deepcopy(self.events)
@@ -161,7 +169,7 @@ class SampleTests(unittest.TestCase):
 class LoopTests(unittest.TestCase):
     def test_partial_fix_counts_only_with_a_complete_result(self):
         one, two = failure(), failure(test="t.test_two")
-        for complete, expected in ((True, "no repeat"), (False, "repeat"), (None, "repeat")):
+        for complete, expected in ((True, "no warning"), (False, "repeat"), (None, "repeat")):
             stream = Stream().push().failed(one, two).push().failed(two, complete=complete)
             self.assertEqual(stream.statuses()[1], expected)
         broken = Stream().push().failed(one, two).push()
@@ -171,10 +179,10 @@ class LoopTests(unittest.TestCase):
     def test_partial_and_unexplained_results_are_remembered(self):
         one, two = failure(), failure(test="t.test_two")
         stream = Stream().push().failed(one, two).push().failed(one, complete=False).push().failed(one)
-        self.assertEqual(stream.statuses(), ["no repeat", "repeat", "no repeat"])
+        self.assertEqual(stream.statuses(), ["no warning", "repeat", "no warning"])
         recovered = Stream().push().failed().push().passed().push().failed(one)
         self.assertEqual(recovered.row()["attempts"][1]["restart"], "the checks passed")
-        self.assertEqual(recovered.statuses()[2], "no repeat")
+        self.assertEqual(recovered.statuses()[2], "no warning")
         relapsed = Stream().push().failed(one).push().passed().failed().push().failed(one)
         self.assertIsNone(relapsed.row()["attempts"][1]["restart"])
         self.assertEqual(relapsed.statuses()[1:], ["cannot tell", "repeat"])
@@ -195,11 +203,11 @@ class LoopTests(unittest.TestCase):
         places = [failure(f"src/a.py:{line}: undefined name 'x'", None, "lint") for line in (3, 9)]
         stream = Stream().push().failed(*places).push().failed(places[1])
         self.assertIn("fixed without a new failure", stream.row()["attempts"][1]["restart"])
-        self.assertEqual(stream.statuses()[1], "no repeat")
+        self.assertEqual(stream.statuses()[1], "no warning")
 
     def test_rerun_is_not_an_attempt_and_an_unstable_failure_is_set_aside(self):
         rerun = Stream().push().failed(failure()).failed(failure())
-        self.assertEqual(rerun.statuses(), ["no repeat"])
+        self.assertEqual(rerun.statuses(), ["no warning"])
         for first, second in (("failed", "passed"), ("passed", "failed")):
             stream = Stream()
             for _ in range(2):
@@ -221,7 +229,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(stream.row()["recommendation"], "cannot tell")
         self.assertIn("rerun the check", stream.row()["attempts"][1]["missing"][0])
         stream.push().failed(failure())
-        self.assertEqual(stream.statuses(), ["no repeat", "cannot tell", "repeat"])
+        self.assertEqual(stream.statuses(), ["no warning", "cannot tell", "repeat"])
 
     def test_missing_base_details_or_result(self):
         self.assertEqual(Stream().push(base=None).failed(failure()).push().failed(failure()).statuses()[1],
@@ -230,7 +238,7 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(first.push().failed(failure()).statuses()[1], "cannot tell")
         # A different patch settles the question whatever else is missing.
         self.assertEqual(Stream().push(diff("x", path="b.py")).push().failed(failure()).statuses()[1],
-                         "no repeat")
+                         "no warning")
 
     def test_partial_pass_cannot_advance_the_router(self):
         for complete in (False, None):
@@ -247,11 +255,11 @@ class LoopTests(unittest.TestCase):
         one, two = failure(), failure("KeyError: 'x'")
         for first, second in ((True, None), (None, True), (False, False)):
             stream = Stream().push().failed(one, complete=first).push().failed(two, complete=second)
-            self.assertEqual(stream.statuses(), ["no repeat", "cannot tell"])
+            self.assertEqual(stream.statuses(), ["no warning", "cannot tell"])
         self.assertIn("may be hidden", stream.row()["attempts"][1]["missing"][0])
-        self.assertEqual(Stream().push().failed(one).push().failed(two).statuses()[1], "no repeat")
+        self.assertEqual(Stream().push().failed(one).push().failed(two).statuses()[1], "no warning")
         far = Stream().push(diff("x", path="b.py")).failed(one).push().failed(two, complete=None)
-        self.assertEqual(far.statuses()[1], "no repeat")
+        self.assertEqual(far.statuses()[1], "no warning")
 
     def test_missing_test_name(self):
         named, unnamed = failure(), failure(test=None)
@@ -261,13 +269,22 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(stream.push().failed(first).statuses()[2], "repeat")
         self.assertEqual(Stream().push().failed(unnamed).push().failed(unnamed).statuses()[1], "repeat")
         other = Stream().push().failed(unnamed).push().failed(failure("KeyError: 'x'"))
-        self.assertEqual(other.statuses()[1], "no repeat")
+        self.assertEqual(other.statuses()[1], "no warning")
         # One of two failures is gone, whichever it was.
         fixed = Stream().push().failed(named, unnamed).push().failed(unnamed)
         self.assertIn("fixed", fixed.row()["attempts"][1]["restart"])
+        stream = Stream().push().failed(unnamed).push().failed(named, complete=None).push().failed(named)
+        self.assertEqual(stream.statuses(), ["no warning", "cannot tell", "repeat"])
+        both = Stream().push().failed(named, unnamed).push().failed(named).failed(unnamed)
+        self.assertEqual(both.statuses()[1], "repeat")
         # A rerun that loses the name does not make the failure unstable.
         rerun = Stream().push().failed(named).push().failed(named).failed(unnamed)
         self.assertEqual(rerun.statuses()[1], "repeat")
+        for first, second in ((named, unnamed), (unnamed, named)):
+            rerun = Stream().push().failed(first).failed(second).push().failed(named)
+            self.assertEqual(rerun.statuses()[1], "repeat")
+            aside, = rerun.row()["attempts"][0]["set_aside"]
+            self.assertEqual((aside["test"], aside["reason"]), (None, "a rerun without the test name"))
 
     def test_unstable_failure_is_never_progress(self):
         one, two = failure(), failure("KeyError: 'x'")
@@ -279,7 +296,7 @@ class LoopTests(unittest.TestCase):
             for kind in kinds:
                 stream.passed() if kind == "passed" else stream.failed(one)
             self.assertIsNone(stream.row()["attempts"][1]["restart"])
-            self.assertEqual(stream.push().failed(one).statuses(), ["no repeat", "no repeat", "repeat"])
+            self.assertEqual(stream.push().failed(one).statuses(), ["no warning", "no warning", "repeat"])
         stream = Stream().push().failed(one).push().failed(one).passed().push().passed()
         self.assertEqual(stream.row()["attempts"][2]["restart"], "the checks passed")
         # Only a complete result can show that a failure is unstable.
@@ -287,7 +304,8 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(partial.statuses()[1], "repeat")
         # An unstable result does not settle what an unexplained failure was.
         unexplained = Stream().push().failed().push().failed(two).passed().push().passed()
-        self.assertEqual([a["restart"] for a in unexplained.row()["attempts"]], [None, None, "the checks passed"])
+        restarts = [attempt["restart"] for attempt in unexplained.row()["attempts"]]
+        self.assertEqual(restarts, [None, None, "the checks passed"])
 
     def test_full_pass_ends_check_history_but_not_finding_history(self):
         stream = Stream().push().failed(failure("runner lost", cause="infrastructure")).review("F")
@@ -316,7 +334,34 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(stream.statuses()[1], "repeat")
         stream.review(fixed=["F"])
         self.assertEqual(stream.row()["attempts"][1]["restart"], "finding fixed: F")
-        self.assertEqual(stream.statuses()[1], "no repeat")
+        self.assertEqual(stream.statuses()[1], "no warning")
+
+    def test_only_an_unresolved_finding_can_become_fixed(self):
+        stream = Stream().push().failed(failure()).review("F")
+        for _ in range(2):
+            stream.push().failed(failure()).decide("fixed")
+        row = stream.row(limit=1)
+        self.assertEqual([a["restart"] for a in row["attempts"]], [None, "finding fixed: F", None])
+        self.assertEqual([w["revision"] for w in row["warnings"]], ["r3"])
+        nit = Stream().push().failed(failure()).review("F", severity="nit").push().failed(failure())
+        self.assertEqual(nit.review(fixed=["F"]).statuses()[1], "repeat")
+        reopened = Stream().push().failed(failure()).review("F").push().failed(failure()).review(fixed=["F"])
+        self.assertEqual(reopened.review("F").row()["attempts"][1]["restart"], None)
+
+    def test_upheld_finding_is_seen_again(self):
+        stream = Stream().push().passed().review("F").push().passed().decide("uphold")
+        warning, = stream.row(limit=1)["warnings"]
+        self.assertEqual((warning["action"], warning["repeated"]["id"]), ("independent review", "F"))
+        self.assertEqual(warning["attempts"][1]["events"], [stream.events[-1]["id"]])
+        changed = Stream().push().passed().review("F").push().passed().decide("dismiss").decide("uphold")
+        warning, = changed.row(limit=1)["warnings"]
+        self.assertEqual(warning["attempts"][1]["events"], [changed.events[-1]["id"]])
+        rejected = Stream().push().passed().review("F").push().passed().decide("uphold", adjudicator="builder")
+        self.assertEqual(rejected.row(limit=1)["warnings"], [])
+        self.assertEqual(rejected.statuses(limit=1)[1], "cannot tell")
+
+    def test_finding_does_not_stand_in_for_a_check_result(self):
+        self.assertEqual(Stream().push().push().review("F").row()["recommendation"], "cannot tell")
 
     def test_dismissed_finding_is_no_repeat(self):
         stream = Stream().push().passed().review("F").push().passed().review("F")
@@ -366,9 +411,10 @@ class LoopTests(unittest.TestCase):
 
     def test_threshold_landing_and_redelivery(self):
         stream = Stream().push().failed(failure()).push().failed(failure())
-        self.assertEqual(stream.statuses(threshold=3), ["no repeat"] * 2)
+        self.assertEqual(stream.statuses(threshold=3), ["no warning"] * 2)
+        self.assertIn("often enough", stream.row(threshold=3)["reason"])
         stream.events.append(stream.events[-1])
-        self.assertEqual(stream.statuses(), ["no repeat", "repeat"])
+        self.assertEqual(stream.statuses(), ["no warning", "repeat"])
         stream.add("landed")
         self.assertEqual(stream.row()["recommendation"], "none")
         self.assertEqual(len(stream.row()["warnings"]), 1)
@@ -410,7 +456,7 @@ class SignatureTests(unittest.TestCase):
         pairs = [
             ("1 != 2", "1 != 3"), ("'a  b' != 'ab'", "'a b' != 'ab'"), ("- ab \n+ ab", "- ab\n+ ab"),
             ("expected 0x10", "expected 0x20"), ("error on line 3", "error on line 4"),
-            ("no /tmp/in/x.json", "no /tmp/out/x.json"), ("db.example:5432 refused", "db.example:5433 refused"),
+            ("no /tmp/in/x.json", "no /tmp/out/x.json"), ("port 5432 refused", "port 5433 refused"),
             ("got 2026-01-01T10:00:00Z", "got 2026-01-02T10:00:00Z"), ("timed out after 5s", "timed out after 9s"),
             ("/tmp/tmpab12cd34/x.json", "/tmp/tmpab12cd34/y.json"),
         ]
@@ -460,6 +506,20 @@ class PatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 patches.parse(text)
 
+    def test_patch_cut_off_before_its_changes(self):
+        head = "diff --git a/x b/x\n"
+        cut = ["", "index 1111111..2222222 100644\n", "index 1111111..2222222 100644\n--- a/x\n+++ b/x\n",
+               "new file mode 100644\n", "new file mode 100644\nindex 0000000..2222222\n", "old mode 100644\n",
+               "similarity index 100%\n", "similarity index 100%\nrename from x\n"]
+        for rest in cut:
+            for after in ("", diff("x")):
+                with self.assertRaises(ValueError):
+                    patches.parse(head + rest + after)
+        for rest in ("new file mode 100644\nindex 0000000..e69de29\n", "old mode 100644\nnew mode 100755\n",
+                     "deleted file mode 100644\nindex e69de29..0000000\n",
+                     "similarity index 100%\nrename from x\nrename to y\n"):
+            self.assertEqual(len(patches.parse(head + rest + diff("x")).paths), 2)
+
     def test_real_git_output(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(PATH=os.environ["PATH"], HOME=home, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
@@ -478,11 +538,12 @@ class PatchTests(unittest.TestCase):
             (repo / "new.py").write_text("-- a/x\n++ b/x\n\f\nlast", encoding="utf-8")
             (repo / "a b.py").write_text("\n".join(["zero", *BODY[:-1], "-- nine"]) + "\n", encoding="utf-8")
             (repo / "caf\u00e9.py").chmod(0o755)
-            git("add", "-N", "new.py")
+            (repo / "empty.py").touch()
+            git("add", "-N", "new.py", "empty.py")
             options = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                        "--src-prefix=a/", "--dst-prefix=b/")
             patch, tight = patches.parse(git(*options)), patches.parse(git(*options, "-U0"))
-        self.assertEqual(patch.paths, {"a b.py", "gone.py", "new.py", '"caf\\303\\251.py"'})
+        self.assertEqual(patch.paths, {"a b.py", "gone.py", "new.py", "empty.py", '"caf\\303\\251.py"'})
         self.assertEqual([line for line in patch.lines if line[0] == "a b.py"],
                          [("a b.py", 1, "+", "zero"), ("a b.py", 9, "-", "line 9"),
                           ("a b.py", 10, "+", "-- nine")])

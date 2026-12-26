@@ -13,7 +13,7 @@ REASONS = {
     "targeted repro": "the same failure survived a near-identical attempt; reproduce it alone and "
                       "state a new hypothesis before the next attempt",
     "cannot tell": "observations are missing; this is not a sign that the attempts differ",
-    "continue": "no failure of the current revision repeats across near-identical attempts",
+    "continue": "no failure of the current revision repeats often enough for a warning",
     "none": "landing observed",
 }
 
@@ -50,14 +50,14 @@ class Failure(namedtuple("Failure", "check test error occurrence", defaults=(1,)
         return {"kind": self.kind, "id": digest, **self._asdict()}
 
 
-def absent(failure, mine, theirs):
-    """Whether `theirs` surely lacks a failure from `mine`.
+def namesake(one, two):
+    """Whether two records may be one failure, because just one of them has a test name."""
+    return (one.check, one.error) == (two.check, two.error) and (one.test is None) != (two.test is None)
 
-    A failure recorded without its test name may be the same as one recorded with it.
-    """
-    return failure not in theirs and not any(
-        (f.check, f.error) == (failure.check, failure.error) and (f.test is None) != (failure.test is None)
-        for f in theirs - mine)
+
+def absent(failure, mine, theirs):
+    """Whether `theirs` surely lacks a failure from `mine`."""
+    return failure not in theirs and not any(namesake(failure, f) for f in theirs - mine)
 
 
 class Finding(namedtuple("Finding", "id")):
@@ -120,32 +120,44 @@ class Attempt:
             raise ValueError("expected text in 'patch'")
         self.patch = None if diff is None else patches.parse(diff)
         self.distances = {}    # later revision -> patches.compare()
-        self.runs, self.failures, self.unstable = [], set(), set()
-        self.reported = {}     # finding ID -> event IDs
+        self.runs, self.failures, self.unstable, self.unnamed = [], set(), set(), set()
+        self.reported = {}     # finding ID -> events that reported or upheld it on this revision
         self.findings = set()  # reported on this revision and still unresolved
-        self.fixed = set()     # confirmed fixed on this revision
+        self.fixed = set()     # unresolved until it was confirmed fixed on this revision
         self.open = set()      # unresolved in the router's view when this revision was replaced
         self.judge()
 
     def judge(self):
         """Forget earlier conclusions. New results can change them."""
-        self.warned, self.reset, self.status, self.unsure = set(), None, "no repeat", []
+        self.warned, self.reset, self.status, self.unsure = set(), None, "no warning", []
 
-    def observe(self, event, change):
+    def observe(self, event, change, unresolved_before):
         if event["kind"] in ("passed", "failed"):
             self.runs.append(Run(event))
-            # Unstable means absent from a complete result for the very same revision.
-            self.unstable = {f for run in self.runs for f in run.failures if any(
-                other.complete and absent(f, run.failures, other.failures) for other in self.runs)}
-            self.failures = {f for run in self.runs for f in run.failures} - self.unstable
-        elif event["kind"] in ("review", "adjudication"):
-            for item in event.get("findings", []):
-                if event["kind"] == "review":
-                    self.reported.setdefault(item["id"], []).append(event["id"])
-            unresolved = {f["id"] for f in change.unresolved()}
-            self.findings = {Finding(key) for key in self.reported if key in unresolved}
-            self.fixed = {key for key, f in change.findings.items()
-                          if f["status"] == "fixed" and f["closed"]["revision"] == self.revision}
+            self.sort_failures()
+            return
+        if event["kind"] == "review":
+            confirmed = [item["id"] for item in event.get("findings", [])]
+        else:  # the router lists only the decisions it accepted
+            confirmed = [item["id"] for decisions in change.adjudications if decisions["event"] == event["id"]
+                         for item in decisions["decisions"] if item["decision"] == "uphold"]
+        for key in confirmed:
+            self.reported.setdefault(key, []).append(event["id"])
+        unresolved = {f["id"] for f in change.unresolved()}
+        self.findings = {Finding(key) for key in self.reported if key in unresolved}
+        self.fixed |= {key for key in unresolved_before if change.findings[key]["status"] == "fixed"}
+        self.fixed -= unresolved.intersection(confirmed)
+
+    def sort_failures(self):
+        every = {f for run in self.runs for f in run.failures}
+        # Unstable means absent from a complete result for the very same revision.
+        self.unstable = {f for run in self.runs for f in run.failures if any(
+            other.complete and absent(f, run.failures, other.failures) for other in self.runs)}
+        # A rerun that lost the test name shows the failure again, not a second one.
+        self.unnamed = {f for f in every - self.unstable if f.test is None and any(
+            namesake(f, g) and not any({f, g} <= run.failures for run in self.runs)
+            for g in every - self.unstable)}
+        self.failures = every - self.unstable - self.unnamed
 
     def signals(self):
         return sorted(self.failures, key=lambda f: (f.check, f.test or "", f[2:])) + sorted(self.findings)
@@ -187,7 +199,7 @@ class Attempt:
         if not self.runs:
             gaps.append("no check result")
         if self.runs and not self.settled() and not self.unidentified():
-            gaps.append("no complete result; other failures may be hidden" if self.signals() else
+            gaps.append("no complete result; other failures may be hidden" if self.failures else
                         "no complete result; rerun the check before changing the patch")
         gaps += [f"failure details incomplete in {run.event}" for run in self.runs if run.unidentified]
         if self.base is None:
@@ -205,6 +217,8 @@ class Attempt:
         aside += [dict(f.describe(), reason="absent from another result for the same revision",
                        events=self.evidence(f))
                   for f in sorted(self.unstable, key=repr)]
+        aside += [dict(f.describe(), reason="a rerun without the test name", events=self.evidence(f))
+                  for f in sorted(self.unnamed, key=repr)]
         return {
             "revision": self.revision, "base": self.base,
             "paths": None if self.patch is None else sorted(self.patch.paths),
@@ -249,7 +263,8 @@ class History:
             if changed:
                 self.outstanding, self.unexplained = failing, attempt.unidentified()
                 return "the base changed"
-        gone = {f for f in self.outstanding if absent(f, self.outstanding, failing | unstable)}
+        seen = failing | unstable | attempt.unnamed
+        gone = {f for f in self.outstanding if absent(f, self.outstanding, seen)}
         new = failing - self.outstanding
         clean = settled and not failing and not unstable
         passed = clean and (gone or self.unexplained)
@@ -257,7 +272,10 @@ class History:
             self.outstanding = failing | self.outstanding & unstable
             self.unexplained = self.unexplained and bool(unstable)
         else:
-            self.outstanding = self.outstanding | failing  # a new set; the old one may be an attempt's
+            # A record that gains or loses its test name is not a second failure.
+            known = self.outstanding - failing
+            self.outstanding = self.outstanding | {
+                f for f in failing if not any(namesake(f, g) for g in known)}
             self.unexplained |= attempt.unidentified()
         if clean:
             self.recovered = len(self.window)
@@ -292,7 +310,7 @@ class History:
                 attempt.unsure.append(dict(signal.describe(), compared_with=unknown))
         if attempt.warned:
             attempt.status = "repeat"
-        elif attempt.unsure or not attempt.settled() and (attempt.unidentified() or not attempt.signals()):
+        elif attempt.unsure or not attempt.settled() and (attempt.unidentified() or not attempt.failures):
             attempt.status = "cannot tell"
         self.window.append(attempt)
 
@@ -349,6 +367,7 @@ def detect(events, threshold=2, limit=5):
             continue
         seen.add(event["id"])
         issue, kind = event["issue"], event["kind"]
+        before = {f["id"] for f in changes[issue].unresolved()} if issue in changes else set()
         try:
             if kind == "started":
                 changes[issue], attempts[issue] = Change(event, limit), {}
@@ -359,7 +378,7 @@ def detect(events, threshold=2, limit=5):
                 known = {earlier.revision: earlier.warned for earlier in attempts[issue].values()}
                 attempts[issue][event["revision"]] = Attempt(event, known)
             elif kind != "landed":
-                attempts[issue][event["revision"]].observe(event, changes[issue])
+                attempts[issue][event["revision"]].observe(event, changes[issue], before)
         except ValueError as error:
             raise ValueError(f"event {event['id']!r}: {error}") from None
         change = changes[issue]
