@@ -50,7 +50,7 @@ def valid_paths(paths):
 
 
 def valid_revision(value):
-    return type(value) is str and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value)
+    return type(value) is str and bool(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value))
 
 
 def valid_tree(tree):

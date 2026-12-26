@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from workers.checkpoints.brief import resume
 from workers.checkpoints.test_checkpoints import CheckpointFixture
-from workers.checkpoints.tree import observe
+from workers.checkpoints.tree import observe, valid_revision
 from workers.leases import LEASE_MINUTES
 
 
@@ -210,6 +210,26 @@ class Resume(CheckpointFixture):
         self.assertEqual(brief["rerun"]["validate"], "history_unavailable")
         self.assertNotIn("fail", json.dumps(brief))
 
+    def test_divergent_base_with_identical_files_and_available_history(self):
+        self.replace()
+        # Amend only the message. Both siblings and their parent are available.
+        self.git("commit", "--amend", "-m", "different history")
+        self.assertNotEqual(self.base, self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("diff", "--name-only", self.base, "HEAD"), "")
+        brief = self.brief()
+        self.assertEqual(brief["observations"], {})
+        self.assertEqual(brief["rerun"]["parse"], "history_unavailable")
+
+    def test_regular_file_replaced_by_symlink_is_unverified(self):
+        self.replace()
+        self.git("rm", "rules")
+        (self.workspace / "rules").symlink_to("case.py")
+        self.git("add", "rules")
+        self.git("commit", "-m", "link")
+        brief = self.brief()
+        self.assertEqual(brief["rerun"]["validate"], "input_unverified")
+        self.assertEqual(set(brief["observations"]), {"parse"})
+
     def test_dirty_or_unverified_inputs_never_count(self):
         self.checks["absent"] = observation(7, "missing")
         self.replace()
@@ -237,6 +257,8 @@ class Resume(CheckpointFixture):
                 resume(self.root, self.attempt, current=self.base)
 
     def test_scope_boundaries_and_pinned_revision(self):
+        self.assertIs(valid_revision(self.base), True)
+        self.assertIs(valid_revision("HEAD"), False)
         self.replace()
         self.commit("notes", "new base")
         for options in ((), ("--current", self.base), ("--current", "discard this"),
