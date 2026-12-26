@@ -1,0 +1,36 @@
+{
+  "repo": "demo/catalog",
+  "generated": ["build/**"],
+  "tasks": [
+    {"issue": "alpha", "reads": [], "writes": ["src/a"]},
+    {"issue": "beta", "reads": [], "writes": ["src/ab"]},
+    {"issue": "guide", "reads": [], "writes": ["docs/", "notes"]},
+    {"issue": "move", "reads": [], "writes": ["docs/api"]},
+    {"issue": "patch", "reads": [], "writes": ["legacy/*.py"]},
+    {"issue": "remove", "reads": [], "writes": ["legacy/helper.py"]}
+  ],
+  "landed_prs": [
+    {"issue": "alpha", "number": 1, "files_complete": true, "files": [
+      {"filename": "src/a/view.py"},
+      {"filename": "./manifest.json"},
+      {"filename": "build/index.json"}
+    ], "review_paths": ["manifest.json", "build/index.json"]},
+    {"issue": "beta", "number": 2, "files_complete": true, "files": [
+      {"filename": "src/ab/view.py"},
+      {"filename": "manifest.json"}
+    ], "review_paths": ["./manifest.json"]},
+    {"issue": "guide", "number": 3, "files_complete": true, "files": [
+      {"filename": "docs/start.md"},
+      {"filename": "build/index.json"}
+    ], "review_paths": ["docs/style.md", "build/index.json"]},
+    {"issue": "move", "number": 4, "files_complete": true, "files": [
+      {"filename": "docs/api/new.md", "previous_filename": "docs/api/old.md", "status": "renamed"}
+    ], "review_paths": ["docs/style.md"]},
+    {"issue": "patch", "number": 5, "files_complete": true, "files": [
+      {"filename": "legacy/helper.py"}
+    ], "review_paths": []},
+    {"issue": "remove", "number": 6, "files_complete": true, "files": [
+      {"filename": "legacy/helper.py", "status": "removed"}
+    ]}
+  ]
+}
