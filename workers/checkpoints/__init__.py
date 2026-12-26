@@ -151,7 +151,7 @@ def _latest(db, root, attempt):
         (issue, attempt),
     )
     for (source,) in candidates:
-        if not re.fullmatch(r"[a-f0-9]{32}", source):
+        if type(source) is not str or not re.fullmatch(r"[a-f0-9]{32}", source):
             raise ValueError("invalid checkpoint source")
         record = _read(root, source)
         if record:

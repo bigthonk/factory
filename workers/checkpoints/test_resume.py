@@ -281,6 +281,15 @@ class Resume(CheckpointFixture):
             with self.assertRaises(PermissionError):
                 resume(self.root, self.attempt, current=self.base)
 
+    def test_corrupt_source_id_cannot_expose_a_traceback(self):
+        self.replace()
+        with self.leases._transaction() as db:
+            db.execute("UPDATE attempts SET attempt_id = NULL WHERE attempt_id = ?", (self.old,))
+        result = self.cli("resume", options=("--current", self.base))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"Checkpoint unavailable or request rejected.\n")
+
     def test_invalid_dependencies_and_approval_fields_rejected(self):
         for check in (observation(1), observation(1, "../outside"), observation(1, ".git/config"),
                       observation(1, "raw prompt"), observation(1, "a", "a"),
