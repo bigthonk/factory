@@ -1,0 +1,19 @@
+{"id":"ry01","minute":0,"issue":"overlap-1","kind":"started","revision":"r1","author":"worker-a","task_type":"feature"}
+{"id":"ry02","minute":0,"issue":"late-reset-2","kind":"started","revision":"r1","author":"worker-b","task_type":"feature"}
+{"id":"ry03","minute":0,"issue":"multi-pr-3","kind":"started","revision":"r1","author":"worker-c","task_type":"feature"}
+{"id":"ry04","minute":0,"issue":"abandoned-4","kind":"started","revision":"r1","author":"worker-d","task_type":"refactor"}
+{"id":"ry05","minute":18,"issue":"late-reset-2","kind":"review","revision":"r1","reviewer":"rev-a","minutes":4,"verdict":"changes-requested","findings":[{"id":"f-fmt","severity":"should-fix","scope":"in","claim":"Formatter misses empty block","evidence":{"command":"fmt --check","observed":"non-zero"},"verdict":"verified","reproducible":true},{"id":"f-style","severity":"nit","scope":"in","claim":"Prefer shorter helper name","verdict":"rejected"}],"fixed":[]}
+{"id":"ry06","minute":18,"issue":"late-reset-2","kind":"revised","revision":"r2","author":"worker-b"}
+{"id":"ry07","minute":35,"issue":"late-reset-2","kind":"review","revision":"r2","reviewer":"rev-a","minutes":3,"verdict":"changes-requested","findings":[{"id":"f-edge","severity":"should-fix","scope":"in","claim":"Boundary index off by one","evidence":{"command":"test --edge","observed":"index error"},"verdict":"verified","reproducible":true},{"id":"f-style","severity":"nit","scope":"in","claim":"Prefer shorter helper name","verdict":"rejected"}],"fixed":[{"id":"f-fmt","evidence":{"command":"fmt --check","observed":"ok"}}]}
+{"id":"ry08","minute":35,"issue":"late-reset-2","kind":"revised","revision":"r3","author":"worker-b"}
+{"id":"ry09","minute":35,"issue":"multi-pr-3","kind":"review","revision":"r1","reviewer":"rev-b","minutes":4,"verdict":"clean","findings":[],"fixed":[]}
+{"id":"ry10","minute":36,"issue":"multi-pr-3","kind":"revised","revision":"r2","author":"worker-c"}
+{"id":"ry10b","minute":40,"issue":"abandoned-4","kind":"review","revision":"r1","reviewer":"rev-c","minutes":5,"verdict":"changes-requested","findings":[{"id":"f-design","severity":"blocker","scope":"in","claim":"Breaks persisted state format","evidence":{"command":"migrate --dry-run","observed":"schema mismatch"},"verdict":"verified","reproducible":true}],"fixed":[]}
+{"id":"ry10c","minute":45,"issue":"overlap-1","kind":"review","revision":"r1","reviewer":"rev-b","minutes":6,"verdict":"clean","findings":[],"fixed":[]}
+{"id":"ry10d","minute":50,"issue":"overlap-1","kind":"landed"}
+{"id":"ry11","minute":55,"issue":"late-reset-2","kind":"review","revision":"r3","reviewer":"rev-a","minutes":6,"verdict":"changes-requested","findings":[{"id":"f-race","severity":"blocker","scope":"in","claim":"Concurrent flush drops event","evidence":{"command":"test --race","observed":"lost event"},"verdict":"verified","reproducible":true}],"fixed":[{"id":"f-edge","evidence":{"command":"test --edge","observed":"ok"}}]}
+{"id":"ry12","minute":55,"issue":"late-reset-2","kind":"revised","revision":"r4","author":"worker-b"}
+{"id":"ry13","minute":55,"issue":"multi-pr-3","kind":"review","revision":"r2","reviewer":"rev-b","minutes":3,"verdict":"clean","findings":[],"fixed":[]}
+{"id":"ry14","minute":60,"issue":"multi-pr-3","kind":"landed"}
+{"id":"ry15","minute":80,"issue":"late-reset-2","kind":"review","revision":"r4","reviewer":"rev-a","minutes":3,"verdict":"clean","findings":[],"fixed":[{"id":"f-race","evidence":{"command":"test --race","observed":"ok"}}]}
+{"id":"ry16","minute":85,"issue":"late-reset-2","kind":"landed"}
