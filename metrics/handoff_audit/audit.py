@@ -8,8 +8,8 @@ from .inputs import fields, first_acceptances, key, require, stream, validate
 STAGES = ("available", "delivered", "opened", "cited", "used", "verified")
 LOSSES = ("writer_omission", "never_asked", "retrieval_miss", "delivery_miss",
           "unopened", "unused", "stale_action", "stale_after_read")
-PROBLEMS = ("connection_failed", "access_denied", "lookup_outage", "degraded_lookup", "failed",
-            "repeat_questions", "repeat_investigations", "review_rework")
+PROBLEMS = ("connection_failed", "access_denied", "lookup_outage", "degraded_lookup",
+            "stale_lookup", "failed", "repeat_questions", "repeat_investigations", "review_rework")
 COSTS = ("actual", "estimated")
 
 
@@ -60,25 +60,30 @@ def action_results(facts, reads, authors, accepted, changes, landings):
         else:
             verified.append(None)
     return dict(used=bool(facts["actions"]), verified=any_known(verified),
-                stale_action=any_known(stale), stale_after_read=any_known(ignored) if ignored else None)
+                stale_action=any_known(stale) if stale else None,
+                stale_after_read=any_known(ignored) if ignored else None)
 
 
-def handoff(name, facts, rows, snapshot, authors, accepted, changes, landings):
+def handoff(name, facts, rows, snapshot, authors, accepted, changes, landings, connected):
     available = None if snapshot is None else name in snapshot
     delivered = facts.get("delivered")
     opened = contains(rows, "read", name)
     cited = contains(rows, "cited", name)
     request = facts.get("request")
     lookup = next((e for _, e in rows if e["kind"] == "lookup" and e["id"] == request), None)
-    returned = lookup is not None and name in lookup["evidence"]
+    returned = contains(rows, "lookup", name)
+    if facts.get("recorded") is False:
+        require(not delivered and not returned)
+    # A prefetch or another request can already have found this item.
+    can_ask = connected and not returned and not opened and not cited
+    request_known = request is False or lookup is not None
     healthy = lookup is not None and lookup["status"] in ("ok", "no_hits")
     results = action_results(facts, rows, authors, accepted, changes, landings)
     return dict(
         available=available, delivered=delivered, opened=opened, cited=cited, **results,
         writer_omission=when("recorded" in facts, facts.get("recorded") is False),
-        never_asked=when(available and delivered is False and (request is False or lookup is not None),
-                         request is False),
-        retrieval_miss=when(available and healthy, not returned),
+        never_asked=when(available and delivered is False and can_ask and request_known, request is False),
+        retrieval_miss=(name not in lookup["evidence"]) if available and healthy else None,
         delivery_miss=when(returned and delivered is not None, not delivered),
         unopened=when(delivered and opened is not None, not opened),
         unused=when(opened and results["used"] is not None, not results["used"]),
@@ -113,6 +118,7 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
         access_denied=when(statuses, "denied" in statuses),
         lookup_outage=when(statuses, any(s in ("unavailable", "timeout") for s in statuses)),
         degraded_lookup=when(statuses, "degraded" in statuses),
+        stale_lookup=when(statuses, "stale" in statuses),
         failed=outcome.get("failed"), review_rework=outcome.get("review_rework"),
         repeat_questions=outcome.get("repeat_questions"),
         repeat_investigations=outcome.get("repeat_investigations"),
@@ -142,7 +148,7 @@ def attempt_report(span, assignment, mem, audit, writers, accepted, changes, lan
                 require(start <= action["minute"] and (stop is None or action["minute"] <= stop))
             facts = dict(facts, actions=[a for a in facts["actions"] if a["minute"] <= accepted])
         authors = sources | {worker} | {who for _, _, who in writers[name]}
-        values = handoff(name, facts, rows, snapshot, authors, accepted, changes, landings)
+        values = handoff(name, facts, rows, snapshot, authors, accepted, changes, landings, connected)
         result["handoffs"].append(dict(
             audit_row=line, writer_rows=[n for n, _ in earlier],
             evidence=memory_label(mem, name), **values))

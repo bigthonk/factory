@@ -27,7 +27,7 @@ def scenario(failure):
     recorded = failure != "writer_omission"
     add(memory, 3, "available", evidence=["old"] if recorded else [])
     status = {"access_denied": "denied", "lookup_outage": "timeout",
-              "retrieval_miss": "no_hits", "degraded_lookup": "degraded"}.get(failure, "ok")
+              "retrieval_miss": "no_hits", "degraded_lookup": "degraded", "stale_lookup": "stale"}.get(failure, "ok")
     requested = recorded and failure not in ("never_asked", "connection_failed")
     delivered = requested and status == "ok" and failure != "delivery_miss"
     opened = delivered and failure != "unopened"
@@ -35,10 +35,11 @@ def scenario(failure):
     facts = add(audit, 11, "handoff", evidence="old", writer="author",
                 delivered=delivered, recorded=recorded, actions=[])
     if requested:
-        lookup = add(memory, 4, "lookup", status=status, evidence=["old"] if status == "ok" else [],
+        hits = {"ok": ["old"], "stale": ["other"]}
+        lookup = add(memory, 4, "lookup", status=status, evidence=hits.get(status, []),
                      ms=None, tokens=None)
         facts["request"] = lookup["id"]
-    elif failure == "never_asked":
+    elif failure in ("never_asked", "connection_failed"):
         facts["request"] = False
     add(memory, 4, "read", evidence=["old"] if opened else [])
     add(memory, 5, "cited", evidence=["old"] if opened else [])

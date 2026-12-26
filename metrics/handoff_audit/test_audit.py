@@ -174,7 +174,7 @@ class Evidence(unittest.TestCase):
         self.action.pop("check")
         self.action["minute"] = 11
         self.assertFalse(pair(self.data)["used"])
-        self.assertFalse(pair(self.data)["stale_action"])
+        self.assertIsNone(pair(self.data)["stale_action"])
 
     def test_after_start_and_missing_reads(self):
         self.mem[1]["minute"] = 4
@@ -203,6 +203,32 @@ class Evidence(unittest.TestCase):
                          dict(self.mem[2], id="other", minute=1, captured=1, attempt="first")])
         self.facts["request"] = "other"
         self.assertIsNone(pair(self.data)["delivery_miss"])
+
+    def test_worker_omission_requires_opportunity(self):
+        data = scenario("never_asked")["demo"]
+        self.assertTrue(pair(data)["never_asked"])
+        data["audit"][1]["connected"] = False
+        self.assertIsNone(pair(data)["never_asked"])
+        self.assertIn("connection_failed", report(data)["examples"])
+        del data["audit"][1]["connected"]
+        self.assertIsNone(pair(data)["never_asked"])
+
+    def test_prefetched_but_not_delivered(self):
+        data = scenario("delivery_miss")["demo"]
+        data["audit"][0]["request"] = False
+        self.assertIsNone(pair(data)["never_asked"])
+        self.assertTrue(pair(data)["delivery_miss"])
+
+    def test_writer_omission_conflicts_with_return_or_delivery(self):
+        data = scenario("writer_omission")["demo"]
+        data["audit"][0]["delivered"] = True
+        with self.assertRaises(ValueError):
+            report(data)
+        data["audit"][0]["delivered"] = False
+        data["memory"].append(self.mem[2])
+        data["memory"][-1]["id"] = "unexpected"
+        with self.assertRaises(ValueError):
+            report(data)
 
     def test_every_failure_has_a_replay(self):
         for k in (*PROBLEMS, *LOSSES, "failed_checks", "reopened"):
