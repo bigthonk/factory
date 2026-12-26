@@ -1,0 +1,18 @@
+{
+  "artifact_version": 1,
+  "issue": "missing-fifth-verdict",
+  "adjudicator": "adjudicator-1",
+  "revision": "r5",
+  "base_revision": "base-200",
+  "access_boundary": "public-synthetic",
+  "verdict": "clear_findings",
+  "summary": "Directly reviewed revision r5 against AC1 and AC2 after round 5 ended without a verdict; no blockers found.",
+  "decisions": [],
+  "missing_verdict_decisions": [
+    {
+      "round": 5,
+      "decision": "dismiss",
+      "reason": "Independent inspection of r5 confirmed AC1 and AC2 with passing checks; missing round-5 output does not hide a blocker."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "artifact_version": 1,
+  "issue": "missing-fifth-verdict",
+  "adjudicator": "adjudicator-1",
+  "revision": "r5",
+  "base_revision": "base-200",
+  "access_boundary": "public-synthetic",
+  "verdict": "clear_findings",
+  "summary": "Incomplete artifact omitting the missing fifth verdict decision.",
+  "decisions": [],
+  "missing_verdict_decisions": []
+}
