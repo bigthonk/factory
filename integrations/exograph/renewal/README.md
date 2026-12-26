@@ -108,7 +108,8 @@ changes. It cannot establish service health or delivery to a worker.
 
 ## Rehearse before a separately authorized change
 
-The final command should print
+Run `--rehearse` alone. The monitor options `--lead` and `--max-age` require
+`--now`. The final command should print
 
 ```json
 {"state": "passed", "baseline": "verified", "staged": "verified", "prior": "refused"}

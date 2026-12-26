@@ -15,9 +15,11 @@ def main():
     mode.add_argument("--now", type=int, help="launcher Unix second for the snapshot")
     mode.add_argument("--rehearse", action="store_true", help="synthetic loopback only")
     parser.add_argument("--lead", type=int, action="append", help="warning seconds, repeatable")
-    parser.add_argument("--max-age", type=int, default=3600, help="receipt lifetime in seconds")
+    parser.add_argument("--max-age", type=int, help="receipt lifetime in seconds")
     args = parser.parse_args()
     if args.rehearse:
+        if args.lead is not None or args.max_age is not None:
+            parser.error("--lead and --max-age require --now")
         result = rehearse()
     else:
         try:
@@ -25,7 +27,8 @@ def main():
             if len(raw) > 65536:
                 raise ValueError
             result = report(strict_json(raw.decode("utf-8")), now=args.now,
-                            leads=args.lead or (900, 300), max_age=args.max_age)
+                            leads=args.lead or (900, 300),
+                            max_age=3600 if args.max_age is None else args.max_age)
         except (ValueError, OSError):
             print(json.dumps(dict(_empty_report(), reason="invalid_input")))
             return 2

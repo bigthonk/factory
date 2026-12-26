@@ -175,6 +175,15 @@ class CoverageTests(Isolated):
         self.assertEqual(json.loads(output), dict(
             state="passed", baseline="verified", staged="verified", prior="refused"))
 
+    def test_rehearsal_rejects_monitor_flags(self):
+        for flag in ("--lead", "--max-age"):
+            result = subprocess.run(
+                [sys.executable, "-m", "integrations.exograph.renewal", "--rehearse", flag, "60"],
+                capture_output=True, env={"HOME": os.environ["HOME"]})
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"require --now", result.stderr)
+
 
 class RehearsalTests(Isolated):
     def setUp(self):
