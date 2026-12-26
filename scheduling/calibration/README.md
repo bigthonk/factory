@@ -71,8 +71,9 @@ assert report["windows"][0]["error"] == 0
   balances would double count local work. Keep pool, unit and optional
   `plan` labels anonymous. These labels and provider names appear in the
   report. No raw snapshots, task keys or source fields are exported.
-  Included snapshots must agree with the trusted provider map. API and
-  credit balances never fund work. Shared routes have one balance and
+  Included snapshots must name a permitted provider. A mismatched pool
+  fails replay. An absent pool blocks all pools at that poll, as in Runway.
+  API and credit balances never fund work. Shared routes have one balance and
   separate provider completion totals. Never sum overlapping limits.
 - Two optional local snapshot fields describe the allowance. Use
   `cadence="rolling"` for sliding limits and a consistent short `plan`
@@ -93,8 +94,9 @@ forecast minus unused. An overestimate is its positive part. A reserve
 violation here means the signed closing balance fell below the combined
 priority and review margin. Foreground work can legitimately use that margin.
 
-Gap fields explain unavailable comparisons. Null means unknown. A measured
-zero is meaningful. Only forecasts issued at or after `holdout` enter test
+Gap fields explain unavailable comparisons. Null metrics mean unknown. A
+window without observations stays in the report without generating a plan
+recommendation. Only forecasts issued at or after `holdout` enter test
 metrics. Only resets confirmed strictly before it train the recommendation.
 Straddling samples stay visible. For each pool, window and plan, report the
 training sample count and observed signed error range. This range is descriptive,
@@ -108,8 +110,9 @@ Count only single-offer backlog deferrals with an explicit Runway forecast
 veto. Each poll is an independent opportunity. A premature deferral means
 one immediate extra settlement would have left both reserves intact at
 every recorded poll through each respective reset, with no retry accepted
-before the first expiry. Missing either confirmed window or an intervening
-required balance can leave a case unresolved. The count is null without
+before the first expiry. Both confirmed windows are required. An intervening
+gap leaves the result unknown unless another poll rules out a fit or shows
+an accepted retry. The count is null without
 resolved cases. This hindsight check holds later work fixed. It cannot
 prove execution time, infer activity between polls or add up simultaneous
 opportunities into spendable capacity.

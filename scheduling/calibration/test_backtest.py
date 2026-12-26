@@ -88,8 +88,22 @@ class CalibrationTests(unittest.TestCase):
                 self.assertIsNone(row["reserve_violation"])
                 self.assertEqual(result["unresolved"], 1)
         self.assertEqual(run(trace()[1:])["windows"][0]["forecast_gap"], "unknown_rate")
-        self.assertIsNone(run([])["recommendations"][0]["reserve_violations"])
+        self.assertEqual(run([])["recommendations"], [])
         self.assertIsNone(run([])["premature"])
+
+    def test_expired_report_does_not_taint_later_plan_or_create_missing_plan_group(self):
+        polls = []
+        for minute, end in ((296, 300), (297, 300), (299, 300), (300, 300),
+                            (301, 600), (596, 600), (597, 600), (599, 600), (600, 900)):
+            rows = samples(minute, 10, 40, end)
+            rows[0]["plan"] = "old" if end == 300 else "new"
+            polls.append(Poll(minute, rows))
+        result = run(polls, [SHORT, Window("shared", "5h", 600), Window("shared", "5h", 1200)])
+        first, second, missing = result["windows"]
+        self.assertEqual(first["reset_gap"], "unverified")
+        self.assertEqual((second["plan"], second["unused"], second["error"]), ("new", 10, 0))
+        self.assertEqual(missing["regime_gap"], "missing")
+        self.assertEqual([r["plan"] for r in result["recommendations"]], ["old", "new"])
 
     def test_holdout_error_cannot_set_discount_and_new_plan_starts_fresh(self):
         polls = []
@@ -142,6 +156,27 @@ class CalibrationTests(unittest.TestCase):
         self.assertFalse(run(polls)["deferrals"][0]["premature"])
         polls[1] = replace(polls[1], tasks=(replace(EXTRA, approved=False),))
         self.assertEqual(run(polls)["deferrals"], [])
+
+    def test_later_evidence_can_rule_out_prematurity_despite_a_gap(self):
+        polls = trace()
+        polls.insert(2, Poll(298, []))
+        self.assertEqual(run(polls)["unresolved"], 1)
+        polls[3].snapshots[0]["remaining"] = "3"
+        self.assertEqual(run(polls)["premature"], 0)
+        polls[3].snapshots[0]["remaining"] = "9"
+        polls[3] = replace(polls[3], tasks=(EXTRA,))
+        self.assertEqual(run(polls)["premature"], 0)
+
+    def test_unscoped_snapshot_still_requires_a_permitted_provider(self):
+        polls = trace()
+        polls[1].snapshots.append(dict(polls[1].snapshots[0], pool=None))
+        self.assertEqual(run(polls)["windows"][0]["forecast_gap"], "unverified")
+        polls[1].snapshots[-1]["provider"] = "claude"
+        with self.assertRaisesRegex(ValueError, "outside permitted pool"):
+            run(polls)
+        polls[1].snapshots[-1] = None
+        with self.assertRaises(ValueError):
+            run(polls)
 
     def test_simultaneous_claims_share_last_capacity_and_cancellation_is_not_usage(self):
         polls = trace()

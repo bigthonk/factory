@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from statistics import mean
 
-from metrics.usage.usage import instant, text
+from metrics.usage.usage import instant, mapping, text
 from scheduling.quota.planner import Task, natural
 from scheduling.runway.planner import EPOCH, WINDOWS, Runway
 
@@ -51,9 +51,12 @@ def _replay(planner, polls):
             raise ValueError("combine simultaneous claims in one ordered poll")
         last = poll.minute
         for row in poll.snapshots:
-            if row.get("funding") in ("api", "credits") or row.get("pool") is None:
+            mapping(row, "snapshot")
+            if row.get("funding") in ("api", "credits"):
                 continue
-            if planner.permitted.get(row.get("provider")) != row["pool"]:
+            provider = text(row, "provider")
+            pool = text(row, "pool", False)
+            if provider not in planner.permitted or (pool and planner.permitted[provider] != pool):
                 raise ValueError("snapshot outside permitted pool")
             if row.get("cadence", "fixed") not in ("fixed", "rolling"):
                 raise ValueError("invalid cadence")
@@ -102,25 +105,31 @@ def _history(window, frames):
     """Check the entire observed regime, even if Runway rejected a change."""
     plans = set()
     moved = False
+    start = EPOCH + timedelta(minutes=window.start)
+    end = EPOCH + timedelta(minutes=window.reset)
     for minute, frame in frames.items():
         if not window.start <= minute < window.reset:
             continue
         for row in _rows(frame, window):
+            # A delayed refill can repeat the previous plan at the boundary.
+            reset = instant(row, "resets_at", False)
+            if reset is not None and reset <= start:
+                continue
             if row.get("cadence") == "rolling":
                 return None, "rolling"
             observed = instant(row, "observed_at", False)
-            if observed is None or not (EPOCH + timedelta(minutes=window.start)
-                                        <= observed <= EPOCH + timedelta(minutes=minute)):
+            if observed is None or not start <= observed <= EPOCH + timedelta(minutes=minute):
                 continue
             plans.add(row.get("plan"))
-            reset = instant(row, "resets_at", False)
-            if reset and reset != EPOCH + timedelta(minutes=window.reset):
+            if reset and reset != end:
                 moved = True
+    if not plans:
+        return None, "missing"
     if len(plans) > 1:
         return None, "plan_changed"
     if moved:
         return None, "reset_changed"
-    return next(iter(plans), None), None
+    return plans.pop(), None
 
 
 def _reading(frames, window, minute, *, forecast=False):
@@ -184,6 +193,7 @@ def _premature(frames, scores, pool, minute, key, offer):
         score = scores.get(Window(pool, name, end))
         if score is None or score["unused"] is None:
             return None
+    gap = False
     for now, frame in frames.items():
         if now < minute or now >= max(ends.values()):
             continue
@@ -194,10 +204,10 @@ def _premature(frames, scores, pool, minute, key, offer):
                 continue
             f = frame.forecasts[pool][name]
             if f is None or now + f.reset_in != end:
-                return None
-            if f.free - offer.amount < f.reserve:
+                gap = True
+            elif f.free - offer.amount < f.reserve:
                 return False
-    return True
+    return None if gap else True
 
 
 def _summarize(rows):
