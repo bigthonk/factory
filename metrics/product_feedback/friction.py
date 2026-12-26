@@ -11,7 +11,7 @@ from . import sources
 from .sources import CAUSES, LOOKUP_GROUP, LOOKUPS, OUTAGE, RESERVED
 
 SCHEMA = "product-feedback/0-draft"
-TIERS = ("recurring_product", "recurring_open", "recurring_other", "single_issue")
+TIERS = ("recurring_product", "recurring_open", "recurring_other", "not_recurring")
 UNLABELLED = (None, None)
 FOREVER = 2**53 - 1
 
@@ -33,8 +33,11 @@ class Issue:
         self.seen = {}  # failure -> attempts and rows
         self.used = set()  # groups this issue is known to have used
         self.rework = {}  # attempt -> revisions a review asked for
-        self.unnamed = False  # something failed and no failure label names it
+        self.unnamed = False  # something failed and no record ties it to a named failure
         self.reviewed = 0  # rounds in the review export
+        # Both exports may hold the same reviews and checks, so take the larger count and never add.
+        self.reviews = raw["reviews"]
+        self.failed_checks = sum(kind == "failed" for _, kind in raw["checks"])
         self.abandoned = None
         self.outcome = "open"
 
@@ -44,17 +47,17 @@ class Issue:
         if attempt:
             seen["attempts"].add(attempt)
 
-    def complete(self, group):
+    def complete(self):
         """Whether an absent failure means that nobody met it, not that nobody recorded it."""
         if self.raw["unstarted"] or not self.attempts or self.reported < self.attempts:
             return False
-        if self.unnamed or self.reviewed < self.raw["reviews"]:
+        if self.unnamed or self.reviewed < self.reviews:
             return False
-        return group != LOOKUP_GROUP or self.attempts <= self.looked_up | self.memory_off
+        return self.attempts <= self.looked_up | self.memory_off
 
     def clear_of(self, failures, group):
         """The issue used the capability, kept complete records and met none of these failures."""
-        return failures.isdisjoint(self.seen) and group in self.used and self.complete(group)
+        return failures.isdisjoint(self.seen) and group in self.used and self.complete()
 
     def assessed_by_outsider(self, by, name):
         """True, False, or None if nothing says who did the work."""
@@ -118,8 +121,8 @@ def rework(issues):
     return dict(
         retries=memory.known([r["count"] for r in retries]),
         requested_revisions=memory.known([i.rework.get(a) for i in issues for a in i.attempts]),
-        failed_checks=sum(kind == "failed" for i in issues for _, kind in i.raw["checks"]),
-        reviews=sum(i.raw["reviews"] for i in issues),
+        failed_checks=sum(i.failed_checks for i in issues),
+        reviews=sum(i.reviews for i in issues),
         reopened=sum(i.raw["reopened"] > 0 for i in issues))
 
 
@@ -214,16 +217,20 @@ def read_worker_export(project, as_of):
     for _, e in events:
         histories[e["issue"]].append(e)
     counts = dict(events=len(events), memory=len(logged), audit=len(audit))
-    return issues, ran, histories, delivered, counts, gaps
+    names = sources.names_in([e for _, e in events + logged + audit])
+    return issues, ran, histories, delivered, names, counts, gaps
 
 
 def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_limit=5):
     """Join the exports. digest is the project label if audit_export replaced the names."""
     def name(value):
-        return opaque(digest, value) if digest and value not in RESERVED else value
+        return opaque(digest, value) if digest else value
 
-    issues, ran, histories, delivered, counts, gaps = read_worker_export(project, as_of)
-    findings, counts["reviews"] = sources.read_reviews(reviews, as_of, review_limit)
+    def failure_name(value):
+        return value if value in RESERVED else name(value)
+
+    issues, ran, histories, delivered, exported, counts, gaps = read_worker_export(project, as_of)
+    findings, review_rows = sources.read_reviews(reviews, as_of, review_limit)
     notes = stream({"labels": list(labels)}, "labels", sources.check_label, as_of)
     by_kind = defaultdict(list)
     for number, row in notes:
@@ -238,7 +245,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
                 raise RowError(f"Invalid labels row {number}.")
         return result
 
-    groups = {name(f): v for (f,), (_, v) in
+    groups = {failure_name(f): v for (f,), (_, v) in
               once("failure", ("failure",), lambda r: (r["stage"], r["capability"])).items()}
     groups.update(dict.fromkeys(RESERVED, LOOKUP_GROUP))
     unmatched = 0
@@ -251,6 +258,8 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
             gaps["reviewed_issues_without_events"] += 1
             continue
         issue.reviewed, issue.authors = review["rounds"], review["authors"]
+        issue.reviews = max(issue.reviews, review["rounds"])
+        issue.failed_checks = max(issue.failed_checks, review["failed"])
         for finding, row in review["findings"].items():
             label = named.get((source, finding))
             if not row["counts"]:
@@ -260,7 +269,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
                 issue.unnamed = True
             else:
                 for number in row["rows"]:
-                    issue.saw(name(label[1]), "reviews", number)
+                    issue.saw(failure_name(label[1]), "reviews", number)
     unmatched += sum(f not in findings.get(i, {"findings": ()})["findings"] for i, f in named)
 
     for (issue, attempt), (_, client) in once("client", ("issue", "attempt"), lambda r: r["client"]).items():
@@ -281,24 +290,24 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
     assessments = defaultdict(list)
     for number, row in by_kind["cause"]:
         target = issues.get(name(row["issue"]))
-        if target and name(row["failure"]) in target.seen:
-            assessments[target, name(row["failure"])].append((number, row))
+        if target and failure_name(row["failure"]) in target.seen:
+            assessments[target, failure_name(row["failure"])].append((number, row))
         else:
             unmatched += 1
     gaps["labels_without_a_match"] = unmatched
 
     for source, issue in issues.items():
         issue.outcome = outcome(issue, histories[source], source in delivered)
-        failed = any(kind == "failed" for _, kind in issue.raw["checks"])
-        issue.unnamed |= failed and issue.seen.keys() <= set(RESERVED)
+        # A check names a change and never a failure, so another failure cannot account for it.
+        issue.unnamed |= issue.failed_checks > 0
         for failure in issue.seen:
             # Two failures without a label share no capability, so neither is a denominator for the other.
             if failure in groups:
                 issue.used.add(groups[failure])
 
     # Whatever the inputs already name shows that something went wrong. It cannot show why.
-    exported = sources.names_in(project)
-    symptoms = sources.names_in([reviews, [dict(r, evidence=[]) for r in labels]])
+    # A digested bundle may be quoted by either form of a name.
+    symptoms = exported | sources.names_in([review_rows, [dict(r, evidence=[]) for _, r in notes]])
     symptoms |= {v for _, r in by_kind["cause"] for v in r["evidence"] if name(v) in exported}
 
     def causes(issue, failure):
@@ -327,15 +336,15 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
             open_issues=sum(not inside.isdisjoint(i.seen) for i in issues.values() if i.outcome == "open"),
             failures=[row for _, row in rows])))
     result.sort(key=lambda r: r[0])
-    counts["labels"] = len(notes)
+    counts.update(reviews=len(review_rows), labels=len(notes))
     gaps["failures_without_a_group"] = sum(f not in groups for f in labelled)
     return dict(
         schema=SCHEMA, as_of=None if as_of == FOREVER else as_of,
         issues={k: sum(i.outcome == k for i in issues.values()) for k in ("accepted", "abandoned", "open")},
         closed=dict(
             total=len(closed), with_a_named_failure=sum(bool(i.seen) for i in closed),
-            recorded_without_failure=sum(not i.seen and i.complete(LOOKUP_GROUP) for i in closed),
-            incomplete_without_failure=sum(not i.seen and not i.complete(LOOKUP_GROUP) for i in closed),
+            recorded_without_failure=sum(not i.seen and i.complete() for i in closed),
+            incomplete_without_failure=sum(not i.seen and not i.complete() for i in closed),
             unnamed_failure=sum(i.unnamed for i in closed)),
         open_with_a_named_failure=sum(bool(i.seen) for i in issues.values() if i.outcome == "open"),
         sources=counts, missing_sources=[k for k, v in counts.items() if not v], gaps=gaps,

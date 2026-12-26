@@ -8,9 +8,11 @@ For a person to read. It opens no ticket and proposes no fix.
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | handoff / write | Recurring, product evidence cited | 3 | 2 | 1 | 5 |
 | 2 | check / build | Recurring, cause open | 2 | 2 | 1 | 6 |
-| 3 | lookup / search | Recurring, other or mixed causes | 3 | 7 | 0 | 1 |
+| 3 | lookup / search | Recurring, other or mixed causes | 3 | 3 | 4 | 1 |
 | 4 | prepare / access | Recurring, other or mixed causes | 2 | 0 | 0 | 9 |
-| 5 | work / other | One issue only | 1 | 0 | 0 | 10 |
+| 5 | work / other | Not recurring | 1 | 0 | 0 | 10 |
+
+**Evidence** describes the strongest single failure in the group. The counts cover all of them, so several issues can share a group in which nothing recurred.
 
 Each row splits the same closed issues. **Clear** issues used the capability, have complete records and did not meet the failure. The last two columns are missing data, not good news.
 
@@ -45,13 +47,13 @@ Counterexamples, clear of this failure: issue-4, issue-5.
 
 ## 3. lookup / search
 
-**failure-2** · Recurring, other or mixed causes. Issues affected: 3 (3 of 10 known results). Attempts identified: 3. Clients recorded: 2, with 0 attempts missing one.
+**failure-2** · Recurring, other or mixed causes. Issues affected: 3 (3 of 6 known results). Attempts identified: 3. Clients recorded: 2, with 0 attempts missing one.
 
 Issues where every attempt that met it also met a lookup outage: 3.
 
 Rework on these issues, whatever the reason: retries 0 (3 recorded), revisions requested in review missing, failed checks 0, reviews 0, reopened 0.
 
-Counterexamples, clear of this failure: issue-1, issue-2, issue-3, issue-4, issue-8 and 2 more.
+Counterexamples, clear of this failure: issue-2, issue-3, issue-4.
 
 | Issue | Outcome | Cause | Local rows |
 | --- | --- | --- | --- |
@@ -74,7 +76,7 @@ Rework on these issues, whatever the reason: retries 0 (2 recorded), revisions r
 
 ## 5. work / other
 
-**failure-4** · One issue only. Issues affected: 1 (no clear issue to compare with). Attempts identified: 5. Clients recorded: 1, with 0 attempts missing one.
+**failure-4** · Not recurring. Issues affected: 1 (no clear issue to compare with). Attempts identified: 5. Clients recorded: 1, with 0 attempts missing one.
 
 Rework on these issues, whatever the reason: retries 4 (1 recorded), revisions requested in review missing, failed checks 5, reviews 0, reopened 0.
 
@@ -85,5 +87,5 @@ Rework on these issues, whatever the reason: retries 4 (1 recorded), revisions r
 ## What is missing
 
 - Closed issues with no named failure: 1 with complete records, 1 without. Only the first group is a negative result.
-- Closed issues where something failed and no record names it: 1.
+- Closed issues with a failed check or attempt that no record ties to a named failure: 5.
 - Open issues with a named failure, not ranked yet: 1.

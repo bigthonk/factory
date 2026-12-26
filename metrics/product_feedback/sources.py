@@ -90,8 +90,8 @@ def names_in(value):
 
 
 def read_reviews(rows, as_of, limit):
-    """Return each reviewed issue and the number of records, keeping only IDs, authors and statuses."""
-    issues, found, authors, kept, ids = {}, {}, {}, [], set()
+    """Return a summary of each reviewed issue, and the distinct rows recorded by the cutoff."""
+    issues, found, authors, failed, kept = {}, {}, {}, {}, {}
     for number, row in enumerate(rows, 1):
         try:
             require(isinstance(row, dict))
@@ -100,25 +100,27 @@ def read_reviews(rows, as_of, limit):
         except (ValueError, TypeError, KeyError):
             raise RowError(f"Invalid reviews row {number}.") from None
         if row["minute"] <= as_of:
-            if row["id"] not in ids:
+            if row["id"] not in kept:
+                failed[row["issue"]] = failed.get(row["issue"], 0) + (row["kind"] == "failed")
                 for item in row.get("findings", []):
                     found.setdefault((row["issue"], item["id"]), []).append(number)
                 if isinstance(row.get("author"), str):
                     authors.setdefault(row["issue"], set()).add(row["author"].strip().casefold())
-            ids.add(row["id"])
-            kept.append(row)
+            # The router repeats this check, but only on rows it is given.
+            if kept.setdefault(row["id"], row) != row:
+                raise RowError(f"Invalid reviews row {number}.")
     try:
-        summary = route(kept, limit)["issues"]
+        summary = route(kept.values(), limit)["issues"]
     except ValueError:
         # The router's own message quotes the input.
         raise RowError("The review export breaks a router rule. Run review/route.py on it locally.") from None
     for issue, change in summary.items():
         listed = change["unresolved"] + change["nits"] + change["out_of_scope"] + change["closed"]
         issues[issue] = dict(
-            rounds=change["review_rounds"], authors=authors[issue],
+            rounds=change["review_rounds"], failed=failed[issue], authors=authors[issue],
             findings={f["id"]: dict(rows=found[issue, f["id"]],
                                     counts=holds(f) and f["status"] != "dismissed") for f in listed})
-    return issues, len(ids)
+    return issues, list(kept.values())
 
 
 def outcomes(rows):

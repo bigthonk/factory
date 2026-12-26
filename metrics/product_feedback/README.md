@@ -17,7 +17,7 @@ python3 -m unittest discover -s metrics/product_feedback
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 44 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors give a row or line number and never repeat a value.
+The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 50 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
 
 ## What the sample shows
 
@@ -89,8 +89,10 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 | --- | --- |
 | Affected | Recorded the failure |
 | Clear | Used the capability, has complete records and did not record the failure. Listed as a counterexample. |
-| Incomplete | Used the capability, but a failure list, lookup or review is missing, or something failed with no label |
+| Incomplete | Used the capability, but a failure list, lookup or review is missing, or a check or attempt failed and no record ties that to a named failure |
 | Use unknown | Has no record of using the capability |
+
+Checks name a change and never a failure, so an issue with a failed check is never a counterexample. An attempt without memory needs no lookup.
 
 "3 of 5 known results" is affected out of affected plus clear. Failures are recorded more reliably than successes, so treat it as an upper-leaning figure and never as a failure rate.
 
@@ -101,11 +103,11 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 1. Recurring, with product evidence cited on at least two issues.
 2. Recurring with the cause open, where at least two issues are unexplained or product.
 3. Recurring for other or mixed causes, including lookup failures during an outage.
-4. Seen on one issue only.
+4. Not recurring. No single failure was seen on two issues, even if the group covers several.
 
 Within a tier, more supporting issues rank first, then more affected issues. Fixed names break ties. The order says what to look at first. It is not a measure of severity, impact or value.
 
-**Rework** covers everything on the affected issues, whatever the reason. It is not the cost of the failure. An issue in two groups appears in both, so never add the groups up. Failed checks and reviews are counts of what was recorded, so zero is a lower bound.
+**Rework** covers everything on the affected issues, whatever the reason. It is not the cost of the failure. An issue in two groups appears in both, so never add the groups up. Failed checks and reviews are counts of what was recorded, so zero is a lower bound. If the worker and review exports disagree, the larger count is used, because they may describe the same events.
 
 **References** such as `issue-3` number the issues by first event in the export. Rows are positions in your local files, starting at 1. In JSON Lines files, blank lines are not counted.
 

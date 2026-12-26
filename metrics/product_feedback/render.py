@@ -5,7 +5,7 @@ TITLES = {
     "recurring_product": "Recurring, product evidence cited",
     "recurring_open": "Recurring, cause open",
     "recurring_other": "Recurring, other or mixed causes",
-    "single_issue": "One issue only",
+    "not_recurring": "Not recurring",
 }
 REASONS = {
     "not_assessed": "nobody assessed it",
@@ -84,7 +84,9 @@ def to_markdown(report, top=5):
             [[g["rank"], title(g), TITLES[g["evidence"]], *g["issues"].values()] for g in ranking[:top]])
         if len(ranking) > top:
             lines += [f"{len(ranking) - top} more groups are in the JSON output.", ""]
-        lines += ["Each row splits the same closed issues. **Clear** issues used the capability, have complete "
+        lines += ["**Evidence** describes the strongest single failure in the group. The counts cover all of them, "
+                  "so several issues can share a group in which nothing recurred.", "",
+                  "Each row splits the same closed issues. **Clear** issues used the capability, have complete "
                   "records and did not meet the failure. The last two columns are missing data, not good news.", ""]
     else:
         lines += ["No named failure is recorded on a closed issue.", ""]
@@ -103,7 +105,7 @@ def to_markdown(report, top=5):
     lines += ["## What is missing", "",
               f"- Closed issues with no named failure: {closed['recorded_without_failure']} with complete records, "
               f"{closed['incomplete_without_failure']} without. Only the first group is a negative result.",
-              f"- Closed issues where something failed and no record names it: {closed['unnamed_failure']}."]
+              f"- Closed issues with a failed check or attempt that no record ties to a named failure: {closed['unnamed_failure']}."]
     if report["open_with_a_named_failure"]:
         lines.append(f"- Open issues with a named failure, not ranked yet: {report['open_with_a_named_failure']}.")
     lines += [f"- {text}: {report['gaps'][k]}." for k, text in GAPS.items() if report["gaps"][k]]

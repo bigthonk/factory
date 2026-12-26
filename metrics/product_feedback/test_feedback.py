@@ -24,6 +24,16 @@ ARGS = ["--project", "demo", "--export", str(FIXTURES / "export.json"),
         "--labels", str(FIXTURES / "labels.jsonl"), "--reviews", str(FIXTURES / "reviews.jsonl")]
 
 
+def digest(value, field=None):
+    """Replace names the way the exporter does."""
+    if isinstance(value, dict):
+        return {k: digest(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [digest(v, field) for v in value]
+    fixed = field in ("kind", "memory", "task", "size", "risk", "status")
+    return opaque("p1", value) if isinstance(value, str) and not fixed else value
+
+
 class Log:
     """Build a small export. Each issue gets its own ten minutes."""
 
@@ -101,7 +111,7 @@ class Recurrence(unittest.TestCase):
             self.log.attempt("a", number, ["lost"])
         self.log.accept("a")
         group = self.log.find()
-        self.assertEqual((group["evidence"], group["issues"]["affected"]), ("single_issue", 1))
+        self.assertEqual((group["evidence"], group["issues"]["affected"]), ("not_recurring", 1))
         self.assertEqual(group["failures"][0]["attempts"], 5)
         self.assertEqual(group["failures"][0]["rework"]["retries"]["total"], 4)
 
@@ -129,14 +139,19 @@ class Recurrence(unittest.TestCase):
         self.log.attempt("a", 1, ["lost"], model="m1")
         self.log.attempt("a", 2, ["lost"], model="m2")
         self.log.accept("a")
-        self.assertEqual(self.log.find()["evidence"], "single_issue")
+        for number, client in ((1, "one"), (2, "two")):
+            self.log.add("labels", "client", "a", attempt=f"a-{number}", client=client)
+        group = self.log.find()
+        self.assertEqual((group["evidence"], group["issues"]["affected"]), ("not_recurring", 1))
+        self.assertEqual(group["failures"][0]["clients"], dict(distinct=2, missing_attempts=0))
 
     def test_different_failures_never_add_up(self):
         self.log.group("garbled")
         self.log.simple("a", failures=["lost"])
         self.log.simple("b", failures=["garbled"])
         group = self.log.find()
-        self.assertEqual((group["evidence"], group["issues"]["affected"]), ("single_issue", 2))
+        self.assertEqual((group["evidence"], group["issues"]["affected"]), ("not_recurring", 2))
+        self.assertIn("| handoff / write | Not recurring | 2 |", to_markdown(self.log.report()))
 
     def test_worker_and_review_exports_join(self):
         self.log.simple("a", failures=["lost"])
@@ -146,6 +161,10 @@ class Recurrence(unittest.TestCase):
         group = self.log.find()
         self.assertEqual(group["evidence"], "recurring_open")
         self.assertEqual(group["failures"][0]["references"][1]["rows"], {"reviews": [2]})
+        self.assertEqual(group["failures"][0]["rework"]["reviews"], 1)
+        # The worker log now has the same review. It is still one.
+        self.log.add("events", "review", "b", change="b-change")
+        self.assertEqual(self.log.find()["failures"][0]["rework"]["reviews"], 1)
 
     def test_dismissed_and_minor_findings_do_not_count(self):
         for rating in (dict(status="dismissed"), dict(severity="nit"), dict(scope="out")):
@@ -230,6 +249,35 @@ class Causes(unittest.TestCase):
                 self.setUp()
                 self.log.cause("b", evidence=[name])
                 self.assertEqual(self.reasons()[1][1], ("unknown", "symptoms_only"))
+
+    def test_either_form_of_a_digested_name_is_a_symptom(self):
+        self.log.labels, plain = [], self.log.labels
+        project = digest(dict(events=self.log.events, memory=self.log.memory, audit=[]))
+        for evidence, cause in (("a-2", "unknown"), (opaque("p1", "a-2"), "unknown"), ("outside", "product")):
+            self.log.labels = plain[:]
+            self.log.cause("a", evidence=[evidence])
+            group = build(project, self.log.labels, digest="p1")["ranking"][0]
+            self.assertEqual(group["failures"][0]["references"][0]["cause"], cause)
+
+    def test_a_worker_named_like_a_lookup_failure_gets_no_exception(self):
+        for row in self.log.memory:
+            if row.get("worker") == "worker-a":
+                row["worker"] = "lookup-denied"
+        self.log.cause("a", by="lookup-denied")
+        project = digest(dict(events=self.log.events, memory=self.log.memory, audit=[]))
+        group = build(project, self.log.labels, digest="p1")["ranking"][0]
+        self.assertEqual(group["failures"][0]["references"][0]["reason"], "self_assessed")
+
+    def test_later_rows_do_not_change_an_earlier_report(self):
+        self.log.cause("a")
+        now = self.log.clock
+        before = self.log.report(as_of=now)
+        self.log.clock += 1
+        self.log.add("labels", "client", "a", attempt="a-1", client="outside")
+        self.log.add("events", "started", "outside", attempt="outside")
+        self.log.add("reviews", "started", "outside", author="outside", revision="r1")
+        self.assertEqual(self.log.report(as_of=now), before)
+        self.assertEqual(self.reasons()[1][0], ("unknown", "symptoms_only"))
 
     def test_a_worker_cannot_assess_its_own_issue(self):
         self.log.cause("a", by="worker-a")
@@ -346,6 +394,30 @@ class Missing(unittest.TestCase):
         self.log.add("events", "failed", "b", change="b-change")
         self.assertEqual(self.counts(), [1, 0, 1, 0])
 
+    def test_a_named_failure_does_not_explain_a_failed_check(self):
+        self.log.group("expired", "prepare", "access")
+        self.log.attempt("b", 1, ["expired"])
+        self.log.attempt("b", 2)
+        self.log.accept("b")
+        self.log.use("b")
+        self.assertEqual(self.counts(), [1, 1, 0, 0])
+        self.log.add("events", "failed", "b", change="b-change")
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
+
+    def test_a_check_that_failed_only_in_the_review_export(self):
+        self.log.simple("b")
+        self.log.use("b")
+        self.log.add("reviews", "started", "b", author="worker-b", revision="r1")
+        self.assertEqual(self.counts(), [1, 1, 0, 0])
+        self.log.add("reviews", "failed", "b", revision="r1")
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
+
+    def test_a_missing_lookup_leaves_every_group_incomplete(self):
+        self.log.simple("b", status=None)
+        self.log.use("b")
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
+        self.assertEqual(self.log.find()["failures"][0]["counterexamples"], [])
+
     def test_counterexamples_are_named(self):
         self.log.group("garbled")
         self.log.simple("b")
@@ -415,7 +487,7 @@ class Ranking(unittest.TestCase):
             log.cause(issue, "setup", failure="local")
         self.assertEqual([(g["stage"], g["evidence"]) for g in log.report()["ranking"]], [
             ("claim", "recurring_product"), ("work", "recurring_open"),
-            ("check", "recurring_other"), ("land", "single_issue")])
+            ("check", "recurring_other"), ("land", "not_recurring")])
 
     def test_long_sections_are_cut_and_say_so(self):
         log = Log()
@@ -483,15 +555,6 @@ class Files(unittest.TestCase):
 
     def test_digested_bundle_gives_the_same_ranking(self):
         plain, labels, reviews = self.inputs()
-        fixed = {"kind", "memory", "task", "size", "risk", "status"}
-
-        def digest(value, field=None):
-            if isinstance(value, dict):
-                return {k: digest(v, k) for k, v in value.items()}
-            if isinstance(value, list):
-                return [digest(v, field) for v in value]
-            return opaque("p1", value) if isinstance(value, str) and field not in fixed else value
-
         self.assertEqual(build(digest(plain), labels, reviews, "p1"), build(plain, labels, reviews))
 
     def test_existing_exporter_output_is_accepted(self):
