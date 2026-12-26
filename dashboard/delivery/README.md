@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 58 and 4 tests, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 77 tests in `dashboard/delivery` (58 for this page and 19 for the drill-down below) and 4 in `examples/replay`, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -112,3 +112,69 @@ Three weeks and two repositories, read on 19 February 2026 at 00:00 UTC.
 - If the event log and the acceptance records both miss a reopen, and each misses the acceptance on a different side of it, they still seem to agree and a retry can go uncounted. When GitHub shows that reopen, the issue is listed as unclear.
 - An issue can be verified in one period and paid for in an earlier one. Compare several periods before drawing a conclusion.
 - The tool stops on an issue name without a repository, a repository without outcomes, or a change that lands twice. If only minutes or attempt names disagree, the waits or the repository are unknown and the page lists the record.
+
+---
+
+# Delivery drill-down: landed work vs verified acceptance
+
+A high merge count alone does not establish which product outcomes survived verification. The drill-down extends `dashboard/delivery/` without changing the throughput-and-cost report above: it reads the existing JSON outputs of [metrics/verified](../../metrics/verified/README.md) and (optionally) [metrics/scorecard](../../metrics/scorecard/README.md), reconciles all totals against both source reports, and writes linked offline static HTML pages by cohort.
+
+All bundled drill-down fixtures (`fixtures/drilldown_verified.json`, `fixtures/drilldown_scorecard.json`, `fixtures/drilldown_events.jsonl`) are **synthetic**.
+
+## Run it from the existing workflow
+
+From the repository root, run the bundled synthetic example:
+
+```sh
+python3 -m dashboard.delivery.drilldown
+python3 -m unittest discover -s dashboard/delivery
+python3 -m unittest discover -s examples/replay
+```
+
+The first command writes linked static HTML pages to `dashboard/delivery/.local/drilldown/` (git-ignored) and prints the path to `index.html`. Open it in a browser. The pages have no scripts and load no external files.
+
+To use outputs from your own workflow runs without changing any upstream schema:
+
+```sh
+python3 -m metrics.verified.report --outcomes <outcomes.jsonl> --log <log.jsonl> --format json > verified.json
+python3 metrics/scorecard/scorecard.py <events.jsonl> --format json > scorecard.json
+python3 -m dashboard.delivery.drilldown --verified verified.json --scorecard scorecard.json --out dashboard/delivery/.local/drilldown
+```
+
+Useful options:
+
+- `--cohort <id>`: select a specific cohort view (for example `all`, `example/widgets`, or `2026-01-12/example/gadgets`). Unknown cohorts exit with status 2 and write no files.
+- `--no-scorecard`: omit the scorecard report to inspect sparse verified-only output; scorecard columns stay explicitly marked as missing rather than zero.
+- `--note <text>`: override the source banner at the top of the page.
+
+## What the drill-down separates
+
+For the selected cohort (`All cohorts`, a single repository, or a `(week, repository)` weekly cohort), the page separates five outcomes and links every displayed count to its bucket and to **deduplicated issue rows** (each unique issue appears once):
+
+| Category | Meaning |
+| --- | --- |
+| **Merged work** | Landed pull requests on the default branch (`merged_pulls` with `landing == "landed"`), kept separate from deduplicated landed issues and from pull requests merged only onto a non-default stack or feature branch. Multiple PRs for one issue link to the same issue row. |
+| **Verified accepted** | Deduplicated issues with standing acceptance evidence whose named PRs reached the default branch, counted once in the week of first acceptance. Partitioned into **clean**, **still in observation**, **regressed in 7 days (complete windows)** and **unclear observation**. |
+| **Still in observation** | Accepted issues whose 7-day window is not complete, explicitly split into **still running** (`ends_at > as_of`), **unwatched past window end** (`ends_at <= as_of` while `observed_through` does not reach `ends_at`), and **pending — already regressed**. None of these is ever counted as clean. |
+| **Reopened & 7-day regressions** | Deduplicated issues reopened inside the 7-day window (matching `issues_by_regression.reopened`), shown alongside reverts, follow-up fixes and regressions recorded after 7 days. |
+| **Unverified work** | Issues whose work landed without standing acceptance evidence (`state == "unverified"`), shown alongside unclear landings and not-landed/off-default issues. |
+
+## Missing data vs negative results
+
+- An **unfinished** or **unwatched** observation window is never labeled clean or zero regressions.
+- Missing `first_check`, missing `interventions`, or a missing `--scorecard` report is shown as **Unknown / missing**, never as `failed` or `0`.
+- An **unclear** window (for example, an undated GitHub reopen or unclassified landed PR) is never counted as clean.
+- On weekly cohorts, `metrics/verified` JSON does not assign a UTC week to unverified, unclear or not-landed issues. Rather than showing `0`, the weekly view marks weekly unverified issues as **Unknown (undated)** whenever the repository has undated unverified work or the week has unverified/unlinked landed PRs, and links directly to the repository's undated issue rows.
+- Differences between `metrics/verified` and `metrics/scorecard` are reconciled explicitly instead of smoothed over. For example, in the bundled synthetic fixture both reports report `9` accepted issues, yet only `8` agree: `example/widgets#5` stays accepted (regressed) in `verified` while reopening clears `accepted_minute` in `scorecard`, and `example/gadgets#3` has an `accepted` event in `scorecard` but is `unverified` in `verified` because it lacks acceptance evidence.
+
+## Keyboard navigation and access boundaries
+
+- **Keyboard**: Zero JavaScript. The first Tab stop skips to `#main`. Cohort navigation uses `aria-current="page"`. Every displayed count links to a focusable bucket heading (`tabindex="-1"`), every bucket links to deduplicated `<details><summary id="issue-...">` rows, and Enter or Space toggles issue details. High-contrast `:focus-visible` and `:target` styling work in both light and dark modes.
+- **Access boundaries**: Read-only and completely offline (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`). Refuses private URLs (`://`) in repository, issue or evidence identifiers, refuses to overwrite input files, writes atomically without following symlinks, and exits with status 2 without writing partial files on invalid or self-inconsistent JSON. The dashboard observes upstream reports and grants no merge or acceptance authority. Do not publish pages built from private repository data.
+
+## Limitations
+
+- `metrics/verified` JSON does not carry issue numbers on `merged_pulls` for unverified, rework-revert, uncertain-link or unlinked PRs; the drill-down only links a PR to an issue when `verified` explicitly names it in `issue.pulls` or `issue.regressions`.
+- `metrics/scorecard` uses relative integer minutes rather than UTC timestamps, so scorecard totals reconcile on the `All cohorts` and repository views rather than on weekly cohort pages.
+- Issue matching across `verified` and `scorecard` requires scorecard issue names in `repository#number` format. Unmatched scorecard issues (such as generic `A..G` names) are preserved and reconciled under `Scorecard-only issues` rather than guessed or dropped.
+- The drill-down validates internal reconciliation of each input report against its own rows and trusts the upstream evidence rules of `metrics/verified` and `metrics/scorecard`.
