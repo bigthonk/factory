@@ -12,7 +12,7 @@ from scheduling.quota.planner import Offer, Task, natural
 from scheduling.runway.planner import Runway
 from scheduling.runway.replay import stamp
 
-from .candidate import Candidate, parse
+from .candidate import MIN_TOKENS, Candidate, parse
 
 
 @dataclass(frozen=True)
@@ -101,8 +101,9 @@ class Scheduler:
             self.ledger.advance(stamp(now))
             self.rows = deepcopy(tuple(snapshots or ()))
             # A provider cannot attest to another pool's included balance.
-            if any(row.get("funding") == "allowance" and
-                   self.planner.permitted.get(row.get("provider")) != row.get("pool")
+            if any(row.get("funding") == "allowance"
+                   and row.get("pool") in self.planner.pools
+                   and self.planner.permitted.get(row.get("provider")) != row.get("pool")
                    for row in self.rows):
                 self.rows = ()
             self.planner.poll(now, (), self.rows)
@@ -199,6 +200,8 @@ class Scheduler:
             if (limit.mode == "reserved" and pair != route and limit.workers
                     and self.seconds[pair] + 60 <= limit.seconds):
                 remaining = limit.tokens - self.tokens[pair]
+                if remaining < MIN_TOKENS:
+                    continue
                 if self.planner.permitted[pair[1]] == pool:
                     protected += remaining
                 if limit.grant == grant:

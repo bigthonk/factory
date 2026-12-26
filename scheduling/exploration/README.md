@@ -67,7 +67,9 @@ and upstream ownership checks in the trusted workflow.
    five-hour and weekly limits in tokens, net of outside usage only. Trusted
    sources must separate already charged usage from outstanding reservations.
    Missing, conflicting, future or stale evidence blocks admission. Quota
-   readings may be up to five minutes old. Malformed inputs can raise.
+   readings may be up to five minutes old. Unconfigured pools are ignored.
+   A provider mismatch on a configured allowance invalidates the batch.
+   Malformed inputs can raise.
 3. Offer authorized backlog via `claim(minute, project, provider, json_text)`.
    Use a stable globally unique request ID and identical candidate on retries.
    Each successful claim holds one host build slot, provider capacity,
@@ -94,7 +96,8 @@ balances, both margins, outstanding reservations, pressure and priority
 vetoes. It guarantees no host slot. Size all earmarks together to fit each
 pool window above reserves and within each shared grant. Oversubscribed
 earmarks can block one another throughout the simulation. An earmark ends
-when the allocation has no workers or less than one worker-minute left.
+when the allocation lacks workers, a full worker-minute or the two tokens
+required for a step.
 The ledger checks subscription access,
 grant eligibility, expiry, amount and attempt maximum on reserve and start.
 There is no metered fallback.

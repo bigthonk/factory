@@ -16,7 +16,7 @@ ROUTE = ("blue", "codex")
 
 
 def fixture(home, mode="spare-only", *, workers=2, cap=3, grant=24,
-            allocations=None, paid=False, maximum=3, credit=False):
+            allocations=None, paid=False, maximum=3, credit=False, separate=False):
     # The extra grant is a fixed operator ceiling over the simulation.
     budget = {
         "version": 1,
@@ -34,10 +34,15 @@ def fixture(home, mode="spare-only", *, workers=2, cap=3, grant=24,
                                      "expires": stamp(10080), "routes": ["codex"]}
     if allocations is None:
         allocations = {ROUTE: Allocation(mode, "plan", 2, 12, 240)}
-    return Scheduler(Path(home) / "trial.sqlite", json.dumps(budget),
-                     {"shared": Pool("tokens", workers, review_reserve=2, priority_reserve=1)},
-                     {"codex": "shared", "gemini": "shared"}, {"blue": 2, "red": 2},
-                     Policy(cap=cap), allocations)
+    pools = {"shared": Pool("tokens", workers, review_reserve=2, priority_reserve=1)}
+    routes = {"codex": "shared", "gemini": "shared"}
+    if separate:
+        pools["other"] = pools["shared"]
+        routes["gemini"] = "other"
+        budget["grants"]["second"] = dict(budget["grants"]["plan"], routes=["gemini"])
+        budget["routes"]["gemini"]["funding"] = {"second": maximum}
+    return Scheduler(Path(home) / "trial.sqlite", json.dumps(budget), pools, routes,
+                     {"blue": 2, "red": 2}, Policy(cap=cap), allocations)
 
 
 def observe(scheduler, minute, short=12, weekly=30, *, priority=False, held=0,

@@ -70,6 +70,7 @@ class Exploration(unittest.TestCase):
 
     def test_bad_envelope_and_unsafe_estimates(self):
         for text in (candidate(test_id="unknown"), candidate(version=True),
+                     candidate("bad id"), candidate(max_attempts=101), candidate(hypotheses=[]),
                      candidate(max_attempts=False), candidate(evidence_refs="a"),
                      candidate(hypotheses=[{}]), candidate(outcome_rules={}),
                      CANDIDATE.replace('"tokens": 3', '"tokens": 1'),
@@ -117,6 +118,21 @@ class Exploration(unittest.TestCase):
         observe(trial, 298, 7, held=1)
         self.assertEqual(trial.claim(298, *ROUTE, CANDIDATE), "started")
 
+    def test_earmarks_and_unrelated_readings_do_not_cross_pools(self):
+        other = ("red", "gemini")
+        limits = {ROUTE: Allocation("spare-only", "plan", 1, 3, 60),
+                  other: Allocation("reserved", "second", 1, 3, 60)}
+        trial = self.make(cap=4, allocations=limits, grant=3, separate=True)
+        for minute in (296, 297):
+            rows = [dict(row, remaining="6") for row in readings(minute)]
+            rows += [dict(row, provider="gemini", pool="other") for row in readings(minute)]
+            rows += [dict(row, provider="claude", pool="elsewhere") for row in readings(minute)]
+            trial.begin(minute, host(minute), rows, priority=False,
+                        reservations={"shared": 0, "other": 0})
+        self.assertEqual(trial.claim(297, *ROUTE, CANDIDATE), "started")
+        self.assertEqual(trial.claim(297, *other, candidate("second")), "started")
+        self.assertEqual(trial.planner.unused(), {"shared": 3, "other": 9})
+
     def test_reserved_earmark_and_early_start(self):
         reserved = Allocation("reserved", "plan", 1, 5, 120)
         other = ("red", "gemini")
@@ -157,6 +173,17 @@ class Exploration(unittest.TestCase):
             self.assertEqual(trial.claim(minute, *other, CANDIDATE), "started")
             observe(trial, minute + 1, 10)
         self.assertEqual(trial.planner.unused()["shared"], 7)
+        self.assertEqual(trial.claim(299, *ROUTE, candidate("next")), "started")
+
+    def test_release_earmark_below_minimum_estimate(self):
+        other = ("red", "gemini")
+        limits = {ROUTE: Allocation("spare-only", "plan", 1, 3, 60),
+                  other: Allocation("reserved", "plan", 1, 4, 240)}
+        trial = self.ready(9, allocations=limits)
+        smaller = CANDIDATE.replace('"tokens": 3', '"tokens": 2')
+        for minute in (297, 298):
+            self.assertEqual(trial.claim(minute, *other, smaller), "started")
+            observe(trial, minute + 1, 9)
         self.assertEqual(trial.claim(299, *ROUTE, candidate("next")), "started")
 
     def test_independent_limits_across_concurrent_requests(self):
