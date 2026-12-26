@@ -9,7 +9,7 @@ from threading import Event
 from unittest.mock import patch
 
 from integrations.exograph.client.fixture_server import FixtureServer
-from workers.outage_drill import AFTER, BEFORE, LIMITS, NOTE, TTL, Drill, rehearse
+from workers.outage_drill import AFTER, BEFORE, LIMITS, NOTE, TTL, Drill
 
 
 class OutageTests(unittest.TestCase):
@@ -30,8 +30,10 @@ class OutageTests(unittest.TestCase):
 
     def test_drill(self):
         with patch("subprocess.run", wraps=subprocess.run) as launch:
-            rows = rehearse()
+            rows = self.worker.rehearse()
         self.assertEqual(launch.call_count, 6)
+        self.assertEqual(sum(row["requests"] for row in rows), len(self.server.seen))
+        self.assertTrue(all(row.keys() == rows[0].keys() for row in rows))
         self.assertEqual([r["reason"] for r in rows],
                          ["ok", "cached", "unavailable", "cooldown", "ok", "duplicate", "disabled"])
         healthy, warm, outage, cooling, recovered, duplicate, disabled = rows
@@ -151,6 +153,7 @@ class OutageTests(unittest.TestCase):
 
         row = worker.dispatch("late", owns=check)
         self.assertEqual((row["reason"], row["build"]), ("expired", "pass"))
+        self.assertEqual((row["second"], row["cache"], row["age"]), (TTL, "expired", TTL))
         self.assertEqual(worker.launched[-1].untrusted, ())
 
     def test_other_vault_cannot_reuse_warm_brief(self):

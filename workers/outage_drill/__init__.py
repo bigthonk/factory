@@ -6,9 +6,8 @@ import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from integrations.exograph.client.fixture_server import FixtureServer, VAULT, WORKERS
+from integrations.exograph.client.fixture_server import VAULT, WORKERS
 from integrations.exograph.preflight import Claim
 from integrations.exograph.worker_read import Result, preflight
 from integrations.exograph.worker_read.snapshot import note_path
@@ -104,24 +103,27 @@ class Drill:
 
     def dispatch(self, attempt, *, enabled=True, owns=lambda attempt: True):
         """Preflight once per new assignment. Launch is outside all memory retries."""
+        row = dict(attempt=attempt, second=self.now, cache="bypassed", age=None,
+                   reason="duplicate", coverage="unknown", requests=0, wait_ms=0,
+                   launches=0, brief=False, citation=None, build=None)
         if any(request.id == attempt for request in self.launched):
-            return dict(attempt=attempt, reason="duplicate", launches=0)
+            return row
         start = time.monotonic()
         count = len(self.server.seen)
         cache, age, result = self._prepare(attempt, enabled, owns)
-        row = dict(attempt=attempt, second=self.now, cache=cache, age=age,
-                   reason=result.reason, coverage=result.coverage,
+        checked = self.receipt.checked if self.receipt else self.now
+        row.update(cache=cache, age=age, reason=result.reason, coverage=result.coverage,
                    requests=len(self.server.seen) - count,
-                   wait_ms=round((time.monotonic() - start) * 1000, 2),
-                   launches=0, brief=False, citation=None, build=None)
+                   wait_ms=round((time.monotonic() - start) * 1000, 2))
         if not result.continue_task or owns(attempt) is not True:
             row["reason"] = "superseded"
             return row
 
         # The final ownership check may have crossed the expiry boundary.
-        if self.receipt is not None and not 0 <= self.now - self.receipt.checked < TTL:
+        if result.brief and not 0 <= self.now - checked < TTL:
             self.receipt = None
-            row.update(reason="expired", coverage="unknown")
+            row.update(second=self.now, age=self.now - checked, cache="expired",
+                       reason="expired", coverage="unknown")
             result = replace(result, brief="")
 
         request = Request(attempt, TASK["issue"], "default", "Check the export.",
@@ -138,30 +140,27 @@ class Drill:
             row["citation"] = citation
         return row
 
-
-def rehearse():
-    with TemporaryDirectory() as directory, FixtureServer() as server:
-        worker = Drill(server, Path(directory))
-        server.memory.notes[NOTE] = [BEFORE]
-        rows = [worker.dispatch("healthy")]
+    def rehearse(self):
+        self.server.memory.notes[NOTE] = [BEFORE]
+        rows = [self.dispatch("healthy")]
 
         def unavailable(handler, message):
-            server.reply(handler, 503)
+            self.server.reply(handler, 503)
             return True
 
-        server.intercept = unavailable
-        worker.now = TTL - 1
-        rows.append(worker.dispatch("warm"))
-        worker.now = TTL
-        rows.append(worker.dispatch("outage"))
-        worker.now += 1
-        rows.append(worker.dispatch("cooldown"))
+        self.server.intercept = unavailable
+        self.now = TTL - 1
+        rows.append(self.dispatch("warm"))
+        self.now = TTL
+        rows.append(self.dispatch("outage"))
+        self.now += 1
+        rows.append(self.dispatch("cooldown"))
 
-        server.memory.notes[NOTE] = [AFTER]
-        server.intercept = None
-        worker.now = TTL + LIMITS.cooldown_seconds
-        rows.append(worker.dispatch("recovery"))
-        rows.append(worker.dispatch("outage"))  # Redelivery after recovery
-        worker.now += 1
-        rows.append(worker.dispatch("disabled", enabled=False))
+        self.server.memory.notes[NOTE] = [AFTER]
+        self.server.intercept = None
+        self.now = TTL + LIMITS.cooldown_seconds
+        rows.append(self.dispatch("recovery"))
+        rows.append(self.dispatch("outage"))  # Redelivery after recovery
+        self.now += 1
+        rows.append(self.dispatch("disabled", enabled=False))
         return rows
