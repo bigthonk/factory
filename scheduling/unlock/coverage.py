@@ -122,7 +122,8 @@ class Evidence:
                 continue
 
             reasons[:] = [r for r in reasons if r["code"] not in
-                          ("no_capacity", "held_for_waiting_task")]
+                          ("no_capacity", "held_for_waiting_task", "over_budget")]
+            # Path holds use the whole budget, deferrals use the balance.
             affordable = codes.isdisjoint(("unknown_estimate", "over_budget"))
             if not self.approved(issue):
                 row["next_waited"] = task["waited"]
@@ -136,8 +137,9 @@ class Evidence:
             if not result["slots_left"]:
                 reasons.append(dispatch.reason("no_capacity", "Every worker slot is in use"))
             estimate, left = task["estimate"], result["budget_left"]
-            if affordable and left is not None and estimate > left:
-                reasons.append(dispatch.reason("over_budget", f"Estimate {estimate} exceeds {left} left"))
+            if left is not None and estimate is not None and estimate > left:
+                reasons.append(dispatch.reason("over_budget",
+                                               f"estimate {estimate} exceeds the {left} left"))
             if reasons:
                 if self.approved(issue) and affordable and task["waited"] >= patience:
                     holders.append((issue, "held_for_waiting_task"))

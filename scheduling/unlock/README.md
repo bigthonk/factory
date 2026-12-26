@@ -10,7 +10,7 @@ python3 -m unittest discover -s scheduling/unlock
 python3 -m scheduling.unlock.replay
 ```
 
-Expect 4, 17 and 24 tests respectively, all `OK`, then
+Expect 4, 17 and 25 tests respectively, all `OK`, then
 
 ```text
 Synthetic completion times (minutes)

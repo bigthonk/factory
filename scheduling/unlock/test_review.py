@@ -99,6 +99,15 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(reasons(result), {"a": ["over_budget"], "demo/b#1": ["review_busy"]})
         self.assertEqual((result["slots_left"], result["budget_left"]), (2, 1))
 
+    def test_over_budget_message_uses_balance_after_earlier_assignments(self):
+        queue = snapshot(task("a", estimate=2), task("b", estimate=5),
+                         capacity=2, budget_remaining=3)
+        review = evidence(queue)
+        review["free"]["gemini"] = 2
+        result = preview(queue, review)
+        self.assertEqual(result["budget_left"], 1)
+        self.assertEqual(result["deferred"], plan(queue)["deferred"])
+
     def test_claim_and_open_pr_scopes_are_unioned_without_consuming_extra_slots(self):
         queue = snapshot(task("a", reads=["src"]), task("b", reads=["docs"]),
                          task("pr"), task("c", writes=["lib/x"]), task("free"),
