@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from dataclasses import asdict, replace
@@ -23,8 +24,13 @@ from integrations.exograph.brief_candidates.export import (
     main,
     serialize_request,
 )
-from integrations.exograph.reconciliation.reader import located, locator
+from integrations.exograph.reconciliation.reader import Located, located, locator
 from integrations.exograph.worker_write.record import build, sha256
+
+
+def _synthetic_secret_tag():
+    """Build a secret-shaped negative-test token at runtime without a literal in source."""
+    return "".join(("sk", "-", "a1b2" * 5))
 
 
 def _project_fixture(folder, project, *, saved=None, context=None, scope=None,
@@ -33,7 +39,7 @@ def _project_fixture(folder, project, *, saved=None, context=None, scope=None,
     """Build an isolated audit export and args for one project, reusing a note if given."""
     seed = folder / f"seed-{project}"
     seed.mkdir(parents=True, exist_ok=True)
-    base_path, base_args = example(seed)
+    _, base_args = example(seed)
     if saved is None:
         saved, = base_args["records"]
         base_facts = next(iter(base_args["support"].values()))
@@ -102,6 +108,12 @@ class BriefExportTests(unittest.TestCase):
         self.context = self.facts.context
         self.manifest_path = self.root / "manifest.json"
 
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = main(argv)
+        return rc, buf.getvalue()
+
     def approve(self, path=None, args=None, reviewer="reviewer"):
         path = self.path if path is None else path
         args = self.args if args is None else args
@@ -113,6 +125,39 @@ class BriefExportTests(unittest.TestCase):
         approved, = propose(path, **args)
         self.assertEqual(approved.status, "approved")
         return approved, review
+
+    def _two_topic_args(self):
+        """Return `(path, args, other_name, other_saved, other_facts)` with two approved topics."""
+        other_note = dict(self.saved.candidate, topic="header", attempt="third", finding=LIMIT)
+        other_saved = located(build(other_note, sha256(other_note)), ACCESS.server)
+        other_name = opaque(ACCESS.project, locator(other_saved))
+        bundle = json.loads(self.path.read_text())
+        row = bundle[ACCESS.project]["audit"][0]
+        other_row = dict(
+            row, id=opaque(ACCESS.project, "use-header"), evidence=other_name,
+            actions=[dict(row["actions"][0], id=opaque(ACCESS.project, "edit-header"))],
+        )
+        bundle[ACCESS.project]["audit"].append(other_row)
+        self.path.write_text(json.dumps(bundle))
+
+        other_facts = replace(
+            self.facts, at_use=sha256(asdict(other_saved)),
+            context=replace(self.context, attempt="third"),
+        )
+        args = dict(
+            self.args,
+            records=(self.saved, other_saved),
+            support={self.name: self.facts, other_name: other_facts},
+            rules={
+                "buffer": self.args["rules"]["buffer"],
+                "header": Scope(("batch-export",), expires=20),
+            },
+            decisions={},
+        )
+        for res in propose(self.path, **args):
+            ev = json.loads(res.preview)["evidence"]
+            args["decisions"][ev] = Review("reviewer", "approve", res.digest)
+        return self.path, args, other_name, other_saved, other_facts
 
     def test_round_trip_review_preview_write_and_idempotent_replay(self):
         approved, _ = self.approve()
@@ -258,6 +303,86 @@ class BriefExportTests(unittest.TestCase):
         self.assertEqual((sym.status, sym.reason), ("unknown", "invalid_manifest"))
         self.assertFalse(sym.wrote)
 
+    def test_concurrent_different_projects_targeting_absent_manifest_serialized(self):
+        p1_path, p1_args, _ = _project_fixture(
+            self.root, "p1", saved=self.saved, context=self.context,
+            scope=self.args["rules"]["buffer"],
+        )
+        p2_path, p2_args, _ = _project_fixture(
+            self.root, "p2", saved=self.saved, context=self.context,
+            scope=self.args["rules"]["buffer"],
+        )
+        self.approve(p1_path, p1_args)
+        self.approve(p2_path, p2_args)
+
+        shared = self.root / "contested-manifest.json"
+        barrier = threading.Barrier(2)
+        results = {}
+
+        def worker(label, path, args):
+            barrier.wait()
+            results[label] = export_briefings(path, **args, existing=shared, write_to=shared)
+
+        t1 = threading.Thread(target=worker, args=("p1", p1_path, p1_args))
+        t2 = threading.Thread(target=worker, args=("p2", p2_path, p2_args))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        statuses = sorted((r.status, r.reason, r.wrote) for r in results.values())
+        self.assertEqual(
+            statuses,
+            [("ok", "exported", True), ("withheld", "manifest_scope_mismatch", False)],
+        )
+        winner = "p1" if results["p1"].wrote else "p2"
+        on_disk = json.loads(shared.read_text())
+        self.assertEqual(on_disk["project"], winner)
+
+    def test_distinct_write_target_updates_withdrawn_and_protects_missing(self):
+        self.approve()
+        manifest_a = self.root / "manifest-a.json"
+        manifest_b = self.root / "manifest-b.json"
+
+        # Manifest A is an empty valid manifest; Manifest B holds the approved entry.
+        empty_res = export_briefings(
+            self.path, **dict(self.args, decisions={}), existing=manifest_a, write_to=manifest_a)
+        self.assertTrue(empty_res.wrote)
+        self.assertEqual(json.loads(manifest_a.read_text())["entries"], [])
+
+        b_res = export_briefings(self.path, **self.args, existing=manifest_b, write_to=manifest_b)
+        self.assertTrue(b_res.wrote)
+        self.assertEqual(len(json.loads(manifest_b.read_text())["entries"]), 1)
+
+        # Withdrawing approval with existing=A and write_to=B must still update B!
+        withdrawn_b = export_briefings(
+            self.path, **dict(self.args, decisions={}), existing=manifest_a, write_to=manifest_b)
+        self.assertEqual((withdrawn_b.status, withdrawn_b.reason), ("ok", "no_eligible_entries"))
+        self.assertFalse(withdrawn_b.diff["changed"])  # Relative to A (both empty).
+        self.assertTrue(withdrawn_b.wrote)             # B changed from 1 entry to 0.
+        self.assertEqual(json.loads(manifest_b.read_text())["entries"], [])
+
+        # Inverse case: restore two-topic manifest on B, omit second handoff from audit,
+        # diff against empty A, write to B -> B's unexpired entry must be protected!
+        _, two_args, _, _, _ = self._two_topic_args()
+        export_briefings(self.path, **two_args, existing=manifest_b, write_to=manifest_b)
+        b_before = manifest_b.read_bytes()
+
+        bundle = json.loads(self.path.read_text())
+        bundle[ACCESS.project]["audit"] = [bundle[ACCESS.project]["audit"][0]]
+        self.path.write_text(json.dumps(bundle))
+        one_only = dict(
+            two_args,
+            records=(self.saved,),
+            support={self.name: self.facts},
+            decisions={self.name: two_args["decisions"][self.name]},
+        )
+        protected = export_briefings(
+            self.path, **one_only, existing=manifest_a, write_to=manifest_b)
+        self.assertEqual((protected.status, protected.reason), ("unknown", "missing_candidate"))
+        self.assertFalse(protected.wrote)
+        self.assertEqual(manifest_b.read_bytes(), b_before)
+
     def test_changed_revision_invalidates_and_reapproval_updates(self):
         self.approve()
         export_briefings(self.path, **self.args, existing=self.manifest_path,
@@ -381,7 +506,7 @@ class BriefExportTests(unittest.TestCase):
                                                       issue="12", capability="streaming")}),
             ("capability_to_issue_swap", {"buffer": Scope(("batch-export", "nested"), 20,
                                                           issue="12", capability=None)}),
-            ("secret_like_tag", {"buffer": Scope(("batch-export", "nested", "sk-1234567890abcdef1234"),
+            ("secret_like_tag", {"buffer": Scope(("batch-export", "nested", _synthetic_secret_tag()),
                                                  20, capability="streaming")}),
         )
         for label, bad_narrow in ambiguous_cases:
@@ -445,7 +570,7 @@ class BriefExportTests(unittest.TestCase):
                 (dict(authorized=None), ("unknown", "access_unknown")),
                 (dict(project="p0"), ("withheld", "fixture")),
                 (dict(repository="*"), ("withheld", "invalid_repository")),
-                (dict(vault="sk-1234567890abcdef1234"), ("withheld", "invalid_vault")),
+                (dict(vault=_synthetic_secret_tag()), ("withheld", "invalid_vault")),
             ):
                 res = export_briefings(
                     self.path, **dict(self.args, access=replace(ACCESS, **change)),
@@ -456,12 +581,15 @@ class BriefExportTests(unittest.TestCase):
                 self.assertIsNone(res.diff)
                 self.assertFalse(res.wrote)
 
-        # Missing inventory or incomplete support returns `unknown`, never drops manifest entries.
+        # Missing inventory, incomplete support, or malformed decision returns `unknown`
+        # and never drops existing manifest entries.
         missing_cases = (
             dict(records=None),
             dict(support={}),
             dict(support={self.name: replace(self.facts, current=None)}),
             dict(support={self.name: replace(self.facts, context=replace(self.context, sources={}))}),
+            dict(decisions={self.name: None}),
+            dict(decisions={self.name: Review("reviewer", "approve", "malformed")}),
         )
         for changes in missing_cases:
             res = export_briefings(
@@ -529,16 +657,17 @@ class BriefExportTests(unittest.TestCase):
         self.assertIsNone(ambiguous.manifest)
 
     def test_no_private_text_identities_or_secrets_in_output(self):
-        private_server = "https://private-host.internal/exograph-secret-endpoint"
-        reviewer_name = "person:alice-private-reviewer"
-        saved_on_private = located(self.saved, private_server)
+        fictional_host = "vault.example"
+        fictional_server = "https://" + fictional_host + "/memory-endpoint"
+        reviewer_alias = "person:reviewer-sample-01"
+        saved_on_host = located(self.saved, fictional_server)
         p_path, p_args, _ = _project_fixture(
-            self.root, "p3", saved=saved_on_private,
-            context=replace(self.context, approvers=frozenset({reviewer_name})),
+            self.root, "p3", saved=saved_on_host,
+            context=replace(self.context, approvers=frozenset({reviewer_alias})),
             scope=self.args["rules"]["buffer"],
-            server=private_server,
+            server=fictional_server,
         )
-        self.approve(p_path, p_args, reviewer=reviewer_name)
+        self.approve(p_path, p_args, reviewer=reviewer_alias)
         manifest_path = self.root / "clean-manifest.json"
         res = export_briefings(p_path, **p_args, existing=manifest_path, write_to=manifest_path)
         self.assertEqual((res.status, res.reason), ("ok", "exported"))
@@ -554,9 +683,9 @@ class BriefExportTests(unittest.TestCase):
             self.saved.candidate["rationale"],
             self.saved.candidate["path"],
             self.context.actor,
-            reviewer_name,
-            private_server,
-            "private-host.internal",
+            reviewer_alias,
+            fictional_server,
+            fictional_host,
             str(self.root),
             "check-1",
             "harness",
@@ -565,21 +694,15 @@ class BriefExportTests(unittest.TestCase):
             with self.subTest(forbidden=secret):
                 self.assertNotIn(secret, blob)
 
-    def test_cli_preview_write_narrow_and_demo(self):
+    def test_cli_preview_write_narrow_rejections_and_parity(self):
         self.approve()
         req_path = self.root / "request.json"
         req_data = serialize_request(export_path=self.path.name, **self.args)
         req_path.write_text(json.dumps(req_data), encoding="utf-8")
 
-        def run_cli(argv):
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = main(argv)
-            return rc, buf.getvalue()
-
         # Preview does not create manifest file.
-        rc, out = run_cli(["preview", "--input", str(req_path),
-                           "--manifest", str(self.manifest_path)])
+        rc, out = self.run_cli(["preview", "--input", str(req_path),
+                                "--manifest", str(self.manifest_path)])
         self.assertEqual(rc, 0)
         payload = json.loads(out)
         self.assertEqual(payload["status"], "ok")
@@ -590,21 +713,22 @@ class BriefExportTests(unittest.TestCase):
         self.assertNotIn(str(self.root), out)
 
         # Write creates manifest file, replay write is idempotent.
-        rc, out = run_cli(["write", "--input", str(req_path),
-                           "--manifest", str(self.manifest_path)])
+        rc, out = self.run_cli(["write", "--input", str(req_path),
+                                "--manifest", str(self.manifest_path)])
         self.assertEqual(rc, 0)
         self.assertTrue(json.loads(out)["wrote"])
         self.assertTrue(self.manifest_path.exists())
+        before = self.manifest_path.read_bytes()
 
-        rc, out = run_cli(["write", "--input", str(req_path),
-                           "--manifest", str(self.manifest_path)])
+        rc, out = self.run_cli(["write", "--input", str(req_path),
+                                "--manifest", str(self.manifest_path)])
         self.assertEqual(rc, 0)
         replay = json.loads(out)
         self.assertFalse(replay["wrote"])
         self.assertFalse(replay["diff"]["changed"])
 
         # CLI narrowing succeeds; CLI widening exits 1 (withheld) without modifying manifest.
-        rc, out = run_cli([
+        rc, out = self.run_cli([
             "preview", "--input", str(req_path), "--manifest", str(self.manifest_path),
             "--narrow-topic", "buffer", "--require", "batch-export", "--require", "nested",
             "--expires", "15",
@@ -615,39 +739,100 @@ class BriefExportTests(unittest.TestCase):
         self.assertEqual(narrow_out["manifest"]["entries"][0]["audience"]["requires"],
                          ["batch-export", "nested"])
 
-        rc, out = run_cli([
+        rc, out = self.run_cli([
             "write", "--input", str(req_path), "--manifest", str(self.manifest_path),
             "--narrow-topic", "buffer", "--expires", "30",
         ])
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(out)["reason"], "widened_scope")
-        self.assertEqual(json.loads(self.manifest_path.read_text())["entries"][0]["expires"], 20)
+        self.assertEqual(self.manifest_path.read_bytes(), before)
 
-        # CLI missing request exits 2 (unknown).
-        rc, out = run_cli(["preview", "--input", str(self.root / "missing.json")])
+        # B1 regression: CLI cannot widen an explicitly narrowed request.
+        narrow_req = self.root / "narrow-request.json"
+        narrow_data = serialize_request(
+            export_path=self.path.name,
+            **self.args,
+            narrow={"buffer": Scope(("batch-export", "nested"), expires=15, capability="streaming")},
+        )
+        narrow_req.write_text(json.dumps(narrow_data), encoding="utf-8")
+        for extra in (
+            ["--require", "batch-export", "--expires", "19"],
+            ["--require", "batch-export"],
+            ["--expires", "19"],
+        ):
+            with self.subTest(widen_request=extra):
+                rc, out = self.run_cli([
+                    "write", "--input", str(narrow_req), "--manifest", str(self.manifest_path),
+                    "--narrow-topic", "buffer", *extra,
+                ])
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(out)["reason"], "widened_scope")
+                self.assertEqual(self.manifest_path.read_bytes(), before)
+
+        # S1 regression: repeated scalar CLI selectors are rejected as ambiguous.
+        for bad_flags in (
+            ["--narrow-topic", "buffer", "--issue", "12", "--issue", "13"],
+            ["--narrow-topic", "buffer", "--capability", "streaming", "--capability", "chunked"],
+            ["--narrow-topic", "buffer", "--expires", "15", "--expires", "12"],
+            ["--narrow-topic", "buffer", "--narrow-topic", "header"],
+            ["--narrow-topic", "buffer", "--capability", "streaming", "--issue", "12"],
+        ):
+            with self.subTest(repeated_scalar=bad_flags):
+                rc, out = self.run_cli([
+                    "preview", "--input", str(req_path), "--manifest", str(self.manifest_path),
+                    *bad_flags,
+                ])
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(out)["reason"], "ambiguous_scope")
+
+        # B4 regression: malformed serialized decisions (null or missing digest) exit 2
+        # as `unknown/invalid_request` and never delete an existing approval.
+        for bad_decision in (
+            None,
+            dict(reviewer="reviewer", decision="approve"),
+            dict(reviewer="reviewer", decision="approve", digest="not-a-digest"),
+        ):
+            with self.subTest(bad_decision=bad_decision):
+                corrupt_req = self.root / "corrupt-decision.json"
+                corrupt_data = json.loads(json.dumps(req_data))
+                corrupt_data["decisions"][self.name] = bad_decision
+                corrupt_req.write_text(json.dumps(corrupt_data), encoding="utf-8")
+                rc, out = self.run_cli([
+                    "write", "--input", str(corrupt_req), "--manifest", str(self.manifest_path),
+                ])
+                self.assertEqual(rc, 2)
+                self.assertEqual(json.loads(out)["status"], "unknown")
+                self.assertEqual(json.loads(out)["reason"], "invalid_request")
+                self.assertEqual(self.manifest_path.read_bytes(), before)
+
+        # S4 regression: direct API vs CLI parity when `saved.record.author` is tampered.
+        tampered_saved = Located(
+            self.saved.key,
+            self.saved.candidate,
+            replace(self.saved.record, author="agent:other-writer"),
+            self.saved.server,
+        )
+        tampered_args = dict(self.args, records=(tampered_saved,))
+        direct_res = export_briefings(self.path, **tampered_args, existing=self.manifest_path)
+        self.assertEqual((direct_res.status, direct_res.reason), ("unknown", "unavailable"))
+
+        tampered_req = self.root / "tampered-record.json"
+        tampered_req.write_text(
+            json.dumps(serialize_request(export_path=self.path.name, **tampered_args)),
+            encoding="utf-8",
+        )
+        rc, out = self.run_cli([
+            "write", "--input", str(tampered_req), "--manifest", str(self.manifest_path),
+        ])
         self.assertEqual(rc, 2)
         self.assertEqual(json.loads(out)["status"], "unknown")
+        self.assertEqual(json.loads(out)["reason"], "unavailable")
+        self.assertEqual(self.manifest_path.read_bytes(), before)
 
-        # Built-in synthetic demo exits 0 and prints fixed-label JSON lines without prose.
-        rc, out = run_cli(["demo"])
-        self.assertEqual(rc, 0)
-        lines = [json.loads(line) for line in out.strip().splitlines()]
-        self.assertEqual(len(lines), 9)
-        self.assertNotIn(FIX, out)
-
-        # Direct demo() call in isolated directory also succeeds.
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            demo(self.root / "demo-direct")
-        self.assertEqual(len(buf.getvalue().strip().splitlines()), 9)
-
-        # CLI ambiguous flags (both capability and issue) exit 1 without changing manifest.
-        rc, out = run_cli([
-            "preview", "--input", str(req_path), "--manifest", str(self.manifest_path),
-            "--narrow-topic", "buffer", "--capability", "streaming", "--issue", "12",
-        ])
-        self.assertEqual(rc, 1)
-        self.assertEqual(json.loads(out)["reason"], "ambiguous_scope")
+        # CLI missing request exits 2 (unknown).
+        rc, out = self.run_cli(["preview", "--input", str(self.root / "missing.json")])
+        self.assertEqual(rc, 2)
+        self.assertEqual(json.loads(out)["status"], "unknown")
 
         # CLI denied access exits 1 without opening export or manifest.
         denied_req = self.root / "denied-request.json"
@@ -656,52 +841,49 @@ class BriefExportTests(unittest.TestCase):
             **dict(self.args, access=replace(ACCESS, authorized=False)),
         )
         denied_req.write_text(json.dumps(denied_data), encoding="utf-8")
-        rc, out = run_cli(["preview", "--input", str(denied_req),
-                           "--manifest", str(self.root / "never-opened.json")])
+        rc, out = self.run_cli(["preview", "--input", str(denied_req),
+                                "--manifest", str(self.root / "never-opened.json")])
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(out)["reason"], "denied")
 
-    def test_multi_topic_partial_missing_and_non_opaque_reference(self):
-        # Add a second distinct topic ("header") in the same project export.
-        other_note = dict(self.saved.candidate, topic="header", attempt="third", finding=LIMIT)
-        other_saved = located(build(other_note, sha256(other_note)), ACCESS.server)
-        other_name = opaque(ACCESS.project, locator(other_saved))
-        bundle = json.loads(self.path.read_text())
-        row = bundle[ACCESS.project]["audit"][0]
-        other_row = dict(
-            row, id=opaque(ACCESS.project, "use-header"), evidence=other_name,
-            actions=[dict(row["actions"][0], id=opaque(ACCESS.project, "edit-header"))],
-        )
-        bundle[ACCESS.project]["audit"].append(other_row)
-        self.path.write_text(json.dumps(bundle))
+        # Built-in synthetic demo exits 0 and prints fixed-label JSON lines without prose.
+        rc, out = self.run_cli(["demo"])
+        self.assertEqual(rc, 0)
+        lines = [json.loads(line) for line in out.strip().splitlines()]
+        self.assertEqual(len(lines), 9)
+        self.assertNotIn(FIX, out)
 
-        other_facts = replace(
-            self.facts, at_use=sha256(asdict(other_saved)),
-            context=replace(self.context, attempt="third"),
-        )
-        args = dict(
-            self.args,
-            records=(self.saved, other_saved),
-            support={self.name: self.facts, other_name: other_facts},
-            rules={
-                "buffer": self.args["rules"]["buffer"],
-                "header": Scope(("batch-export",), expires=20),
-            },
-            decisions={},
-        )
-        for res in propose(self.path, **args):
-            ev = json.loads(res.preview)["evidence"]
-            args["decisions"][ev] = Review("reviewer", "approve", res.digest)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            demo(self.root / "demo-direct")
+        self.assertEqual(len(buf.getvalue().strip().splitlines()), 9)
 
+    def test_multi_topic_incomplete_missing_attribution_and_non_opaque(self):
+        path, args, other_name, _, other_facts = self._two_topic_args()
+
+        # B2 regression: omitting support for one topic fails closed as `unknown`
+        # even when exporting to a brand-new manifest.
+        fresh_manifest = self.root / "fresh-incomplete.json"
+        incomplete = export_briefings(
+            path, **dict(args, support={self.name: self.facts}),
+            existing=fresh_manifest, write_to=fresh_manifest,
+        )
+        self.assertEqual((incomplete.status, incomplete.reason), ("unknown", "support_missing"))
+        self.assertIsNone(incomplete.manifest)
+        self.assertFalse(incomplete.wrote)
+        self.assertFalse(fresh_manifest.exists())
+
+        # Complete evaluation writes both entries.
         both = export_briefings(
-            self.path, **args, existing=self.manifest_path, write_to=self.manifest_path)
+            path, **args, existing=self.manifest_path, write_to=self.manifest_path)
         self.assertEqual((both.status, both.reason), ("ok", "exported"))
         self.assertEqual(len(both.manifest["entries"]), 2)
         self.assertTrue(both.wrote)
+        before = self.manifest_path.read_bytes()
 
         # Withdrawing only "header" keeps "buffer" unchanged and removes only "header".
         one_withdrawn = dict(args, decisions={self.name: args["decisions"][self.name]})
-        partial = export_briefings(self.path, **one_withdrawn, existing=self.manifest_path)
+        partial = export_briefings(path, **one_withdrawn, existing=self.manifest_path)
         self.assertEqual((partial.status, partial.reason), ("ok", "exported"))
         self.assertEqual(len(partial.manifest["entries"]), 1)
         self.assertEqual(len(partial.diff["unchanged"]), 1)
@@ -709,13 +891,19 @@ class BriefExportTests(unittest.TestCase):
         self.assertEqual(partial.diff["removed"][0]["topic"], "header")
         self.assertEqual(partial.diff["removed"][0]["reason"], "withdrawn")
 
-        # Missing support for an existing unexpired entry fails closed as `unknown`.
-        missing_one = dict(args, support={self.name: self.facts})
-        unknown_res = export_briefings(
-            self.path, **missing_one, existing=self.manifest_path, write_to=self.manifest_path)
-        self.assertEqual((unknown_res.status, unknown_res.reason), ("unknown", "support_missing"))
-        self.assertFalse(unknown_res.wrote)
-        self.assertEqual(len(json.loads(self.manifest_path.read_text())["entries"]), 2)
+        # S2 regression: distinct negative reasons are attributed per evidence, never merged.
+        dual_negative = dict(
+            args,
+            support={self.name: self.facts, other_name: replace(other_facts, conflicted=True)},
+            decisions={
+                self.name: replace(args["decisions"][self.name], decision="reject"),
+                other_name: args["decisions"][other_name],
+            },
+        )
+        attributed = export_briefings(path, **dual_negative, existing=self.manifest_path)
+        self.assertEqual((attributed.status, attributed.reason), ("ok", "no_eligible_entries"))
+        by_topic = {row["topic"]: row["reason"] for row in attributed.diff["removed"]}
+        self.assertEqual(by_topic, {"buffer": "rejected", "header": "ineligible_support"})
 
         # Unauthorized reviewer's reject is reported as `invalid_review`, not `rejected`.
         bad_rev = dict(
@@ -725,9 +913,29 @@ class BriefExportTests(unittest.TestCase):
                 other_name: Review("outsider", "reject", args["decisions"][other_name].digest),
             },
         )
-        invalid_rev = export_briefings(self.path, **bad_rev, existing=self.manifest_path)
+        invalid_rev = export_briefings(path, **bad_rev, existing=self.manifest_path)
         self.assertEqual(invalid_rev.status, "ok")
         self.assertEqual(invalid_rev.diff["removed"][0]["reason"], "invalid_review")
+
+        # S3 regression: omitting an unexpired candidate from the audit returns `unknown`
+        # rather than misclassifying the disappearance as a withdrawal.
+        truncated_path = self.root / "truncated-export.json"
+        bundle = json.loads(path.read_text())
+        bundle[ACCESS.project]["audit"] = [bundle[ACCESS.project]["audit"][0]]
+        truncated_path.write_text(json.dumps(bundle))
+        truncated_args = dict(
+            args,
+            records=(self.saved,),
+            support={self.name: self.facts},
+            decisions={self.name: args["decisions"][self.name]},
+        )
+        missing_cand = export_briefings(
+            truncated_path, **truncated_args,
+            existing=self.manifest_path, write_to=self.manifest_path,
+        )
+        self.assertEqual((missing_cand.status, missing_cand.reason), ("unknown", "missing_candidate"))
+        self.assertFalse(missing_cand.wrote)
+        self.assertEqual(self.manifest_path.read_bytes(), before)
 
         # Hand-crafted export with non-opaque assessment ID is rejected to prevent leakage.
         non_opaque_dir = self.root / "non-opaque"

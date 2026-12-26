@@ -43,12 +43,35 @@ export command or Python API in [export.py](export.py) to produce a minimal
 `brief-manifest-v1` record that a launcher can look up without embedding note
 prose in its configuration.
 
+First, have the trusted launcher serialize its local inputs into a private
+`brief-export-request-v1` JSON file (store it with mode `0600` in a private
+directory; the request file contains private candidate records and review
+metadata and must never be committed or shared):
+
+```python
+import json, os
+from integrations.exograph.brief_candidates.export import serialize_request
+
+payload = serialize_request(
+    export_path=export_path, access=access, now=10,
+    records=approved_records, support=inventory,
+    rules=rules, decisions=latest_reviews,
+)
+fd = os.open("request.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    json.dump(payload, stream)
+```
+
+Then preview or explicitly write the local manifest:
+
 ```sh
 # Read-only idempotent preview diff (writes nothing):
 python3 -m integrations.exograph.brief_candidates.export preview \
   --input request.json --manifest manifest.json
 
-# Optional export-time narrowing (strictly equal or narrower than approved scope):
+# Optional export-time narrowing (strictly equal or narrower than approved scope;
+# scalar selectors such as --issue, --capability, --expires and --narrow-topic
+# may each appear at most once):
 python3 -m integrations.exograph.brief_candidates.export preview \
   --input request.json --manifest manifest.json \
   --narrow-topic buffer --require batch-export --require nested --expires 15
@@ -100,24 +123,33 @@ prose, raw reviewer name, raw service URL/hostname or execution permission
   `changed: false` and byte-identical manifest content.
 - **Narrowing vs rejection**: Export-time narrowing may add required tags,
   narrow a project-wide scope to one `capability` or `issue`, or shorten
-  `expires`. Widening any field (`widened_scope`) or supplying ambiguous
-  selectors, wildcards, secret-like tags or colliding approved candidates for
-  the same topic/evidence (`ambiguous_scope`) is rejected with `withheld`.
+  `expires`. CLI narrowing flags also cannot widen restrictions already present
+  in the serialized request. Widening any field (`widened_scope`) or supplying
+  ambiguous/repeated scalar selectors, wildcards, secret-like tags or colliding
+  approved candidates for the same topic/evidence (`ambiguous_scope`) is
+  rejected with `withheld`.
 - **Withdrawn, rejected, expired or stale approvals**: Removing a decision,
   recording a rejection, reaching `now >= expires` or changing the revision
-  removes eligibility in the diff (`removed` with reason) without touching any
-  live configuration.
+  removes eligibility in the diff (`removed` with per-evidence reason) without
+  touching any live configuration.
 - **Access boundaries and missing vs negative results**:
-  - `ok` (CLI exit `0`): complete evaluation with `manifest` and `diff`.
+  - `ok` (CLI exit `0`): complete evaluation of every handoff with `manifest`
+    and `diff`. Any incomplete handoff fails closed as `unknown` rather than
+    returning a partial manifest.
   - `withheld` (CLI exit `1`): negative result (`denied`, `fixture`,
     `invalid_repository`, `invalid_vault`, `widened_scope`, `ambiguous_scope`,
-    `manifest_scope_mismatch`, `non_opaque_reference`). Access and boundary
-    denials occur before opening the audit export or manifest file.
+    `manifest_scope_mismatch`, `non_opaque_reference`). Preliminary `Access`
+    checks (`authorized`, `project`, `repository`, `vault`) reject before
+    opening the audit export or any manifest file; cross-project manifest
+    checks (`manifest_scope_mismatch`) inspect the target manifest file after
+    preliminary access succeeds and before reading the audit export or writing.
   - `unknown` (CLI exit `2`): missing or unusable data (`access_unknown`,
     `inventory_missing`, `unavailable`, `no_linked_handoffs`,
     `support_missing`, `support_incomplete`, `verification_missing`,
-    `invalid_manifest`, `invalid_request`). Missing data never drops existing
-    unexpired manifest entries or masquerades as a negative withdrawal.
+    `missing_candidate`, `invalid_decision`, `invalid_manifest`,
+    `invalid_request`). Missing data, malformed review entries, or unexplained
+    disappearance of an unexpired candidate from the audit never drop existing
+    manifest entries or masquerade as a withdrawal.
 
 ## Connect the existing workflow
 
@@ -202,7 +234,11 @@ It assumes one stable locator per evidence version and one actor per alias.
 Exported manifests are local, single-project files with empty permissions;
 export never modifies live launcher configuration, never fetches or embeds
 note prose, and cannot detect out-of-band deletions or edits unless re-run
-with fresh inputs. A launcher consuming a manifest must independently verify
-current access, commit revision, expiration, and `record_digest` when looking
-up `references.handoff`.
+with fresh inputs. Explicit `write` serializes local writers on one host using
+a private sibling advisory lock file (`fcntl.flock` on POSIX) and re-validates
+the destination boundary before atomic replacement; advisory locks do not
+coordinate across network filesystems or non-cooperating external writers.
+A launcher consuming a manifest must independently verify current access,
+commit revision, expiration, and `record_digest` when looking up
+`references.handoff`.
 No service, deployment, model or real worker was exercised.

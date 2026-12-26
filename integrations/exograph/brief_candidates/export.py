@@ -1,9 +1,9 @@
 """Export approved briefing proposals into a revision-bound launcher manifest.
 
 Preview is the default and writes nothing. Writing requires an explicit opt-in
-and only updates the target local manifest file atomically with 0600 mode.
-No note prose, raw reviewer identities, raw service endpoints or live
-configuration files are written or modified.
+and updates the target local manifest file atomically with 0600 mode under a
+single-host POSIX advisory lock. No note prose, raw reviewer identities, raw
+service endpoints or live configuration files are written or modified.
 """
 import argparse
 import json
@@ -12,17 +12,25 @@ import re
 import stat
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
+
 from integrations.exograph import policy
+from integrations.exograph.append import Record
 from integrations.exograph.audit_export import check_project, opaque
 from integrations.exograph.brief_candidates import Access, Review, Scope, Support, propose
-from integrations.exograph.reconciliation.reader import located
-from integrations.exograph.worker_write.record import APPROVAL, build, canonical, sha256
+from integrations.exograph.reconciliation.reader import Located
+from integrations.exograph.worker_write.record import sha256
 from integrations.exograph.worker_write.settings import SLUG
 from integrations.exograph.worker_write.task import COMMIT, ISSUE, decode
+from metrics.handoff_audit import audit, inputs
 
 MANIFEST_KIND = "brief-manifest-v1"
 ENTRY_KIND = "brief-entry-v1"
@@ -36,6 +44,7 @@ REVIEW_KEYS = {
     "decision", "reviewer_digest", "proposal_digest", "export_digest",
     "assessment", "accepted_issue", "attempt",
 }
+SCALAR_NARROW_FLAGS = frozenset({"narrow_topic", "capability", "issue", "expires"})
 
 
 @dataclass(frozen=True)
@@ -115,18 +124,38 @@ def _check_access(access):
     return None
 
 
+def _validate_decisions(decisions):
+    """Reject structurally malformed review entries before reconciliation.
+
+    Unusable decision data must return `unknown` rather than deleting an
+    existing approval as if it were an intentional withdrawal.
+    """
+    if type(decisions) is not dict:
+        return ExportResult("unknown", "unavailable")
+    for name, rev in decisions.items():
+        if (type(name) is not str or not name
+                or type(rev) is not Review
+                or type(rev.reviewer) is not str or not rev.reviewer
+                or type(rev.decision) is not str or rev.decision not in ("approve", "reject")
+                or not _is_digest(rev.digest)):
+            return ExportResult("unknown", "invalid_decision")
+    return None
+
+
+def _valid_target_scope(target):
+    return (type(target) is Scope
+            and not (target.issue is not None and target.capability is not None)
+            and target.valid()
+            and all(_valid_tag(tag) for tag in target.requires)
+            and (target.capability is None or _valid_tag(target.capability)))
+
+
 def _check_narrowing(approved, target):
     """Validate that `target` equals or strictly narrows `approved`.
 
     Returns None when valid, or an error reason string when ambiguous/widened.
     """
-    if type(target) is not Scope:
-        return "ambiguous_scope"
-    if target.issue is not None and target.capability is not None:
-        return "ambiguous_scope"
-    if (not target.valid()
-            or not all(_valid_tag(tag) for tag in target.requires)
-            or (target.capability is not None and not _valid_tag(target.capability))):
+    if not _valid_target_scope(target):
         return "ambiguous_scope"
     if not set(approved.requires).issubset(set(target.requires)):
         return "widened_scope"
@@ -149,11 +178,7 @@ def _validate_narrow_map(rules, narrow):
     for topic, target in narrow.items():
         if not _valid_tag(topic) or topic not in rules:
             return ExportResult("withheld", "ambiguous_scope")
-        if (type(target) is not Scope
-                or (target.issue is not None and target.capability is not None)
-                or not target.valid()
-                or not all(_valid_tag(tag) for tag in target.requires)
-                or (target.capability is not None and not _valid_tag(target.capability))):
+        if not _valid_target_scope(target):
             return ExportResult("withheld", "ambiguous_scope")
         approved = rules[topic]
         if type(approved) is not Scope or not approved.valid():
@@ -315,6 +340,35 @@ def _load_existing(existing, access):
     return "present", entries, None
 
 
+def _audit_handoff_evidence(path, project, now):
+    """Return `(export_digest, evidence_order)` matching `propose`'s handoff iteration.
+
+    Returns `(None, None)` if the audit export cannot be read or validated.
+    """
+    try:
+        bundle = inputs.load(path, project)
+        report = audit.build(bundle, 0, now, now)
+        if any(row.get("captured", row["minute"]) > now
+               for stream in bundle.values() for row in stream):
+            raise ValueError
+        order = []
+        for issue in report["issues"]:
+            for attempt in issue["attempts"]:
+                for pair in attempt["handoffs"]:
+                    n = pair["audit_row"]
+                    if n is not None:
+                        order.append(bundle["audit"][n - 1]["evidence"])
+                    elif pair["evidence"] is not None:
+                        m, position = pair["evidence"]
+                        order.append(bundle["memory"][m - 1]["evidence"][position - 1])
+                    else:
+                        order.append(None)
+        return sha256(bundle), tuple(order)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError,
+            RecursionError, OverflowError):
+        return None, None
+
+
 def _build_entry(result, access, decisions, narrow, now):
     """Turn one approved `propose` result into a minimal revision-bound entry.
 
@@ -371,10 +425,7 @@ def _build_entry(result, access, decisions, narrow, now):
         raw_scope["issue"],
         raw_scope["capability"],
     )
-    if (not approved_scope.valid()
-            or not all(_valid_tag(tag) for tag in approved_scope.requires)
-            or (approved_scope.capability is not None
-                and not _valid_tag(approved_scope.capability))):
+    if not _valid_target_scope(approved_scope):
         return "withheld", "ambiguous_scope"
 
     effective = approved_scope
@@ -441,8 +492,20 @@ def _summary_for_diff(entry):
     )
 
 
-def _removal_reason(entry, *, now, pending_by_evidence, expired_evidence, decisions,
-                    withheld_reasons):
+def _check_protected_entries(entries_by_id, proposed_by_id, evaluated_evidence, now, outcomes):
+    """Fail closed as `unknown` if an unexpired existing entry vanished unevaluated."""
+    for eid, old in entries_by_id.items():
+        if eid in proposed_by_id:
+            continue
+        if now >= old["expires"]:
+            continue
+        if old["references"]["evidence"] not in evaluated_evidence:
+            return ExportResult("unknown", "missing_candidate", outcomes=tuple(outcomes))
+    return None
+
+
+def _removal_reason(entry, *, now, pending_by_evidence, withheld_by_evidence,
+                    expired_evidence, decisions):
     evidence = entry["references"]["evidence"]
     if now >= entry["expires"] or evidence in expired_evidence:
         return "expired"
@@ -453,17 +516,16 @@ def _removal_reason(entry, *, now, pending_by_evidence, expired_evidence, decisi
         if len(reasons) == 1:
             return next(iter(reasons))
         return "review_mismatch"
-    if len(withheld_reasons) == 1:
-        return next(iter(withheld_reasons))
-    if withheld_reasons:
+    if evidence in withheld_by_evidence:
+        reasons = withheld_by_evidence[evidence]
+        if len(reasons) == 1:
+            return next(iter(reasons))
         return "withheld"
-    if evidence not in decisions:
-        return "withdrawn"
     return "not_eligible"
 
 
 def _build_diff(existing_state, existing_by_id, proposed_by_id, *, now,
-                pending_by_evidence, expired_evidence, decisions, withheld_reasons):
+                pending_by_evidence, withheld_by_evidence, expired_evidence, decisions):
     added, updated, removed, unchanged = [], [], [], []
     for eid in sorted(proposed_by_id):
         entry = proposed_by_id[eid]
@@ -501,8 +563,8 @@ def _build_diff(existing_state, existing_by_id, proposed_by_id, *, now,
             expires=old["expires"],
             reason=_removal_reason(
                 old, now=now, pending_by_evidence=pending_by_evidence,
+                withheld_by_evidence=withheld_by_evidence,
                 expired_evidence=expired_evidence, decisions=decisions,
-                withheld_reasons=withheld_reasons,
             ),
         ))
     return dict(
@@ -513,6 +575,33 @@ def _build_diff(existing_state, existing_by_id, proposed_by_id, *, now,
         removed=removed,
         unchanged=unchanged,
     )
+
+
+@contextmanager
+def _manifest_lock(path):
+    """Serialize local manifest writers on one host via a private POSIX flock."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.parent / f".{target.name}.lock"
+    if lock_path.is_symlink():
+        raise OSError("refusing symlink lockfile")
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(lock_path), flags, 0o600)
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError("lockfile is not a regular file")
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def _write_private(path, manifest):
@@ -543,15 +632,19 @@ def export_briefings(path, *, access, now, records, support, rules, decisions,
                      existing=None, narrow=None, write_to=None):
     """Build a revision-bound manifest and preview diff from `propose` results.
 
-    Preserves access boundaries by validating `access` before reading any file.
-    Distinguishes missing data (`unknown`) from negative results (`withheld`).
-    Writes nothing unless `write_to` is explicitly provided and status is `ok`.
+    Checks `access` and request collections before opening any file, validates
+    any existing manifest boundary before reading the audit export, fails closed
+    as `unknown` on incomplete evaluations or unexplained candidate absences,
+    and writes nothing unless `write_to` is explicitly provided and status is `ok`.
     """
     access_error = _check_access(access)
     if access_error is not None:
         return access_error
     if any(value is None for value in (records, support, rules, decisions)):
         return ExportResult("unknown", "inventory_missing")
+    decision_error = _validate_decisions(decisions)
+    if decision_error is not None:
+        return decision_error
     if type(now) is not int or not (0 < now <= policy.MAX_INT):
         return ExportResult("unknown", "unavailable")
 
@@ -559,20 +652,26 @@ def export_briefings(path, *, access, now, records, support, rules, decisions,
     if narrow_error is not None:
         return narrow_error
 
-    # Always validate both the diff baseline and any distinct write target before
-    # reading the audit export or modifying disk state.
+    # Preliminary validation of both baseline and any distinct write target before
+    # reading the audit export or acquiring a write lock.
+    if write_to is not None and Path(write_to).is_symlink():
+        return ExportResult("unknown", "invalid_manifest")
     baseline = existing
+    same_target = False
     if baseline is None and write_to is not None:
         baseline = Path(write_to)
+        same_target = True
+    elif write_to is not None and isinstance(baseline, (str, Path)):
+        if Path(baseline).is_symlink():
+            return ExportResult("unknown", "invalid_manifest")
+        same_target = os.path.abspath(write_to) == os.path.abspath(baseline)
 
     existing_state, existing_by_id, existing_error = _load_existing(baseline, access)
     if existing_error is not None:
         return existing_error
 
-    target_state = existing_state
-    if write_to is not None and (
-            not isinstance(baseline, (str, Path)) or Path(write_to) != Path(baseline)):
-        target_state, _, target_error = _load_existing(Path(write_to), access)
+    if write_to is not None and not same_target:
+        _, _, target_error = _load_existing(Path(write_to), access)
         if target_error is not None:
             return target_error
 
@@ -591,16 +690,26 @@ def export_briefings(path, *, access, now, records, support, rules, decisions,
         if only.status == "withheld" and only.reason in global_withheld:
             return ExportResult("withheld", only.reason, outcomes=((only.status, only.reason),))
 
+    export_digest, evidence_order = _audit_handoff_evidence(path, access.project, now)
+    if evidence_order is None or len(evidence_order) != len(results):
+        return ExportResult("unknown", "unavailable")
+
     proposed_by_id = {}
     seen_evidence, seen_handoff, seen_topics = set(), set(), set()
-    pending_by_evidence, expired_evidence = {}, set()
-    withheld_reasons, unknown_reasons, outcomes = set(), [], []
+    evaluated_evidence = set()
+    pending_by_evidence, withheld_by_evidence, expired_evidence = {}, {}, set()
+    unknown_reasons, outcomes = [], []
 
-    for res in results:
+    for ev, res in zip(evidence_order, results):
+        if _is_digest(ev):
+            evaluated_evidence.add(ev)
         if res.status == "approved":
             state, payload = _build_entry(res, access, decisions, narrow, now)
             if state == "entry":
                 entry = payload
+                if (entry["references"]["evidence"] != ev
+                        or entry["review"]["export_digest"] != export_digest):
+                    return ExportResult("unknown", "unavailable")
                 eid = entry["id"]
                 evidence = entry["references"]["evidence"]
                 handoff = entry["references"]["handoff"]
@@ -617,8 +726,10 @@ def export_briefings(path, *, access, now, records, support, rules, decisions,
                 seen_topics.add(topic)
                 outcomes.append(("approved", "exported"))
             elif state == "expired":
+                if payload != ev:
+                    return ExportResult("unknown", "unavailable")
                 expired_evidence.add(payload)
-                withheld_reasons.add("expired")
+                withheld_by_evidence.setdefault(payload, set()).add("expired")
                 outcomes.append(("withheld", "expired"))
             elif state == "withheld":
                 return ExportResult(
@@ -632,35 +743,30 @@ def export_briefings(path, *, access, now, records, support, rules, decisions,
             outcomes.append((res.status, res.reason))
             try:
                 preview = decode(res.preview)
-                ev = preview.get("evidence")
-                if _is_digest(ev):
-                    pending_by_evidence.setdefault(ev, set()).add(res.reason)
+                preview_ev = preview.get("evidence")
+                if (preview_ev != ev
+                        or preview.get("export_digest") != export_digest
+                        or not _is_digest(preview_ev)):
+                    return ExportResult("unknown", "unavailable")
+                pending_by_evidence.setdefault(preview_ev, set()).add(res.reason)
             except (TypeError, ValueError):
-                pass
+                return ExportResult("unknown", "unavailable")
         elif res.status == "withheld":
-            withheld_reasons.add(res.reason)
+            if _is_digest(ev):
+                withheld_by_evidence.setdefault(ev, set()).add(res.reason)
             outcomes.append((res.status, res.reason))
         else:
             unknown_reasons.append(res.reason)
             outcomes.append((res.status, res.reason))
 
-    # Missing data must never masquerade as a negative removal or empty manifest.
+    # Any unknown handoff means the evaluation is incomplete: fail closed.
     if unknown_reasons:
-        if not proposed_by_id and not existing_by_id:
-            return ExportResult("unknown", unknown_reasons[0], outcomes=tuple(outcomes))
-        if not proposed_by_id and not pending_by_evidence and not withheld_reasons:
-            return ExportResult("unknown", unknown_reasons[0], outcomes=tuple(outcomes))
-        for eid, old in existing_by_id.items():
-            if eid in proposed_by_id:
-                continue
-            ev = old["references"]["evidence"]
-            explained = (
-                now >= old["expires"]
-                or ev in expired_evidence
-                or ev in pending_by_evidence
-            )
-            if not explained:
-                return ExportResult("unknown", unknown_reasons[0], outcomes=tuple(outcomes))
+        return ExportResult("unknown", unknown_reasons[0], outcomes=tuple(outcomes))
+
+    protected_error = _check_protected_entries(
+        existing_by_id, proposed_by_id, evaluated_evidence, now, outcomes)
+    if protected_error is not None:
+        return protected_error
 
     manifest = dict(
         kind=MANIFEST_KIND,
@@ -671,22 +777,32 @@ def export_briefings(path, *, access, now, records, support, rules, decisions,
         vault=access.vault,
         entries=[proposed_by_id[eid] for eid in sorted(proposed_by_id)],
     )
-    diff = _build_diff(
-        existing_state, existing_by_id, proposed_by_id,
-        now=now, pending_by_evidence=pending_by_evidence,
-        expired_evidence=expired_evidence, decisions=decisions,
-        withheld_reasons=withheld_reasons,
-    )
 
     wrote = False
     if write_to is not None:
-        if diff["changed"] or target_state == "absent":
-            try:
-                _write_private(write_to, manifest)
-                wrote = True
-            except OSError:
-                return ExportResult("unknown", "write_failed", outcomes=tuple(outcomes))
+        try:
+            with _manifest_lock(write_to):
+                target_state, target_by_id, target_error = _load_existing(Path(write_to), access)
+                if target_error is not None:
+                    return target_error
+                target_protected = _check_protected_entries(
+                    target_by_id, proposed_by_id, evaluated_evidence, now, outcomes)
+                if target_protected is not None:
+                    return target_protected
+                if same_target:
+                    existing_state, existing_by_id = target_state, target_by_id
+                if target_state == "absent" or target_by_id != proposed_by_id:
+                    _write_private(write_to, manifest)
+                    wrote = True
+        except OSError:
+            return ExportResult("unknown", "write_failed", outcomes=tuple(outcomes))
 
+    diff = _build_diff(
+        existing_state, existing_by_id, proposed_by_id,
+        now=now, pending_by_evidence=pending_by_evidence,
+        withheld_by_evidence=withheld_by_evidence,
+        expired_evidence=expired_evidence, decisions=decisions,
+    )
     reason = "exported" if proposed_by_id else "no_eligible_entries"
     return ExportResult("ok", reason, manifest=manifest, diff=diff,
                         outcomes=tuple(outcomes), wrote=wrote)
@@ -710,10 +826,10 @@ def _parse_context(raw):
         "vault", "directory", "owners", "approvers", "sources",
     }
     if type(raw) is not dict or raw.keys() != keys:
-        return None
+        raise ValueError("invalid context")
     if (type(raw["owners"]) is not list or type(raw["approvers"]) is not list
             or type(raw["sources"]) is not dict):
-        return None
+        raise ValueError("invalid context")
     sources = {}
     source_keys = {
         "origin", "author", "repository", "digest",
@@ -721,30 +837,37 @@ def _parse_context(raw):
     }
     for name, src in raw["sources"].items():
         if type(name) is not str or type(src) is not dict or src.keys() != source_keys:
-            return None
-        try:
-            sources[name] = policy.Source(**src)
-        except (TypeError, ValueError):
-            return None
-    try:
-        return policy.Context(
-            raw["repository"], raw["issue"], raw["run"], raw["attempt"],
-            raw["revision"], raw["actor"], raw["vault"], raw["directory"],
-            frozenset(raw["owners"]), frozenset(raw["approvers"]), sources,
-        )
-    except (TypeError, ValueError):
-        return None
+            raise ValueError("invalid source")
+        sources[name] = policy.Source(**src)
+    return policy.Context(
+        raw["repository"], raw["issue"], raw["run"], raw["attempt"],
+        raw["revision"], raw["actor"], raw["vault"], raw["directory"],
+        frozenset(raw["owners"]), frozenset(raw["approvers"]), sources,
+    )
 
 
 def serialize_request(*, export_path, access, now, records, support, rules, decisions, narrow=None):
-    """Serialize launcher inputs into a local private JSON export request."""
+    """Serialize launcher inputs into a local private JSON export request.
+
+    Preserves the full `Located` record fields (`key`, `candidate`, `record` and
+    `server`) so CLI validation matches the direct Python API.
+    """
     def dump_scope(scope):
         return dict(requires=list(scope.requires), expires=scope.expires,
                     issue=scope.issue, capability=scope.capability)
 
     def dump_record(saved):
-        approval = json.loads(saved.record.content)["approval"]
-        return dict(server=saved.server, approval=approval, candidate=saved.candidate)
+        return dict(
+            server=saved.server,
+            key=saved.key,
+            candidate=saved.candidate,
+            record=dict(
+                attempt=saved.record.attempt,
+                evidence=saved.record.evidence,
+                author=saved.record.author,
+                content=saved.record.content,
+            ),
+        )
 
     def dump_context(ctx):
         if ctx is None:
@@ -836,31 +959,29 @@ def _load_request(request_path):
             raise ValueError("invalid collection")
 
         records = []
+        record_keys = {"attempt", "evidence", "author", "content"}
         for item in data["records"]:
-            if type(item) is not dict or "server" not in item or "candidate" not in item:
+            if (type(item) is not dict
+                    or item.keys() != {"server", "key", "candidate", "record"}
+                    or type(item["server"]) is not str
+                    or type(item["key"]) is not str
+                    or type(item["candidate"]) is not dict
+                    or type(item["record"]) is not dict
+                    or item["record"].keys() != record_keys
+                    or not all(type(item["record"][k]) is str for k in record_keys)):
                 raise ValueError("invalid record")
-            if item.keys() == {"server", "digest", "candidate"}:
-                if not _is_digest(item["digest"]):
-                    raise ValueError("invalid digest")
-                digest = item["digest"]
-            elif item.keys() == {"server", "approval", "candidate"}:
-                if type(item["approval"]) is not str or not APPROVAL.fullmatch(item["approval"]):
-                    raise ValueError("invalid approval")
-                digest = item["approval"][9:] + "0" * 32
-            else:
-                raise ValueError("invalid record")
-            if type(item["server"]) is not str or type(item["candidate"]) is not dict:
-                raise ValueError("invalid record")
-            records.append(located(build(item["candidate"], digest), item["server"]))
+            records.append(Located(
+                item["key"], item["candidate"], Record(**item["record"]), item["server"]))
 
         support = {}
         support_keys = {"at_use", "control", "current", "conflicted", "context"}
         for name, item in data["support"].items():
-            if type(name) is not str:
-                raise ValueError("invalid support key")
-            if type(item) is not dict or item.keys() != support_keys:
-                support[name] = item
-                continue
+            if (type(name) is not str or type(item) is not dict
+                    or item.keys() != support_keys
+                    or type(item["at_use"]) is not str
+                    or any(item[k] is not None and type(item[k]) is not bool
+                           for k in ("control", "current", "conflicted"))):
+                raise ValueError("invalid support")
             support[name] = Support(
                 item["at_use"], _parse_context(item["context"]),
                 item["control"], item["current"], item["conflicted"],
@@ -874,12 +995,14 @@ def _load_request(request_path):
 
         decisions = {}
         for name, raw_rev in data["decisions"].items():
-            if type(name) is not str:
-                raise ValueError("invalid decision key")
-            if (type(raw_rev) is not dict
-                    or raw_rev.keys() != {"reviewer", "decision", "digest"}):
-                decisions[name] = raw_rev
-                continue
+            if (type(name) is not str or not name
+                    or type(raw_rev) is not dict
+                    or raw_rev.keys() != {"reviewer", "decision", "digest"}
+                    or type(raw_rev["reviewer"]) is not str or not raw_rev["reviewer"]
+                    or type(raw_rev["decision"]) is not str
+                    or raw_rev["decision"] not in ("approve", "reject")
+                    or not _is_digest(raw_rev["digest"])):
+                raise ValueError("invalid decision")
             decisions[name] = Review(raw_rev["reviewer"], raw_rev["decision"], raw_rev["digest"])
 
         narrow = None
@@ -904,8 +1027,38 @@ def _load_request(request_path):
     ), None
 
 
+class _OnceAction(argparse.Action):
+    """Store a scalar CLI option and record any duplicate occurrence."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        seen = getattr(namespace, "_seen", None)
+        if seen is None:
+            seen = set()
+            setattr(namespace, "_seen", seen)
+        duplicates = getattr(namespace, "_duplicates", None)
+        if duplicates is None:
+            duplicates = set()
+            setattr(namespace, "_duplicates", duplicates)
+        if self.dest in seen:
+            duplicates.add(self.dest)
+        seen.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
 def _apply_cli_narrow(args, parsed):
-    """Overlay explicit CLI narrowing flags onto the parsed request."""
+    """Overlay explicit CLI narrowing flags onto the parsed request.
+
+    Rejects repeated scalar flags and validates the resulting scope against
+    both any existing request-level narrowing and the original approval rule.
+    """
+    duplicates = getattr(args, "_duplicates", set())
+    if duplicates & SCALAR_NARROW_FLAGS:
+        return None, ExportResult("withheld", "ambiguous_scope")
+
+    narrow_error = _validate_narrow_map(parsed["rules"], parsed["narrow"])
+    if narrow_error is not None:
+        return None, narrow_error
+
     has_flag = any((
         args.narrow_topic is not None,
         bool(args.require),
@@ -917,19 +1070,32 @@ def _apply_cli_narrow(args, parsed):
         return parsed["narrow"], None
     if not args.narrow_topic or args.narrow_topic not in parsed["rules"]:
         return None, ExportResult("withheld", "ambiguous_scope")
-    base = parsed["rules"][args.narrow_topic]
-    if args.narrow_topic in (parsed["narrow"] or {}):
-        base = parsed["narrow"][args.narrow_topic]
+    approved = parsed["rules"][args.narrow_topic]
+    request_base = (parsed["narrow"] or {}).get(args.narrow_topic, approved)
     if args.capability is not None and args.issue is not None:
         return None, ExportResult("withheld", "ambiguous_scope")
-    requires = tuple(args.require) if args.require else base.requires
-    expires = args.expires if args.expires is not None else base.expires
+
+    requires = tuple(args.require) if args.require else request_base.requires
+    expires = args.expires if args.expires is not None else request_base.expires
     issue = args.issue if args.issue is not None else (
-        None if args.capability is not None else base.issue)
+        None if args.capability is not None else request_base.issue)
     capability = args.capability if args.capability is not None else (
-        None if args.issue is not None else base.capability)
+        None if args.issue is not None else request_base.capability)
+    overlaid = Scope(requires, expires, issue=issue, capability=capability)
+    if not _valid_target_scope(overlaid):
+        return None, ExportResult("withheld", "ambiguous_scope")
+
+    if type(request_base) is Scope and request_base.valid():
+        problem = _check_narrowing(request_base, overlaid)
+        if problem is not None:
+            return None, ExportResult("withheld", problem)
+    if type(approved) is Scope and approved.valid():
+        problem = _check_narrowing(approved, overlaid)
+        if problem is not None:
+            return None, ExportResult("withheld", problem)
+
     narrow = dict(parsed["narrow"] or {})
-    narrow[args.narrow_topic] = Scope(requires, expires, issue=issue, capability=capability)
+    narrow[args.narrow_topic] = overlaid
     return narrow, None
 
 
@@ -985,15 +1151,20 @@ def demo(folder):
 
 
 def _add_common_args(parser, *, require_manifest=False):
-    parser.add_argument("--input", required=True, help="local private JSON export request")
-    parser.add_argument("--manifest", required=require_manifest,
+    parser.add_argument("--input", required=True, action=_OnceAction,
+                        help="local private JSON export request")
+    parser.add_argument("--manifest", required=require_manifest, action=_OnceAction,
                         help="local manifest JSON path to diff against (and write with 'write')")
-    parser.add_argument("--narrow-topic", default=None, help="topic to narrow at export time")
+    parser.add_argument("--narrow-topic", default=None, action=_OnceAction,
+                        help="topic to narrow at export time")
     parser.add_argument("--require", action="append", default=[],
                         help="required applicability tag (repeatable)")
-    parser.add_argument("--capability", default=None, help="narrow audience to one capability tag")
-    parser.add_argument("--issue", default=None, help="narrow audience to one decimal issue")
-    parser.add_argument("--expires", type=int, default=None, help="earlier exclusive expiry minute")
+    parser.add_argument("--capability", default=None, action=_OnceAction,
+                        help="narrow audience to one capability tag")
+    parser.add_argument("--issue", default=None, action=_OnceAction,
+                        help="narrow audience to one decimal issue")
+    parser.add_argument("--expires", type=int, default=None, action=_OnceAction,
+                        help="earlier exclusive expiry minute")
 
 
 def main(arguments=None):
@@ -1014,25 +1185,31 @@ def main(arguments=None):
             demo(Path(directory))
         return 0
 
-    parsed, error = _load_request(args.input)
-    if error is None:
-        narrow, error = _apply_cli_narrow(args, parsed)
-    if error is None:
-        manifest_path = Path(args.manifest) if args.manifest else None
-        result = export_briefings(
-            parsed["path"],
-            access=parsed["access"],
-            now=parsed["now"],
-            records=parsed["records"],
-            support=parsed["support"],
-            rules=parsed["rules"],
-            decisions=parsed["decisions"],
-            existing=manifest_path,
-            narrow=narrow,
-            write_to=manifest_path if args.command == "write" else None,
-        )
+    duplicates = getattr(args, "_duplicates", set())
+    if duplicates & {"input", "manifest"}:
+        result = ExportResult("unknown", "invalid_request")
+    elif duplicates & SCALAR_NARROW_FLAGS:
+        result = ExportResult("withheld", "ambiguous_scope")
     else:
-        result = error
+        parsed, error = _load_request(args.input)
+        if error is None:
+            narrow, error = _apply_cli_narrow(args, parsed)
+        if error is None:
+            manifest_path = Path(args.manifest) if args.manifest else None
+            result = export_briefings(
+                parsed["path"],
+                access=parsed["access"],
+                now=parsed["now"],
+                records=parsed["records"],
+                support=parsed["support"],
+                rules=parsed["rules"],
+                decisions=parsed["decisions"],
+                existing=manifest_path,
+                narrow=narrow,
+                write_to=manifest_path if args.command == "write" else None,
+            )
+        else:
+            result = error
 
     print(json.dumps(result.to_dict(), sort_keys=True))
     if result.status == "ok":
