@@ -1,0 +1,179 @@
+{
+  "expected_summary": {
+    "scanned_prs": 10,
+    "current_hold_prs": 4,
+    "outdated_hold_prs": 1,
+    "incomplete_prs": 1,
+    "no_explicit_hold_prs": 4,
+    "missing_verdict_prs": 1
+  },
+  "prs": {
+    "118": {
+      "label": "PR #118 structure: explicit final-round hold with 1B/4S/1N at cited current head",
+      "queue_bucket": "current_holds",
+      "has_explicit_hold": true,
+      "cited_head": "abee1fe",
+      "head_match": "current",
+      "unresolved_counts": {"blocker": 1, "should_fix": 4, "nit": 1},
+      "missing_verdict": false,
+      "open_finding_ids": ["B1", "S1", "S2", "S3", "S4", "N1"],
+      "required_hold_kinds": [
+        "awaiting_adjudication",
+        "explicit_not_ready",
+        "review_limit_reached",
+        "unresolved_findings"
+      ],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [410]
+    },
+    "109": {
+      "label": "PR #109 structure: prose-only missing final-round verdict at review limit, uncited head",
+      "queue_bucket": "current_holds",
+      "has_explicit_hold": true,
+      "cited_head": null,
+      "head_match": "uncited",
+      "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
+      "missing_verdict": true,
+      "open_finding_ids": [],
+      "required_hold_kinds": [
+        "awaiting_adjudication",
+        "missing_verdict",
+        "review_limit_reached"
+      ],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [409]
+    },
+    "148": {
+      "label": "PR #148 structure: explicit final-round hold with 1B/6S/1N at cited current head",
+      "queue_bucket": "current_holds",
+      "has_explicit_hold": true,
+      "cited_head": "f286a98",
+      "head_match": "current",
+      "unresolved_counts": {"blocker": 1, "should_fix": 6, "nit": 1},
+      "missing_verdict": false,
+      "open_finding_ids": ["B1", "S1", "S2", "S3", "S4", "S5", "S6", "N1"],
+      "required_hold_kinds": [
+        "awaiting_adjudication",
+        "explicit_not_ready",
+        "review_limit_reached",
+        "unresolved_findings"
+      ],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [432]
+    },
+    "201": {
+      "label": "Fixed historical round summary table followed by CLEAN final round",
+      "queue_bucket": "no_explicit_hold",
+      "has_explicit_hold": false,
+      "cited_head": null,
+      "head_match": "not_applicable",
+      "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
+      "missing_verdict": false,
+      "open_finding_ids": [],
+      "required_hold_kinds": [],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "historical_fixed_rounds_observed": true,
+      "closes_issues": [501]
+    },
+    "202": {
+      "label": "Fixed historical findings table where every row is marked fixed/resolved",
+      "queue_bucket": "no_explicit_hold",
+      "has_explicit_hold": false,
+      "cited_head": null,
+      "head_match": "not_applicable",
+      "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
+      "missing_verdict": false,
+      "open_finding_ids": [],
+      "required_hold_kinds": [],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "historical_fixed_rounds_observed": true,
+      "closes_issues": [502]
+    },
+    "203": {
+      "label": "Replaced head: hold cites older SHA 1122334 while current head moved to 9988776",
+      "queue_bucket": "outdated_holds",
+      "has_explicit_hold": true,
+      "cited_head": "1122334",
+      "head_match": "outdated",
+      "unresolved_counts": {"blocker": 1, "should_fix": 2, "nit": 0},
+      "missing_verdict": false,
+      "open_finding_ids": [],
+      "required_hold_kinds": [
+        "awaiting_adjudication",
+        "explicit_not_ready",
+        "unresolved_findings"
+      ],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [503]
+    },
+    "204": {
+      "label": "Current CHANGES_REQUESTED review plus separate outdated inline review comment",
+      "queue_bucket": "current_holds",
+      "has_explicit_hold": true,
+      "cited_head": "44556677889900aabbccddeeff11223344556677",
+      "head_match": "current",
+      "unresolved_counts": {"blocker": 1, "should_fix": 1, "nit": null},
+      "missing_verdict": false,
+      "open_finding_ids": [],
+      "required_hold_kinds": [
+        "changes_requested_review",
+        "explicit_not_ready",
+        "unresolved_findings"
+      ],
+      "outdated_hold_count": 1,
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [504]
+    },
+    "205": {
+      "label": "Clean checks and zero comments: no explicit hold, clearance NOT inferred",
+      "queue_bucket": "no_explicit_hold",
+      "has_explicit_hold": false,
+      "cited_head": null,
+      "head_match": "not_applicable",
+      "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
+      "missing_verdict": false,
+      "open_finding_ids": [],
+      "required_hold_kinds": [],
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [505]
+    },
+    "206": {
+      "label": "Missing review sources: classified incomplete rather than negative result",
+      "queue_bucket": "incomplete",
+      "has_explicit_hold": null,
+      "cited_head": null,
+      "head_match": "not_applicable",
+      "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
+      "missing_verdict": null,
+      "open_finding_ids": [],
+      "required_hold_kinds": [],
+      "missing_sources": ["reviews", "review_comments"],
+      "data_completeness": "incomplete",
+      "clearance": "not_inferred",
+      "closes_issues": [506]
+    },
+    "207": {
+      "label": "Fenced code block, HTML comment, and unauthorized comment ignored with zero leakage",
+      "queue_bucket": "no_explicit_hold",
+      "has_explicit_hold": false,
+      "cited_head": null,
+      "head_match": "not_applicable",
+      "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
+      "missing_verdict": false,
+      "open_finding_ids": [],
+      "required_hold_kinds": [],
+      "unauthorized_sources_excluded": 1,
+      "data_completeness": "complete",
+      "clearance": "not_inferred",
+      "closes_issues": [507]
+    }
+  }
+}
