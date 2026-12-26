@@ -197,6 +197,8 @@ class BriefCandidates(unittest.TestCase):
         with patch("builtins.open", side_effect=AssertionError):
             self.assertEqual(self.result(access="invalid").status, "unknown")
             self.assertEqual(self.result(access=replace(ACCESS, repository="*")).status, "withheld")
+            self.assertEqual(self.result(access=replace(ACCESS, repository="*"), records=None)
+                             .reason, "invalid_repository")
             for change, reason in ((dict(authorized=False), "denied"),
                                    (dict(authorized=None), "access_unknown"),
                                    (dict(authorized="yes"), "access_unknown"),
@@ -207,6 +209,24 @@ class BriefCandidates(unittest.TestCase):
         self.bundle["p2"] = self.project
         self.bundle["p1"] = dict(events=[])
         self.assertEqual(self.edited().status, "unknown")
+
+    def test_unassessed_snapshot_can_establish_exclusion_but_never_approval(self):
+        self.approve()
+        del self.project["audit"]
+        prior = dict(issue=opaque(ACCESS.project, "7"), attempt="first", minute=0)
+        self.project["events"].append(dict(prior, id="start", kind="started"))
+        self.project["memory"].extend([
+            dict(prior, id="assign", kind="assigned", worker=self.row["writer"],
+                 memory="on", task="fix", model="sample", size="small", risk="low"),
+            dict(prior, id="write", kind="wrote", record="note", evidence=self.name)])
+        self.project["memory"][1]["evidence"].insert(0, "unknown-writer")
+        self.assertEqual(self.edited().reason, "verification_missing")
+        control = replace(self.facts, control=True)
+        result = self.result(support={self.name: control})
+        self.assertEqual((result.status, result.reason), ("withheld", "ineligible_support"))
+        self.project["events"].append(dict(id="reopen", kind="reopened", minute=9,
+                                           issue=prior["issue"]))
+        self.assertEqual(self.edited().reason, "reopened")
 
     def test_post_cutoff_reopen_cannot_be_hidden(self):
         self.approve()

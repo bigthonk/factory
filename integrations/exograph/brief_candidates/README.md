@@ -94,6 +94,10 @@ results = propose(path, access=access, now=10, records=approved_records,
 
 `unknown` means missing or unusable data, including no linked handoffs.
 `withheld` signals a negative result or exclusion. Neither carries a preview.
+Each result gives one reason. Authorization and the complete inventory are
+prerequisites for evaluating individual handoffs. Within the audit, a memory
+snapshot without an assessment can identify a known exclusion such as a
+control. It cannot establish verification or earn a proposal.
 `pending` needs review. Even `approved` is a private proposal with empty
 permissions. No memory, assignment, review store or issue is changed.
 Treat preview content as untrusted data. A future launcher must independently
