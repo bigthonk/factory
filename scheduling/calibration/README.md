@@ -72,14 +72,19 @@ assert report["windows"][0]["error"] == 0
   `plan` labels anonymous. These labels and provider names appear in the
   report. No raw snapshots, task keys or source fields are exported.
   Included snapshots must name a permitted provider. A mismatched pool
-  fails replay. An absent pool blocks all pools at that poll, as in Runway.
+  fails replay. An allowance snapshot with no pool blocks all pools at
+  that poll, as in Runway. Unscoped or unclassified allowances count as
+  unverified evidence for affected limits.
   API and credit balances never fund work. Shared routes have one balance and
   separate provider completion totals. Never sum overlapping limits.
 - Two optional local snapshot fields describe the allowance. Use
   `cadence="rolling"` for sliding limits and a consistent short `plan`
-  label per plan version. Defaults assume a fixed, unchanged plan. Rolling
+  label per plan version. An omitted or null plan means an unlabeled plan.
+  Defaults assume a fixed, unchanged plan. Rolling
   periods, moving resets and changes of plan inside a window are excluded.
-  A new plan at a boundary gets its own history. Undeclared plan changes
+  A new plan at a boundary gets its own history. Old and future-dated
+  observations cannot label the new period. An undated rolling snapshot
+  conservatively excludes the period in which it arrives. Undeclared plan changes
   cannot reliably be identified from balance changes alone.
 
 ## Measurement and limits

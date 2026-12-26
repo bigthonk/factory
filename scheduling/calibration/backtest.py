@@ -60,8 +60,7 @@ def _replay(planner, polls):
                 raise ValueError("snapshot outside permitted pool")
             if row.get("cadence", "fixed") not in ("fixed", "rolling"):
                 raise ValueError("invalid cadence")
-            if "plan" in row:
-                text(row, "plan")
+            text(row, "plan", False)
         tasks = {task.key: task for task in poll.tasks}
         if len(tasks) != len(poll.tasks):
             raise ValueError("duplicate task in poll")
@@ -96,29 +95,46 @@ def _replay(planner, polls):
     return frames
 
 
-def _rows(frame, window):
-    return [r for r in frame.poll.snapshots if r.get("pool") == window.pool
-            and r.get("window") == window.name and r.get("funding") == "allowance"]
+def _applicable(row, window):
+    """Include ambiguous signals that block this limit in Runway."""
+    if row.get("funding") in ("api", "credits"):
+        return False
+    if row.get("pool") is None:
+        return True
+    name = row.get("window")
+    return row["pool"] == window.pool and (name not in WINDOWS or name == window.name)
+
+
+def _regime_rows(frame, window):
+    """Only scoped observations from this period can identify its plan."""
+    start = EPOCH + timedelta(minutes=window.start)
+    now = EPOCH + timedelta(minutes=frame.poll.minute)
+    for row in frame.poll.snapshots:
+        if (row.get("pool") != window.pool or row.get("window") != window.name
+                or row.get("funding") != "allowance"):
+            continue
+        observed = instant(row, "observed_at", False)
+        reset = instant(row, "resets_at", False)
+        # A delayed refill can repeat the previous plan at the boundary.
+        if reset is not None and reset <= start:
+            continue
+        if observed is not None and not start <= observed <= now:
+            continue
+        yield row, observed, reset
 
 
 def _history(window, frames):
     """Check the entire observed regime, even if Runway rejected a change."""
     plans = set()
     moved = False
-    start = EPOCH + timedelta(minutes=window.start)
     end = EPOCH + timedelta(minutes=window.reset)
     for minute, frame in frames.items():
         if not window.start <= minute < window.reset:
             continue
-        for row in _rows(frame, window):
-            # A delayed refill can repeat the previous plan at the boundary.
-            reset = instant(row, "resets_at", False)
-            if reset is not None and reset <= start:
-                continue
+        for row, observed, reset in _regime_rows(frame, window):
             if row.get("cadence") == "rolling":
                 return None, "rolling"
-            observed = instant(row, "observed_at", False)
-            if observed is None or not start <= observed <= EPOCH + timedelta(minutes=minute):
+            if observed is None:
                 continue
             plans.add(row.get("plan"))
             if reset and reset != end:
@@ -136,12 +152,12 @@ def _reading(frames, window, minute, *, forecast=False):
     frame = frames.get(minute)
     if frame is None:
         return None, "missing"
-    rows = _rows(frame, window)
-    if any(r.get("cadence") == "rolling" for r in rows):
+    if any(r.get("cadence") == "rolling" for r, _, _ in _regime_rows(frame, window)):
         return None, "rolling"
     readings = frame.forecasts if forecast else frame.balances
     value = readings[window.pool][window.name]
     if value is None:
+        rows = [r for r in frame.poll.snapshots if _applicable(r, window)]
         if not rows:
             return None, "missing"
         for row in rows:

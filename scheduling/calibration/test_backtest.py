@@ -105,6 +105,28 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(missing["regime_gap"], "missing")
         self.assertEqual([r["plan"] for r in result["recommendations"]], ["old", "new"])
 
+    def test_rolling_observation_outside_window_cannot_set_its_cadence(self):
+        for observed in (299, 301):
+            rows = samples(300, 10, 40, 600)
+            rows[0].update(cadence="rolling", observed_at=stamp(observed), resets_at=None)
+            polls = [Poll(300, rows)]
+            polls.extend(Poll(m, samples(m, 10, 40, 600)) for m in (301, 596, 597, 599))
+            polls.append(Poll(600, samples(600, 10, 40, 900)))
+            first, second = run(polls, [SHORT, Window("shared", "5h", 600)])["windows"]
+            self.assertEqual(first["reset_gap"], "unverified")
+            self.assertEqual((second["regime_gap"], second["error"]), (None, 0))
+
+    def test_unspecified_plan_and_unclassified_evidence(self):
+        polls = trace()
+        polls[1].snapshots[0]["plan"] = None
+        self.assertEqual(run(polls), run(trace()))
+        for change in (dict(pool=None), dict(window=None), dict(window="other"), dict(funding=None)):
+            polls = trace()
+            polls[1] = Poll(297, [dict(polls[1].snapshots[0], **change)])
+            self.assertEqual(run(polls)["windows"][0]["forecast_gap"], "unverified")
+        polls[1] = Poll(297, [dict(polls[1].snapshots[0], funding="credits")])
+        self.assertEqual(run(polls)["windows"][0]["forecast_gap"], "missing")
+
     def test_holdout_error_cannot_set_discount_and_new_plan_starts_fresh(self):
         polls = []
         windows = []
