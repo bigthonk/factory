@@ -1,0 +1,119 @@
+# Interruptible exploration
+
+Run from the repository root with Python 3.9 or newer. The replay uses a
+synthetic clock, in-memory checkpoints and a fresh temporary budget ledger.
+It never starts a provider, opens a connection or changes deployment settings.
+
+```sh
+(
+  set -e
+  export HOME="$(mktemp -d)"
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s scheduling/exploration
+  python3 -m scheduling.exploration
+)
+```
+
+## Replay
+
+The same priority build needs the only general slot 15 seconds into minute
+297. It consumes one outside token. Two threads compete for the same
+investigation. Only one starts when enabled. The first step writes a decision
+and loses the acknowledgement. The second retries the same key in a disposable
+set. Each step reserves three tokens, then charges one per lookup and one
+per insertion. The set is idempotent by construction, so the observed single
+save refutes duplication **in this fixture**. A store that permits duplicate
+saves is outside this scheduling example.
+
+| Simulated policy | Unused 5h tokens at first and second close | Priority wait | Additional paid cost | Completed experiments |
+| --- | --- | --- | --- | --- |
+| off | 11, 12 | 0 s | 0 cents | 0 |
+| spare-only | 9, 11 | 45 s | 0 cents | 1 |
+
+The balances include reserves. We assume no outside use after the final
+reading in each window. The build starts immediately when off. With exploration
+it waits for the checkpoint at minute 298. The measured outside draw at 299
+projects too much weekly demand for a retry. At 300 the confirmed five-hour
+refill has no measured rate yet. Two flat readings near the next expiry let
+the retry run at 597. Separate trials deny an idle host with exhausted
+allowance, expiring allowance with saturated review and a paid-only route
+with cash enabled, both before and after allowance exhaustion. The replay
+checks priority admission through the pressure gate at arrival or release.
+Cost sums cash and credit commitments across all trials, excluding fixed
+subscription fees. No live latency, billing or forecast accuracy was measured.
+
+## Using the local dispatcher
+
+See [the runner](__main__.py) and [candidate](candidate.json). All interfaces
+here are local. The wrapper keeps the v1 investigation request from #110
+intact. Only the illustrated test and outcome rules are registered.
+Question, refs, hypotheses and novelty text are inert. No reference is
+dereferenced. Keep approval, project access, path conflicts, provider choice
+and upstream ownership checks in the trusted workflow.
+
+1. Create **one** `Scheduler` per simulation with a fresh ledger file.
+   Pass explicit included provider-to-pool mappings, local project and pool
+   worker caps, a global [pressure policy](../pressure), a trusted
+   [budget policy](../../providers/budget) and allocations keyed by
+   `(project, provider)`. Omitted pairs are off. An enabled allocation
+   authorizes this local test only. It sets a named allowance grant,
+   concurrent workers, total tokens and total worker-seconds across all
+   attempts in the simulation. These ceilings survive quota resets.
+2. Before offers, call `begin(minute, host, snapshots, priority=...,
+   reservations=...)` once per increasing simulation minute. Supply a current
+   pressure snapshot of **outside** work and claims, an explicit priority
+   flag and outstanding outside token holds per pool as of the same minute
+   (include zero). Use distinct outside work keys, leaving `explore-N` for
+   local attempts. Supply complete [runway](../runway) observations for both
+   five-hour and weekly limits in tokens, net of outside usage only. Trusted
+   sources must separate already charged usage from outstanding reservations.
+   Missing, conflicting, future or stale evidence blocks admission. Quota
+   readings may be up to five minutes old. Unconfigured pools are ignored.
+   A provider mismatch on a configured allowance invalidates the batch.
+   Malformed inputs can raise.
+3. Offer authorized backlog via `claim(minute, project, provider, json_text)`.
+   Use a stable globally unique request ID and identical candidate on retries.
+   Each successful claim holds one host build slot, provider capacity,
+   the full estimate and 60 worker-seconds. The per-request stop condition
+   caps cumulative active time and tokens, alongside `max_attempts`. Waiting
+   consumes neither. Each step needs its full estimate available up front.
+4. Call `demand(second)` on a priority arrival within the minute to freeze
+   new admissions. It reports seconds until all local slots are available,
+   at most 60. At the next `begin`, each slice finishes at its original
+   minute boundary before polling again. Even if idle minutes are skipped,
+   a slice never extends into them. Supply `priority=True` while committed
+   work needs precedence. Re-offer a checkpoint only after demand clears.
+   Advance once more to settle the last slice. Inspect `history` for actual
+   debits and outcomes. A checkpoint, exhausted attempt limit or unknown
+   capacity supplies no negative experimental result.
+
+Spare-only proposals use approved regression backlog in the
+[quota planner](../quota) via Runway. Either reset must be within three
+minutes. Both windows must cover the maximum after forecast outside demand,
+local usage, active holds, priority and review margins and other reserved
+allocations. Reserved mode earmarks its token ceiling within the pool and
+grant. It can start earlier without a burn forecast, subject to verified
+balances, both margins, outstanding reservations, pressure and priority
+vetoes. It guarantees no host slot. Size all earmarks together to fit each
+pool window above reserves and within each shared grant. Oversubscribed
+earmarks can block one another throughout the simulation. Check each
+reserved route before allocating. The provider must have subscription
+access, the route and allowance grant must list each other, and the grant
+and per-attempt maximum must cover the estimate. A missing or ineligible
+route, expired grant or undersized limit can strand an earmark even when
+the ledger refuses every claim. The scheduler stops protecting an earmark
+when the allocation lacks workers, a full worker-minute or the two tokens
+required for a step.
+
+The ledger checks subscription access,
+grant eligibility, expiry, amount and attempt maximum on reserve and start.
+There is no metered fallback.
+
+This is a single-process simulation for concurrent worker threads. Only
+the dispatcher advances time. The lock spans all admissions and reconciliation.
+Planner settlement accepts only whole offers, so the dispatcher replaces
+each maximum with its actual debit under unchanged observations before
+moving the clock. A new simulation loses attempt history. There is no crash
+recovery, cross-process coordination, real worker interruption or automatic
+integration with investigation intake. Discard the trial on storage errors.
