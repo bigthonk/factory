@@ -1,6 +1,7 @@
 """Deterministic hashing and validation for generated inputs with path containment."""
 
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import stat
@@ -65,34 +66,73 @@ def normalize_generated_inputs(raw, *, allow_scope=True):
     return normalized
 
 
-def _contained_regular_file(root, relpath):
-    """Resolve a relative path strictly inside root without escaping via symlinks or .git."""
+def _open_root_dir_fd(inputs_root):
+    """Open inputs_root as a directory fd without following symlinks in the root path."""
+    if not isinstance(inputs_root, (str, Path)) or not str(inputs_root):
+        raise ValueError("inputs_root must be an existing directory")
+    root_path = Path(inputs_root)
+    if "\x00" in str(root_path):
+        raise ValueError("inputs_root contains NUL byte")
+    # Reject symlinks on inputs_root itself or any of its path components.
+    check_path = root_path if root_path.is_absolute() else Path.cwd() / root_path
+    for prefix in (check_path, *check_path.parents):
+        if prefix.is_symlink():
+            raise ValueError("inputs_root must not be or traverse a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        root_fd = os.open(str(check_path), flags)
+    except OSError as exc:
+        raise ValueError("inputs_root must be an existing non-symlink directory") from exc
+    try:
+        st = os.fstat(root_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError("inputs_root must be an existing directory")
+    except Exception:
+        os.close(root_fd)
+        raise
+    return root_fd
+
+
+def _open_contained_regular_fd(root_fd, relpath):
+    """Open a regular file relative to root_fd using O_NOFOLLOW at every component."""
     if not isinstance(relpath, str) or not relpath or "\x00" in relpath:
         raise ValueError("generated input path must be a non-empty relative path")
     candidate_rel = Path(relpath)
     if candidate_rel.is_absolute():
         raise ValueError("generated input path must be relative to inputs_root")
     parts = candidate_rel.parts
-    if any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+    if not parts or any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
         raise ValueError("generated input path escapes root or touches .git")
 
-    root_real = Path(root).resolve(strict=True)
-    if not root_real.is_dir():
-        raise ValueError("inputs_root must be an existing directory")
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
 
-    current = root_real
-    for part in parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError("generated input path must not traverse symlinks")
-    resolved = current.resolve(strict=True)
+    cur_fd = root_fd
+    opened_intermediate = []
     try:
-        resolved.relative_to(root_real)
-    except ValueError:
-        raise ValueError("generated input path escapes inputs_root") from None
-    if not stat.S_ISREG(resolved.lstat().st_mode):
-        raise ValueError("generated input path must be a regular file")
-    return resolved
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                raise ValueError("generated input path must not traverse symlinks or missing dirs") from exc
+            opened_intermediate.append(next_fd)
+            cur_fd = next_fd
+        try:
+            file_fd = os.open(parts[-1], file_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            raise ValueError("generated input file unavailable or is a symlink") from exc
+    finally:
+        for fd in reversed(opened_intermediate):
+            os.close(fd)
+
+    try:
+        st = os.fstat(file_fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("generated input path must be a regular file")
+    except Exception:
+        os.close(file_fd)
+        raise
+    return file_fd
 
 
 def hash_generated_inputs(inputs_root, paths_by_name, *, applies_to=None):
@@ -103,23 +143,27 @@ def hash_generated_inputs(inputs_root, paths_by_name, *, applies_to=None):
     if not isinstance(scopes, dict):
         raise ValueError("applies_to must be a mapping")
     result = {}
-    for name, relpath in sorted(paths_by_name.items()):
-        if not valid_input_name(name):
-            raise ValueError(f"invalid generated input name: {name!r}")
-        scope = scopes.get(name, "all")
-        if scope not in APPLIES_TO_VALUES:
-            raise ValueError(f"invalid applies_to for {name!r}")
-        file_path = _contained_regular_file(inputs_root, relpath)
-        hasher = sha256()
-        total = 0
-        with file_path.open("rb") as stream:
-            while True:
-                chunk = stream.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_INPUT_BYTES:
-                    raise ValueError(f"generated input {name!r} exceeds size limit")
-                hasher.update(chunk)
-        result[name] = {"sha256": hasher.hexdigest(), "applies_to": scope}
+    root_fd = _open_root_dir_fd(inputs_root)
+    try:
+        for name, relpath in sorted(paths_by_name.items()):
+            if not valid_input_name(name):
+                raise ValueError(f"invalid generated input name: {name!r}")
+            scope = scopes.get(name, "all")
+            if scope not in APPLIES_TO_VALUES:
+                raise ValueError(f"invalid applies_to for {name!r}")
+            file_fd = _open_contained_regular_fd(root_fd, relpath)
+            hasher = sha256()
+            total = 0
+            with os.fdopen(file_fd, "rb") as stream:
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_INPUT_BYTES:
+                        raise ValueError(f"generated input {name!r} exceeds size limit")
+                    hasher.update(chunk)
+            result[name] = {"sha256": hasher.hexdigest(), "applies_to": scope}
+    finally:
+        os.close(root_fd)
     return result

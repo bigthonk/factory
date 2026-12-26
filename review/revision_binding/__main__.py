@@ -84,29 +84,25 @@ def _cmd_capture(args):
 
 
 def _cmd_verify(args):
+    # Current generated inputs and access boundary MUST come independently from CLI options,
+    # never from the historical artifacts JSON file being verified.
     gen_inputs = _load_generated_inputs(args)
     with Path(args.artifacts).open(encoding="utf-8") as stream:
         payload = json.load(stream, object_pairs_hook=_unique_json_pairs)
     if not isinstance(payload, dict):
         raise ValueError("artifacts file must contain a JSON object")
-    file_inputs = payload.get("generated_inputs")
-    if file_inputs is None:
-        file_inputs = {}
-    elif not isinstance(file_inputs, dict):
-        raise ValueError("artifacts 'generated_inputs' must be a JSON object")
-    merged_inputs = dict(file_inputs)
-    merged_inputs.update(gen_inputs)
-    boundary = args.boundary if args.boundary is not None else payload.get("access_boundary")
     report = verify_binding(
         args.repo,
         args.base,
         args.head,
-        reviews=payload.get("reviews", []),
-        deterministic_evidence=payload.get("deterministic_evidence", []),
-        dismissals=payload.get("dismissals", []),
-        generated_inputs=merged_inputs,
-        access_boundary=boundary,
-        authors=payload.get("authors", []),
+        reviews=payload["reviews"] if "reviews" in payload else [],
+        deterministic_evidence=(
+            payload["deterministic_evidence"] if "deterministic_evidence" in payload else []
+        ),
+        dismissals=payload["dismissals"] if "dismissals" in payload else [],
+        generated_inputs=gen_inputs,
+        access_boundary=args.boundary,
+        authors=payload["authors"] if "authors" in payload else [],
     )
     if args.brief:
         print(_format_brief(report))
@@ -132,13 +128,20 @@ def _run_demo_git(repo, env, *args):
 def run_synthetic_demo():
     """Run an offline synthetic demonstration in a disposable Git repo and home."""
     with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
+        root = Path(folder).resolve()
         repo = root / "repo"
         repo.mkdir()
         inputs_dir = root / "generated"
         inputs_dir.mkdir()
         (inputs_dir / "review_packet.txt").write_text("packet-v1\n", encoding="utf-8")
         (inputs_dir / "schema_lock.json").write_text('{"schema":1}\n', encoding="utf-8")
+
+        def live_inputs():
+            return hash_generated_inputs(
+                inputs_dir,
+                {"review_packet": "review_packet.txt", "schema_lock": "schema_lock.json"},
+                applies_to={"review_packet": "review", "schema_lock": "all"},
+            )
 
         env = {
             "PATH": os.defpath,
@@ -161,11 +164,7 @@ def run_synthetic_demo():
         head_v1 = _run_demo_git(repo, env, "rev-parse", "HEAD")
 
         boundary = "synthetic/demo"
-        inputs_v1 = hash_generated_inputs(
-            inputs_dir,
-            {"review_packet": "review_packet.txt", "schema_lock": "schema_lock.json"},
-            applies_to={"review_packet": "review", "schema_lock": "all"},
-        )
+        inputs_v1 = live_inputs()
         t1 = capture_target(repo, "main", "feature", access_boundary=boundary, generated_inputs=inputs_v1)
 
         rev_v1 = {
@@ -208,7 +207,7 @@ def run_synthetic_demo():
         scenarios["current"] = verify_binding(
             repo, "main", "feature",
             reviews=[rev_v1], deterministic_evidence=[unit_check, dco_check],
-            generated_inputs=inputs_v1, access_boundary=boundary, authors=["worker-a"],
+            generated_inputs=live_inputs(), access_boundary=boundary, authors=["worker-a"],
         )
 
         # 2. Dismissed review on exact current revision.
@@ -216,28 +215,25 @@ def run_synthetic_demo():
             repo, "main", "feature",
             reviews=[rev_v1], deterministic_evidence=[unit_check, dco_check],
             dismissals=[{"review_id": "rev-1", "by": "maintainer", "reason": "stale context"}],
-            generated_inputs=inputs_v1, access_boundary=boundary, authors=["worker-a"],
+            generated_inputs=live_inputs(), access_boundary=boundary, authors=["worker-a"],
         )
 
         # 3. Changed generated input (review packet only -> review stale, unit-tests still valid).
         (inputs_dir / "review_packet.txt").write_text("packet-v2\n", encoding="utf-8")
-        inputs_v2 = hash_generated_inputs(
-            inputs_dir,
-            {"review_packet": "review_packet.txt", "schema_lock": "schema_lock.json"},
-            applies_to={"review_packet": "review", "schema_lock": "all"},
-        )
         scenarios["changed_generated_input"] = verify_binding(
             repo, "main", "feature",
             reviews=[rev_v1], deterministic_evidence=[unit_check, dco_check],
-            generated_inputs=inputs_v2, access_boundary=boundary, authors=["worker-a"],
+            generated_inputs=live_inputs(), access_boundary=boundary, authors=["worker-a"],
         )
+        # Restore fixture on disk so subsequent scenarios observe fresh live inputs.
+        (inputs_dir / "review_packet.txt").write_text("packet-v1\n", encoding="utf-8")
 
         # 4. Repeated tree (amend commit message only: new head SHA, identical candidate_tree).
         _run_demo_git(repo, env, "commit", "--amend", "-m", "Feature v1 (amended message)")
         scenarios["repeated_tree"] = verify_binding(
             repo, "main", "feature",
             reviews=[rev_v1], deterministic_evidence=[unit_check, dco_check],
-            generated_inputs=inputs_v1, access_boundary=boundary, authors=["worker-a"],
+            generated_inputs=live_inputs(), access_boundary=boundary, authors=["worker-a"],
         )
 
         # 5. Force push with changed patch + route.py comparison.
@@ -259,7 +255,7 @@ def run_synthetic_demo():
         scenarios["rebased_onto_moved_base"] = verify_binding(
             repo, "main", "feature",
             reviews=[rev_v1], deterministic_evidence=[unit_check, dco_check],
-            generated_inputs=inputs_v1, access_boundary=boundary, authors=["worker-a"],
+            generated_inputs=live_inputs(), access_boundary=boundary, authors=["worker-a"],
         )
 
         return scenarios
@@ -292,20 +288,20 @@ def main(argv=None):
 
     cap = sub.add_parser("capture", help="Capture exact base, head, candidate_tree, and inputs.")
     cap.add_argument("--repo", default=".", help="Path to local Git repository")
-    cap.add_argument("--base", required=True, help="Base revision or branch")
-    cap.add_argument("--head", required=True, help="Head revision or branch")
-    cap.add_argument("--boundary", default=None, help="Access boundary identifier")
-    cap.add_argument("--inputs-root", default=None, help="Contained root directory for generated inputs")
+    cap.add_argument("--base", required=True, help="Unambiguous base revision, full ref, or commit OID")
+    cap.add_argument("--head", required=True, help="Unambiguous head revision, full ref, or commit OID")
+    cap.add_argument("--boundary", default=None, help="Independent target access boundary identifier")
+    cap.add_argument("--inputs-root", default=None, help="Contained non-symlink root directory for generated inputs")
     cap.add_argument("--input", action="append", help="Generated input as NAME=RELPATH[:all|review|checks]")
 
     ver = sub.add_parser("verify", help="Verify artifacts JSON against exact current Git revision.")
     ver.add_argument("--repo", default=".", help="Path to local Git repository")
-    ver.add_argument("--base", required=True, help="Base revision or branch")
-    ver.add_argument("--head", required=True, help="Head revision or branch")
-    ver.add_argument("--artifacts", required=True, help="JSON file with reviews, deterministic_evidence, dismissals")
-    ver.add_argument("--boundary", default=None, help="Access boundary identifier (overrides file)")
-    ver.add_argument("--inputs-root", default=None, help="Contained root directory for generated inputs")
-    ver.add_argument("--input", action="append", help="Generated input as NAME=RELPATH[:all|review|checks]")
+    ver.add_argument("--base", required=True, help="Unambiguous base revision, full ref, or commit OID")
+    ver.add_argument("--head", required=True, help="Unambiguous head revision, full ref, or commit OID")
+    ver.add_argument("--artifacts", required=True, help="JSON file with historical reviews, deterministic_evidence, dismissals")
+    ver.add_argument("--boundary", default=None, help="Independent target access boundary identifier")
+    ver.add_argument("--inputs-root", default=None, help="Contained non-symlink root directory for generated inputs")
+    ver.add_argument("--input", action="append", help="Current generated input as NAME=RELPATH[:all|review|checks]")
     ver.add_argument("--brief", action="store_true", help="Print a concise one-line summary")
 
     dem = sub.add_parser("demo", help="Run an offline synthetic demonstration in a temporary Git repo.")

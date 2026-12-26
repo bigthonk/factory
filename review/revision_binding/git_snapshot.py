@@ -11,6 +11,7 @@ from .inputs import normalize_generated_inputs
 OID_LENGTHS = {"sha1": 40, "sha256": 64}
 MAX_CHANGED_PATHS = 2048
 GIT_TIMEOUT_SECONDS = 30
+SHORT_REF_PREFIXES = ("refs/heads/", "refs/tags/", "refs/remotes/", "refs/")
 
 
 class GitUnavailable(Exception):
@@ -46,18 +47,20 @@ def _sanitized_env(home, scratch_objects=None):
     return env
 
 
-def _run_git(repo, env, *args, check=True):
-    command = [
-        "git",
+def _run_git(cwd, env, *args, check=True, git_dir=None):
+    command = ["git"]
+    if git_dir is not None:
+        command.append("--git-dir=" + str(git_dir))
+    command.extend([
         "-c", "core.hooksPath=" + os.devnull,
         "-c", "core.fsmonitor=false",
         "-c", "maintenance.auto=false",
         *args,
-    ]
+    ])
     try:
         completed = subprocess.run(
             command,
-            cwd=repo,
+            cwd=cwd,
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -97,6 +100,8 @@ class ReadOnlyGitContext:
     def __init__(self, repo):
         self.repo = Path(repo)
         self._tmpdir = None
+        self._scratch_root = None
+        self._git_dir = None
         self.env = None
         self.object_format = "sha1"
 
@@ -110,6 +115,7 @@ class ReadOnlyGitContext:
         self._tmpdir = tempfile.TemporaryDirectory()
         try:
             root = Path(self._tmpdir.name)
+            self._scratch_root = root
             base_env = _sanitized_env(root)
 
             inside = _run_git(self.repo, base_env, "rev-parse", "--is-inside-work-tree", check=False)
@@ -134,10 +140,30 @@ class ReadOnlyGitContext:
             if partial.returncode == 0 and partial.stdout.strip():
                 raise GitUnavailable("partial_repository", "partial or promisor repositories are unsupported")
 
+            # Reject custom merge drivers so git merge-tree cannot invoke external repo commands.
+            drivers = _run_git(
+                self.repo,
+                base_env,
+                "config",
+                "--get-regexp",
+                r"^merge\..*\.driver$",
+                check=False,
+            )
+            if drivers.returncode == 0 and drivers.stdout.strip():
+                raise GitUnavailable(
+                    "unsupported_merge_driver",
+                    "repositories with custom merge drivers are unsupported",
+                )
+
             fmt = _run_git(self.repo, base_env, "rev-parse", "--show-object-format").stdout.decode("ascii").strip()
             if fmt not in OID_LENGTHS:
                 raise GitUnavailable("unsupported_object_format", f"unsupported object format: {fmt}")
             self.object_format = fmt
+
+            git_dir_out = _run_git(
+                self.repo, base_env, "rev-parse", "--path-format=absolute", "--git-dir"
+            ).stdout.decode("utf-8", errors="surrogateescape").strip()
+            self._git_dir = Path(git_dir_out)
 
             obj_path_out = _run_git(
                 self.repo, base_env, "rev-parse", "--path-format=absolute", "--git-path", "objects"
@@ -164,48 +190,135 @@ class ReadOnlyGitContext:
             self._tmpdir.cleanup()
             self._tmpdir = None
 
-    def resolve_commit(self, rev):
-        if not isinstance(rev, str) or not rev.strip() or rev.startswith("-"):
-            raise GitUnavailable("invalid_revision", f"invalid revision reference: {rev!r}")
-        res = _run_git(
-            self.repo,
-            self.env,
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            rev + "^{commit}",
-            check=False,
-        )
+    def _git(self, *args, check=True):
+        # Execute object/ref commands from scratch_root using explicit --git-dir so
+        # no command ever runs with cwd inside the source working tree.
+        return _run_git(self._scratch_root, self.env, *args, check=check, git_dir=self._git_dir)
+
+    def _exact_ref_oid(self, full_ref):
+        res = self._git("show-ref", "--verify", "--hash", "--", full_ref, check=False)
         if res.returncode != 0:
-            raise GitUnavailable("missing_revision", f"revision could not be resolved to a commit: {rev}")
+            return None
         oid = res.stdout.decode("ascii", errors="replace").strip()
-        if not valid_oid(oid, self.object_format):
+        return oid if valid_oid(oid, self.object_format) else None
+
+    def _peel_commit(self, oid, label):
+        res = self._git("rev-parse", "--verify", "--end-of-options", oid + "^{commit}", check=False)
+        if res.returncode != 0:
+            raise GitUnavailable("missing_revision", f"revision does not resolve to a commit: {label}")
+        peeled = res.stdout.decode("ascii", errors="replace").strip()
+        if not valid_oid(peeled, self.object_format):
             raise GitUnavailable("invalid_oid", "resolved commit OID has unexpected format")
-        return oid
+        return peeled
+
+    def _matching_short_refs(self, short_name):
+        candidates = [
+            f"refs/heads/{short_name}",
+            f"refs/tags/{short_name}",
+            f"refs/remotes/{short_name}",
+            f"refs/remotes/{short_name}/HEAD",
+            f"refs/{short_name}",
+        ]
+        found = []
+        seen = set()
+        for ref in candidates:
+            if ref in seen:
+                continue
+            seen.add(ref)
+            oid = self._exact_ref_oid(ref)
+            if oid is not None:
+                found.append((ref, oid))
+        return found
+
+    def resolve_commit(self, rev):
+        """Resolve an unambiguous commit OID, HEAD, full ref (refs/...), or unique short ref."""
+        if (
+            not isinstance(rev, str)
+            or not rev
+            or rev != rev.strip()
+            or rev.startswith("-")
+            or any(ch in rev for ch in ("\x00", " ", "\t", "\n", "\r", "~", "^", ":", "@{", ".."))
+        ):
+            raise GitUnavailable("invalid_revision", f"invalid revision reference: {rev!r}")
+
+        # 1. Exact full commit OID (reject if a ref also shares the exact hex name).
+        if valid_oid(rev, self.object_format):
+            if self._matching_short_refs(rev):
+                raise GitUnavailable(
+                    "ambiguous_revision",
+                    f"revision {rev} collides with a Git ref name",
+                )
+            if not self.commit_exists(rev):
+                raise GitUnavailable("missing_revision", f"commit object not found: {rev}")
+            return rev
+
+        # 2. Exact HEAD (reject if a branch/tag named HEAD also exists).
+        if rev == "HEAD":
+            if self._matching_short_refs("HEAD"):
+                raise GitUnavailable(
+                    "ambiguous_revision",
+                    "HEAD is ambiguous with an existing ref named HEAD",
+                )
+            res = self._git("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}", check=False)
+            if res.returncode != 0:
+                raise GitUnavailable("missing_revision", "HEAD does not resolve to a commit")
+            if b"ambiguous" in res.stderr.lower():
+                raise GitUnavailable("ambiguous_revision", "HEAD resolution was ambiguous")
+            oid = res.stdout.decode("ascii", errors="replace").strip()
+            if not valid_oid(oid, self.object_format):
+                raise GitUnavailable("invalid_oid", "resolved HEAD OID has unexpected format")
+            return oid
+
+        # 3. Explicit full ref namespace (e.g. refs/heads/feature, refs/tags/v1).
+        if rev.startswith("refs/"):
+            fmt_ok = self._git("check-ref-format", rev, check=False)
+            if fmt_ok.returncode != 0:
+                raise GitUnavailable("invalid_revision", f"invalid full ref name: {rev}")
+            oid = self._exact_ref_oid(rev)
+            if oid is None:
+                raise GitUnavailable("missing_revision", f"ref not found: {rev}")
+            return self._peel_commit(oid, rev)
+
+        # 4. Short ref name: require valid ref syntax and exactly one matching namespace.
+        fmt_ok = self._git("check-ref-format", "refs/heads/" + rev, check=False)
+        if fmt_ok.returncode != 0:
+            raise GitUnavailable("invalid_revision", f"invalid short revision reference: {rev}")
+        matches = self._matching_short_refs(rev)
+        if len(matches) > 1:
+            names = ", ".join(ref for ref, _ in matches)
+            raise GitUnavailable(
+                "ambiguous_revision",
+                f"ambiguous revision {rev!r} matches {names}; pass a full ref or full commit OID",
+            )
+        if not matches:
+            raise GitUnavailable(
+                "missing_revision",
+                f"revision could not be resolved to an unambiguous ref or full commit OID: {rev}",
+            )
+        _, oid = matches[0]
+        return self._peel_commit(oid, rev)
 
     def commit_exists(self, oid):
         if not valid_oid(oid, self.object_format):
             return False
-        res = _run_git(self.repo, self.env, "cat-file", "-t", "--end-of-options", oid, check=False)
+        res = self._git("cat-file", "-t", "--end-of-options", oid, check=False)
         return res.returncode == 0 and res.stdout.strip() == b"commit"
 
     def tree_exists(self, oid):
         if not valid_oid(oid, self.object_format):
             return False
-        res = _run_git(self.repo, self.env, "cat-file", "-t", "--end-of-options", oid, check=False)
+        res = self._git("cat-file", "-t", "--end-of-options", oid, check=False)
         return res.returncode == 0 and res.stdout.strip() == b"tree"
 
     def tree_of(self, commit_oid):
-        res = _run_git(self.repo, self.env, "rev-parse", "--verify", commit_oid + "^{tree}")
+        res = self._git("rev-parse", "--verify", commit_oid + "^{tree}")
         oid = res.stdout.decode("ascii").strip()
         if not valid_oid(oid, self.object_format):
             raise GitUnavailable("invalid_tree_oid", "resolved tree OID has unexpected format")
         return oid
 
     def is_ancestor(self, ancestor_oid, descendant_oid):
-        res = _run_git(
-            self.repo, self.env, "merge-base", "--is-ancestor", ancestor_oid, descendant_oid, check=False
-        )
+        res = self._git("merge-base", "--is-ancestor", ancestor_oid, descendant_oid, check=False)
         if res.returncode == 0:
             return True
         if res.returncode == 1:
@@ -213,7 +326,7 @@ class ReadOnlyGitContext:
         raise GitUnavailable("ancestry_unavailable", "could not determine commit ancestry")
 
     def merge_bases(self, base_oid, head_oid):
-        res = _run_git(self.repo, self.env, "merge-base", "--all", base_oid, head_oid, check=False)
+        res = self._git("merge-base", "--all", base_oid, head_oid, check=False)
         if res.returncode == 1:
             return []
         if res.returncode != 0:
@@ -227,9 +340,7 @@ class ReadOnlyGitContext:
         Returns (status, tree_oid_or_None, conflicted_paths).
         Status is 'ok', 'conflict', or raises GitUnavailable (e.g. unrelated histories).
         """
-        res = _run_git(
-            self.repo,
-            self.env,
+        res = self._git(
             "merge-tree",
             "--write-tree",
             "--no-messages",
@@ -246,8 +357,6 @@ class ReadOnlyGitContext:
                 raise GitUnavailable("unexpected_merge_tree", "merge-tree did not return a valid tree OID")
             return "ok", tree_oid, []
         if res.returncode == 1:
-            # Output format with -z --name-only --no-messages:
-            # <tree_oid>\0<path1>\0<path2>\0\0
             parts = res.stdout.split(b"\x00")
             conflicted = []
             for raw in parts[1:]:
@@ -266,10 +375,10 @@ class ReadOnlyGitContext:
     def diff_tree_paths(self, tree_a, tree_b):
         if tree_a == tree_b:
             return []
-        res = _run_git(
-            self.repo,
-            self.env,
+        res = self._git(
             "diff-tree",
+            "--no-ext-diff",
+            "--no-textconv",
             "-r",
             "--no-renames",
             "--name-only",
