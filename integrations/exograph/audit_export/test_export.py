@@ -123,8 +123,43 @@ class Export(unittest.TestCase):
             record_delivery(self.delivery, **dict(DELIVERY, **change))
             with self.assertRaises(ValueError):
                 self.sample(receipts=self.delivery)
+        self.delivery.unlink()
+        record_delivery(self.delivery, **dict(DELIVERY, writer="other"))
         with self.assertRaises(ValueError):
             self.sample(observations=OBSERVATIONS, receipts=self.delivery)
+        write(self.facts, [dict(read(OBSERVATIONS)[0], delivered=True)])
+        with self.assertRaises(ValueError):
+            self.sample(observations=self.facts)
+
+    def test_duplicate_cannot_hide_bad_timing(self):
+        record_delivery(self.delivery, **DELIVERY)
+        record_delivery(self.delivery, **dict(DELIVERY, minute=24))
+        with self.assertRaises(ValueError):
+            self.sample(receipts=self.delivery)
+
+    def test_clip_continuing_work_but_keep_same_minute_repair(self):
+        events = [
+            dict(kind="started", minute=12, attempt="7:2"),
+            dict(kind="landed", minute=17, change="first"),
+            dict(kind="accepted", minute=17, changes=["first"]),
+            dict(kind="reopened", minute=17),
+            dict(kind="started", minute=17, attempt="7:3"),
+            dict(kind="stopped", minute=23, attempt="7:2"),
+            dict(kind="stopped", minute=24, attempt="7:3"),
+        ]
+        write(self.job, [dict(row, id=str(i), project="p1", issue="7")
+                         for i, row in enumerate(events)])
+        for attempt in ("7:2", "7:3"):
+            record_delivery(self.delivery, **dict(DELIVERY, project="p1", attempt=attempt, minute=18))
+        bundle, result = self.sample(project="p1", fixture=False, job=self.job, receipts=self.delivery)
+        self.assertEqual(result["audit"]["attempts"], 1)
+        self.assertEqual(result["sources"]["receipts"], 1)
+        self.assertEqual(bundle["p1"]["audit"][0]["attempt"], read(self.delivery)[1]["attempt"])
+
+    def test_invalid_cutoff_before_loading_files(self):
+        error = self.run_module(MODULE, *DEMO, "--as-of", "-1", "--export", self.out, status=2)
+        self.assertIn("Invalid arguments", error)
+        self.assertFalse(self.out.exists())
 
     def test_independence_and_positive_use_require_explicit_links(self):
         row = read(OBSERVATIONS)[1]

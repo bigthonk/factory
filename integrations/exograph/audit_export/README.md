@@ -80,7 +80,8 @@ python3 -m integrations.exograph.audit_export --project p1 --start 0 --end 61 --
 
 5. Check `missing_sources`, `audit.project_gaps`, `audit.coverage` and each
    stage's missing count before interpreting fractions. Sources count unique
-   rows through the cutoff across the project. Omit an optional file's flag if
+   rows through the cutoff across the project after the delivery exclusions
+   below. Omit an optional file's flag if
    unavailable. Empty optional sources also appear as missing. No job history,
    a specified unreadable file, conflicting records, invalid input or an existing
    output file causes exit 2. Review small cells before sharing any counts.
@@ -114,8 +115,11 @@ prepared brief gives no receipt. Use `False` only for confirmed non-delivery
 for that item and attempt. Use the boundary minute and optional later `captured`.
 The writer takes no content. It hashes the four names before writing. Pass this
 file directly to `--receipts`. One project, issue, attempt and evidence identify
-a delivery. Repeats keep the first capture. Conflicting delivery results or
-authors need operator reconciliation. A real retry of the job has a new attempt.
+a delivery. Each receipt must fall within the known attempt bounds, even on
+retry. For attempts running at first acceptance, later deliveries are excluded.
+Job order distinguishes a repair started in the same minute after acceptance.
+Repeats keep the first capture. Conflicting delivery results or authors need
+operator reconciliation. A real retry of the job has a new attempt.
 
 ## What needs human review
 

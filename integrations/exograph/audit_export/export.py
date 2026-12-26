@@ -48,8 +48,15 @@ def snapshot(records, label, validate, project, cutoff):
     return [anonymize(project, records[n - 1]) for n, _ in ordered]
 
 
-def deliveries(records, cutoff):
+def deliveries(records, cutoff, events):
     """Receipts already contain opaque names. Keep the first capture of a retry."""
+    indexed = [(i, {k: v for k, v in row.items() if k != "captured"})
+               for i, row in enumerate(events)]
+    completion = {issue: position for issue, (position, _, _) in inputs.first_acceptances(indexed)}
+    starts = {inputs.key(row): i for i, row in indexed
+              if row["kind"] == "started" and "attempt" in row}
+    stops = {inputs.key(row): row["minute"] for _, row in indexed
+             if row["kind"] == "stopped" and "attempt" in row}
     result = {}
     for row in records:
         inputs.fields(row, ("issue", "attempt", "writer", "evidence", "minute",
@@ -60,6 +67,17 @@ def deliveries(records, cutoff):
                 and memory.is_count(row["captured"]) and row["captured"] >= row["minute"])
         if row["captured"] > cutoff:
             continue
+        attempt = inputs.key(row)
+        start = starts.get(attempt)
+        minute = row["minute"]
+        require(minute <= stops.get(attempt, minute))
+        if start is not None:
+            require(events[start]["minute"] <= minute)
+            # A repair can start in the same minute as the first acceptance.
+            # Only clip attempts already underway when that acceptance completed.
+            end = completion.get(row["issue"])
+            if end is not None and start <= end and minute > events[end]["minute"]:
+                continue
         key = row["issue"], row["attempt"], row["evidence"]
         previous = result.get(key)
         if previous:
@@ -71,14 +89,8 @@ def deliveries(records, cutoff):
     return result
 
 
-def join(events, observations, receipts):
+def join(observations, receipts):
     """Fold the boundary observation into the one final assessment per handoff."""
-    indexed = [(i, {k: v for k, v in row.items() if k != "captured"})
-               for i, row in enumerate(events, 1)]
-    completion = {issue: events[position]["minute"]
-                  for issue, (position, _, _) in inputs.first_acceptances(indexed)}
-    spans = {(row["issue"], row["attempt"], row["kind"]): row["minute"]
-             for row in events if row["kind"] in ("started", "stopped") and "attempt" in row}
     assessments = {}
     for row in observations:
         require("delivered" not in row)
@@ -88,13 +100,6 @@ def join(events, observations, receipts):
             require(len({a["id"] for a in row["actions"]}) == len(row["actions"]))
         assessments[key] = row
     for i, (key, receipt) in enumerate(receipts.items(), 1):
-        issue, attempt, _ = key
-        minute = receipt["minute"]
-        require(spans.get((issue, attempt, "started"), 0) <= minute
-                <= spans.get((issue, attempt, "stopped"), minute))
-        start = spans.get((issue, attempt, "started"))
-        if start is not None and start <= completion.get(issue, -1):
-            require(minute <= completion[issue])
         if key not in assessments:
             assessments[key] = dict(receipt, kind="handoff", id=f"receipt-{i}")
             continue
@@ -102,13 +107,14 @@ def join(events, observations, receipts):
         require(row["writer"] == receipt["writer"])
         row["delivered"] = receipt["delivered"]
         row["captured"] = max(row.get("captured", row["minute"]), receipt["captured"])
-        row["minute"] = max(row["minute"], minute)
+        row["minute"] = max(row["minute"], receipt["minute"])
     return list(assessments.values())
 
 
 def assemble(*, project, start, end, as_of, job=None, memory_log=None,
              observations=None, receipts=None, fixture=False):
     check_project(project)
+    require(all(map(memory.is_count, (start, end, as_of))) and start < end <= as_of)
     if fixture:
         require(project == "p0" and job is None and memory_log is None)
         job, memory_log = FIXTURE / "job.jsonl", FIXTURE / "memory.jsonl"
@@ -121,8 +127,8 @@ def assemble(*, project, start, end, as_of, job=None, memory_log=None,
                    project, as_of)
     facts = snapshot(rows(observations, "observations", project), "audit", inputs.validate,
                      project, as_of)
-    delivered = deliveries(rows(receipts, "receipts", project), as_of)
-    bundle = dict(events=events, memory=mem, audit=join(events, facts, delivered))
+    delivered = deliveries(rows(receipts, "receipts", project), as_of, events)
+    bundle = dict(events=events, memory=mem, audit=join(facts, delivered))
     report = audit.build(bundle, start, end, as_of)
     sources = dict(job=len(events), memory=len(mem), observations=len(facts), receipts=len(delivered))
     return {project: bundle}, dict(sources=sources, missing_sources=[k for k, v in sources.items() if not v],
