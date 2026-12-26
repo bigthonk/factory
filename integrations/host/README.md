@@ -63,18 +63,22 @@ result = gate.poll(int(time() // 60), snapshot, proposals)
 - Linux CPU capacity is the number of CPUs in the sampler's affinity mask,
   capped by each visible finite cgroup v2 quota in cores. CPU pressure takes
   the higher of busy time across allowed CPUs (two `/proc/stat` reads about
-  250 ms apart, excluding idle and I/O wait) and usage over each quota's
+  250 ms apart, treating idle and I/O wait together as available time)
+  and usage over each quota's
   budget for the elapsed interval. This estimates available CPU from
   capacity and utilization. Short bursts and quota period boundaries can
   affect it.
 - Memory pressure uses the fraction unavailable from `MemAvailable` and
-  `MemTotal`, raised to reflect `memory.current` against each visible finite
-  `memory.max` and `memory.high`. This includes charged cache and sibling
-  usage at shared ancestors. It can overestimate working set pressure.
+  `MemTotal`, raised to reflect the estimated working set against each visible
+  finite `memory.max` and `memory.high`. Subtract `inactive_file` in
+  `memory.stat` from `memory.current`, flooring at zero. This accounts for
+  potentially reclaimable cache but cannot guarantee reclaim. Shared
+  ancestors include sibling usage.
 - Disk free bytes are available to the caller on the workspace filesystem.
-  Disk pressure is the percentage unavailable, forced to 100 below a local
-  1 GiB build-space floor. This cannot predict build size or account for
-  every filesystem quota.
+  Disk pressure is 100 below a local 1 GiB build-space floor and zero when
+  that space is available. This lets a mostly full volume with ample free
+  bytes pass cooldown. The floor cannot predict build size or account for
+  every filesystem quota. Supply a string or path-like workspace argument.
 - Run in the worker's own affinity and cgroup context. The sampler assumes
   standard procfs and a unified hierarchy rooted at `/sys/fs/cgroup`.
   It checks the visible root and up to 32 path components, including

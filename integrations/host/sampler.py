@@ -127,7 +127,9 @@ def _cpu_point():
             # guest and guest_nice are already included in user and nice.
             if len(fields) < 8 or cpu in ticks:
                 raise ValueError("incomplete CPU counters")
-            ticks[cpu] = tuple(map(_number, fields[:8]))
+            values = tuple(map(_number, fields[:8]))
+            # Linux can reclassify I/O wait as idle between reads.
+            ticks[cpu] = values[:3] + values[5:] + (values[3] + values[4],)
     if not allowed or ticks.keys() != allowed:
         raise ValueError("missing allowed CPU")
 
@@ -160,7 +162,7 @@ def _cpu():
         if min(delta) < 0 or not sum(delta):
             raise ValueError("unreliable CPU delta")
         total += sum(delta)
-        busy += sum(delta) - delta[3] - delta[4]  # exclude idle and I/O wait
+        busy += sum(delta[:-1])
     percent = _percent(busy, total)
     capacity = len(after)
     for group, (cores, usage, end) in current.items():
@@ -182,20 +184,21 @@ def _memory():
         if limit is None:
             continue
         high = _read(group / "memory.high")
-        for bound in (limit, high):
-            if bound != "max":
-                size = _number(bound)
-                used = _number(_read(group / "memory.current"))
-                percent = max(percent, _percent(used, size) if size else 100)
+        bounds = [_number(bound) for bound in (limit, high) if bound != "max"]
+        if bounds:
+            size = min(bounds)
+            used = _number(_read(group / "memory.current"))
+            inactive = _field(_read(group / "memory.stat"), "inactive_file")
+            working_set = max(0, used - inactive)
+            percent = max(percent, _percent(working_set, size) if size else 100)
     return percent
 
 
 def _disk(workspace):
     total, _, free = shutil.disk_usage(workspace)
-    percent = _percent(total - free, total)
-    if free < 0:
+    if total <= 0 or not 0 <= free <= total:
         raise ValueError("invalid free space")
-    return free, 100 if free < _DISK_FLOOR else percent
+    return free, 100 if free < _DISK_FLOOR else 0
 
 
 def _try(read, default=None):
@@ -218,6 +221,7 @@ def _collect(workspace, empty, output):
 
 def sample(workspace, *, running=None):
     """Pass the current complete tuple of running Work if known, otherwise None."""
+    workspace = os.fspath(workspace)
     empty = Sample(int(time() // 60), None if running is None else _builds(running))
     if sys.platform != "linux" or not _in_progress.acquire(blocking=False):
         return empty
