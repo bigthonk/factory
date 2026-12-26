@@ -88,12 +88,12 @@ Every pair belongs to exactly one bucket so pair counts satisfy
    - `treatment_answer_leak`: treatment arm had an out-of-band answer leak.
    - `access_boundary_violation`: a briefing was delivered to treatment despite
      `briefing_access_authorized: false` or any non-`ok` `lookup_status`
-     (`stale`, `degraded`, `denied`, `no_hits`, `timeout`, `unavailable`), OR
-     treatment cited memory despite a non-`ok` lookup or
+     (`disabled`, `stale`, `degraded`, `denied`, `no_hits`, `timeout`,
+     `unavailable`), OR treatment cited memory despite a non-`ok` lookup or
      `briefing_access_authorized: false` (even if delivery status is `null`).
      Only `ok`, authorized briefings may cross the worker boundary; an
-     undelivered and uncited non-`ok` lookup preserves the access boundary and
-     stays in the intent-to-treat scored set.
+     undelivered and uncited non-`ok` lookup (other than `disabled`) preserves
+     the access boundary and stays in the intent-to-treat scored set.
    - `citation_without_delivery`: treatment cited a memory record even though
      `briefing_delivered` is `false`.
    - `prior_exposure`: either arm had `prior_exposure: true` or ran under the
@@ -151,7 +151,9 @@ Reports are broken down by `task_family` and overall, keeping `model`,
   exact p-values use bit-scaled `math.ldexp` conversion and are accompanied by
   exact `*_log10` and `*_underflow` fields so only true IEEE-754 float64
   underflow (such as `(1076, 0)`) sets `*_underflow: true` and returns `null`
-  in JSON while Markdown formats directly from `*_log10` (never `0.00e+00`).
+  in JSON, while Markdown formats both underflowed and subnormal probabilities
+  (`p < sys.float_info.min`) directly from `*_log10` (never `0.00e+00` or
+  quantized subnormal values).
 - Per-metric and per-family uncertainty flags list only the conditions that
   actually hold: `small_sample` (`scored < 20`), `ci_includes_zero`,
   `exact_p_ge_0.05`, or `missing_data`. At very small `n` (such as `n = 2`),
@@ -214,10 +216,11 @@ report = evaluate_pairs([pair], aggregate=True)
 `pair_from_requests` enforces the `workers.assignment_evidence.prepare` review
 boundary:
 
-- Hashes worker-visible non-memory task content (`issue`, `instructions`,
-  non-memory `untrusted`) into a `sha256:` `task_input_digest` so changing
-  routing metadata (`exclude_providers`) cannot conceal cross-pair prior
-  exposure, while comparing `exclude_providers` separately for assignment
+- Hashes worker-visible non-memory prompt content (`instructions` and
+  non-memory `untrusted` — matching `providers.contract.Request.prompt()`) into
+  a `sha256:` `task_input_digest` so changing `issue` or `exclude_providers`
+  metadata cannot conceal cross-pair prior exposure, while comparing `issue`
+  and `exclude_providers` separately for within-pair and prepared-assignment
   equality.
 - Requires the trusted `Prepared` object for the exact treatment assignment and
   verifies that `treatment_request` matches `treatment_prepared.request` in

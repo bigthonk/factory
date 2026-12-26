@@ -328,6 +328,22 @@ class ContaminationAndMissingDataTests(unittest.TestCase):
                 self.assertEqual(report["overall"]["pair_counts"]["scored"], 0)
                 self.assertIn(expected_reason, report["pairs"][0]["contamination_reasons"])
 
+    def test_disabled_lookup_with_observed_delivery_flags_access_violation(self):
+        pair = _make_pair(
+            "c7-deliv",
+            treat={
+                "lookup_status": "disabled",
+                "briefing_delivered": True,
+                "briefing_access_authorized": True,
+                "cited": False,
+            },
+        )
+        report = evaluate_pairs([pair])
+        self.assertEqual(report["overall"]["pair_counts"]["contaminated"], 1)
+        reasons = set(report["pairs"][0]["contamination_reasons"])
+        self.assertIn("treatment_memory_disabled", reasons)
+        self.assertIn("access_boundary_violation", reasons)
+
     def test_cross_pair_worker_assessor_and_session_reuse_detected(self):
         shared_digest = _digest("shared-task")
         pair_a = _make_pair(
@@ -492,6 +508,12 @@ class StatisticsTests(unittest.TestCase):
         self.assertNotIn("0.00e+00", rendered)
         self.assertEqual(rendered, "2.47e-324")
 
+        # (1085, 1): exact probability ~2.62e-324 is a quantized subnormal float64 (~4.94e-324);
+        # Markdown must format from exact log10_p rather than the quantized subnormal.
+        block_sub = _paired_gain_block(0, 1085, 1, 0, "sign_test_exact_p")
+        self.assertFalse(block_sub["sign_test_exact_p_underflow"])
+        self.assertEqual(_fmt_p_block(block_sub, "sign_test_exact_p"), "2.62e-324")
+
         # Large balanced counts (total=1050) also compute cleanly without integer-to-float OverflowError.
         p_mid = exact_two_sided_binomial_p(550, 500)
         self.assertIsNotNone(p_mid)
@@ -649,6 +671,34 @@ class WorkflowBridgeAndReplayTests(unittest.TestCase):
         route_report = evaluate_pairs([pair_from_requests(**pair_a_args), pair_from_requests(**pair_b_args)])
         self.assertEqual(route_report["overall"]["pair_counts"]["contaminated"], 2)
         for entry in route_report["pairs"]:
+            self.assertIn("cross_pair_exposure", entry["contamination_reasons"])
+            self.assertEqual(entry["prior_exposure"], "exposed")
+
+        # 3c. Changing request.issue on pair B with identical worker-visible instructions and
+        # workload must NOT conceal cross-pair prior exposure for worker W.
+        ctrl_b_issue = replace(ctrl_req, id="att-ctrl-i", issue="batch-B")
+        treat_b_issue = replace(
+            ctrl_b_issue,
+            id="att-treat-i",
+            untrusted=ctrl_b_issue.untrusted + (("memory_brief", brief_text), ("memory_review", review_json)),
+        )
+        prep_b_issue = Prepared(ok_brief, treat_b_issue)
+        self.assertEqual(task_input_digest(ctrl_req), task_input_digest(ctrl_b_issue))
+        pair_a_i = self._base_workflow_args(ctrl_req, treat_req, Brief(LookupStatus.DISABLED), treat_prep=treat_prep)
+        pair_a_i.update(pair_id="wf-issue-a", control_worker_id="w-c-ia", treatment_worker_id="worker-W-issue")
+        pair_b_i = self._base_workflow_args(
+            ctrl_b_issue, treat_b_issue, Brief(LookupStatus.DISABLED), treat_prep=prep_b_issue
+        )
+        pair_b_i.update(
+            pair_id="wf-issue-b",
+            control_worker_id="worker-W-issue",
+            treatment_worker_id="w-t-ib",
+            control_session_id="sc-ib",
+            treatment_session_id="st-ib",
+        )
+        issue_report = evaluate_pairs([pair_from_requests(**pair_a_i), pair_from_requests(**pair_b_i)])
+        self.assertEqual(issue_report["overall"]["pair_counts"]["contaminated"], 2)
+        for entry in issue_report["pairs"]:
             self.assertIn("cross_pair_exposure", entry["contamination_reasons"])
             self.assertEqual(entry["prior_exposure"], "exposed")
 

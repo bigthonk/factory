@@ -111,7 +111,7 @@ LOG10_2 = log10(2.0)
 MAX_INT = 2**53 - 1
 SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+#:-]*(?:/[A-Za-z0-9][A-Za-z0-9._+#:-]*)*$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-NON_OK_TREATMENT_STATUSES = frozenset(("stale", "degraded", "denied", "no_hits", "timeout", "unavailable"))
+NON_OK_TREATMENT_STATUSES = LOOKUP_STATUSES - {"ok"}
 
 
 class InputError(ValueError):
@@ -862,7 +862,7 @@ def _fmt_p_block(block, p_key, *, short=False):
     log10_p = block[f"{p_key}_log10"]
     if log10_p is None:
         return "n/a"
-    if value is None:
+    if value is None or value < sys.float_info.min:
         exp = floor(log10_p)
         mantissa = 10.0 ** (log10_p - exp)
         if mantissa >= 9.995:

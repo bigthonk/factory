@@ -48,6 +48,7 @@ def _valid_review_json(text):
 def _same_base_assignment(left: Request, right: Request) -> bool:
     return (
         left.id == right.id
+        and left.issue == right.issue
         and left.policy == right.policy
         and left.permission == right.permission
         and left.output == right.output
@@ -58,11 +59,10 @@ def _same_base_assignment(left: Request, right: Request) -> bool:
 
 
 def task_input_digest(request: Request) -> str:
-    """Compute a canonical SHA-256 digest of worker-visible non-memory task content."""
+    """Compute a canonical SHA-256 digest of worker-visible non-memory prompt content."""
     if not isinstance(request, Request):
         raise TypeError("expected providers.contract.Request")
     payload = {
-        "issue": request.issue,
         "instructions": request.instructions,
         "untrusted": _non_memory_untrusted(request),
     }
