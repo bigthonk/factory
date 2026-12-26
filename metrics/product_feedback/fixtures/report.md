@@ -30,7 +30,7 @@ Counterexamples, clear of this failure: issue-4, issue-5.
 | issue-2 | accepted | product (compared) | memory 12; labels 14 |
 | issue-3 | accepted | unknown (nobody assessed it) | reviews 3; labels 6 |
 
-Open issues that also recorded it: 1.
+Open issues with a failure in this group: 1.
 
 ## 2. check / build
 

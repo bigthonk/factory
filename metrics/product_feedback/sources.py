@@ -49,6 +49,7 @@ class Names:
 
     def __init__(self, digest=None):
         self.digest = digest
+        self.reserved = self.forms(RESERVED)
 
     def bundle(self, value):
         """The name as the bundle has it. Text the exporter would refuse has no digest."""
@@ -58,12 +59,16 @@ class Names:
         return value if value in RESERVED else self.bundle(value)
 
     def forms(self, values):
-        """Every way these may be written, so quoting a digest is no different from quoting the name."""
-        return set(values) | {self.bundle(v) for v in values}
+        """Every way these may be written: as they are, trimmed, in lower case as the router does, or digested."""
+        plain = {form for v in values for form in (v, v.strip(), v.strip().casefold())}
+        return plain | {self.bundle(v) for v in plain}
+
+    def overlap(self, one, other):
+        return not self.forms(one).isdisjoint(self.forms(other))
 
     def check_memory(self, row):
         memory.validate(row)
-        require(self.forms(RESERVED).isdisjoint(row.get("failures", ())))
+        require(self.reserved.isdisjoint(row.get("failures", ())))
 
 
 def check_label(row):
@@ -124,10 +129,10 @@ def read_reviews(rows, as_of, limit):
                 failed[row["issue"]] = failed.get(row["issue"], 0) + (row["kind"] == "failed")
                 if row["kind"] == "review":
                     minutes.setdefault(row["issue"], Counter())[row["minute"]] += 1
-                for item in row.get("findings", []):
+                for item in filter(holds, row.get("findings", [])):
                     found.setdefault((row["issue"], item["id"]), []).append(number)
                 if isinstance(row.get("author"), str):
-                    authors.setdefault(row["issue"], set()).add(row["author"].strip())
+                    authors.setdefault(row["issue"], set()).add(row["author"])
             # The router repeats this check, but only on rows it is given.
             if kept.setdefault(row["id"], row) != row:
                 raise RowError(f"Invalid reviews row {number}.")
@@ -140,7 +145,7 @@ def read_reviews(rows, as_of, limit):
         listed = change["unresolved"] + change["nits"] + change["out_of_scope"] + change["closed"]
         issues[issue] = dict(
             reviews=minutes.get(issue, Counter()), failed=failed[issue], authors=authors[issue],
-            findings={f["id"]: dict(rows=found[issue, f["id"]],
+            findings={f["id"]: dict(rows=found.get((issue, f["id"]), []),
                                     counts=holds(f) and f["status"] != "dismissed") for f in listed})
     return issues, list(kept.values())
 

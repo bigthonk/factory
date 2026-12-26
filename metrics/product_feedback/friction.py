@@ -32,7 +32,8 @@ class Issue:
         self.seen = {}  # failure -> attempts and rows
         self.used = set()  # groups this issue is known to have used
         self.rework = {}  # attempt -> revisions a review asked for
-        self.strays = False  # some rows name an attempt that the job log does not have
+        self.strays = False  # some row names an attempt that the job log does not have
+        self.partial = False  # some row points to a finding, failure or worker that the exports do not have
         self.unnamed = False  # something failed and no record ties it to a named failure
         self.logged_reviews, self.reviewed = Counter(), Counter()  # minutes in each export
         # Both exports may hold the same checks, so take the larger count and never add.
@@ -57,7 +58,7 @@ class Issue:
 
     def complete(self):
         """Whether an absent failure means that nobody met it, not that nobody recorded it."""
-        if not self.workers_known() or self.reported < self.attempts or self.unnamed:
+        if not self.workers_known() or self.reported < self.attempts or self.unnamed or self.partial:
             return False
         if any(None in (self.raw["attempts"][a]["start"], self.raw["attempts"][a]["stop"]) for a in self.attempts):
             return False
@@ -71,9 +72,7 @@ class Issue:
 
     def assessed_by_outsider(self, by, names):
         """True, False, or None if the records leave out someone who did the work."""
-        # The router ignores case in names, so an author's plain name is compared that way too.
-        workers = names.forms(self.authors) | {a.casefold() for a in self.authors} | set(self.assigned.values())
-        if not (names.forms([by]) | {by.casefold()}).isdisjoint(workers):
+        if names.overlap([by], self.authors.union(self.assigned.values())):
             return False
         return True if self.workers_known() else None
 
@@ -153,9 +152,8 @@ def describe(failure, label, issues, group, causes):
     settled = {i: causes(i, failure) for i in affected}
     product = [i for i in affected if settled[i]["cause"] == "product"]
     during = [i for i in affected if i.in_outage(failure)]
-    # A service that was down is reason enough not to suspect how lookups behave.
-    outage = [i for i in during if settled[i]["cause"] == "unknown"] if group == LOOKUP_GROUP else []
-    unexplained = [i for i in affected if settled[i]["cause"] == "unknown" and i not in outage]
+    # The outage itself is an unavailable service. Any other failure during one stays unexplained.
+    unexplained = [i for i in affected if settled[i]["cause"] == "unknown" and failure != OUTAGE]
     if len(product) > 1:
         tier, strength = 0, len(product)
     elif len(product + unexplained) > 1:
@@ -282,6 +280,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
             continue
         issue.reviewed, issue.authors = review["reviews"], review["authors"]
         issue.failed_checks = max(issue.failed_checks, review["failed"])
+        issue.partial |= not all(names.overlap([a], issue.assigned.values()) for a in issue.authors)
         for finding, row in review["findings"].items():
             label = named.get((source, finding))
             if not row["counts"]:
@@ -293,30 +292,40 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
                 for number in row["rows"]:
                     issue.saw(failure_name(label[1]), "reviews", number)
                 issue.saw(failure_name(label[1]), "labels", label[0])
-    unmatched += sum(f not in findings.get(i, {"findings": ()})["findings"] for i, f in named)
+
+    def miss(source, flag):
+        """A label about something the exports lack. Its issue cannot be clear."""
+        nonlocal unmatched
+        unmatched += 1
+        if name(source) in issues:
+            setattr(issues[name(source)], flag, True)
+
+    for source, finding in named:
+        if finding not in findings.get(source, {"findings": ()})["findings"]:
+            miss(source, "partial")
 
     for (issue, attempt), (_, client) in once("client", ("issue", "attempt"), lambda r: r["client"]).items():
         if (name(issue), name(attempt)) in ran:
             issues[name(issue)].clients[name(attempt)] = client
         else:
-            unmatched += 1
+            miss(issue, "strays")
     for _, row in by_kind["used"]:
         if (name(row["issue"]), name(row["attempt"])) in ran:
             issues[name(row["issue"])].used.add((row["stage"], row["capability"]))
         else:
-            unmatched += 1
+            miss(row["issue"], "strays")
     for number, row in by_kind["abandoned"]:
         if name(row["issue"]) in issues:
             issues[name(row["issue"])].abandoned = number, row["minute"]
         else:
-            unmatched += 1
+            miss(row["issue"], "partial")
     assessments = defaultdict(list)
     for number, row in by_kind["cause"]:
         target = issues.get(name(row["issue"]))
         if target and failure_name(row["failure"]) in target.seen:
             assessments[target, failure_name(row["failure"])].append((number, row))
         else:
-            unmatched += 1
+            miss(row["issue"], "partial")
     gaps["labels_without_a_match"] = unmatched
 
     for source, issue in issues.items():
@@ -329,8 +338,8 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
                 issue.used.add(groups[failure])
 
     # Whatever the inputs already name shows that something went wrong. It cannot show why.
-    known_names = exported | names.forms(
-        sources.names_in([review_rows, [dict(r, evidence=[]) for _, r in notes]]))
+    known_names = names.forms(
+        exported | sources.names_in([review_rows, [dict(r, evidence=[]) for _, r in notes]]))
 
     def causes(issue, failure):
         return settle(assessments[issue, failure], issue, names, known_names)
@@ -355,7 +364,8 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
         order = (*rows[0][0][:3], -affected["affected"], group[0] or "", group[1] or "")
         result.append((order, dict(
             stage=group[0], capability=group[1], evidence=rows[0][1]["evidence"], issues=affected,
-            open_issues=sum(not inside.isdisjoint(i.seen) for i in issues.values() if i.outcome == "open"),
+            open_issues=sum(any(groups.get(f, UNLABELLED) == group for f in i.seen)
+                            for i in issues.values() if i.outcome == "open"),
             failures=[row for _, row in rows])))
     result.sort(key=lambda r: r[0])
     counts.update(reviews=len(review_rows), labels=len(notes))

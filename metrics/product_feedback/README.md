@@ -17,7 +17,7 @@ python3 -m unittest discover -s metrics/product_feedback
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 64 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
+The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 70 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
 
 ## What the sample shows
 
@@ -88,21 +88,23 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 | Column | The issue |
 | --- | --- |
 | Affected | Recorded the failure |
-| Clear | Used the capability, did not record the failure, has complete records and shows no other sign of trouble. Listed as a counterexample. |
+| Clear | Used the capability, did not record the failure, and meets the conditions below. Listed as a counterexample. |
 | Incomplete | Used the capability, but falls short of clear |
 | Use unknown | Has no record of using the capability |
 
-Clear is deliberately strict. Every attempt needs a start, a stop, an assignment, a failure list and, unless it ran without memory, a lookup. Every review in the job log needs one at the same minute in the review export. A failed check, a requested revision or a reopen rules it out, because none of them says which failure was behind it. So does an unlabelled finding, a failed attempt with no named failure, or a row about an attempt the job log lacks.
+Clear is deliberately strict. Every attempt needs a start, a stop, an assignment, a failure list and, unless it ran without memory, a lookup. Every review in the job log needs one at the same minute in the review export. A failed check, a requested revision or a reopen rules it out, because none of them says which failure was behind it. So does an unlabelled finding, a failed attempt with no named failure, a review author with no assignment, or a row or label about something the exports lack.
+
+An issue may be clear of one failure and still have met another that is named, such as an outage. A retry, an intervention or a repeated question does not rule clear out by itself, since none of them says that anything failed. Audit outcomes are optional, so a missing one does not rule clear out either. Supply them where you have them, because they may show a failed attempt or a requested revision.
 
 "3 of 5 known results" is affected out of affected plus clear. Failures are recorded more reliably than successes, so treat it as an upper-leaning figure and never as a failure rate.
 
-**A cause stays unknown** unless someone other than the issue's worker cites evidence from outside the inputs. Retries, failed checks, findings, changes and anything else the inputs name are symptoms and never enough. It also stays unknown if assessments disagree or an attempt has no recorded worker. The reason is printed.
+**A cause stays unknown** unless someone other than the issue's worker cites evidence from outside the inputs. Retries, failed checks, findings, changes and anything else the inputs name are symptoms and never enough. Assessments that fall short of this are set aside. If those that qualify disagree, or an attempt has no recorded worker, the cause stays unknown. The reason is printed.
 
 **Groups are ranked by their strongest single failure**, so unrelated failures never add up to a pattern:
 
 1. Recurring, with product evidence cited on at least two issues.
 2. Recurring with the cause open, where at least two issues are unexplained or product.
-3. Recurring for other or mixed causes, including lookup failures during an outage.
+3. Recurring for other or mixed causes, or a lookup outage. Other failures during an outage keep their own place, with the overlap shown.
 4. Not recurring. No single failure was seen on two issues, even if the group covers several.
 
 Within a tier, more supporting issues rank first, then more affected issues. Fixed names break ties. The order says what to look at first. It is not a measure of severity, impact or value.
@@ -113,11 +115,11 @@ Within a tier, more supporting issues rank first, then more affected issues. Fix
 
 ## Limits
 
-- The tool cannot check that cited evidence exists, that a label is right or that an assessor is independent. It compares names, so give each person and worker one name everywhere.
+- The tool cannot check that cited evidence exists, that a label is right or that an assessor is independent. It compares names, ignoring case, so give each person and worker one name everywhere and cite evidence by its plain name.
 - Each issue is assessed separately. If one reproduction is cited on two issues it supports both, so cite what was observed on each.
 - The loss and staleness classes of the [handoff audit](../handoff_audit/README.md) are not repeated here. Run it on the same bundle.
 - A failure that nobody named is invisible, apart from the counts under **What is missing**. A worker's empty failure list is taken at its word.
-- The job log is assumed to hold the full history, as the handoff audit requires.
+- The job log is assumed to hold the full history, as the handoff audit requires. Review events have no capture time, so `--as-of` uses their minute.
 - Attempts are not a random sample. Clients, models and tasks differ, so a pattern across two clients does not show that either one, or the product, is at fault.
 - The output holds counts, fixed words, local references and row numbers. No name, claim or path is copied. Small counts can still identify work to someone who knows the project, so check them before sharing.
 - File access is the only access control. Run it only on exports you may read, one project at a time.

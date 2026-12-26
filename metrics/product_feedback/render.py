@@ -104,7 +104,7 @@ def to_markdown(report, top=5):
             lines += more
         lines += more_failures
         if group["open_issues"]:
-            lines += [f"Open issues that also recorded it: {group['open_issues']}.", ""]
+            lines += [f"Open issues with a failure in this group: {group['open_issues']}.", ""]
     lines += ["## What is missing", "",
               f"- Closed issues with no named failure: {closed['recorded_without_failure']} with complete records, "
               f"{closed['incomplete_without_failure']} without. Only the first group is a negative result.",

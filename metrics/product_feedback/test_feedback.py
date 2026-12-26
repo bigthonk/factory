@@ -166,6 +166,22 @@ class Recurrence(unittest.TestCase):
         self.log.add("events", "review", "b", change="b-change")
         self.assertEqual(self.log.find()["failures"][0]["rework"]["reviews"], 1)
 
+    def test_only_qualifying_reports_support_a_finding(self):
+        self.log.simple("a")
+        self.log.review("a", severity="nit")
+        for _ in range(5):
+            self.log.reviews.append(dict(self.log.reviews[-1], id=f"again{len(self.log.reviews)}"))
+        self.log.reviews[-1]["findings"] = [dict(self.log.reviews[-1]["findings"][0], severity="blocker")]
+        self.log.add("labels", "finding", "a", finding="f1", failure="lost")
+        self.assertEqual(self.log.find()["failures"][0]["references"][0]["rows"], {"reviews": [7], "labels": [2]})
+
+    def test_open_issues_count_by_group(self):
+        self.log.group("garbled")
+        self.log.simple("a", failures=["lost"])
+        self.log.attempt("b", failures=["garbled"])
+        self.log.attempt("c", failures=["mystery"])
+        self.assertEqual(self.log.find()["open_issues"], 1)
+
     def test_dismissed_and_minor_findings_do_not_count(self):
         for rating in (dict(status="dismissed"), dict(severity="nit"), dict(scope="out")):
             with self.subTest(rating):
@@ -296,8 +312,9 @@ class Causes(unittest.TestCase):
 
     def test_either_form_of_a_review_or_label_name_is_a_symptom(self):
         project, plain = digest(dict(events=self.log.events, memory=self.log.memory, audit=[])), self.log.labels
-        for value in ("f1", "reviews2", "labels1", "reviewer"):
-            for evidence in (value, opaque("p1", value)):
+        # The last is a lookup status, which the exporter leaves as it is.
+        for value in ("f1", "reviews2", "labels1", "reviewer", "ok"):
+            for evidence in (value, value.upper(), opaque("p1", value)):
                 with self.subTest(value, digested=evidence != value):
                     self.log.labels = plain[:]
                     self.log.cause("a", evidence=[evidence])
@@ -307,7 +324,7 @@ class Causes(unittest.TestCase):
     def test_a_later_review_author_cannot_assess_in_either_form(self):
         self.log.add("reviews", "revised", "b", author="Second", revision="r2")
         project, plain = digest(dict(events=self.log.events, memory=self.log.memory, audit=[])), self.log.labels
-        for by in ("Second", "second", opaque("p1", "Second")):
+        for by in ("Second", "second", opaque("p1", "Second"), opaque("p1", "second")):
             self.log.labels = plain[:]
             self.log.cause("b", by=by)
             group = build(project, self.log.labels, self.log.reviews, "p1")["ranking"][0]
@@ -400,6 +417,13 @@ class Outage(unittest.TestCase):
         log.simple("a", "b", failures=["lost"], status="timeout")
         group = log.find()
         self.assertEqual((group["evidence"], group["failures"][0]["during_outage"]), ("recurring_open", 2))
+
+    def test_only_the_outage_itself_ranks_as_an_outage(self):
+        log = Log()
+        log.group("wrong-results", "lookup", "search")
+        log.simple("a", "b", failures=["wrong-results"], status="timeout")
+        group = log.find("lookup", "search")
+        self.assertEqual([f["evidence"] for f in group["failures"]], ["recurring_open", "recurring_other"])
 
 
 class Missing(unittest.TestCase):
@@ -511,6 +535,36 @@ class Missing(unittest.TestCase):
                 event["captured"] = 50
         self.assertEqual(list(self.log.find(as_of=49)["issues"].values()), [1, 0, 1, 0])
         self.assertEqual(self.counts(), [2, 0, 0, 0])
+
+    def test_a_label_about_something_missing_is_not_clear(self):
+        self.log.simple("b")
+        self.log.use("b")
+        rows = [
+            ("client", dict(attempt="b-2", client="two")),
+            ("used", dict(attempt="b-2", stage="work", capability="build")),
+            ("finding", dict(finding="f9", failure="lost")),
+            ("cause", dict(failure="lost", cause="setup", basis="fixed", evidence=["outside"], by="triager")),
+        ]
+        for kind, extra in rows:
+            with self.subTest(kind):
+                self.assertEqual(self.counts(), [1, 1, 0, 0])
+                self.log.add("labels", kind, "b", **extra)
+                self.assertEqual(self.counts(), [1, 0, 1, 0])
+                self.log.labels.pop()
+
+    def test_an_unrecorded_attempt_leaves_independence_unknown(self):
+        self.log.cause("a")
+        self.assertEqual(self.log.find()["failures"][0]["causes"]["product"], 1)
+        self.log.add("labels", "client", "a", attempt="a-2", client="two")
+        self.assertEqual(self.log.find()["failures"][0]["references"][0]["reason"], "worker_unknown")
+
+    def test_a_review_author_without_an_assignment_is_not_clear(self):
+        self.log.simple("b")
+        self.log.use("b")
+        self.log.add("reviews", "started", "b", author="Worker-B", revision="r1")
+        self.assertEqual(self.counts(), [1, 1, 0, 0])
+        self.log.add("reviews", "revised", "b", author="someone-else", revision="r2")
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
 
     def test_an_unfinished_attempt_is_not_clear(self):
         self.log.simple("b")
