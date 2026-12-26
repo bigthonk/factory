@@ -1,0 +1,5 @@
+revision,workload,units,compact_fit
+r2,calibration,32,yes
+r2,calibration,48,yes
+r2,calibration,64,yes
+r2,calibration,65,no
