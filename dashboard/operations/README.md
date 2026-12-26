@@ -97,8 +97,11 @@ The following sources are optional.
 - **leases** takes a closed, consistent copy of [workers](../../workers/README.md)
   `leases.sqlite`, opened immutable and read-only. Do not use a live database or
   one needing journal files. Active attempts with deadlines strictly after
-  `as_of` take precedence over the dispatcher. An elapsed deadline cannot establish
-  a renewal. An inactive attempt does not cancel a separate dispatcher claim.
+  `as_of` take precedence over the dispatcher. A deadline that passed since the
+  copy leaves ownership unknown. Runnable and claimed counts become partial.
+  The affected issues stay blocked pending a refresh unless a dispatcher claim
+  or review supplies their status. An inactive attempt does not cancel a separate
+  dispatcher claim.
 - **reviews** takes [router](../../review/README.md) JSON or its input events
   (`.jsonl`, default five-round limit). The router's next step takes precedence
   over both other sources. Review, adjudication and operator decisions count as
@@ -109,7 +112,8 @@ The following sources are optional.
 - **quota** takes [quota](../../metrics/usage/README.md) snapshots in JSON Lines
   or the command's JSON array (`.json`). Each included allowance reading is
   assessed again at the report time. Stale, future, incomplete and reset readings
-  remain unknown. The page cannot infer route permission or match pools to tasks.
+  remain unknown. Missing funding is flagged separately, even alongside a known
+  allowance. The page cannot infer route permission or match pools to tasks.
   It never sums readings or treats credits or metered access as capacity.
 
 **Time.** `as_of` is a nonnegative whole minute since `minute_zero` in UTC.

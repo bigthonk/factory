@@ -134,6 +134,19 @@ class Operations(unittest.TestCase):
         self.assertIn("exhausted", self.view()["capacity"][0])
         self.write("observations.json", [dict(row, funding="api")])
         self.assertIn("capacity unknown", self.view()["capacity"][0])
+        self.write("observations.json", [row, dict(row, funding=None, pool="another")])
+        readings = self.view()["capacity"]
+        self.assertIn("available", readings[0])
+        self.assertIn("capacity unknown (missing funding)", readings[1])
+
+    def test_router_blank_lines_and_empty_feed(self):
+        self.project["reviews"] = "events.jsonl"
+        path = self.folder / "events.jsonl"
+        path.write_bytes(b"\n \n" + route.SAMPLE.read_bytes() + b"\n\n")
+        self.assertEqual(self.counts(self.store()), [0, 0, 0, 4])
+        path.write_bytes(b"\n \n")
+        self.assertIn("Empty feed", self.store()["notes"]["reviews"])
+        self.assertIn("Awaiting review", self.store()["unknown"])
 
     def test_worker_copy_expiry_retries_and_precedence(self):
         db = self.folder / "leases.sqlite"
@@ -155,8 +168,21 @@ class Operations(unittest.TestCase):
         self.assertNotIn(current.attempt_id, page)
         self.assertIn("expires at minute 35", page)
         self.settings["as_of"] = 35
-        self.assertEqual(self.counts(self.store()), [2, 0, 0, 0])
-        self.assertIn("deadlines passed", build.render(self.view()))
+        store = self.store()
+        self.assertEqual(self.counts(store), [1, 0, 2, 0])
+        self.assertEqual(store["unknown"], {"Claimed", "Runnable"})
+        self.assertEqual([row.issue for row in store["lanes"]["Blocked"]], ["extra", "task-0"])
+        page = build.render(self.view())
+        for text in ("deadlines passed", "Ownership unknown", "Claimed · Unknown", "partial data"):
+            self.assertIn(text, page)
+
+        snapshot = queue(2)
+        snapshot["claims"] = [dict(issue="task-0", reads=[], writes=[])]
+        self.write("queue.json", snapshot)
+        self.assertEqual(self.counts(self.store()), [1, 1, 1, 0])
+        worker.advance(5)
+        self.assertEqual(self.counts(self.store()), [1, 1, 0, 0])
+        self.assertEqual(self.store()["unknown"], set())
 
     def test_review_overrides_lease_and_queue_once(self):
         self.write("queue.json", queue(3))

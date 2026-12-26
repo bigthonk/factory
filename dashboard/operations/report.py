@@ -99,23 +99,27 @@ def leases(path, as_of):
         db.execute("PRAGMA trusted_schema = OFF")
         (minute,), = db.execute("SELECT minute FROM clock").fetchall()
         require(integer(minute, "clock") <= as_of)
-        active, elapsed = {}, 0
+        items, elapsed = {}, 0
         for issue, expires in db.execute(
                 "SELECT issue, expires FROM attempts WHERE state='active'"):
-            require(label(issue) not in active and integer(expires, "expiry") > minute)
+            require(label(issue) not in items and integer(expires, "expiry") > minute)
             if expires <= as_of:
                 elapsed += 1
-                continue
-            active[issue] = ("Claimed", f"Active lease at observation · expires at minute {expires}.")
-    detail = f"{len(active)} unexpired"
+                items[issue] = ("Blocked", f"Lease deadline passed at minute {expires}. "
+                                "Ownership unknown. Refresh leases before dispatch.")
+            else:
+                items[issue] = ("Claimed", f"Active lease at observation · expires at minute {expires}.")
+    detail = f"{len(items) - elapsed} unexpired"
     if elapsed:
         detail += f" · {elapsed} deadlines passed since read, refresh leases"
-    return Feed(active, detail, minute, not elapsed)
+    return Feed(items, detail, minute, not elapsed)
 
 
 def reviews(path, observed, as_of):
     if path.suffix == ".jsonl":
-        events = usage.read_rows(path)
+        # Match the router's blank-line handling while still rejecting duplicate keys.
+        with path.open("rb") as stream:
+            events = [usage.parse_json(line) for line in stream if line.strip()]
         data = route.route(events)
         latest = max(event["minute"] for event in events)
         if observed is None:
@@ -148,6 +152,9 @@ def capacity(path, now):
     readings = []
     for row in rows:
         signal = quota.assess(row, now)
+        if signal["funding"] is None:
+            readings.append(f"{signal['provider']} · capacity unknown (missing funding)")
+            continue
         if signal["funding"] != "allowance":
             continue
         observed = usage.instant(signal, "observed_at", False)
@@ -208,13 +215,17 @@ def project(folder, config, minute):
             require(integer(start, "since") <= minute)
     issues = sorted(set().union(*(feed.items for feed in feeds.values())))
     for issue in issues:
-        # Review is the next action even while a worker retains ownership.
-        evidence = [feeds[name].items[issue] for name in ("dispatcher", "leases", "reviews")
-                    if name in feeds and issue in feeds[name].items]
-        lane = evidence[-1][0]
-        reasons = [reason for _, reason in evidence]
+        lane, reasons = None, []
+        for name in ("dispatcher", "leases", "reviews"):
+            if name not in feeds or issue not in feeds[name].items:
+                continue
+            state, reason = feeds[name].items[issue]
+            reasons.append(reason)
+            # A lease cannot cancel a dispatcher claim. Review always sets the next action.
+            if name != "leases" or lane != "Claimed":
+                lane = state
         if lane is None:
-            if len(evidence) == 1:
+            if len(reasons) == 1:
                 continue
             lane = "Blocked"
             reasons.append("Landing conflicts with open work. Reconcile the exports.")
@@ -230,6 +241,8 @@ def project(folder, config, minute):
         unknown.update(("Awaiting review", "Blocked"))
     if not any(feeds[name].complete for name in ("leases", "dispatcher") if name in feeds):
         unknown.add("Claimed")
+    if "leases" in feeds and not feeds["leases"].complete:
+        unknown.update(("Claimed", "Runnable"))
     return dict(lanes=lanes, notes=notes, unknown=unknown, has_data=bool(feeds),
                 total=sum(map(len, lanes.values())))
 
