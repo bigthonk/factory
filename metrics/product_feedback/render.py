@@ -108,7 +108,7 @@ def to_markdown(report, top=5):
     lines += ["## What is missing", "",
               f"- Closed issues with no named failure: {closed['recorded_without_failure']} with complete records, "
               f"{closed['incomplete_without_failure']} without. Only the first group is a negative result.",
-              f"- Closed issues with a failed check, failed attempt or review finding that no record ties to a named failure: {closed['unnamed_failure']}."]
+              f"- Closed issues with a failed check or attempt, a review finding, a requested revision or a reopen that no record ties to a named failure: {closed['unnamed_failure']}."]
     if report["open_with_a_named_failure"]:
         lines.append(f"- Open issues with a named failure, not ranked yet: {report['open_with_a_named_failure']}.")
     lines += [f"- {text}: {report['gaps'][k]}." for k, text in GAPS.items() if report["gaps"][k]]

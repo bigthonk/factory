@@ -1,4 +1,7 @@
 """Read the worker export, the review export and the local labels. Errors never repeat a value."""
+from collections import Counter
+
+from integrations.exograph.audit_export import opaque
 from metrics.handoff_audit.inputs import RowError, fields, require
 from metrics.memory import report as memory
 from metrics.scorecard.scorecard import is_name
@@ -41,6 +44,28 @@ ENTRIES = {
 }
 
 
+class Names:
+    """Match names across inputs. digest is the project label if audit_export replaced the bundle's names."""
+
+    def __init__(self, digest=None):
+        self.digest = digest
+
+    def bundle(self, value):
+        """The name as the bundle has it. Text the exporter would refuse has no digest."""
+        return opaque(self.digest, value) if self.digest and is_name(value) else value
+
+    def failure(self, value):
+        return value if value in RESERVED else self.bundle(value)
+
+    def forms(self, values):
+        """Every way these may be written, so quoting a digest is no different from quoting the name."""
+        return set(values) | {self.bundle(v) for v in values}
+
+    def check_memory(self, row):
+        memory.validate(row)
+        require(self.forms(RESERVED).isdisjoint(row.get("failures", ())))
+
+
 def check_label(row):
     kind = row["kind"]
     require(isinstance(kind, str) and kind in LABELS)
@@ -59,7 +84,7 @@ def check_label(row):
 
 def check_review(row):
     kind = row["kind"]
-    require(isinstance(kind, str) and kind in REVIEWS and is_name(row["issue"]))
+    require(isinstance(kind, str) and kind in REVIEWS and isinstance(row["issue"], str))
     required, optional = REVIEWS[kind]
     fields(row, {"id", "issue", "minute", "kind"} | required, optional)
     for name, (needed, extra) in ENTRIES.items():
@@ -68,11 +93,6 @@ def check_review(row):
             fields(entry, needed, extra)
             if entry.get("evidence") is not None:
                 fields(entry["evidence"], ("command", "observed"))
-
-
-def check_memory(row):
-    memory.validate(row)
-    require(not set(row.get("failures", ())) & set(RESERVED))
 
 
 def read_lines(path, label):
@@ -91,21 +111,23 @@ def names_in(value):
 
 def read_reviews(rows, as_of, limit):
     """Return a summary of each reviewed issue, and the distinct rows recorded by the cutoff."""
-    issues, found, authors, failed, kept = {}, {}, {}, {}, {}
+    issues, found, authors, failed, minutes, kept = {}, {}, {}, {}, {}, {}
     for number, row in enumerate(rows, 1):
         try:
             require(isinstance(row, dict))
             check_review(row)
-            require(is_name(row["id"]) and memory.is_count(row["minute"]))
+            require(isinstance(row["id"], str) and memory.is_count(row["minute"]))
         except (ValueError, TypeError, KeyError):
             raise RowError(f"Invalid reviews row {number}.") from None
         if row["minute"] <= as_of:
             if row["id"] not in kept:
                 failed[row["issue"]] = failed.get(row["issue"], 0) + (row["kind"] == "failed")
+                if row["kind"] == "review":
+                    minutes.setdefault(row["issue"], Counter())[row["minute"]] += 1
                 for item in row.get("findings", []):
                     found.setdefault((row["issue"], item["id"]), []).append(number)
                 if isinstance(row.get("author"), str):
-                    authors.setdefault(row["issue"], set()).add(row["author"].strip().casefold())
+                    authors.setdefault(row["issue"], set()).add(row["author"].strip())
             # The router repeats this check, but only on rows it is given.
             if kept.setdefault(row["id"], row) != row:
                 raise RowError(f"Invalid reviews row {number}.")
@@ -117,7 +139,7 @@ def read_reviews(rows, as_of, limit):
     for issue, change in summary.items():
         listed = change["unresolved"] + change["nits"] + change["out_of_scope"] + change["closed"]
         issues[issue] = dict(
-            rounds=change["review_rounds"], failed=failed[issue], authors=authors[issue],
+            reviews=minutes.get(issue, Counter()), failed=failed[issue], authors=authors[issue],
             findings={f["id"]: dict(rows=found[issue, f["id"]],
                                     counts=holds(f) and f["status"] != "dismissed") for f in listed})
     return issues, list(kept.values())

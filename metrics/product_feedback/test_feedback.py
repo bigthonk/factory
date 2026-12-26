@@ -160,7 +160,7 @@ class Recurrence(unittest.TestCase):
         self.log.add("labels", "finding", "b", finding="f1", failure="lost")
         group = self.log.find()
         self.assertEqual(group["evidence"], "recurring_open")
-        self.assertEqual(group["failures"][0]["references"][1]["rows"], {"reviews": [2]})
+        self.assertEqual(group["failures"][0]["references"][1]["rows"], {"reviews": [2], "labels": [2]})
         self.assertEqual(group["failures"][0]["rework"]["reviews"], 1)
         # The worker log now has the same review. It is still one.
         self.log.add("events", "review", "b", change="b-change")
@@ -293,6 +293,25 @@ class Causes(unittest.TestCase):
             self.log.cause("a", by=by)
             group = build(project, self.log.labels, digest="p1")["ranking"][0]
             self.assertEqual(group["failures"][0]["references"][0]["reason"], "self_assessed")
+
+    def test_either_form_of_a_review_or_label_name_is_a_symptom(self):
+        project, plain = digest(dict(events=self.log.events, memory=self.log.memory, audit=[])), self.log.labels
+        for value in ("f1", "reviews2", "labels1", "reviewer"):
+            for evidence in (value, opaque("p1", value)):
+                with self.subTest(value, digested=evidence != value):
+                    self.log.labels = plain[:]
+                    self.log.cause("a", evidence=[evidence])
+                    group = build(project, self.log.labels, self.log.reviews, "p1")["ranking"][0]
+                    self.assertEqual(group["failures"][0]["references"][0]["reason"], "symptoms_only")
+
+    def test_a_later_review_author_cannot_assess_in_either_form(self):
+        self.log.add("reviews", "revised", "b", author="Second", revision="r2")
+        project, plain = digest(dict(events=self.log.events, memory=self.log.memory, audit=[])), self.log.labels
+        for by in ("Second", "second", opaque("p1", "Second")):
+            self.log.labels = plain[:]
+            self.log.cause("b", by=by)
+            group = build(project, self.log.labels, self.log.reviews, "p1")["ranking"][0]
+            self.assertEqual(group["failures"][0]["references"][1]["reason"], "self_assessed")
 
     def test_later_rows_do_not_change_an_earlier_report(self):
         self.log.cause("a")
@@ -459,16 +478,45 @@ class Missing(unittest.TestCase):
         self.assertEqual(self.counts(), [1, 0, 1, 0])
         self.assertEqual(self.log.find()["failures"][0]["counterexamples"], [])
 
-    def test_requested_revisions_need_the_review_that_asked(self):
+    def test_a_requested_revision_or_reopen_is_not_a_clear_result(self):
         self.log.simple("b")
         self.log.use("b")
         self.log.add("audit", "outcome", "b", attempt="b-1", review_rework=0)
         self.assertEqual(self.counts(), [1, 1, 0, 0])
         self.log.audit[-1]["review_rework"] = 1
         self.assertEqual(self.counts(), [1, 0, 1, 0])
+        self.log.audit.clear()
+        self.assertEqual(self.counts(), [1, 1, 0, 0])
+        self.log.add("events", "reopened", "b")
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
+
+    def test_reviews_match_by_minute_and_not_by_number(self):
+        self.log.simple("b")
+        self.log.use("b")
         self.log.add("reviews", "started", "b", author="worker-b", revision="r1")
         self.log.add("reviews", "review", "b", reviewer="reviewer", revision="r1", findings=[])
+        self.log.add("events", "review", "b", change="b-change")
         self.assertEqual(self.counts(), [1, 1, 0, 0])
+        self.log.events[-1]["minute"] += 1
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
+
+    def test_an_attempt_the_job_log_lacks_is_not_clear(self):
+        self.log.attempt("b", 1)
+        self.log.attempt("b", 2, ["lost"])
+        self.log.accept("b")
+        self.log.use("b")
+        self.log.cause("a")
+        for event in self.log.events:
+            if event.get("attempt") == "b-2":
+                event["captured"] = 50
+        self.assertEqual(list(self.log.find(as_of=49)["issues"].values()), [1, 0, 1, 0])
+        self.assertEqual(self.counts(), [2, 0, 0, 0])
+
+    def test_an_unfinished_attempt_is_not_clear(self):
+        self.log.simple("b")
+        self.log.use("b")
+        self.log.events = [e for e in self.log.events if (e["kind"], e["issue"]) != ("stopped", "b")]
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
 
     def test_a_missing_assignment_leaves_a_control_incomplete(self):
         self.log.simple("b")
@@ -623,6 +671,25 @@ class Files(unittest.TestCase):
     def test_digested_bundle_gives_the_same_ranking(self):
         plain, labels, reviews = self.inputs()
         self.assertEqual(build(digest(plain), labels, reviews, "p1"), build(plain, labels, reviews))
+
+    def test_reserved_failure_names_are_refused_in_either_form(self):
+        log = Log()
+        log.simple("a", failures=["lookup-outage"])
+        project = dict(events=log.events, memory=log.memory, audit=[])
+        for bundle, label in ((project, None), (digest(project), "p1")):
+            with self.assertRaisesRegex(ValueError, "memory row 3"):
+                build(bundle, digest=label)
+
+    def test_any_text_the_router_accepts_as_an_id(self):
+        project, labels, reviews = self.inputs()
+        renamed = [dict(r, id="event " + r["id"]) for r in reviews]
+        extra = [dict(r, id="x" + r["id"], issue="not a plain name") for r in reviews]
+        for label in (None, "p1"):
+            bundle = digest(project) if label else project
+            report = build(bundle, labels, renamed, label)
+            self.assertEqual(report, build(bundle, labels, reviews, label))
+            mixed = build(bundle, labels, sorted(reviews + extra, key=lambda r: r["minute"]), label)
+            self.assertEqual(mixed["gaps"]["reviewed_issues_without_events"], 1)
 
     def test_existing_exporter_output_is_accepted(self):
         with tempfile.TemporaryDirectory() as folder:

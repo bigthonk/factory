@@ -1,7 +1,6 @@
 """Group explicit failure observations by stage and capability. Rank them for a person to triage."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 
-from integrations.exograph.audit_export import opaque
 from metrics.handoff_audit import inputs
 from metrics.handoff_audit.inputs import RowError, fields, key, stream
 from metrics.memory import report as memory
@@ -33,10 +32,10 @@ class Issue:
         self.seen = {}  # failure -> attempts and rows
         self.used = set()  # groups this issue is known to have used
         self.rework = {}  # attempt -> revisions a review asked for
+        self.strays = False  # some rows name an attempt that the job log does not have
         self.unnamed = False  # something failed and no record ties it to a named failure
-        self.reviewed = 0  # rounds in the review export
-        # Both exports may hold the same reviews and checks, so take the larger count and never add.
-        self.reviews = raw["reviews"]
+        self.logged_reviews, self.reviewed = Counter(), Counter()  # minutes in each export
+        # Both exports may hold the same checks, so take the larger count and never add.
         self.failed_checks = sum(kind == "failed" for _, kind in raw["checks"])
         self.abandoned = None
         self.outcome = "open"
@@ -47,15 +46,22 @@ class Issue:
         if attempt:
             seen["attempts"].add(attempt)
 
-    def all_assigned(self):
-        """Whether the exports name the worker on every attempt."""
-        return bool(self.attempts) and not self.raw["unstarted"] and self.attempts <= self.assigned.keys()
+    @property
+    def reviews(self):
+        return max(sum(self.logged_reviews.values()), sum(self.reviewed.values()))
+
+    def workers_known(self):
+        """Whether the exports name the worker on every attempt they mention."""
+        return (bool(self.attempts) and not self.raw["unstarted"] and not self.strays
+                and self.attempts <= self.assigned.keys())
 
     def complete(self):
         """Whether an absent failure means that nobody met it, not that nobody recorded it."""
-        if not self.all_assigned() or self.reported < self.attempts:
+        if not self.workers_known() or self.reported < self.attempts or self.unnamed:
             return False
-        if self.unnamed or self.reviewed < self.reviews or any(self.rework.values()) and not self.reviewed:
+        if any(None in (self.raw["attempts"][a]["start"], self.raw["attempts"][a]["stop"]) for a in self.attempts):
+            return False
+        if self.logged_reviews - self.reviewed:  # a review whose findings are not here
             return False
         return self.attempts <= self.looked_up | self.memory_off
 
@@ -63,11 +69,13 @@ class Issue:
         """The issue used the capability, kept complete records and met none of these failures."""
         return failures.isdisjoint(self.seen) and group in self.used and self.complete()
 
-    def assessed_by_outsider(self, by, name):
+    def assessed_by_outsider(self, by, names):
         """True, False, or None if the records leave out someone who did the work."""
-        if by.casefold() in self.authors or not {by, name(by)}.isdisjoint(self.assigned.values()):
+        # The router ignores case in names, so an author's plain name is compared that way too.
+        workers = names.forms(self.authors) | {a.casefold() for a in self.authors} | set(self.assigned.values())
+        if not (names.forms([by]) | {by.casefold()}).isdisjoint(workers):
             return False
-        return True if self.all_assigned() else None
+        return True if self.workers_known() else None
 
     def in_outage(self, failure):
         """Every sighting came from an attempt that also met an outage."""
@@ -98,14 +106,14 @@ def outcome(issue, name, events, delivered):
     return "accepted" if delivered else "open"
 
 
-def settle(rows, issue, name, symptoms):
+def settle(rows, issue, names, known_names):
     """Return the cause that outside evidence supports, or unknown with the reason."""
     if not rows:
         return dict(cause="unknown", reason="not_assessed", basis=[], rows=[])
     numbers = [n for n, _ in rows]
-    outside = [(r, issue.assessed_by_outsider(r["by"], name)) for _, r in rows]
+    outside = [(r, issue.assessed_by_outsider(r["by"], names)) for _, r in rows]
     independent = [r for r, known in outside if known]
-    supported = [r for r in independent if not set(r["evidence"]) <= symptoms]
+    supported = [r for r in independent if any(names.forms([v]).isdisjoint(known_names) for v in r["evidence"])]
     causes = {r["cause"] for r in supported}
     if len(causes) == 1:
         basis = sorted({r["basis"] for r in supported})
@@ -169,15 +177,17 @@ def describe(failure, label, issues, group, causes):
         references=[dict(
             issue=i.label, outcome=i.outcome, cause=settled[i]["cause"], reason=settled[i]["reason"],
             basis=settled[i]["basis"],
-            rows={**{s: sorted(r) for s, r in i.seen[failure]["rows"].items() if r},
-                  **({"labels": settled[i]["rows"]} if settled[i]["rows"] else {})}) for i in affected])
+            rows={s: sorted(set(r)) for s, r in {
+                **i.seen[failure]["rows"],
+                "labels": i.seen[failure]["rows"].get("labels", []) + settled[i]["rows"]}.items() if r})
+            for i in affected])
 
 
-def read_worker_export(project, as_of):
+def read_worker_export(project, as_of, names):
     """Validate the bundle the way the audit does and return its issues, rows and gaps."""
     fields(project, ("events",), ("memory", "audit"))
     events = stream(project, "events", scorecard.validate, as_of)
-    logged = stream(project, "memory", sources.check_memory, as_of)
+    logged = stream(project, "memory", names.check_memory, as_of)
     audit = stream(project, "audit", inputs.validate, as_of)
     raw, _, landed, reached, last, _ = scorecard.collect([e for _, e in events])
     issues = {n: Issue(f"issue-{i}", row, landed, reached, last)
@@ -185,6 +195,12 @@ def read_worker_export(project, as_of):
     ran = {(n, a) for n, issue in issues.items() for a in issue.attempts}
 
     assigned = {key(e) for _, e in logged if e["kind"] == "assigned"}
+    for _, e in events:
+        if e["kind"] == "review":
+            issues[e["issue"]].logged_reviews[e["minute"]] += 1
+    for _, e in logged + audit:
+        if e["issue"] in issues and key(e) not in ran:
+            issues[e["issue"]].strays = True
     joined = ran & assigned
     sidecar = memory.Sidecar()
     for number, e in logged:
@@ -228,19 +244,15 @@ def read_worker_export(project, as_of):
                 audit_rows_without_an_attempt=sum(key(e) not in ran for _, e in audit))
     delivered = {n for n, _ in inputs.first_acceptances(events)}
     counts = dict(events=len(events), memory=len(logged), audit=len(audit))
-    names = sources.names_in([e for _, e in events + logged + audit])
-    return issues, ran, events, delivered, names, counts, gaps
+    exported = sources.names_in([e for _, e in events + logged + audit])
+    return issues, ran, events, delivered, exported, counts, gaps
 
 
 def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_limit=5):
     """Join the exports. digest is the project label if audit_export replaced the names."""
-    def name(value):
-        return opaque(digest, value) if digest else value
-
-    def failure_name(value):
-        return value if value in RESERVED else name(value)
-
-    issues, ran, events, delivered, exported, counts, gaps = read_worker_export(project, as_of)
+    names = sources.Names(digest)
+    name, failure_name = names.bundle, names.failure
+    issues, ran, events, delivered, exported, counts, gaps = read_worker_export(project, as_of, names)
     findings, review_rows = sources.read_reviews(reviews, as_of, review_limit)
     notes = stream({"labels": list(labels)}, "labels", sources.check_label, as_of)
     by_kind = defaultdict(list)
@@ -268,8 +280,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
         if issue is None:
             gaps["reviewed_issues_without_events"] += 1
             continue
-        issue.reviewed, issue.authors = review["rounds"], review["authors"]
-        issue.reviews = max(issue.reviews, review["rounds"])
+        issue.reviewed, issue.authors = review["reviews"], review["authors"]
         issue.failed_checks = max(issue.failed_checks, review["failed"])
         for finding, row in review["findings"].items():
             label = named.get((source, finding))
@@ -281,6 +292,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
             else:
                 for number in row["rows"]:
                     issue.saw(failure_name(label[1]), "reviews", number)
+                issue.saw(failure_name(label[1]), "labels", label[0])
     unmatched += sum(f not in findings.get(i, {"findings": ()})["findings"] for i, f in named)
 
     for (issue, attempt), (_, client) in once("client", ("issue", "attempt"), lambda r: r["client"]).items():
@@ -309,20 +321,19 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
 
     for source, issue in issues.items():
         issue.outcome = outcome(issue, source, events, source in delivered)
-        # A check names a change and never a failure, so another failure cannot account for it.
-        issue.unnamed |= issue.failed_checks > 0
+        # None of these say which failure was behind them, so a named one cannot account for them.
+        issue.unnamed |= bool(issue.failed_checks or issue.raw["reopened"] or any(issue.rework.values()))
         for failure in issue.seen:
             # Two failures without a label share no capability, so neither is a denominator for the other.
             if failure in groups:
                 issue.used.add(groups[failure])
 
     # Whatever the inputs already name shows that something went wrong. It cannot show why.
-    # A digested bundle may be quoted by either form of a name.
-    symptoms = exported | sources.names_in([review_rows, [dict(r, evidence=[]) for _, r in notes]])
-    symptoms |= {v for _, r in by_kind["cause"] for v in r["evidence"] if name(v) in exported}
+    known_names = exported | names.forms(
+        sources.names_in([review_rows, [dict(r, evidence=[]) for _, r in notes]]))
 
     def causes(issue, failure):
-        return settle(assessments[issue, failure], issue, name, symptoms)
+        return settle(assessments[issue, failure], issue, names, known_names)
 
     closed = [i for i in issues.values() if i.outcome != "open"]
     ranked, labelled = defaultdict(list), {}

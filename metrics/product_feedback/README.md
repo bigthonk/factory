@@ -17,7 +17,7 @@ python3 -m unittest discover -s metrics/product_feedback
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 57 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
+The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 64 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
 
 ## What the sample shows
 
@@ -34,7 +34,7 @@ Eleven closed issues and one open issue, all invented:
 
 ## Use it with your workflow
 
-1. Build the worker bundle with the [audit exporter](../../integrations/exograph/audit_export/README.md), which replaces names with digests, and add `--digest` below. A plain bundle in the [handoff audit format](../handoff_audit/README.md#bundle-and-window) also works, without the flag. Named failures come from the `failures` rows of the [memory log](../memory/README.md#sidecar-format). Outages and refusals come from its `lookup` rows. Write `failures` with an empty list when an attempt met none, since no row means nobody recorded it.
+1. Build the worker bundle with the [audit exporter](../../integrations/exograph/audit_export/README.md), which replaces names with digests, and add `--digest` below. A plain bundle in the [handoff audit format](../handoff_audit/README.md#bundle-and-window) also works, without the flag. Named failures come from the `failures` rows of the [memory log](../memory/README.md#sidecar-format). Outages and refusals come from its `lookup` rows, so the names `lookup-outage`, `lookup-denied` and `lookup-degraded` are reserved. An empty or stale result is an answer and not a failure. Write `failures` with an empty list when an attempt met none, since no row means nobody recorded it.
 2. Optionally add the [review router](../../review/README.md) events for the same issues. Findings that are in scope, above a nit and not dismissed count as failures once you label them. If you changed the router's limit, pass the same `--review-limit`.
 3. Write a label file as described below, using the original names. Keep it, the exports and the output outside the repository.
 4. Run the report, and read **What is missing** before the ranking.
@@ -88,11 +88,11 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 | Column | The issue |
 | --- | --- |
 | Affected | Recorded the failure |
-| Clear | Used the capability, has complete records and did not record the failure. Listed as a counterexample. |
-| Incomplete | Used the capability, but an assignment, failure list, lookup or review is missing, or a check, attempt or review finding has no record tying it to a named failure |
+| Clear | Used the capability, did not record the failure, has complete records and shows no other sign of trouble. Listed as a counterexample. |
+| Incomplete | Used the capability, but falls short of clear |
 | Use unknown | Has no record of using the capability |
 
-Checks name a change and never a failure, so an issue with a failed check is never a counterexample. An attempt without memory needs no lookup.
+Clear is deliberately strict. Every attempt needs a start, a stop, an assignment, a failure list and, unless it ran without memory, a lookup. Every review in the job log needs one at the same minute in the review export. A failed check, a requested revision or a reopen rules it out, because none of them says which failure was behind it. So does an unlabelled finding, a failed attempt with no named failure, or a row about an attempt the job log lacks.
 
 "3 of 5 known results" is affected out of affected plus clear. Failures are recorded more reliably than successes, so treat it as an upper-leaning figure and never as a failure rate.
 
@@ -107,7 +107,7 @@ Checks name a change and never a failure, so an issue with a failed check is nev
 
 Within a tier, more supporting issues rank first, then more affected issues. Fixed names break ties. The order says what to look at first. It is not a measure of severity, impact or value.
 
-**Rework** covers everything on the affected issues, whatever the reason. It is not the cost of the failure. An issue in two groups appears in both, so never add the groups up. Failed checks and reviews are counts of what was recorded, so zero is a lower bound. If the worker and review exports disagree, the larger count is used, because they may describe the same events.
+**Rework** covers everything on the affected issues, whatever the reason. It is not the cost of the failure. An issue in two groups appears in both, so never add the groups up. Failed checks and reviews are counts of what was recorded, so zero is a lower bound. If the two exports disagree on failed checks or reviews, the larger count is used, because they may describe the same events.
 
 **References** such as `issue-3` number the issues by first event in the export. Rows are positions in your local files, starting at 1. In JSON Lines files, blank lines are not counted.
 
@@ -115,6 +115,7 @@ Within a tier, more supporting issues rank first, then more affected issues. Fix
 
 - The tool cannot check that cited evidence exists, that a label is right or that an assessor is independent. It compares names, so give each person and worker one name everywhere.
 - Each issue is assessed separately. If one reproduction is cited on two issues it supports both, so cite what was observed on each.
+- The loss and staleness classes of the [handoff audit](../handoff_audit/README.md) are not repeated here. Run it on the same bundle.
 - A failure that nobody named is invisible, apart from the counts under **What is missing**. A worker's empty failure list is taken at its word.
 - The job log is assumed to hold the full history, as the handoff audit requires.
 - Attempts are not a random sample. Clients, models and tasks differ, so a pattern across two clients does not show that either one, or the product, is at fault.

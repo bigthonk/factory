@@ -8,7 +8,7 @@ For a person to read. It opens no ticket and proposes no fix.
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | handoff / write | Recurring, product evidence cited | 3 | 2 | 1 | 5 |
 | 2 | check / build | Recurring, cause open | 2 | 2 | 1 | 6 |
-| 3 | lookup / search | Recurring, other or mixed causes | 3 | 3 | 4 | 1 |
+| 3 | lookup / search | Recurring, other or mixed causes | 3 | 2 | 5 | 1 |
 | 4 | prepare / access | Recurring, other or mixed causes | 2 | 0 | 0 | 9 |
 | 5 | work / other | Not recurring | 1 | 0 | 0 | 10 |
 
@@ -28,7 +28,7 @@ Counterexamples, clear of this failure: issue-4, issue-5.
 | --- | --- | --- | --- |
 | issue-1 | accepted | product (reproduced) | memory 9, 13; labels 13 |
 | issue-2 | accepted | product (compared) | memory 12; labels 14 |
-| issue-3 | accepted | unknown (nobody assessed it) | reviews 3 |
+| issue-3 | accepted | unknown (nobody assessed it) | reviews 3; labels 6 |
 
 Open issues that also recorded it: 1.
 
@@ -47,13 +47,13 @@ Counterexamples, clear of this failure: issue-4, issue-5.
 
 ## 3. lookup / search
 
-**failure-2** · Recurring, other or mixed causes. Issues affected: 3 (3 of 6 known results). Attempts identified: 3. Clients recorded: 2, with 0 attempts missing one.
+**failure-2** · Recurring, other or mixed causes. Issues affected: 3 (3 of 5 known results). Attempts identified: 3. Clients recorded: 2, with 0 attempts missing one.
 
 Issues where every attempt that met it also met a lookup outage: 3.
 
 Rework on these issues, whatever the reason: retries 0 (3 recorded), revisions requested in review missing, failed checks 0, reviews 0, reopened 0.
 
-Counterexamples, clear of this failure: issue-2, issue-3, issue-4.
+Counterexamples, clear of this failure: issue-2, issue-4.
 
 | Issue | Outcome | Cause | Local rows |
 | --- | --- | --- | --- |
@@ -87,5 +87,5 @@ Rework on these issues, whatever the reason: retries 4 (1 recorded), revisions r
 ## What is missing
 
 - Closed issues with no named failure: 1 with complete records, 1 without. Only the first group is a negative result.
-- Closed issues with a failed check, failed attempt or review finding that no record ties to a named failure: 5.
+- Closed issues with a failed check or attempt, a review finding, a requested revision or a reopen that no record ties to a named failure: 6.
 - Open issues with a named failure, not ranked yet: 1.
