@@ -50,6 +50,35 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(ran["check_seconds"], joined["check_seconds"])
         self.assertEqual({ran["evidence"], joined["evidence"]}, {"local"})
 
+    def test_a_waiter_keeps_the_run_it_joined_when_a_later_one_ends_first(self):
+        # A flaky check. Its outcome depends on something no caller declared.
+        flaky = ["/bin/sh", "-c", "echo start $$ >> ../log; until [ -e ../gate ]; do "
+                                  "sleep 0.02; done; exit $(cat ../verdict)"]
+        verdict = self.lab.base / "verdict"
+        verdict.write_text("3")
+        first = self.lab.ask(self.lab.worktree("one"), command=flaky)
+        self.lab.until_started(1)
+        second = self.lab.ask(self.lab.worktree("two"), command=flaky)
+        self.lab.until_waiting()
+        second.send_signal(signal.SIGSTOP)
+        try:
+            self.lab.open_gate()
+            self.assertEqual(self.lab.finish(first)["code"], 3)
+            verdict.write_text("0")
+            third = self.lab.finish(self.lab.ask(self.lab.worktree("three"), command=flaky))
+            self.assertEqual((third["source"], third["code"]), ("ran", 0))
+        finally:
+            second.send_signal(signal.SIGCONT)
+        result = self.lab.finish(second)
+        self.assertEqual((result["source"], result["verdict"], result["code"]),
+                         ("joined", "failed", 3))
+
+    def test_fixtures_never_reach_a_real_home(self):
+        self.lab.open_gate()
+        result = self.lab.finish(self.lab.ask(self.lab.worktree("one")))
+        self.assertIn("home home False", result["output"])
+        self.assertFalse(self.lab.home.exists())
+
     def test_a_failure_reaches_a_waiter_as_the_same_failure_and_is_never_reused(self):
         first, second = self.pair(exit_code=3)
         self.lab.open_gate()
@@ -244,7 +273,7 @@ class LocalTests(unittest.TestCase):
         values = dict(
             root=self.root, scope="demo", tools=[["/bin/echo", "compiler 1"]],
             command=["/bin/sh", "-c", f"echo run >> {self.counter}\n{script}"],
-            env={"PATH": os.defpath})
+            env={"PATH": os.defpath, "HOME": str(self.base / "home")})
         return Check(**{**values, **changes})
 
     def count(self):
@@ -268,15 +297,14 @@ class LocalTests(unittest.TestCase):
         self.assertEqual((report.source, report.verdict), ("reused", "passed"))
         self.assertEqual((report.stdout, report.stderr), (b"out\n", b"err\n"))
         self.assertEqual(self.count(), 2)
-        for moved in (-60, 601):
+        for moved, source in ((599, "reused"), (601, "ran"), (-60, "ran")):
             with patch.object(coalesce.time, "time", return_value=time.time() + moved):
-                with patch.object(coalesce, "_publish"):
-                    self.assertEqual(run(check, self.state, reuse_seconds=600).source, "ran")
+                self.assertEqual(run(check, self.state, reuse_seconds=600).source, source)
 
     def test_a_damaged_or_foreign_record_is_no_result(self):
         check = self.check()
         run(check, self.state)
-        path = next(self.state.glob("*.json"))
+        path = next(self.state.glob("*.run"))
         good = json.loads(path.read_text())
         damaged = [path.read_text()[:-9], "", "[]", "{}"] + [
             json.dumps({**good, **change}) for change in (
@@ -312,30 +340,74 @@ class LocalTests(unittest.TestCase):
             self.assert_unshared(self.check(), "could not list")
             odd.rmdir()
 
-    def test_a_named_path_outside_the_root_needs_a_tool_that_covers_it(self):
+    def test_a_named_path_outside_the_root_must_be_a_declared_input(self):
         outside = self.base / "outside"
         outside.write_text("1")
         inside = self.root / "input"
         command = self.check().command
         for text in (str(outside), "../outside", f"--config={outside}", f"-I{outside}",
-                     f"@{outside}", "../outside::case", str(self.base)):
-            self.assert_unshared(self.check(command=[*command, text]), "names a path outside")
+                     "-I../outside", "-isystem../outside", "@../outside", "../outside::case",
+                     str(self.base)):
+            self.assert_unshared(self.check(command=[*command, text]), "undeclared path")
         for text in (str(outside), f"{inside}:{outside}"):
             report = self.assert_unshared(
                 self.check(env={"PATH": os.defpath, "SETTINGS": text}), "variable 'SETTINGS'")
             self.assertNotIn(str(outside), report.reason)
-
-        def covered():
-            return run(self.check(command=[*command, str(outside)],
-                                  tools=[["/bin/cat", str(outside)]]),
-                       self.state, reuse_seconds=600).source
-
-        self.assertEqual((covered(), covered()), ("ran", "reused"))
-        outside.write_text("2")
-        self.assertEqual((covered(), covered()), ("ran", "reused"))
-        for text in ("input", ".", str(inside), "--config=input", "/nowhere", "https://a.example"):
+        for text in ("input", ".", str(inside), "--config=input", "-Iinput", "/nowhere",
+                     "https://a.example"):
             check = self.check(command=[*command, text])
             self.assertIsNone(run(check, self.state).reason)
+
+    def test_declared_inputs_are_content_and_an_undone_edit_shows(self):
+        outside, link = self.base / "outside", self.base / "link"
+        outside.write_text("1")
+        link.symlink_to(outside)
+        command = self.check().command
+        check = self.check(command=[*command, "-I../link"], inputs=["../link"])
+
+        def sources():
+            return [run(check, self.state, reuse_seconds=600).source for _ in range(2)]
+
+        self.assertEqual(sources(), ["ran", "reused"])
+        outside.write_text("2")
+        self.assertEqual(sources(), ["ran", "reused"])
+
+        time.sleep(0.05)  # Longer than one tick of the file system clock.
+        undone = self.check(f"echo 3 > {outside}; printf 2 > {outside}", inputs=[str(outside)])
+        self.assert_unshared(undone, "inputs changed")
+        relinked = self.check(f"ln -sfn /dev/null {link}; ln -sfn {outside} {link}",
+                              inputs=["../link"])
+        self.assert_unshared(relinked, "inputs changed")
+        for text, reason in (("../missing", "could not read"), ("..", "could not read")):
+            self.assert_unshared(self.check(inputs=[text]), reason)
+
+    def test_the_mode_of_the_root_is_an_input(self):
+        run(self.check(), self.state)
+        self.root.chmod(0o555)
+        self.addCleanup(self.root.chmod, 0o755)
+        self.assertEqual(run(self.check(), self.state, reuse_seconds=600).source, "ran")
+
+    def test_a_cancelled_request_runs_nothing_and_takes_no_result(self):
+        run(self.check(), self.state)
+        cancel = Event()
+        cancel.set()
+        for check in (self.check(), self.check(tools=[])):
+            with self.assertRaises(Cancelled):
+                run(check, self.state, reuse_seconds=600, cancel=cancel)
+        self.assertEqual(self.count(), 1)
+
+        class Ending(coalesce.Popen):
+            """Cancel after the check ended by itself but before anyone notices."""
+
+            def wait(self, *arguments):
+                code = super().wait(*arguments)
+                cancel.set()
+                return code
+
+        cancel.clear()
+        with patch.object(coalesce, "Popen", Ending), self.assertRaises(Cancelled):
+            run(self.check(tools=[]), self.state, cancel=cancel)
+        self.assertEqual(self.count(), 2)
 
     def test_git_metadata_must_be_declared_irrelevant(self):
         (self.root / "module").mkdir()
@@ -405,8 +477,12 @@ class LocalTests(unittest.TestCase):
         report = run(check, self.state)
         self.assertEqual((report.verdict, report.exit_code), ("none", None))
         self.assertIn("could not start", report.reason)
-        self.assertEqual(list(self.state.glob("*.json")), [])
+        self.assert_nothing_stored()
         return report
+
+    def assert_nothing_stored(self):
+        self.assertEqual([path.read_text() for path in self.state.glob("*.run")
+                          if path.stat().st_size], [])
 
     def test_state_that_others_can_open_or_that_cannot_be_used_is_not_used(self):
         shared = self.base / "shared"
@@ -417,14 +493,46 @@ class LocalTests(unittest.TestCase):
         link = self.base / "link"
         link.symlink_to(self.state)
         self.state.mkdir(mode=0o700)
-        self.assert_unshared(self.check(), "not private", state=link)
+        self.assert_unshared(self.check(), "no usable state", state=link)
         self.assert_unshared(self.check(), "no usable state", state=self.counter)
 
     def test_a_storage_failure_keeps_the_actual_result(self):
-        with patch.object(coalesce.os, "replace", side_effect=OSError(28, "disk full")):
-            report = self.assert_unshared(self.check("exit 4"), "could not store the result")
+        # The outcome depends on an undeclared file, so the same request can pass and then fail.
+        code = self.base / "code"
+        code.write_text("0")
+        check = self.check(f"exit $(cat {code})")
+        self.assertEqual(run(check, self.state).verdict, "passed")
+        code.write_text("4")
+
+        def full(started, key, report):
+            os.write(started.writer, b'{"key": "')
+            raise OSError(28, "disk full")
+
+        with patch.object(coalesce, "_publish", full):
+            report = run(check, self.state)
         self.assertEqual((report.verdict, report.exit_code), ("failed", 4))
-        self.assertEqual([path.suffix for path in self.state.iterdir()], [".lock"])
+        self.assertIn("could not store the result: disk full", report.reason)
+        # The earlier pass is gone, so the newer failure cannot be followed by its reuse.
+        self.assertEqual(run(check, self.state, reuse_seconds=600).verdict, "failed")
+
+    def test_a_replaced_state_directory_cannot_supply_a_result(self):
+        check, moved = self.check(), self.base / "moved"
+        run(check, self.state)
+        forged = {path.name: path.read_bytes() for path in self.state.iterdir()}
+        begin = coalesce._join_or_begin
+
+        def replace_first(*arguments):
+            self.state.rename(moved)
+            self.state.mkdir(mode=0o700)
+            for name, content in forged.items():
+                (self.state / name).write_bytes(content)
+            next(moved.glob("*.run")).unlink()
+            return begin(*arguments)
+
+        with patch.object(coalesce, "_join_or_begin", replace_first):
+            self.assertEqual(run(check, self.state, reuse_seconds=600).source, "ran")
+        self.assertEqual({path.name: path.read_bytes() for path in self.state.iterdir()}, forged)
+        self.assertTrue(next(moved.glob("*.run")).stat().st_size)
 
     def test_a_background_process_does_not_keep_the_lock(self):
         check = self.check("sleep 30 & echo $!")
@@ -432,6 +540,13 @@ class LocalTests(unittest.TestCase):
         self.addCleanup(os.kill, int(report.stdout), signal.SIGKILL)
         self.assertEqual(run(check, self.state, wait_seconds=0, reuse_seconds=600).source,
                          "reused")
+
+    def test_a_check_cannot_write_to_its_own_record(self):
+        scribble = ("import os\nfor handle in range(3, 256):\n"
+                    "    try: os.write(handle, b'junk')\n    except OSError: pass\n")
+        check = self.check(command=[sys.executable, "-c", scribble])
+        self.assertEqual([run(check, self.state, reuse_seconds=600).source for _ in range(2)],
+                         ["ran", "reused"])
 
     def test_cancelling_stops_a_check_that_ignores_a_polite_request(self):
         cancel, raised, pid = Event(), [], self.base / "pid"
@@ -454,7 +569,7 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(raised, [True])
         with self.assertRaises(ProcessLookupError):
             os.kill(int(pid.read_text()), 0)
-        self.assertEqual(list(self.state.glob("*.json")), [])
+        self.assert_nothing_stored()
 
     def test_records_are_private_and_hold_no_declared_values(self):
         run(self.check(env={"PATH": os.defpath, "TOKEN": "synthetic-secret"}), self.state)

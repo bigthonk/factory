@@ -21,7 +21,6 @@ from pathlib import Path
 from subprocess import DEVNULL, Popen, TimeoutExpired
 from threading import Event
 from typing import Callable, Mapping, Optional, Sequence, Tuple
-from uuid import uuid4
 
 FORMAT = 1
 POLL_SECONDS = 0.1
@@ -47,6 +46,7 @@ class Check:
     command: Sequence[str]
     scope: str
     tools: Sequence[Sequence[str]] = ()  # Commands whose output identifies the toolchain.
+    inputs: Sequence[str] = ()  # Files outside the root, absolute or relative to it.
     exclude: Sequence[str] = ()  # Declared not to influence the result.
     env: Mapping[str, Optional[str]] = None  # The whole environment. None records "not set".
 
@@ -90,28 +90,25 @@ def run(check: Check, state: Path, *, reuse_seconds: float = 0,
     """
     check = _validated(check, Path(state), reuse_seconds, wait_seconds)
     cancel = cancel or Event()
+    asked = None
     try:
         key, stamps = _snapshot(check, cancel)
-        state = _private(Path(state))
-        # Everything published after this read comes from a run that ended after we asked.
-        seen = _load(state, key)
         asked = time.monotonic()
-        with _lock(state / f"{key}.lock", wait_seconds, cancel, on_wait) as lock:
+        with _private(Path(state)) as folder:
+            source, found = _join_or_begin(folder, key, reuse_seconds, asked + wait_seconds,
+                                           cancel, on_wait)
             waited = time.monotonic() - asked
-            if lock is not None:
-                record = _load(state, key)
-                source = _usable(record, seen, reuse_seconds)
-                if source is None:
-                    return _run_and_publish(check, state, key, stamps, lock, waited, cancel)
+            if source == "ran":
+                with found:
+                    return _run_and_publish(check, key, stamps, found, waited, cancel)
     except Unknown as exc:
-        return _run(check, cancel, str(exc))[0]
-    # The lock is free again, so whatever happens below delays nobody else.
-    if lock is None:
-        return _run(check, cancel, "gave up waiting for a running check", waited)[0]
+        waited = 0.0 if asked is None else time.monotonic() - asked
+        return _run(check, cancel, str(exc), waited)[0]
+    # No lock is held here, so whatever happens below delays nobody else.
     if _snapshot_or_none(check, cancel) != (key, stamps):
         return _run(check, cancel, "inputs changed while waiting", waited)[0]
-    return Report("failed" if record["exit_code"] else "passed", record["exit_code"], source,
-                  None, waited, record["seconds"], record["stdout"], record["stderr"])
+    return Report("failed" if found["exit_code"] else "passed", found["exit_code"], source,
+                  None, waited, found["seconds"], found["stdout"], found["stderr"])
 
 
 def _validated(check, state, *seconds):
@@ -131,7 +128,7 @@ def _validated(check, state, *seconds):
     if root in (state.resolve(), *state.resolve().parents):
         raise ValueError("keep the state directory outside the checked root")
     return Check(root, tuple(check.command), check.scope, tuple(map(tuple, check.tools)),
-                 tuple(check.exclude), dict(check.env or {}))
+                 tuple(check.inputs), tuple(check.exclude), dict(check.env or {}))
 
 
 # Running a check
@@ -155,8 +152,8 @@ def _run(check, cancel, reason=None, waited=0.0, lock=None) -> Tuple[Report, boo
                   done.seconds, done.stdout, done.stderr), True
 
 
-def _run_and_publish(check, state, key, stamps, lock, waited, cancel) -> Report:
-    report, ended = _run(check, cancel, None, waited, lock)
+def _run_and_publish(check, key, stamps, started, waited, cancel) -> Report:
+    report, ended = _run(check, cancel, None, waited, started.lock)
     if not ended:
         return report
     reason = None
@@ -164,7 +161,7 @@ def _run_and_publish(check, state, key, stamps, lock, waited, cancel) -> Report:
         reason = "inputs changed before the check ended"
     else:
         try:
-            _publish(state, key, report)
+            _publish(started, key, report)
         except OSError as exc:
             reason = f"could not store the result: {exc.strerror}"
     return Report(report.verdict, report.exit_code, "ran", reason, waited,
@@ -182,6 +179,8 @@ def _find(name, check) -> Optional[str]:
 
 
 def _execute(command, program, check, cancel, seconds=None, lock=None) -> _Finished:
+    if cancel.is_set():
+        raise Cancelled()
     env = {name: value for name, value in check.env.items() if value is not None}
     began = time.monotonic()
     # Files instead of pipes, so a background process that outlives the check cannot block us.
@@ -195,11 +194,12 @@ def _execute(command, program, check, cancel, seconds=None, lock=None) -> _Finis
             while True:
                 try:
                     code = process.wait(POLL_SECONDS)
-                    break
                 except TimeoutExpired:
-                    pass
+                    code = None
                 if cancel.is_set():
                     raise Cancelled()
+                if code is not None:
+                    break
                 if seconds is not None and time.monotonic() - began > seconds:
                     raise TimeoutError(0, "timed out")
         except BaseException:
@@ -252,6 +252,7 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
         "tools": check.tools,
         "programs": programs,
         "env": check.env,
+        "inputs": [_input(text, check, stamps) for text in check.inputs],
         "exclude": sorted(set(check.exclude)),
         "tree": _tree(check, stamps, cancel),
     }
@@ -259,24 +260,32 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
 
 
 def _require_known_paths(check):
-    """Refuse arguments and variables that name something we neither read nor ask a tool about.
+    """Refuse arguments and variables that name something outside the content we read.
 
     PATH is exempt. The programs we resolve with it are read, and the caller names others.
     """
-    covered = {os.path.normpath(os.path.join(check.root, word))
-               for tool in check.tools for word in tool}
+    declared = {os.path.normpath(os.path.join(check.root, text)) for text in check.inputs}
     named = [(f"argument {text!r}", text) for text in check.command[1:]]
     named += [(f"variable {name!r}", text) for name, text in check.env.items()
               if text and name != "PATH"]
     for label, text in named:
         words = [text, *re.split("[=:,]", text)]
-        if text[:1] in ("-", "@") and "/" in text:  # Such as -I/some/folder.
-            words.append(text[text.index("/"):])
+        if text[:1] in ("-", "@"):  # Such as -I../folder. We do not know where the path starts.
+            words += [text[start:] for start in range(1, text.find("/") + 1)]
         for word in filter(None, words):
             path = os.path.normpath(os.path.join(check.root, word))
-            if os.path.lexists(path) and path not in covered and not (
+            if os.path.lexists(path) and path not in declared and not (
                     _within(path, check.root) and _within(os.path.realpath(path), check.root)):
-                raise Unknown(f"{label} names a path outside the checked content")
+                raise Unknown(f"{label} names an undeclared path outside the root")
+
+
+def _input(text, check, stamps) -> list:
+    path = os.path.normpath(os.path.join(check.root, text))
+    try:
+        stamps[path] = _stamp(os.lstat(path))  # The path itself may be a link.
+    except OSError as exc:
+        raise Unknown(f"could not read input {text!r}: {exc.strerror}")
+    return [text, *_file(os.path.realpath(path), text, stamps)]
 
 
 def _snapshot_or_none(check, cancel):
@@ -300,7 +309,7 @@ def _tree(check, stamps, cancel) -> list:
     def fail(exc):
         raise Unknown(f"could not list a directory: {exc.strerror}")
 
-    entries = []
+    entries = [["folder", ".", stat.S_IMODE(os.stat(check.root).st_mode)]]
     for folder, folders, files in os.walk(check.root, onerror=fail):
         names = sorted(folders + files)
         folders[:] = [name for name in folders
@@ -392,90 +401,145 @@ def _sha(data: bytes) -> str:
 # Local state
 
 
-def _private(state) -> Path:
+@contextmanager
+def _private(state):
+    """Yield an open handle, so that replacing the directory later cannot redirect us."""
     try:
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = os.lstat(state)
+        folder = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
         raise Unknown(f"no usable state directory: {exc.strerror}")
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) & 0o077):
-        raise Unknown("the state directory is not private to this user")
-    return state
-
-
-@contextmanager
-def _lock(path, seconds, cancel, on_wait):
-    """Yield the lock, or None after waiting too long.
-
-    The kernel drops the lock when its last holder exits, so a crash leaves nothing stale.
-    Lock files are never removed, because a waiter may already have one open.
-    """
     try:
-        handle = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-    except OSError as exc:
-        raise Unknown(f"could not open the lock: {exc.strerror}")
-    held = False
-    try:
-        deadline = time.monotonic() + seconds
-        announced = False
-        while not held:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                held = True
-            except BlockingIOError:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                if not announced:
-                    on_wait()
-                    announced = True
-                if cancel.wait(min(POLL_SECONDS, left)):
-                    raise Cancelled()
-            except OSError as exc:
-                raise Unknown(f"could not take the lock: {exc.strerror}")
-        yield handle if held else None
+        info = os.fstat(folder)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise Unknown("the state directory is not private to this user")
+        yield folder
     finally:
-        if held:
-            # Closing is not enough if the check left a background process with a copy.
-            fcntl.flock(handle, fcntl.LOCK_UN)
+        os.close(folder)
+
+
+class _Started:
+    """A run whose file is both its lock and, once complete, its result.
+
+    Waiters open the file of the run they join, so a later run cannot take its place. The
+    kernel drops the lock when its last holder exits, so a crash leaves nothing stale.
+    """
+
+    def __init__(self, folder, name):
+        self.writer = _open(folder, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            # The check inherits this handle, which cannot write to the result.
+            self.lock = _open(folder, name, os.O_RDONLY)
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(self.writer)
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.writer)
+        # Closing is not enough if the check left a background process with a copy.
+        fcntl.flock(self.lock, fcntl.LOCK_UN)
+        os.close(self.lock)
+
+
+def _open(folder, name, flags) -> int:
+    return os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+
+
+def _join_or_begin(folder, key, reuse_seconds, deadline, cancel, on_wait):
+    """Return how we get a result, with either its record or the run we must now perform."""
+    name = f"{key}.run"
+    while True:
+        try:
+            # Held only while deciding. Never removed, because others may have it open.
+            gate = _open(folder, f"{key}.lock", os.O_RDWR | os.O_CREAT)
+            try:
+                _lock(gate, fcntl.LOCK_EX, deadline, cancel)
+                running, record = _current(folder, name, key)
+                if running is None:
+                    if _reusable(record, reuse_seconds):
+                        return "reused", record
+                    return "ran", _begin(folder, name)
+            finally:
+                os.close(gate)
+            try:
+                on_wait()
+                _lock(running, fcntl.LOCK_SH, deadline, cancel)
+                record = _read(running, key)
+            finally:
+                os.close(running)
+        except OSError as exc:
+            raise Unknown(f"could not use the state directory: {exc.strerror}")
+        if record is not None:
+            return "joined", record
+
+
+def _current(folder, name, key) -> Tuple[Optional[int], Optional[dict]]:
+    """Return the open run if somebody still holds its lock, or else its result if any."""
+    try:
+        handle = _open(folder, name, os.O_RDONLY)
+    except FileNotFoundError:
+        return None, None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        record = _read(handle, key)
+    except BlockingIOError:
+        return handle, None
+    except BaseException:
         os.close(handle)
+        raise
+    os.close(handle)
+    return None, record
 
 
-def _usable(record, seen, reuse_seconds) -> Optional[str]:
-    if record is None:
-        return None
-    if seen is None or record["id"] != seen["id"]:
-        return "joined"
-    age = time.time() - record["finished"]
-    if record["exit_code"] == 0 and 0 <= age < reuse_seconds:
-        return "reused"
-    return None
+def _begin(folder, name) -> _Started:
+    """Discard the finished run first, so its pass cannot outlive a newer failure."""
+    try:
+        os.unlink(name, dir_fd=folder)
+    except FileNotFoundError:
+        pass
+    return _Started(folder, name)
 
 
-def _publish(state, key, report):
+def _lock(handle, kind, deadline, cancel):
+    while True:
+        try:
+            return fcntl.flock(handle, kind | fcntl.LOCK_NB)
+        except BlockingIOError:
+            left = deadline - time.monotonic()
+        if left <= 0:
+            raise Unknown("gave up waiting for an identical request")
+        if cancel.wait(min(POLL_SECONDS, left)):
+            raise Cancelled()
+
+
+def _reusable(record, reuse_seconds) -> bool:
+    return (record is not None and record["exit_code"] == 0
+            and 0 <= time.time() - record["finished"] < reuse_seconds)
+
+
+def _publish(started, key, report):
     record = {
-        "key": key, "id": uuid4().hex, "finished": time.time(),
-        "exit_code": report.exit_code, "seconds": report.check_seconds,
+        "key": key, "finished": time.time(), "exit_code": report.exit_code,
+        "seconds": report.check_seconds,
         "stdout": base64.b64encode(report.stdout).decode(),
         "stderr": base64.b64encode(report.stderr).decode(),
     }
-    handle, temporary = tempfile.mkstemp(dir=state, suffix=".tmp")
-    try:
-        with open(handle, "w") as file:
-            json.dump(record, file)
-        os.replace(temporary, state / f"{key}.json")
-    except BaseException:
-        os.unlink(temporary)
-        raise
+    # An interrupted write leaves text that does not parse, which is no result.
+    with open(started.writer, "w", closefd=False) as file:
+        json.dump(record, file)
 
 
-def _load(state, key) -> Optional[dict]:
+def _read(handle, key) -> Optional[dict]:
     """Return a complete result. A missing or damaged one is no result, never a verdict."""
     try:
-        record = json.loads((state / f"{key}.json").read_bytes())
-        for name, kind in (("key", str), ("id", str), ("finished", float),
-                           ("exit_code", int), ("seconds", float)):
+        with open(handle, "rb", closefd=False) as file:
+            record = json.loads(file.read())
+        for name, kind in (("key", str), ("finished", float), ("exit_code", int),
+                           ("seconds", float)):
             if type(record[name]) is not kind:
                 return None
         for name in ("stdout", "stderr"):
@@ -499,6 +563,8 @@ def main(arguments=None) -> int:
                         help="checked content and working directory (default: .)")
     parser.add_argument("--tool", action="append", default=[], metavar="'COMMAND ...'",
                         help="prints what identifies the toolchain. Repeat for each")
+    parser.add_argument("--input", action="append", default=[], metavar="FILE",
+                        help="file outside the root that the check reads")
     parser.add_argument("--exclude", action="append", default=[], metavar="NAME|PATH",
                         help="content you declare cannot affect the result")
     parser.add_argument("--env", action="append", default=[], metavar="NAME",
@@ -528,7 +594,8 @@ def main(arguments=None) -> int:
     try:
         report = run(
             Check(options.root, command, options.scope,
-                  [shlex.split(tool) for tool in options.tool], options.exclude,
+                  [shlex.split(tool) for tool in options.tool], options.input,
+                  options.exclude,
                   {name: os.environ.get(name) for name in ("PATH", *options.env)}),
             options.state, reuse_seconds=options.reuse_seconds,
             wait_seconds=options.wait_seconds, cancel=cancel,

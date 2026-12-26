@@ -15,7 +15,8 @@ python3 workers/validation/demo.py
 ```
 
 The demo counts executions in a log that each check appends to. It prints one
-JSON line per scenario with requests, executions and the longest wait.
+JSON line per scenario with requests, killed callers, executions and the
+longest wait among the rest.
 
 ## Try it with two worktrees
 
@@ -68,10 +69,10 @@ python3 FACTORY/workers/validation/coalesce.py \
 5. Pass each needed variable with `--env NAME`. The check gets those and
    `PATH`, and no others.
 
-An argument or variable (except `PATH`) that names an existing path outside the
-root makes the request unshared. To share anyway, name that path in a tool
-command that prints its content, such as `--tool 'sha256sum /shared/config'`.
-The same works for a file the check reads without naming it.
+Declare each file outside the root that the check reads with `--input FILE`.
+An argument or variable (except `PATH`) that names any other existing path
+outside the root makes the request unshared. That includes folders, so keep
+shared headers and similar trees inside the root.
 
 From Python, call `run(Check(...), state)` in `coalesce.py`. It returns a
 `Report` and raises `Cancelled` once the optional `cancel` event is set.
@@ -101,8 +102,9 @@ exit code would stand in for that job's own run.
 
 The key is a SHA-256 over the scope, user, host, platform and kernel, command
 and flags, declared environment, tool commands with their programs and output,
-exclusions, and every file, mode, link and folder under the root. That covers
-uncommitted, untracked and ignored files. Branch names and commits play no part.
+declared outside files, exclusions, and every file, mode, link and folder in
+the root. That covers uncommitted, untracked and ignored files. Branch names
+and commits play no part.
 
 These run separately and are never stored:
 
@@ -110,6 +112,8 @@ These run separately and are never stored:
   over a minute
 - an undeclared `.git`, an unreadable or special file, or a link that leaves
   the checked content
+- a missing or irregular outside file, or an undeclared outside path in an
+  argument or variable
 - a state directory that is unusable or open to others
 
 Inputs are read again after the run. If a file changed, even if the edit was
@@ -118,8 +122,10 @@ its own inputs again before accepting a result.
 
 ## Failures, crashes and cancellation
 
-- Concurrent callers receive a failure as that failure. A later caller always
-  runs again.
+- Callers that join a run receive that run's result, even if a later one ends
+  before they notice. A failure stays a failure, and a later caller runs again.
+- A new run discards the previous result first, so an old pass cannot return
+  after a newer failure of the same check.
 - A finished pass is ignored by default. `--reuse-seconds N` accepts one that
   recent.
 - The kernel releases the lock when its holders exit, so no stale lock needs
@@ -134,11 +140,12 @@ its own inputs again before accepting a result.
 ## Limits
 
 - Equivalence is only as good as the declaration. The wrapper is not a sandbox
-  and does not see undeclared reads of the network, clock, home directory,
+  and does not see undeclared reads of other outside files, the network, clock, home directory,
   caches, services or other programs on `PATH`. It ignores file times, extended
   attributes, the root's own location, and inherited limits such as `ulimit`
   and `umask`. Do not share checks that depend on these.
-- A file that is created and deleted again during a run goes unnoticed.
+- A file that is created and deleted again during a run goes unnoticed, and so
+  does a tool whose output changes and changes back. Use `--input` for files.
 - A flaky result is shared with everyone waiting for that run.
 - Output appears only at the end, is held in memory, and may mention the
   worktree that ran the check.

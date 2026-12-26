@@ -20,18 +20,21 @@ WORK_SECONDS = 1
 # then works until the gate opens, which keeps concurrent requests overlapping on any machine.
 CHECK = '''\
 import os, sys, time
+from pathlib import Path
 gate, *flags = sys.argv[1:]
 def note(word):
     with open("../log", "a") as file:
         file.write(f"{word} {os.getpid()}\\n")
 note("start")
 deadline = time.monotonic() + 60
+home = Path.home()
 while not os.path.exists("../" + gate):
     if time.monotonic() > deadline:
         sys.exit(97)
     time.sleep(0.01)
 print("value", open("value.txt").read().strip(), "flags", flags,
       "feature", os.environ.get("FEATURE"))
+print("home", home.name, home.exists())
 print("a diagnostic", file=sys.stderr)
 note("end")
 sys.exit(int(open("exit.txt").read()))
@@ -43,6 +46,9 @@ class Lab:
 
     def __init__(self, base: Path):
         self.base = base
+        # Nothing creates this folder. A program that wrote to its home would reveal itself,
+        # because a variable that names an existing outside path makes a request unshared.
+        self.home = base / "home"
         self.log = base / "log"
         self.log.touch()
         self.gate = base / "gate"
@@ -68,7 +74,7 @@ class Lab:
 
     def ask(self, root, *flags, scope="demo", options=(), feature=None, command=None):
         """Start one caller in its own process, as a separate worker would."""
-        env = {"PATH": os.environ["PATH"]}
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
         if feature is not None:
             env["FEATURE"] = feature
         errors = self.base / f"{len(self.requests)}.err"
@@ -76,7 +82,7 @@ class Lab:
             process = subprocess.Popen(
                 [sys.executable, str(COALESCE), "--state", str(self.state), "--scope", scope,
                  "--root", str(root), "--tool", str(self.toolchain), "--env", "FEATURE",
-                 *options, "--", *(command or self.command(*flags))],
+                 "--env", "HOME", *options, "--", *(command or self.command(*flags))],
                 env=env, stdout=subprocess.PIPE, stderr=file)
         process.errors = errors
         self.requests.append(process)
@@ -134,7 +140,8 @@ def scenario(name, prepare):
         finally:
             lab.close()
         return {
-            "scenario": name, "requests": len(asked), "executed": len(lab.lines("start")),
+            "scenario": name, "requests": len(lab.requests),
+            "killed": len(lab.requests) - len(asked), "executed": len(lab.lines("start")),
             "exit_codes": [result["code"] for result in results],
             "sources": sorted(result["source"] for result in results),
             "longest_wait_seconds": max(result["waited_seconds"] for result in results),
