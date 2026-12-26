@@ -15,7 +15,8 @@ def score(events, labels, threshold):
     if report["issues"].keys() != labels.keys():
         raise ValueError("labels and events name different issues")
     result = {"repeats": threshold, "issues": len(labels), "attempts": 0, "labelled": 0, "correct": [],
-              "false_alarms": [], "missed": [], "undecided": [], "potentially_avoidable": []}
+              "false_alarms": [], "missed": [], "undecided": [],
+              "undecided_without_a_label": [], "potentially_avoidable": []}
     for issue, row in report["issues"].items():
         expected = set(labels[issue]["repeats"])
         revisions = [attempt["revision"] for attempt in row["attempts"]]
@@ -29,8 +30,11 @@ def score(events, labels, threshold):
                 result["correct" if name in expected else "false_alarms"].append(name)
             elif name in expected:
                 result["undecided" if status == "cannot tell" else "missed"].append(name)
-        # An attempt counts only if an earlier warning was right and this one repeated it.
-        result["potentially_avoidable"] += [r for r in row["potentially_avoidable"] if r in expected]
+            elif status == "cannot tell":
+                result["undecided_without_a_label"].append(name)
+        # An attempt counts only if it was a repeat and the warning before it was right as well.
+        informed = {w["revision"] for w in row["warnings"] if expected & set(w["warned_before"])}
+        result["potentially_avoidable"] += [r for r in revisions if r in expected & informed]
     return result
 
 
@@ -48,7 +52,8 @@ def main():
           f"{results[0]['labelled']} labelled repeats")
     for result in results:
         print(f"--repeats {result['repeats']}")
-        for key in ("correct", "false_alarms", "missed", "undecided", "potentially_avoidable"):
+        for key in ("correct", "false_alarms", "missed", "undecided",
+                    "undecided_without_a_label", "potentially_avoidable"):
             names = ", ".join(result[key]) or "-"
             print(f"  {key.replace('_', ' ')}: {len(result[key])} ({names})")
 

@@ -32,7 +32,8 @@ def path_of(header):
 def parse(text):
     patch = Patch()
     path, position, old_left, new_left, binary = None, 0, 0, 0, False
-    for line in text.split("\n"):  # splitlines() would also split at form feeds inside a line
+    # splitlines() would also split at form feeds inside a line.
+    for line in text[:-1 if text.endswith("\n") else None].split("\n"):
         sign, content = line[:1], line[1:].rstrip()
         if path is not None and sign == "\\":
             patch.lines.append((path, position, sign, ""))  # no newline at the end of the file
