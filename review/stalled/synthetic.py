@@ -52,7 +52,7 @@ def pull(number, base="main", parents=(), suites=None, reviews=None, threads=(),
     raw = {
         "number": number, "state": "OPEN", "isDraft": False, "createdAt": at(8, 0),
         "headRefOid": head, "baseRefName": base, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": None, "isInMergeQueue": False, "autoMergeRequest": None,
+        "reviewDecision": None, "mergeQueueEntry": None, "autoMergeRequest": None,
         "author": {"__typename": "User", "login": "author"}, "assignees": {"nodes": []},
         "reviewRequests": {"totalCount": 1 if requested else 0},
         "baseRef": {"associatedPullRequests": listing(*parents)},

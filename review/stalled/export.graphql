@@ -16,7 +16,7 @@ query($owner: String!, $name: String!, $endCursor: String) {
         mergeable
         mergeStateStatus
         reviewDecision
-        isInMergeQueue
+        mergeQueueEntry { enqueuedAt }
         autoMergeRequest { enabledAt }
         author { __typename login }
         assignees(first: 10) { nodes { login } }

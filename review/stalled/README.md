@@ -7,11 +7,11 @@
 From the repository root, with Python 3.9 or newer and no accounts:
 
 ```sh
-python3 review/stalled/stalled.py review/stalled/fixtures/export.json --as-of 2026-02-10T12:00:00Z
+python3 review/stalled/stalled.py review/stalled/fixtures/export.json --as-of 2026-02-10T12:00:00Z --top 10
 python3 -m unittest discover -s review/stalled
 ```
 
-The [sample](fixtures/export.json) is invented, and this is its [full output](fixtures/expected.txt). The top entry is
+The [sample](fixtures/export.json) is invented, and this is its [output](fixtures/expected.txt). The top entry is
 
 ```text
 1. demo/app#14 at head-14, idle 33.0h, holds up 3
@@ -56,22 +56,22 @@ Pass several files to cover several repositories. `--json` prints every entry wi
 
 ## How it decides
 
-An entry is `waiting` while a named party has held the step for less than the patience. It becomes `actionable` after that, or at once if nobody holds it, as with a flaky check or a review nobody was asked for. Drafts always wait. So does a change whose prerequisite has its own entry.
+An entry is `waiting` while a named party has held the step for less than the patience. It becomes `actionable` after that, or at once if nobody holds it, as with a flaky check or a review nobody was asked for. Drafts always wait, even with no owner. So does a change whose prerequisite has its own entry.
 
 The next action is the first of these that applies. The others appear under `then`.
 
 1. `draft`, or a dependency loop
 2. Work that makes a new head: a dead base branch, a `conflict`, genuine `failing_checks`, requested changes or open threads (`unresolved_review`)
-3. `pending_dependency`: a stacked parent or a linked issue that is blocked
+3. `pending_dependency`: a stacked parent, or a linked issue that is blocked
 4. `behind_base`, then checks to allow or rerun, then `pending_checks`
-5. `outdated_approval`, `missing_review`, or a review turn that is the reviewer's
+5. `outdated_approval`, `missing_review` or a review turn that is the reviewer's, then a workflow that ended before starting any job
 6. `unexplained_block` when GitHub blocks it for a reason the export lacks, otherwise `awaiting_merge`
 
-- **Missing owner.** An owner is an assignee, or else a personal author. If the next step needs an owner and there is none, the action is to assign one.
-- **Checks.** Only results for the current head count. A later run replaces an earlier one with the same name, workflow and trigger if it began after the earlier one ended. One failure after a pass is called flaky. A second failure sends it to the owner. A cancelled or timed-out check gets one rerun.
+- **Missing owner.** An owner is an assignee, or else a personal author. If the next step needs an owner and there is none, the action is to assign one. The owner has answered a review thread if an assignee or the author wrote its last comment.
+- **Checks.** Only results for the current head count. A later run replaces an earlier one with the same name, workflow and trigger if it began after the earlier one ended. A newer run of the workflow that has no jobs yet counts as a retry. One failure after a pass is called flaky. A second failure sends it to the owner. A cancelled or timed-out check gets one rerun.
 - **Reviews.** An approval counts only for the head it was given on, even where GitHub still accepts it.
 - **Last progress.** The latest of opening, a head commit or force push, leaving draft, a base change, reopening, a review verdict on the head, or a check giving a new answer. Comments, labels and repeats of the same answer do not count.
-- **Rank.** Idle hours × (1 + downstream work). Downstream work is every open pull request that waits for this one, plus waiting issues that none of them closes.
+- **Rank.** Idle hours × (1 + downstream work). Downstream work is every open pull request that waits for this one, plus waiting issues that none of them closes. If two pull requests close the same issue, either one settles it.
 
 **Missing data.** A field GitHub refused, a list cut short or a dependency hidden from your login appears as `not known`, never as a pass. A change with no known blocker and any gap is listed under `CANNOT TELL`. A real negative reads differently, for example `no checks are reported on this head`.
 

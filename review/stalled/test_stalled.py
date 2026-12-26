@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from export import read, when
+from export import TOPICS, read, when
 from stalled import render, triage
 from synthetic import AS_OF, SAMPLE, at, issue, linked, page, pull, review, run, sample, suite, thread
 
@@ -160,11 +160,18 @@ class CheckTests(Case):
         found = row(pull(1, suites=[suite(conclusion="ACTION_REQUIRED")]))
         self.expect(found, "actionable", "failing_checks", "operator", "may run")
 
-    def test_workflow_that_never_ran_is_noted_and_unused_app_suite_is_not(self):
-        found = row(pull(1, suites=[suite(conclusion="STARTUP_FAILURE"),
-                                    suite(workflow=None, app="helper", status="QUEUED", conclusion=None)]))
-        self.expect(found, "actionable", "awaiting_merge", "operator")
-        self.assertEqual(['"tests" ended before running any job'], found["notes"])
+    def test_workflow_that_never_ran_is_investigated_and_unused_app_suite_is_not(self):
+        unused = suite(workflow=None, app="helper", status="QUEUED", conclusion=None)
+        found = row(pull(1, suites=[suite(conclusion="STARTUP_FAILURE"), unused]))
+        self.expect(found, "actionable", "failing_checks", "operator", 'why "tests" never ran')
+        self.assertEqual("awaiting_merge", row(pull(1, suites=[suite(run(1)), unused]))["category"])
+
+    def test_an_unrelated_job_in_a_newer_suite_does_not_hide_a_failure(self):
+        found = row(pull(1, suites=[
+            suite(run(1, conclusion="FAILURE"), conclusion="FAILURE"),
+            suite(run(2, name="lint", conclusion=None, start=at(10, 11)), status="IN_PROGRESS",
+                  conclusion=None, created=at(10, 11))]))
+        self.expect(found, "actionable", "failing_checks", "owner", 'fix "unit"')
 
     def test_a_newer_suite_replaces_one_that_never_ran(self):
         found = row(pull(1, suites=[suite(conclusion="ACTION_REQUIRED"), suite(run(1), created=at(9, 2))]))
@@ -209,11 +216,21 @@ class ReviewTests(Case):
         self.expect(row(pull(1, reviews=[review("CHANGES_REQUESTED", "old")])),
                     "actionable", "unresolved_review", "reviewer")
 
+    def test_a_refused_review_commit_is_not_called_an_older_head(self):
+        raw = pull(1, reviews=[{"state": "CHANGES_REQUESTED", "submittedAt": at(9, 3), "commit": None}])
+        path = ["repository", "pullRequests", "nodes", 0, "latestOpinionatedReviews", "nodes", 0, "commit"]
+        found = report(page(raw, errors=[{"path": path}]))["unknown"][0]
+        self.assertEqual((["reviews"], []), (list(found["unknown"]), found["then"]))
+
     def test_thread_turn_follows_the_last_comment(self):
         self.expect(row(pull(1, threads=[thread()])), "actionable", "unresolved_review", "owner")
         self.expect(row(pull(1, threads=[thread("author")])), "actionable", "unresolved_review", "reviewer")
         self.expect(row(pull(1, threads=[thread("author")]), shared=["Author"]),
                     "actionable", "missing_owner", "operator")
+
+    def test_an_assignee_can_answer_a_thread(self):
+        raw = pull(1, assignees={"nodes": [{"login": "worker"}]}, threads=[thread("worker")])
+        self.expect(row(raw), "actionable", "unresolved_review", "reviewer")
 
     def test_one_approval_can_be_too_few(self):
         found = row(pull(1, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"))
@@ -242,16 +259,36 @@ class DependencyTests(Case):
         self.assertEqual("awaiting_merge", row(merged, trunks=["part"])["category"])
         self.expect(row(pull(1, base="part", baseRef=None)), "actionable", "pending_dependency", "owner", "live base")
 
+    def test_an_ownerless_draft_still_waits(self):
+        found = row(pull(1, isDraft=True, author=None))
+        self.expect(found, "waiting", "draft", "owner")
+        self.assertEqual("missing_owner", found["then"][0]["category"])
+
     def test_dependency_loop(self):
         found = row(pull(1, base="b", parents=[{"number": 2, "state": "OPEN"}]),
                     pull(2, base="a", parents=[{"number": 1, "state": "OPEN"}]))
         self.expect(found, "actionable", "pending_dependency", "operator", "loop")
         self.assertEqual({"pulls": 1, "issues": 0}, found["downstream"])
 
+    def test_another_way_to_close_an_issue_breaks_a_loop(self):
+        first = pull(1, base="b", parents=[{"number": 2, "state": "OPEN"}], closes=[issue(8)])
+        second = pull(2, closes=[issue(9, blocked_by=[linked(8)])])
+        self.expect(row(second, first), "actionable", "pending_dependency", "operator", "loop")
+        self.expect(row(second, first, pull(3, closes=[issue(8)])), "waiting", "pending_dependency",
+                    "demo/app#1 or demo/app#3")
+
+    def test_unread_parents_make_counts_inexact(self):
+        child = pull(2, base="part", parents=[{"number": 1, "state": "OPEN"}])
+        child["baseRef"]["associatedPullRequests"]["pageInfo"]["hasNextPage"] = True
+        result = report(page(pull(1), child))
+        self.assertFalse(result["downstream_is_exact"])
+        self.assertEqual(["dependencies"], list(by_pull(result)["demo/app#2"]["unknown"]))
+
     def test_closing_both_ends_of_a_dependency_is_not_a_loop(self):
         both = pull(1, closes=[issue(8, blocking=[linked(9)]), issue(9, blocked_by=[linked(8)])])
         other = pull(2, closes=[issue(8, blocking=[linked(9)])])
         self.assertEqual("awaiting_merge", row(both, other)["category"])
+        self.assertEqual({"pulls": 0, "issues": 1}, row(other, both)["downstream"])
 
     def test_blocking_issue_with_no_pull_request(self):
         found = row(pull(1, closes=[issue(8, blocked_by=[linked(9), linked(7, "CLOSED")])]))
@@ -274,12 +311,15 @@ class OtherTests(Case):
         self.expect(row(pull(1, mergeStateStatus="BEHIND")), "actionable", "behind_base", "owner")
         self.expect(row(pull(1, mergeStateStatus="BLOCKED")), "actionable", "unexplained_block", "operator")
         self.expect(row(pull(1, mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")), "unknown", "unknown", "operator")
-        self.expect(row(pull(1, isInMergeQueue=True), patience=100), "waiting", "awaiting_merge", "operator")
+        for field in ({"mergeQueueEntry": {"enqueuedAt": at(10, 11)}}, {"autoMergeRequest": {"enabledAt": at(10, 11)}}):
+            self.expect(row(pull(1, **field)), "waiting", "awaiting_merge", "operator")
+            self.expect(row(pull(1, **field), patience=1), "actionable", "awaiting_merge", "operator")
 
     def test_every_refused_field_is_unknown_and_never_ready(self):
         base = ["repository", "pullRequests", "nodes", 0]
         commit = ["commits", "nodes", 0, "commit"]
         for topic, path in (("mergeability", ["mergeable"]), ("mergeability", ["mergeStateStatus"]),
+                            ("merge requests", ["mergeQueueEntry"]), ("merge requests", ["autoMergeRequest"]),
                             ("reviews", ["reviewDecision"]), ("reviews", ["reviewRequests"]),
                             ("reviews", ["latestOpinionatedReviews"]), ("reviews", ["dismissed"]),
                             ("review threads", ["reviewThreads"]), ("dependencies", ["closingIssuesReferences"]),
@@ -293,6 +333,46 @@ class OtherTests(Case):
                 node[path[-1]] = None
                 result = report(page(raw, errors=[{"path": base + path, "message": "refused"}]))
                 self.assertEqual([topic], list(result["unknown"][0]["unknown"]))
+
+    def test_refusing_any_single_field_is_never_silent(self):
+        """Blank each field in turn. The change must gain a gap, or the export must be rejected."""
+        full = pull(1, assignees={"nodes": [{"login": "worker"}]}, threads=[thread("worker")], requested=at(9, 1),
+                    base="part", parents=[{"number": 9, "state": "OPEN"}], withdrawn=[("APPROVED", "old")],
+                    closes=[issue(8, blocked_by=[linked(7)], blocking=[linked(6)])],
+                    moved=[("ReopenedEvent", at(9, 1))],
+                    statuses=[{"context": "build", "state": "SUCCESS", "createdAt": at(9, 2)}],
+                    mergeQueueEntry={"enqueuedAt": at(9, 5)}, autoMergeRequest={"enabledAt": at(9, 5)})
+
+        def paths(node, prefix=()):
+            for key, value in node.items() if isinstance(node, dict) else enumerate(node):
+                yield prefix + (key,)
+                if isinstance(value, (dict, list)):
+                    yield from paths(value, prefix + (key,))
+
+        rejected = total = 0
+        for path in paths(full):
+            raw = copy.deepcopy(full)
+            node = raw
+            for step in path[:-1]:
+                node = node[step]
+            node[path[-1]] = None
+            errors = [{"path": ["repository", "pullRequests", "nodes", 0, *path]}]
+            total += 1
+            with self.subTest(path=path):
+                try:
+                    found = by_pull(report(page(raw, errors=errors)))["demo/app#1"]
+                except ValueError:
+                    rejected += 1
+                else:
+                    self.assertTrue(found["unknown"])
+        self.assertGreater(total, rejected * 2)
+
+    def test_a_field_the_export_lacks_is_unknown(self):
+        for field, topic in TOPICS.items():
+            with self.subTest(field=field):
+                raw = pull(1)
+                del raw[field]
+                self.assertIn(topic, row(raw)["unknown"])
 
     def test_refused_author_leaves_ownership_unknown_but_a_deleted_one_does_not(self):
         raw = pull(1, author=None, mergeStateStatus="BEHIND")
@@ -332,10 +412,15 @@ class OtherTests(Case):
 
     def test_command_matches_the_documented_output(self):
         command = [sys.executable, str(HERE / "stalled.py"), str(SAMPLE), "--as-of", AS_OF]
-        shown = subprocess.run(command, capture_output=True, text=True, check=True).stdout
-        self.assertEqual((HERE / "fixtures" / "expected.txt").read_text(encoding="utf-8"), shown)
-        self.assertEqual("recommendation only",
-                         json.loads(subprocess.run(command + ["--json"], capture_output=True, check=True).stdout)["mode"])
+        with tempfile.TemporaryDirectory() as home:  # Nothing may depend on, or touch, a real home.
+            def shown(*options):
+                return subprocess.run(command + list(options), capture_output=True, text=True, check=True,
+                                      env={"HOME": home, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
+
+            self.assertEqual((HERE / "fixtures" / "expected.txt").read_text(encoding="utf-8"), shown("--top", "10"))
+            self.assertIn("... and 2 more", shown())
+            self.assertEqual("recommendation only", json.loads(shown("--json"))["mode"])
+            self.assertEqual([], list(Path(home).iterdir()))
 
     def test_query_only_reads(self):
         text = (HERE / "export.graphql").read_text(encoding="utf-8")

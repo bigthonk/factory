@@ -23,7 +23,14 @@ ACT
    awaiting_merge: nothing in the export blocks it
    last progress: a check gave a new result at 2026-02-09T06:00:00Z
    note: "unit" failed on this head, then passed on a rerun
-   ... and 2 more
+6. demo/app#18 at head-18, idle 30.0h, holds up 0
+   operator: rerun "unit" once
+   failing_checks: it passed and then failed on the same head head-18, so the result looks flaky; GitHub would still allow a merge
+   last progress: a check gave a new result at 2026-02-09T06:00:00Z
+7. demo/app#11 at head-11, idle 23.0h, holds up 0
+   reviewer: review the current head head-11
+   outdated_approval: the approval covers head-11-old, and nobody has been asked
+   last progress: a check gave a new result at 2026-02-09T13:00:00Z
 
 WAIT
 1. demo/app#15 at head-15, idle 33.0h, holds up 1
@@ -53,4 +60,4 @@ CANNOT TELL
    operator: look on GitHub, or export again with access, for checks
    unknown: nothing seen blocks it, but not everything was seen
    last progress: review of the current head at 2026-02-09T03:00:00Z
-   not known: checks, not every check on the current head was read
+   not known: checks, GitHub refused part of it, or the export lacks it

@@ -38,8 +38,9 @@ def results(pull):
         past = [run.conclusion for run in runs if run not in live]
         done = [run for run in live if run.status == "COMPLETED"]
         failed = [run for run in done if run.conclusion not in GOOD]
+        # A newer suite with no jobs yet will run this check again. One with jobs would show it above.
         retry = [suite.created for suite in pull.suites if suite.group == group and suite.status != "COMPLETED"
-                 and failed and all(run.completed and suite.created >= run.completed for run in failed)]
+                 and not suite.runs and failed and all(run.completed and suite.created >= run.completed for run in failed)]
         if retry:
             found["pending"].append((name, max(retry)))
             continue
@@ -109,6 +110,9 @@ def check_steps(pull, found, patience):
         yield Step(83, "failing_checks", "operator", "rerun %s once" % names(found["no verdict"]),
                    "it was cancelled, timed out or broke on %s before giving a verdict%s" % (head, optional),
                    None, None)
+    if found["never ran"]:
+        yield Step(94, "failing_checks", "operator", "find out why %s never ran" % names(found["never ran"]),
+                   "it ended on %s before starting any job%s" % (head, optional), None, None)
     if found["pending"]:
         yield Step(84, "pending_checks", "ci", "finish " + names(found["pending"]),
                    "still queued or running on %s" % head, patience, since("pending"))
@@ -161,7 +165,7 @@ def dependency_steps(pull, graph, patience):
     if pull.finished_base:
         yield Step(10, "pending_dependency", "owner", "point it at a live base branch",
                    pull.finished_base, patience, None)
-    if pull.key in graph.after(pull.key):
+    if pull.key not in graph.landable and pull.key in graph.after(pull.key):
         yield Step(5, "pending_dependency", "operator", "break the dependency loop",
                    "it waits for itself through its base branch or linked issues", None, None)
         return
@@ -200,6 +204,17 @@ class Graph:
                 self.edges[issue].add(later)
                 self.edges[issue].update(key for key in self.closers(later) if issue not in pulls[key].closes)
 
+        # Whatever can land once the changes it needs have landed. Any one closer settles an issue.
+        self.landable, size = set(), -1
+        while size < len(self.landable):
+            size = len(self.landable)
+            self.landable |= {pull.key for pull in pulls.values() if self.ready(pull)}
+
+    def ready(self, pull):
+        needs = [self.closers(needed) for _, needed in pull.blockers]
+        return (all(parent in self.landable or parent not in self.pulls for parent in pull.parents)
+                and all(not via or self.landable.intersection(via) for via in needs))
+
     def closers(self, issue):
         return sorted(pull.key for pull in self.pulls.values() if issue in pull.closes)
 
@@ -234,11 +249,9 @@ def assess(pull, graph, now, patience):
         steps.append(Step(0, "draft", "owner", "finish the draft", "the owner has not marked it ready",
                           FOREVER, None))
     steps.sort(key=lambda step: step.rank)
-    if steps and steps[0].role == "owner" and pull.owner == "none":
-        steps.insert(0, Step(0, "missing_owner", "operator", "assign someone to " + steps[0].action,
+    if steps and steps[0].role == "owner" and pull.owner == "none":  # A draft still waits, with this next.
+        steps.insert(int(pull.draft), Step(0, "missing_owner", "operator", "assign someone to " + steps[0].action,
                              "nobody is assigned and no personal account wrote it", None, None))
-    if found["never ran"]:
-        notes.append("%s ended before running any job" % names(found["never ran"]))
     if found["recovered"]:
         notes.append("%s failed on this head, then passed on a rerun" % names(found["recovered"]))
     if not any(found.values()) and "checks" not in pull.unknown:
@@ -249,8 +262,8 @@ def assess(pull, graph, now, patience):
                           "GitHub says %s, but nothing in the export explains it" % pull.merge_state, None, None)]
         else:
             steps = [Step(99, "awaiting_merge", "operator", "decide whether to merge " + short(pull.head),
-                          "a merge is already requested" if pull.queued else "nothing in the export blocks it",
-                          patience if pull.queued else None, None)]
+                          "a merge is already requested" if pull.queued_at else "nothing in the export blocks it",
+                          patience if pull.queued_at else None, pull.queued_at)]
 
     # Clocks set by a committer or an app can run ahead. Ignore what claims to be later than now.
     events = [event for event in pull.events + progress(pull) if event[0] <= now]
