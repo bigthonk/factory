@@ -37,12 +37,12 @@ PROGRESS_KINDS = (
 )
 BUILD_OUTCOMES = ("passed", "failed")
 CHECK_KINDS = ("started", "passed", "failed", "cancelled")
-PR_KINDS = ("opened", "updated", "closed", "merged")
+PR_KINDS = ("opened", "updated", "closed", "merged", "unidentified_link")
 LINK_STRENGTHS = ("confirmed", "stated", "uncertain", "missing")
 
 
 class PrePrError(ValueError):
-    """Controlled validation error that avoids echoing raw sensitive payloads."""
+    """Controlled validation error that avoids echoing sensitive payloads or repository names."""
 
 
 def _reject_constant(name):
@@ -57,10 +57,12 @@ def parse_json(text):
 
 
 def require_fields(row, where, required, optional=()):
-    try:
-        dispatch.fields(row, where, required, optional)
-    except ValueError as exc:
-        raise PrePrError(str(exc)) from exc
+    if not isinstance(row, dict):
+        raise PrePrError(f"{where}: expected an object")
+    missing = sorted(set(required) - set(row))
+    unknown = sorted(set(row) - set(required) - set(optional))
+    if missing or unknown:
+        raise PrePrError(f"{where}: missing or unexpected fields")
 
 
 def require_int(value, where, minimum=0):
@@ -105,7 +107,7 @@ def _validate_baselines(raw):
         raise PrePrError("baselines: expected an object")
     unknown = sorted(set(raw) - set(STAGES))
     if unknown:
-        raise PrePrError(f"baselines: unknown stages {unknown}")
+        raise PrePrError("baselines: unknown stage name")
     for stage, row in raw.items():
         require_fields(row, f"baselines.{stage}", ("warn_minutes", "stall_minutes"))
         warn = require_int(row["warn_minutes"], f"baselines.{stage}.warn_minutes", 1)
@@ -152,7 +154,8 @@ def _validate_observed(raw, repos, streams, now, max_age):
                 obs_minutes[repo][source] = value
                 health[repo][source] = {"status": status, "observed_minute": value, "age_minutes": age}
             else:
-                raise PrePrError(f"observed.{source}.{repo}: invalid observation marker")
+                # Never interpolate repo names into error messages (preserves --repo boundary).
+                raise PrePrError(f"observed.{source}: invalid observation marker")
     return health, obs_minutes
 
 
@@ -173,6 +176,7 @@ def _dedupe_stream(rows, source, repos):
     seen = {}
     unique_rows = []
     dup_by_repo = {repo: 0 for repo in repos}
+    repo_set = set(repos)
     for idx, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise PrePrError(f"{source}[{idx}]: expected an object")
@@ -183,7 +187,7 @@ def _dedupe_stream(rows, source, repos):
             if source == "prs":
                 repo = require_repo(row.get("repo"), f"{source}[{idx}].repo")
             else:
-                _, repo = require_issue(row.get("issue"), f"{source}[{idx}].issue", set(repos))
+                _, repo = require_issue(row.get("issue"), f"{source}[{idx}].issue", repo_set)
             if repo not in dup_by_repo:
                 raise PrePrError(f"{source}[{idx}]: repository outside authorized repositories")
             dup_by_repo[repo] += 1
@@ -237,7 +241,7 @@ def _validate_leases(rows, repos, obs_minutes, lease_ttl):
         kind = row.get("kind")
         if not isinstance(kind, str) or kind not in LEASE_KINDS:
             raise PrePrError(f"leases[{idx}]: invalid kind")
-        opt = ("expires_minute",) if kind in ("claimed", "heartbeat") else ()
+        opt = ("expires_minute", "time_known") if kind in ("claimed", "heartbeat") else ("time_known",)
         require_fields(row, f"leases[{idx}]", ("id", "issue", "minute", "kind", "attempt", "worker"), opt)
         require_name(row["id"], f"leases[{idx}].id")
         issue, repo = require_issue(row["issue"], f"leases[{idx}].issue", repos)
@@ -245,9 +249,10 @@ def _validate_leases(rows, repos, obs_minutes, lease_ttl):
         _check_boundary_and_window("leases", idx, repo, minute, obs_minutes)
         attempt = require_name(row["attempt"], f"leases[{idx}].attempt")
         worker = require_name(row["worker"], f"leases[{idx}].worker")
+        time_known = require_bool(row.get("time_known", True), f"leases[{idx}].time_known")
         clean = {
             "id": row["id"], "issue": issue, "repo": repo, "minute": minute,
-            "kind": kind, "attempt": attempt, "worker": worker,
+            "kind": kind, "attempt": attempt, "worker": worker, "time_known": time_known,
         }
         if kind in ("claimed", "heartbeat"):
             if "expires_minute" in row:
@@ -335,12 +340,19 @@ def _validate_prs(rows, repos, obs_minutes):
         repo = require_repo(row["repo"], f"prs[{idx}].repo")
         if repo not in repos:
             raise PrePrError(f"prs[{idx}]: repository outside authorized repositories")
-        pr_num = require_int(row["pr"], f"prs[{idx}].pr", 1)
+        if kind == "unidentified_link":
+            if row["pr"] is not None:
+                raise PrePrError(f"prs[{idx}].pr: unidentified_link must set pr to null")
+            pr_num = None
+        else:
+            pr_num = require_int(row["pr"], f"prs[{idx}].pr", 1)
         minute = require_int(row["minute"], f"prs[{idx}].minute")
         _check_boundary_and_window("prs", idx, repo, minute, obs_minutes)
         time_known = require_bool(row.get("time_known", True), f"prs[{idx}].time_known")
 
         issue = row.get("issue")
+        if kind == "unidentified_link" and issue is None:
+            raise PrePrError(f"prs[{idx}].issue: unidentified_link requires issue")
         if issue is not None:
             issue, issue_repo = require_issue(issue, f"prs[{idx}].issue", repos)
             if issue_repo != repo:
@@ -354,8 +366,10 @@ def _validate_prs(rows, repos, obs_minutes):
                 raise PrePrError(f"prs[{idx}]: non-missing link_strength requires issue")
             if issue is not None and strength == "missing":
                 raise PrePrError(f"prs[{idx}]: missing link_strength cannot name an issue")
+            if kind == "unidentified_link" and strength != "uncertain":
+                raise PrePrError(f"prs[{idx}]: unidentified_link requires link_strength 'uncertain'")
         else:
-            strength = "missing" if issue is None else "stated"
+            strength = "uncertain" if kind == "unidentified_link" else ("missing" if issue is None else "stated")
 
         mentions = []
         if "mentions" in row:

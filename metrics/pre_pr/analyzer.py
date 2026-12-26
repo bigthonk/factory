@@ -46,18 +46,27 @@ def _hours(minutes):
 def _fold_prs(pr_events, now):
     """Fold PR lifecycle events strictly per (repo, pr_number) through now."""
     folded = {}
+    unidentified = defaultdict(list)
     for event in pr_events:
         if event["minute"] > now:
             continue
+        time_known = event.get("time_known", True)
+        if event["kind"] == "unidentified_link":
+            unidentified[event["repo"]].append({
+                "repo": event["repo"],
+                "issue": event["issue"],
+                "opened_at": event["minute"] if time_known else None,
+                "last_activity_at": event["minute"] if time_known else None,
+            })
+            continue
         key = (event["repo"], event["pr"])
         row = folded.get(key)
-        time_known = event.get("time_known", True)
         if row is None:
             row = {
                 "repo": event["repo"],
                 "pr": event["pr"],
                 "state": "open",
-                "opened_at": event["minute"] if time_known else None,
+                "opened_at": event["minute"] if (time_known and event["kind"] != "closed") else None,
                 "closed_at": None,
                 "last_activity_at": event["minute"] if time_known else None,
                 "issue": event["issue"],
@@ -71,7 +80,7 @@ def _fold_prs(pr_events, now):
             if time_known:
                 if row["last_activity_at"] is None or event["minute"] > row["last_activity_at"]:
                     row["last_activity_at"] = event["minute"]
-                if row["opened_at"] is None:
+                if row["opened_at"] is None and event["kind"] != "closed":
                     row["opened_at"] = event["minute"]
             if event["issue"] is not None:
                 if row["issue"] is not None and row["issue"] != event["issue"]:
@@ -99,7 +108,7 @@ def _fold_prs(pr_events, now):
         elif event["kind"] == "merged":
             row["state"] = "merged"
             row["closed_at"] = None
-    return folded
+    return folded, unidentified
 
 
 def _build_attempts(issue, assign_events, lease_events, progress_events, check_events, now,
@@ -111,6 +120,9 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
     attempt_order = []
     reassignments = 0
     open_assignments = []
+    ambiguous_checks = []
+    ambiguous_running_checks = {}
+    ambiguous_post_expiry_check = False
 
     def get_attempt(attempt_id):
         if attempt_id not in attempts:
@@ -128,11 +140,13 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
                 "lease_expires_at": None,
                 "lease_explicit_end_at": None,
                 "lease_explicit_end_kind": None,
+                "lease_end_time_known": True,
                 "lease_conflict": False,
                 "lease_state": "never_claimed",
                 "lease_ended_at": None,
                 "unassigned_lease": False,
                 "unassigned_activity": False,
+                "unleased_activity": False,
                 "worker_mismatch": False,
                 "concurrent_overlap_start": None,
                 "stage": "intake",
@@ -152,7 +166,7 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
             continue
         minute, kind = event["minute"], event["kind"]
         if kind == "queued":
-            if queued_at is None:
+            if queued_at is None or not open_assignments:
                 queued_at = minute
         elif kind == "assigned":
             aid = event["attempt"]
@@ -218,21 +232,25 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
             continue
         aid = event["attempt"]
         row = get_attempt(aid)
+        minute, kind = event["minute"], event["kind"]
+        time_known = event.get("time_known", True)
         if row["assigned_at"] is None:
             row["unassigned_lease"] = True
             row["slot"] = row["slot"] or event["worker"]
+        elif time_known and minute < row["assigned_at"]:
+            # Lease event strictly predates its matching dispatcher assignment (impossible ordering).
+            row["lease_conflict"] = True
         if row["worker"] is not None and row["worker"] != event["worker"]:
             row["worker_mismatch"] = True
         if row["lease_worker"] is not None and row["lease_worker"] != event["worker"]:
             row["worker_mismatch"] = True
         row["lease_worker"] = event["worker"]
-        minute, kind = event["minute"], event["kind"]
         if kind == "claimed":
             if row["lease_explicit_end_kind"] is not None:
                 row["lease_conflict"] = True
-                if minute > row["lease_explicit_end_at"]:
+                if row["lease_explicit_end_at"] is not None and minute > row["lease_explicit_end_at"]:
                     row["post_expiry_work"] = True
-            if row["lease_claimed_at"] is None:
+            if row["lease_claimed_at"] is None and time_known:
                 row["lease_claimed_at"] = minute
             row["last_heartbeat_at"] = minute
             if row["lease_expires_at"] is None or event["expires_minute"] > row["lease_expires_at"]:
@@ -240,15 +258,20 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
         elif kind == "heartbeat":
             if row["lease_explicit_end_kind"] is not None:
                 row["lease_conflict"] = True
-                if minute > row["lease_explicit_end_at"]:
+                if row["lease_explicit_end_at"] is not None and minute > row["lease_explicit_end_at"]:
                     row["post_expiry_work"] = True
             # Heartbeat proves liveness only; never fabricate an initial lease_claimed_at.
             row["last_heartbeat_at"] = minute
             if row["lease_expires_at"] is None or event["expires_minute"] > row["lease_expires_at"]:
                 row["lease_expires_at"] = event["expires_minute"]
         else:
-            row["lease_explicit_end_at"] = minute
-            row["lease_explicit_end_kind"] = kind
+            if row["lease_explicit_end_kind"] is not None:
+                # Multiple terminal lease events on one attempt contradict lease lifecycle rules.
+                row["lease_conflict"] = True
+            else:
+                row["lease_explicit_end_kind"] = kind
+                row["lease_explicit_end_at"] = minute if time_known else None
+                row["lease_end_time_known"] = time_known
 
     # Compute lease state for each attempt.
     leases_fresh = leases_health["status"] == "fresh"
@@ -265,6 +288,10 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
         if row["lease_explicit_end_kind"] is not None:
             row["lease_state"] = row["lease_explicit_end_kind"]
             row["lease_ended_at"] = row["lease_explicit_end_at"]
+            if (row["assigned_at"] is not None and row["lease_ended_at"] is not None
+                    and row["lease_ended_at"] < row["assigned_at"]):
+                row["lease_conflict"] = True
+                row["lease_state"] = "conflicting"
             continue
         expires = row["lease_expires_at"]
         if not leases_fresh:
@@ -272,8 +299,12 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
         elif expires > now:
             row["lease_state"] = "active"
         elif type(obs_leases) is int and expires <= obs_leases:
-            row["lease_state"] = "expired"
-            row["lease_ended_at"] = expires
+            if row["assigned_at"] is not None and expires < row["assigned_at"]:
+                row["lease_conflict"] = True
+                row["lease_state"] = "conflicting"
+            else:
+                row["lease_state"] = "expired"
+                row["lease_ended_at"] = expires
         else:
             row["lease_state"] = "unconfirmed_expiry"
 
@@ -294,6 +325,8 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
         row = get_attempt(aid)
         if row["assigned_at"] is None:
             row["unassigned_activity"] = True
+        if leases_fresh and row["lease_state"] == "never_claimed":
+            row["unleased_activity"] = True
         row["progress_seen"] += 1
         row["stage"] = event["stage"]
         progress_stages[aid].append((event["minute"], event["stage"]))
@@ -310,37 +343,58 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
         if row["lease_ended_at"] is not None and minute > row["lease_ended_at"]:
             row["post_expiry_work"] = True
 
-    # Join check events onto attempts.
+    # Join check events onto attempts, tracking running checks by (name, revision).
     running_checks = defaultdict(dict)
     for event in check_events:
         if event["minute"] > now:
             continue
+        minute, kind = event["minute"], event["kind"]
+        time_known = event.get("time_known", True)
+        check_key = (event["name"], event.get("revision"))
         aid = event.get("attempt")
         if aid is None:
             active_then = [
                 a_id for a_id in attempt_order
                 if (attempts[a_id]["assigned_at"] is not None
-                    and attempts[a_id]["assigned_at"] <= event["minute"])
+                    and attempts[a_id]["assigned_at"] <= minute)
                 and (attempts[a_id]["assignment_end_at"] is None
-                     or event["minute"] <= attempts[a_id]["assignment_end_at"])
+                     or minute <= attempts[a_id]["assignment_end_at"])
             ]
             if len(active_then) == 1:
                 aid = active_then[0]
             elif len(attempt_order) == 1:
                 aid = attempt_order[0]
             else:
+                # Preserve ambiguous attempt-less check evidence rather than dropping it.
+                ambiguous_checks.append({
+                    "name": event["name"], "kind": kind,
+                    "revision": event.get("revision"),
+                    "minute": minute if time_known else None,
+                })
+                if kind == "started":
+                    ambiguous_running_checks[check_key] = True
+                elif check_key in ambiguous_running_checks:
+                    ambiguous_running_checks[check_key] = False
+                if time_known and any(
+                    a["lease_ended_at"] is not None and minute > a["lease_ended_at"]
+                    for a in attempts.values()
+                ):
+                    ambiguous_post_expiry_check = True
                 continue
         row = get_attempt(aid)
         if row["assigned_at"] is None:
             row["unassigned_activity"] = True
+        if leases_fresh and row["lease_state"] == "never_claimed":
+            row["unleased_activity"] = True
         row["checks_seen"] += 1
-        minute, kind = event["minute"], event["kind"]
-        time_known = event.get("time_known", True)
         if row["stage"] == "intake" and row["progress_seen"] == 0:
             row["stage"] = "testing"
-        running_checks[aid][event["name"]] = kind == "started"
+        if kind == "started":
+            running_checks[aid][check_key] = True
+        elif check_key in running_checks[aid]:
+            running_checks[aid][check_key] = False
         row["latest_check"] = {
-            "name": event["name"], "kind": kind,
+            "name": event["name"], "kind": kind, "revision": event.get("revision"),
             "minute": minute if time_known else None, "time_known": time_known,
         }
         if time_known:
@@ -374,10 +428,13 @@ def _build_attempts(issue, assign_events, lease_events, progress_events, check_e
         "attempt_order": attempt_order,
         "open_assignments": open_assignments,
         "reassignments": reassignments,
+        "ambiguous_checks": ambiguous_checks,
+        "ambiguous_running_checks": any(ambiguous_running_checks.values()),
+        "ambiguous_post_expiry_check": ambiguous_post_expiry_check,
     }
 
 
-def _resolve_prs_for_repo(repo, repo_issues, repo_prs):
+def _resolve_prs_for_repo(repo, repo_issues, repo_prs, repo_unidentified):
     """Associate firm and candidate missing-link PRs strictly within one repository."""
     firm_by_issue = defaultdict(list)
     closed_by_issue = defaultdict(list)
@@ -398,9 +455,27 @@ def _resolve_prs_for_repo(repo, repo_issues, repo_prs):
             else:
                 closed_by_issue[pr["issue"]].append(pr)
 
-    # Build lookup maps for pre-PR issues in this repo.
+    def is_eligible(issue):
+        return (
+            issue in repo_issues
+            and repo_issues[issue]["completed_at"] is None
+            and not firm_by_issue[issue]
+        )
+
+    # Record any GitHub unidentified manual links on eligible pre-PR issues.
+    for row in repo_unidentified:
+        issue = row["issue"]
+        if is_eligible(issue):
+            candidates_by_issue[issue].append({
+                "pr": None, "state": "unknown",
+                "opened_at": row["opened_at"],
+                "last_activity_at": row["last_activity_at"],
+                "basis": "unidentified_github_link",
+            })
+
+    # Build lookup maps for eligible pre-PR issues in this repo.
     for issue, state in repo_issues.items():
-        if state["completed_at"] is not None or firm_by_issue[issue]:
+        if not is_eligible(issue):
             continue
         for aid, att in state["attempts"].items():
             attempt_to_issue[aid] = issue
@@ -409,19 +484,17 @@ def _resolve_prs_for_repo(repo, repo_issues, repo_prs):
                     worker_to_pre_pr_issues[w].add(issue)
 
     # Second pass: match candidate missing-link PRs (open or merged, not firmly linked).
-    # Combine all explicit matching signals; fall back to worker matching when explicit signals
-    # find no pre-PR target so candidate PR evidence is never silently dropped.
     for pr in sorted(repo_prs, key=lambda p: p["pr"]):
         if pr["pr"] in firm_pr_numbers or pr["state"] == "closed":
             continue
-        explicit_hits = {}  # issue -> set of bases
+        explicit_hits = {}
         if pr["issue"] is not None and pr["link_strength"] == "uncertain":
-            if pr["issue"] in repo_issues and not firm_by_issue[pr["issue"]]:
+            if is_eligible(pr["issue"]):
                 explicit_hits.setdefault(pr["issue"], set()).add("uncertain_link")
         if pr["attempt"] and pr["attempt"] in attempt_to_issue:
             explicit_hits.setdefault(attempt_to_issue[pr["attempt"]], set()).add("attempt_match")
         for m in pr["mentions"]:
-            if m in repo_issues and not firm_by_issue[m]:
+            if is_eligible(m):
                 explicit_hits.setdefault(m, set()).add("mention_match")
 
         if explicit_hits:
@@ -437,13 +510,16 @@ def _resolve_prs_for_repo(repo, repo_issues, repo_prs):
         if len(matched) == 1:
             candidates_by_issue[matched[0]].append({
                 "pr": pr["pr"], "state": pr["state"],
-                "opened_at": pr["opened_at"], "basis": basis,
+                "opened_at": pr["opened_at"],
+                "last_activity_at": pr["last_activity_at"],
+                "basis": basis,
             })
         elif len(matched) > 1:
             for issue in matched:
                 ambiguous_pr_issues[issue].append({
                     "pr": pr["pr"], "state": pr["state"],
                     "opened_at": pr["opened_at"],
+                    "last_activity_at": pr["last_activity_at"],
                     "basis": f"ambiguous_{basis}",
                     "candidates": matched,
                 })
@@ -456,26 +532,41 @@ def _resolve_prs_for_repo(repo, repo_issues, repo_prs):
 
 
 def _detect_slot_conflicts(all_issue_states):
-    """Detect distinct issues concurrently holding the same slot across all authorized repos."""
+    """Detect distinct issues concurrently holding the same slot across all authorized repos.
+
+    Includes both open dispatcher assignments and any attempt whose lease is still
+    active, unconfirmed, or conflicting (even if its dispatcher assignment was released).
+    """
     slot_holders = defaultdict(list)
     for issue, state in sorted(all_issue_states.items()):
-        if state["completed_at"] is not None:
-            continue
-        for aid in state["open_assignments"]:
+        open_set = set(state["open_assignments"])
+        for aid in state["attempt_order"]:
             att = state["attempts"][aid]
-            if att["slot"] is not None and att["assigned_at"] is not None:
-                slot_holders[att["slot"]].append((att["assigned_at"], issue, aid))
+            if att["slot"] is None:
+                continue
+            is_open = aid in open_set and state["completed_at"] is None
+            has_live_lease = att["lease_state"] in ("active", "unconfirmed_expiry", "conflicting")
+            if not (is_open or has_live_lease):
+                continue
+            start = (
+                att["assigned_at"] if att["assigned_at"] is not None
+                else att["lease_claimed_at"] if att["lease_claimed_at"] is not None
+                else att["last_heartbeat_at"]
+            )
+            if start is not None:
+                slot_holders[att["slot"]].append((start, issue, aid))
+
     conflicting_issues = defaultdict(list)
     conflicting_attempts = set()
     for slot, holders in slot_holders.items():
         distinct_issues = sorted({issue for _, issue, _ in holders})
         if len(distinct_issues) > 1:
             holders.sort()
-            for idx, (assigned_at, issue, aid) in enumerate(holders):
+            for idx, (start, issue, aid) in enumerate(holders):
                 others = [i for i in distinct_issues if i != issue]
                 conflicting_issues[issue].append({"slot": slot, "other_issues": others})
                 if idx > 0:
-                    conflicting_attempts.add((issue, aid, assigned_at))
+                    conflicting_attempts.add((issue, aid, start))
     return conflicting_issues, conflicting_attempts
 
 
@@ -493,13 +584,15 @@ def _signal_intervention(health, required_sources):
     return ("check_access_boundary" if has_denied else "refresh_signals"), gaps
 
 
-def _reconstruct_stall_intervals(att, baselines, end_minute, *, include_live_tail, now):
-    """Reconstruct live-stall intervals along an attempt's work timeline."""
-    if att["slot"] is None or not att["work_timeline"]:
+def _reconstruct_stall_intervals(att, baselines, end_minute, *, include_tail, now):
+    """Reconstruct live-stall intervals along an attempt's useful-work timeline."""
+    if att["slot"] is None or att["assigned_at"] is None or not att["work_timeline"]:
         return []
-    # Live-stall intervals only apply while the attempt had a claimed/active lease (not after expiry).
     had_lease = att["lease_claimed_at"] is not None or att["last_heartbeat_at"] is not None
     if not had_lease:
+        return []
+    if att["lease_explicit_end_kind"] is not None and not att["lease_end_time_known"]:
+        # Unknown terminal time (e.g., SQLite completed/cancelled): never invent stall duration.
         return []
     lease_cap = end_minute
     if att["lease_ended_at"] is not None:
@@ -513,11 +606,11 @@ def _reconstruct_stall_intervals(att, baselines, end_minute, *, include_live_tai
             seg_end = events[idx + 1][0]
             is_tail = False
         else:
-            if not include_live_tail and end_minute == now and att["assignment_end_at"] is None:
+            if not include_tail:
                 continue
             seg_end = lease_cap
             is_tail = True
-        stall_at = t_start + baselines[stage]["stall_minutes"]
+        stall_at = max(att["assigned_at"], t_start + baselines[stage]["stall_minutes"])
         if stall_at < seg_end:
             intervals.append((att["slot"], stall_at, seg_end, att["attempt"],
                               "live_stalled" if is_tail else "recovered_live_stall"))
@@ -525,38 +618,57 @@ def _reconstruct_stall_intervals(att, baselines, end_minute, *, include_live_tai
 
 
 def _historical_blocked_intervals(state, baselines, now, repo_health):
-    """Compute recovered blocked slot intervals on closed attempts and past recovered live stalls."""
+    """Compute recovered blocked slot intervals on closed attempts, resolved overlaps, and past stalls."""
     intervals = []
     leases_fresh = repo_health["leases"]["status"] == "fresh"
     progress_fresh = repo_health["progress"]["status"] == "fresh"
     checks_fresh = repo_health["checks"]["status"] == "fresh"
 
+    # Reconstruct resolved concurrent-assignment overlaps on closed attempts (S3).
+    assigned_spans = []
     for aid in state["attempt_order"]:
         att = state["attempts"][aid]
-        if att["slot"] is None:
+        if att["assigned_at"] is not None:
+            end = min(att["assignment_end_at"], now) if att["assignment_end_at"] is not None else now
+            assigned_spans.append((att["assigned_at"], end, aid, att))
+    assigned_spans.sort(key=lambda item: (item[0], item[2]))
+    for idx, (start, end, aid, att) in enumerate(assigned_spans):
+        if att["assignment_end_at"] is None or att["slot"] is None:
+            continue
+        for earlier_start, earlier_end, _, _ in assigned_spans[:idx]:
+            ov_start = max(start, earlier_start)
+            ov_end = min(end, earlier_end)
+            if ov_start < ov_end:
+                intervals.append((att["slot"], ov_start, ov_end, aid, "resolved_duplicate_assignment"))
+
+    for aid in state["attempt_order"]:
+        att = state["attempts"][aid]
+        if att["slot"] is None or att["assigned_at"] is None:
             continue
         is_closed = att["assignment_end_at"] is not None
         if is_closed:
             end = min(att["assignment_end_at"], now)
-            if att["lease_ended_at"] is not None and att["lease_state"] in ("expired", "cancelled"):
-                start = att["lease_ended_at"]
+            if (att["lease_ended_at"] is not None
+                    and att["lease_state"] in ("expired", "cancelled")
+                    and att["lease_end_time_known"]):
+                start = max(att["assigned_at"], att["lease_ended_at"])
                 if start < end:
                     intervals.append((att["slot"], start, end, aid, "orphaned_before_recovery"))
             elif (leases_fresh and att["lease_state"] == "never_claimed"
-                  and att["assigned_at"] is not None):
+                  and not att["unleased_activity"]):
                 stall_at = att["assigned_at"] + baselines["intake"]["stall_minutes"]
                 if stall_at < end:
                     intervals.append((att["slot"], stall_at, end, aid, "stalled_intake_before_recovery"))
             if progress_fresh and checks_fresh:
                 intervals.extend(_reconstruct_stall_intervals(
-                    att, baselines, end, include_live_tail=True, now=now
+                    att, baselines, end, include_tail=True, now=now
                 ))
         else:
-            # For an open attempt, any completed past live-stall gap before a newer work event
-            # is already recovered historical blocked time.
+            # For an open attempt, completed past live-stall gaps before a newer work event
+            # are already recovered historical blocked time.
             if progress_fresh and checks_fresh:
                 intervals.extend(_reconstruct_stall_intervals(
-                    att, baselines, now, include_live_tail=False, now=now
+                    att, baselines, now, include_tail=False, now=now
                 ))
     return intervals
 
@@ -607,7 +719,7 @@ def _partition_slot_minutes(active_intervals, recovered_intervals):
 
 def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_prs,
                     slot_conflicts, slot_conflict_attempts, selected_repos,
-                    repo_health, baselines, now):
+                    repo_health, repo_obs_minutes, baselines, now):
     """Classify one issue cleanly and compute non-overlapping blocked slot intervals."""
     issue = state["issue"]
     attempts = state["attempts"]
@@ -618,14 +730,12 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
     unconfirmed_expiry_ids = [aid for aid in order if attempts[aid]["lease_state"] == "unconfirmed_expiry"]
     unknown_lease_ids = [aid for aid in order if attempts[aid]["lease_state"] == "unknown"]
     post_expiry_work_ids = [aid for aid in order if attempts[aid]["post_expiry_work"]]
-    open_active_build_ids = [
-        aid for aid in open_ids if attempts[aid]["active_build_or_check"]
-    ]
+    all_active_build_ids = [aid for aid in order if attempts[aid]["active_build_or_check"]]
     unassigned_lease_ids = [aid for aid in order if attempts[aid]["unassigned_lease"]]
     unassigned_activity_ids = [aid for aid in order if attempts[aid]["unassigned_activity"]]
+    unleased_activity_ids = [aid for aid in order if attempts[aid]["unleased_activity"]]
     worker_mismatches = [aid for aid in order if attempts[aid]["worker_mismatch"]]
 
-    # Select primary attempt for display (latest open assignment, else latest active lease, else latest).
     primary_id = (
         open_ids[-1] if open_ids
         else active_lease_ids[-1] if active_lease_ids
@@ -640,7 +750,6 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
     checks_fresh = repo_health["checks"]["status"] == "fresh"
     leases_fresh = repo_health["leases"]["status"] == "fresh"
     assignments_fresh = repo_health["assignments"]["status"] == "fresh"
-    prs_fresh = repo_health["prs"]["status"] == "fresh"
 
     if primary is not None:
         last_work_min = primary["last_useful_work_minute"]
@@ -655,8 +764,14 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
         if p["last_activity_at"] is not None:
             pr_events_for_work.append((p["last_activity_at"], "pr_activity"))
     for c in candidate_prs:
-        if c["opened_at"] is not None:
-            pr_events_for_work.append((c["opened_at"], "pr_opened_unlinked"))
+        act = c.get("last_activity_at")
+        if act is not None:
+            kind_label = (
+                "pr_updated_unlinked"
+                if c.get("opened_at") is not None and act > c["opened_at"]
+                else "pr_opened_unlinked"
+            )
+            pr_events_for_work.append((act, kind_label))
     if pr_events_for_work:
         pr_min, pr_kind = max(pr_events_for_work, key=lambda item: item[0])
         if last_work_min is None or pr_min >= last_work_min:
@@ -691,7 +806,6 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
         for src in SOURCES if repo_health[src]["status"] != "fresh"
     ]
 
-    # Check if any slot conflict references an issue outside selected_repos (preserve boundary).
     cross_scope_slot_conflict = any(
         any(other.split("#", 1)[0] not in selected_repos for other in conflict["other_issues"])
         for conflict in slot_conflicts
@@ -708,6 +822,7 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
         or bool(worker_mismatches)
         or (bool(unassigned_lease_ids) and assignments_fresh)
         or (bool(unassigned_activity_ids) and assignments_fresh)
+        or (bool(unleased_activity_ids) and leases_fresh)
         or (open_ids and active_lease_ids and not set(active_lease_ids).issubset(set(open_ids)))
         or bool(slot_conflicts)
         or bool(ambiguous_prs)
@@ -731,10 +846,9 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
         age_status = "not_applicable"
         reasons.append(f"linked PR #{firm_prs[0]['pr']} ({firm_prs[0]['state']})")
 
-    # 3. Ambiguous ownership (always inspect/refresh first; never auto-reclaim!)
+    # 3. Ambiguous ownership (consistent signal precedence; never auto-reclaim!)
     elif has_ownership_conflict:
-        req = ("assignments", "leases", "prs") if ambiguous_prs else ("assignments", "leases")
-        sig_action, sig_gaps = _signal_intervention(repo_health, req)
+        sig_action, sig_gaps = _signal_intervention(repo_health, ("assignments", "leases", "prs"))
         if sig_action:
             classification = "signal_unknown"
             intervention = sig_action
@@ -759,7 +873,7 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
                         active_intervals.append((dup["slot"], start, now, dup_id, "duplicate_lease"))
             if conflicting_lease_ids:
                 reasons.append(
-                    f"heartbeat or claim observed after terminal lease event on {', '.join(conflicting_lease_ids)}"
+                    f"contradictory lease timeline observed on {', '.join(conflicting_lease_ids)}"
                 )
                 blocked_time_unknown = True
             if open_ids and active_lease_ids and not set(active_lease_ids).issubset(set(open_ids)):
@@ -774,6 +888,9 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
                 reasons.append("lease record exists with no matching dispatcher assignment")
             if unassigned_activity_ids and assignments_fresh:
                 reasons.append("progress or check observed with no matching dispatcher assignment")
+            if unleased_activity_ids and leases_fresh:
+                reasons.append("worker progress or check observed without an active lease")
+                blocked_time_unknown = True
             if worker_mismatches:
                 reasons.append("assignment worker disagrees with lease worker")
             if slot_conflicts:
@@ -792,10 +909,13 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
             if ambiguous_prs:
                 reasons.append("unlinked PR ambiguously matches multiple pre-PR issues")
 
-    # 4. Missing PR link (candidate unlinked/uncertain PR in the same repo)
+    # 4. Missing PR link (candidate unlinked/uncertain PR or unidentified GitHub link in same repo)
     elif candidate_prs:
         sig_action, sig_gaps = _signal_intervention(repo_health, ("assignments", "leases", "prs"))
-        pr_list = ", ".join(f"#{c['pr']} ({c['basis']})" for c in candidate_prs)
+        pr_list = ", ".join(
+            f"#{c['pr']} ({c['basis']})" if c["pr"] is not None else f"({c['basis']})"
+            for c in candidate_prs
+        )
         if sig_action:
             classification = "signal_unknown"
             intervention = sig_action
@@ -805,19 +925,20 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
             classification = "missing_pr_link"
             intervention = "link_existing_pr"
             reasons.append(f"candidate unlinked PR in {repo}: {pr_list}")
-            if primary is not None and primary_id in open_ids and primary["slot"]:
+            if primary is not None and primary_id in open_ids and primary["slot"] and primary["assigned_at"] is not None:
                 if (primary["lease_state"] in ("expired", "cancelled", "released")
-                        and primary["lease_ended_at"] is not None):
-                    if primary["lease_ended_at"] < now:
-                        active_intervals.append((primary["slot"], primary["lease_ended_at"], now,
+                        and primary["lease_ended_at"] is not None
+                        and primary["lease_end_time_known"]):
+                    start = max(primary["assigned_at"], primary["lease_ended_at"])
+                    if start < now:
+                        active_intervals.append((primary["slot"], start, now,
                                                  primary_id, "unreleased_after_unlinked_pr"))
-                elif primary["lease_state"] in ("unknown", "unconfirmed_expiry"):
+                elif primary["lease_state"] in ("unknown", "unconfirmed_expiry") or not primary["lease_end_time_known"]:
                     blocked_time_unknown = True
 
     # 5. Live worker with verified active lease (NEVER reclaim!)
     elif primary is not None and primary["lease_state"] == "active":
-        req_sources = ("assignments", "progress", "checks", "prs")
-        action, gaps = _signal_intervention(repo_health, req_sources)
+        action, gaps = _signal_intervention(repo_health, ("assignments", "progress", "checks", "prs"))
         if action:
             classification = "signal_unknown"
             intervention = action
@@ -830,6 +951,8 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
                 f"live lease exceeded {stage} stall baseline ({age_useful}m > {stage_baseline['stall_minutes']}m)"
             )
             stall_start = last_work_min + stage_baseline["stall_minutes"]
+            if primary["assigned_at"] is not None:
+                stall_start = max(primary["assigned_at"], stall_start)
             if primary["slot"] and stall_start < now:
                 active_intervals.append((primary["slot"], stall_start, now, primary_id, "live_stalled"))
         elif (
@@ -873,9 +996,9 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
                 intervention = "none"
                 reasons.append(f"queued {intake_age}m within intake baseline")
 
-    # 7. Open assignment never claimed a lease
+    # 7. Open assignment never claimed a lease (and no unleased activity)
     elif primary is not None and primary["lease_state"] == "never_claimed":
-        action, gaps = _signal_intervention(repo_health, ("assignments", "leases", "progress", "prs"))
+        action, gaps = _signal_intervention(repo_health, SOURCES)
         if action:
             classification = "signal_unknown"
             intervention = action
@@ -915,31 +1038,35 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
         else:
             reasons.append(f"lease liveness unknown ({', '.join(gaps)})")
 
-    # 9. Open assignment with terminal non-active lease (strictly validate reclaim safety across ALL attempts!)
+    # 9. Open assignment with terminal non-active lease (strict reclaim safety across ALL attempts!)
     else:
         action, gaps = _signal_intervention(repo_health, SOURCES)
+        ended = primary["lease_ended_at"] if primary else None
+        lagging_sources = (
+            [src for src in ("assignments", "progress", "checks", "prs")
+             if type(repo_obs_minutes[src]) is int and ended is not None and repo_obs_minutes[src] < ended]
+            if not action else []
+        )
         if action:
             classification = "signal_unknown"
             intervention = action
             blocked_time_unknown = True
             reasons.append(f"lease inactive but reclaim requires fresh signals ({', '.join(gaps)})")
-        elif post_expiry_work_ids:
+        elif post_expiry_work_ids or state["ambiguous_post_expiry_check"]:
             classification = "live_stalled"
             intervention = "inspect_live_worker"
             blocked_time_unknown = True
             reasons.append(
-                f"progress or check observed after lease expiry on {', '.join(post_expiry_work_ids)}; inspect before reclaiming"
+                "progress or check observed after lease expiry; inspect before reclaiming"
             )
-        elif open_active_build_ids:
+        elif all_active_build_ids or state["ambiguous_running_checks"]:
             classification = "live_stalled"
             intervention = "inspect_live_worker"
             blocked_time_unknown = True
             reasons.append(
-                f"unfinished build or check is still active on {', '.join(open_active_build_ids)}; confirm work stopped before reclaiming"
+                "unfinished build or check is still active on issue; confirm work stopped before reclaiming"
             )
-        elif primary is None or primary["lease_state"] != "expired":
-            # Completed, cancelled or released lease with an open assignment is a state mismatch,
-            # never an expired orphaned claim to requeue automatically.
+        elif primary is None or primary["lease_state"] != "expired" or ended is None:
             classification = "ambiguous_ownership"
             intervention = "reconcile_ownership"
             blocked_time_unknown = True
@@ -947,15 +1074,28 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
             reasons.append(
                 f"dispatcher assignment open while lease state is {state_label}; reconcile before reclaiming"
             )
+        elif lagging_sources:
+            classification = "signal_unknown"
+            intervention = "refresh_signals"
+            blocked_time_unknown = True
+            reasons.append(
+                f"sources ({', '.join(lagging_sources)}) observed before lease expiry at minute {ended}; refresh before reclaiming"
+            )
         else:
             classification = "orphaned_claim"
             intervention = "reclaim_and_requeue"
-            ended = primary["lease_ended_at"]
             reasons.append(
                 f"lease expired at minute {ended} with no PR and no replacement"
             )
-            if primary["slot"] and ended is not None and ended < now:
-                active_intervals.append((primary["slot"], ended, now, primary_id, "orphaned_claim"))
+            # Preserve any pre-expiry live stall on this still-open attempt seamlessly (S2).
+            if progress_fresh and checks_fresh:
+                active_intervals.extend(_reconstruct_stall_intervals(
+                    primary, baselines, ended, include_tail=True, now=now
+                ))
+            if primary["slot"] and primary["assigned_at"] is not None:
+                start = max(primary["assigned_at"], ended)
+                if start < now:
+                    active_intervals.append((primary["slot"], start, now, primary_id, "orphaned_claim"))
 
     slot_totals = _partition_slot_minutes(active_intervals, recovered_intervals)
     recovered_min = slot_totals["recovered_blocked_slot_minutes"]
@@ -994,7 +1134,7 @@ def _classify_issue(repo, state, firm_prs, closed_prs, candidate_prs, ambiguous_
         "slot": primary["slot"] if primary else None,
         "worker": (primary["worker"] or primary["lease_worker"]) if primary else None,
         "lease": lease_summary,
-        "active_build_or_check": primary["active_build_or_check"] if primary else False,
+        "active_build_or_check": bool(all_active_build_ids or state["ambiguous_running_checks"]),
         "latest_check": primary["latest_check"] if primary else None,
         "attempts_seen": len(order),
         "reassignments": state["reassignments"],
@@ -1057,11 +1197,14 @@ def analyze(data, *, now_override=None, repo_filter=None):
             issues_by_repo[event["repo"]].add(event["issue"])
 
     prs_by_repo = defaultdict(list)
-    folded_prs = _fold_prs(streams["prs"], now)
+    folded_prs, unidentified_by_repo = _fold_prs(streams["prs"], now)
     for pr in folded_prs.values():
         prs_by_repo[pr["repo"]].append(pr)
         if pr["issue"] is not None:
             issues_by_repo[pr["repo"]].add(pr["issue"])
+    for repo, rows in unidentified_by_repo.items():
+        for row in rows:
+            issues_by_repo[repo].add(row["issue"])
 
     all_issue_states = {}
     states_by_repo = {repo: {} for repo in all_repos}
@@ -1091,7 +1234,7 @@ def analyze(data, *, now_override=None, repo_filter=None):
 
     for repo in selected_repos:
         firm_map, closed_map, cand_map, amb_map, unmatched = _resolve_prs_for_repo(
-            repo, states_by_repo[repo], prs_by_repo[repo]
+            repo, states_by_repo[repo], prs_by_repo[repo], unidentified_by_repo[repo]
         )
         repo_records = []
         repo_active = []
@@ -1110,6 +1253,7 @@ def analyze(data, *, now_override=None, repo_filter=None):
                 slot_conflict_attempts,
                 selected_set,
                 health[repo],
+                obs_minutes[repo],
                 baselines,
                 now,
             )
@@ -1126,7 +1270,6 @@ def analyze(data, *, now_override=None, repo_filter=None):
 
         counts = Counter(r["classification"] for r in repo_records)
         slot_summary = _partition_slot_minutes(repo_active, repo_recovered)
-        # Missing/stale/denied assignments or leases can hide unobserved blocked slots even with 0 rows.
         repo_coverage_gap = any(
             health[repo][src]["status"] != "fresh" for src in ("assignments", "leases")
         )

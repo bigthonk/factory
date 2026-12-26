@@ -47,12 +47,13 @@ def _parse_iso(value):
     return dt.astimezone(timezone.utc)
 
 
-def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None):
-    """Read a workers.leases SQLite database strictly read-only into lease events.
+def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None, _after_clock_hook=None):
+    """Read a workers.leases SQLite database strictly read-only inside one read transaction.
 
     SQLite stores only the latest deadline (`expires`) and state, never the initial claim
-    timestamp. Active leases therefore emit `heartbeat` (liveness only, not useful work)
-    so renewed leases without progress cannot look freshly active.
+    timestamp or the completion/cancellation minute. Active rows emit `heartbeat` (liveness
+    only, not useful work), `expired` rows emit exact `expires`, and `completed`/`cancelled`
+    rows emit `time_known: False` so no synthetic terminal duration is invented.
 
     Returns (observed_minute, lease_events). Never creates or modifies the database.
     """
@@ -68,14 +69,20 @@ def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None):
     uri = f"file:{quote(str(path), safe='/')}?mode=ro"
     events = []
     try:
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            clock_row = db.execute("SELECT minute FROM clock WHERE singleton = 1").fetchone()
-            if clock_row is None or type(clock_row[0]) is not int or clock_row[0] < 0:
-                raise PrePrError("invalid clock row in leases database")
-            clock_minute = clock_row[0]
-            rows = db.execute(
-                "SELECT attempt_id, issue, retry, expires, state FROM attempts ORDER BY issue, retry"
-            ).fetchall()
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as db:
+            db.execute("BEGIN")
+            try:
+                clock_row = db.execute("SELECT minute FROM clock WHERE singleton = 1").fetchone()
+                if clock_row is None or type(clock_row[0]) is not int or clock_row[0] < 0:
+                    raise PrePrError("invalid clock row in leases database")
+                clock_minute = clock_row[0]
+                if _after_clock_hook is not None:
+                    _after_clock_hook()
+                rows = db.execute(
+                    "SELECT attempt_id, issue, retry, expires, state FROM attempts ORDER BY issue, retry"
+                ).fetchall()
+            finally:
+                db.execute("ROLLBACK")
     except sqlite3.Error as exc:
         raise PrePrError("unable to read leases database") from exc
 
@@ -92,15 +99,27 @@ def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None):
             "worker": worker,
             "expires_minute": max(last_renew, expires),
         })
-        if state in ("expired", "completed", "cancelled"):
-            end_minute = min(clock_minute, expires) if state == "expired" else clock_minute
+        if state == "expired":
+            end_minute = min(clock_minute, expires)
+            events.append({
+                "id": f"lease-expired-{attempt_id}",
+                "issue": issue,
+                "minute": max(last_renew, end_minute),
+                "kind": "expired",
+                "attempt": attempt_id,
+                "worker": worker,
+                "time_known": True,
+            })
+        elif state in ("completed", "cancelled"):
+            # SQLite does not record the exact completion/cancellation minute.
             events.append({
                 "id": f"lease-{state}-{attempt_id}",
                 "issue": issue,
-                "minute": max(last_renew, end_minute),
+                "minute": clock_minute,
                 "kind": state,
                 "attempt": attempt_id,
                 "worker": worker,
+                "time_known": False,
             })
         elif state != "active":
             raise PrePrError("unexpected attempt state in leases database")
@@ -110,12 +129,12 @@ def from_leases_db(db_path, *, repo=None, worker_map=None, lease_ttl=None):
 def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
     """Consume integrations.github.outcomes.reconstruct into repo-scoped PR and check streams.
 
-    Preserves snapshot completeness explicitly: incomplete pull/issue/event pages yield
-    `prs = None` and `observed_prs = None` rather than a verified empty list, and unknown
-    check verdicts yield `checks = None` and `observed_checks = None`.
-
-    When `epoch_iso` is omitted (or for check runs, which have no timestamps in GitHub
-    snapshots), events carry `time_known: False` so repeated polls do not reset useful-work age.
+    Preserves snapshot completeness and unresolved associations explicitly:
+    - Incomplete pull/issue/event pages yield `prs = None` and `observed_prs = None`.
+    - Unknown check verdicts yield `checks = None` and `observed_checks = None`.
+    - Issues with `unidentified_links > 0` or `unidentified_commits` emit explicit
+      `unidentified_link` PR records so reclaim is suppressed for those issues.
+    - Closed unmerged PRs never reuse `created_at` as a closing timestamp.
     """
     require_repo(repo, "repo")
     if type(observed_minute) is not int or observed_minute < 0:
@@ -136,6 +155,7 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
             "prs_complete": False,
             "checks_complete": False,
             "incomplete_sources": sorted(set(incomplete)),
+            "unidentified_links": {},
         }
     prs_complete = True
 
@@ -144,6 +164,11 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
 
     pr_links = {}
     pr_mentions = {}
+    unidentified_links = {}
+    pr_events = []
+    check_events = []
+    checks_complete = True
+
     for issue_num, row in sorted(reconstructed["issues"].items()):
         issue_id = f"{repo}#{issue_num}"
         for tie in row["associations"]:
@@ -153,10 +178,21 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
                 pr_links.setdefault(pr_num, []).append((issue_id, strength))
             else:
                 pr_mentions.setdefault(pr_num, []).append(issue_id)
-
-    pr_events = []
-    check_events = []
-    checks_complete = prs_complete
+        if row["unidentified_links"] > 0 or row["unidentified_commits"]:
+            unidentified_links[issue_id] = {
+                "unidentified_links": row["unidentified_links"],
+                "unidentified_commits": list(row["unidentified_commits"]),
+            }
+            pr_events.append({
+                "id": f"gh-unid-{repo.replace('/', '-')}-{issue_num}",
+                "repo": repo,
+                "pr": None,
+                "minute": observed_minute,
+                "kind": "unidentified_link",
+                "issue": issue_id,
+                "link_strength": "uncertain",
+                "time_known": False,
+            })
 
     for pr_num, pr_row in sorted(reconstructed["pulls"].items()):
         state = pr_row["state"]
@@ -165,7 +201,14 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         mentions = sorted(set(pr_mentions.get(pr_num, [])))
 
         raw = raw_pulls.get(pr_num, {})
-        ts_str = raw.get("merged_at") if kind == "merged" else raw.get("created_at")
+        if kind == "merged":
+            ts_str = raw.get("merged_at")
+        elif kind == "opened":
+            ts_str = raw.get("created_at")
+        else:
+            # Never substitute created_at as a closed PR's closing timestamp.
+            ts_str = raw.get("closed_at")
+
         if epoch is not None and ts_str is not None:
             delta_min = int((_parse_iso(ts_str) - epoch).total_seconds() // 60)
             if 0 <= delta_min <= observed_minute:
@@ -230,31 +273,40 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         "prs_complete": prs_complete,
         "checks_complete": checks_complete,
         "incomplete_sources": sorted(set(incomplete)),
+        "unidentified_links": unidentified_links,
     }
 
 
 def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
-    """Translate standard metrics.scorecard events into assignment and check streams.
+    """Translate standard metrics.scorecard events into `(assignments, checks)`.
+
+    Uses `scorecard.collect` and `scorecard.score_issue` so completion is emitted only
+    when an issue has a verified, un-reopened acceptance whose changes reached the default
+    branch. Reopened issues remain open work and never falsely certify `completed`/`idle_queue`.
 
     Defaults to attempt-scoped worker and slot IDs (`attempt-<id>`, `slot-<id>`) so
-    unrelated starts never falsely collide on one shared slot and `from_leases_db`
-    composes cleanly on the same attempt ID.
-
-    Note: scorecard events lack lease heartbeats, pre-PR stages and unlinked PRs, so
-    feeding only scorecard events leaves those sources missing rather than inferring health.
+    unrelated starts never collide on one shared slot and `from_leases_db` composes cleanly
+    on matching attempt IDs. Callers must supply `leases`, `progress`, and `prs` (or `null`
+    when unavailable) separately when assembling an export.
     """
     if repo is not None:
         require_repo(repo, "repo")
     workers = dict(worker_map or {})
     slots = dict(slot_map or {})
+
+    # Validate via scorecard.collect so acceptance, landing, and reopen rules match exactly.
+    raw_issues, _, landed, reached, last_minute, _ = scorecard.collect(events)
+    accepted_by_issue = {}
+    for raw_name, row in raw_issues.items():
+        scored = scorecard.score_issue(row, landed, reached, last_minute)
+        if scored["accepted_minute"] is not None:
+            accepted_by_issue[raw_name] = scored["accepted_minute"]
+
     assignments = []
     checks = []
     seen = {}
     for event in events:
-        scorecard.validate(event)
         if event["id"] in seen:
-            if seen[event["id"]] != event:
-                raise PrePrError("conflicting scorecard event ID")
             continue
         seen[event["id"]] = event
         issue = _canonical_issue(event["issue"], repo)
@@ -262,7 +314,7 @@ def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
         attempt = event.get("attempt", f"{issue.replace('/', '-').replace('#', '-')}-1")
         worker = workers.get(attempt, _default_worker(attempt))
         slot = slots.get(attempt, _default_slot(attempt))
-        if kind == "queued":
+        if kind in ("queued", "reopened"):
             assignments.append({"id": f"sc-{event['id']}", "issue": issue, "minute": minute, "kind": "queued"})
         elif kind == "started":
             assignments.append({
@@ -274,11 +326,19 @@ def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
                 "id": f"sc-{event['id']}", "issue": issue, "minute": minute,
                 "kind": "released", "attempt": attempt, "reason": "abandoned",
             })
-        elif kind == "accepted":
-            assignments.append({"id": f"sc-{event['id']}", "issue": issue, "minute": minute, "kind": "completed"})
         elif kind in ("passed", "failed"):
             checks.append({
                 "id": f"sc-{event['id']}", "issue": issue, "minute": minute,
                 "kind": kind, "name": event.get("change", "default"),
             })
+
+    for raw_name, accepted_minute in sorted(accepted_by_issue.items()):
+        issue = _canonical_issue(raw_name, repo)
+        assignments.append({
+            "id": f"sc-completed-{issue.replace('/', '-').replace('#', '-')}",
+            "issue": issue,
+            "minute": accepted_minute,
+            "kind": "completed",
+        })
+
     return assignments, checks
