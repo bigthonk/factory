@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import mean
 
 
 class ExportError(ValueError):
@@ -184,10 +185,15 @@ class Usage:
         return dict(fields, active_s=active, overlap_s=self.runner_s - active)
 
 
-def report(data):
+def window(data):
     start, end = map(timestamp, (data["start"], data["end"]))
     if start >= end:
         raise ExportError("empty or reversed window")
+    return start, end
+
+
+def report(data):
+    start, end = window(data)
     pulls, attempts = index_export(data)
     warnings = set()
     if data.get("complete") is not True:
@@ -288,6 +294,175 @@ def report(data):
     }
 
 
+MATCH = ("repository", "workflow", "workflow_version", "route", "change_class")
+
+
+def comparison_metadata(item):
+    """Check and classifier lists are unordered, including across page replays."""
+    fields = MATCH + ("run_id", "run_attempt", "status", "conclusion")
+    result = {key: item.get(key) for key in fields}
+    for key in ("required_checks", "classifier_jobs"):
+        names = item.get(key)
+        if names is not None:
+            if not isinstance(names, list):
+                raise ExportError("expected list of job names")
+            result[key] = {label(name) for name in names}
+    return result
+
+
+def observe(item, requested, jobs, reasons):
+    """Keep partial execution visible, even for attempts excluded from the means."""
+    status, conclusion = item.get("status"), item.get("conclusion")
+    for value in (status, conclusion):
+        if value is not None:
+            label(value)
+    pending = status in ("requested", "queued", "waiting", "pending", "in_progress")
+    if status != "completed" or conclusion != "success":
+        reasons.add("pending" if pending else "no successful run conclusion")
+    if item["run_attempt"] != 1:
+        reasons.add("retry")
+    required = item.get("required_checks", set())
+    classifiers = item.get("classifier_jobs", set())
+    known_classifiers = "classifier_jobs" in item
+    if not required or not known_classifiers:
+        reasons.add("missing check or classifier inventory")
+
+    runner = classifier = cancelled = cancelled_jobs = 0
+    expected = required | classifiers
+    successful = set()
+    finishes = []
+    for job in jobs.values():
+        name = job["name"]
+        result = job.get("conclusion")
+        if (job.get("status", "completed") != "completed"
+                or result not in ("success", "cancelled", "skipped", "neutral", "failure")):
+            reasons.add("unfinished or unknown job")
+        _, interval, never, _ = measure(job, lambda message: None)
+        duration = 0
+        if interval:
+            start, end = interval
+            duration = int((end - start).total_seconds())
+            if start < requested:
+                reasons.add("job predates request")
+        elif not never and not (result == "skipped" and job.get("started_at") is None):
+            reasons.add("unknown execution")
+        runner += duration
+        if result == "cancelled":
+            cancelled_jobs += 1
+            cancelled += duration
+        if name in classifiers:
+            classifier += duration
+        if name in expected:
+            if result != "success" or not interval:
+                reasons.add("unsuccessful or incomplete check or classifier")
+            else:
+                successful.add(name)
+                if name in required:
+                    finishes.append(interval[1])
+    if required - successful:
+        reasons.add("missing successful required check")
+    if classifiers - successful:
+        reasons.add("missing successful classifier")
+    return dict(run_id=item["run_id"], run_attempt=item["run_attempt"],
+                status=status, conclusion=conclusion, pending=pending,
+                runner_s=runner, classifier_s=classifier if known_classifiers else None,
+                cancelled_jobs=cancelled_jobs, cancelled_s=cancelled,
+                required_s=None if reasons else int((max(finishes) - requested).total_seconds()),
+                excluded=sorted(reasons))
+
+
+def cohorts(data, bounds, seen_jobs, seen_attempts):
+    _, attempts = index_export(data)
+    items = {}
+    for item in data["attempts"]:
+        key = item["repository"], item["run_id"], item["run_attempt"]
+        metadata = comparison_metadata(item)
+        if items.setdefault(key, metadata) != metadata:
+            raise ExportError("conflicting comparison metadata")
+
+    groups = defaultdict(list)
+    for key, (meta, pages) in sorted(attempts.items()):
+        _, _, sha, requested = meta
+        if not bounds[0] <= requested < bounds[1]:
+            continue
+        if key in seen_attempts:
+            raise ExportError("attempt present in both windows")
+        seen_attempts.add(key)
+        item = items[key]
+        group = tuple(label(item[k]) if item.get(k) is not None else None for k in MATCH)
+        reasons = set()
+        if None in group:
+            reasons.add("missing match data")
+        if data.get("complete") is not True:
+            reasons.add("incomplete inventory")
+        jobs, _ = collect_jobs(key, sha, pages, seen_jobs, reasons.add)
+        groups[group].append(observe(item, requested, jobs, reasons))
+    return groups
+
+
+def observed(rows):
+    sample = [row for row in rows if not row["excluded"]]
+    means = {key: mean(row[key] for row in sample) if sample else None
+             for key in ("runner_s", "classifier_s", "required_s")}
+    return dict(attempts=rows, eligible=len(sample), means=means,
+                pending=sum(row["pending"] for row in rows),
+                cancelled_jobs=sum(row["cancelled_jobs"] for row in rows),
+                cancelled_s=sum(row["cancelled_s"] for row in rows),
+                runner_s=sum(row["runner_s"] for row in rows))
+
+
+def compare(before, after):
+    first, second = window(before), window(after)
+    if first[1] > second[0]:
+        raise ExportError("expected ordered, non-overlapping windows")
+    seen_jobs, seen_attempts = {}, set()
+    left = cohorts(before, first, seen_jobs, seen_attempts)
+    right = cohorts(after, second, seen_jobs, seen_attempts)
+    groups = []
+    for key in dict.fromkeys([*left, *right]):
+        old, new = observed(left[key]), observed(right[key])
+        model = None
+        if old["eligible"] and new["eligible"]:
+            a, b = old["means"], new["means"]
+            net = a["runner_s"] - b["runner_s"]
+            overhead = b["classifier_s"] - a["classifier_s"]
+            model = dict(gross_per_run_s=net + overhead, classifier_delta_s=overhead,
+                         net_per_run_s=net, net_total_s=net * new["eligible"],
+                         required_saved_per_run_s=a["required_s"] - b["required_s"])
+        groups.append(dict(zip(MATCH, key), before=old, after=new, modeled=model))
+    return {"before": [before["start"], before["end"]],
+            "after": [after["start"], after["end"]], "groups": groups}
+
+
+def print_comparison(result):
+    for side in ("before", "after"):
+        start, end = result[side]
+        print(f"{side} requests in [{start}, {end})")
+    if not result["groups"]:
+        print("No attempts in either window. Savings unavailable.")
+    for row in result["groups"]:
+        print(" / ".join(row[key] or "?" for key in MATCH))
+        for side in ("before", "after"):
+            data = row[side]
+            print(f"  {side}: {data['eligible']}/{len(data['attempts'])} eligible, "
+                  f"{data['pending']} pending, {data['runner_s']} observed runner s "
+                  f"({data['cancelled_jobs']} cancelled jobs, {data['cancelled_s']} s)")
+            if data["eligible"]:
+                print("    Eligible means (s): runner {runner_s:.2f}, classifier "
+                      "{classifier_s:.2f}, required {required_s:.2f}".format(**data["means"]))
+            for attempt in data["attempts"]:
+                if attempt["excluded"]:
+                    print(f"    Excluded {attempt['run_id']}/{attempt['run_attempt']}: "
+                          + ", ".join(attempt["excluded"]))
+        if row["modeled"] is None:
+            print("  Savings unavailable: no comparable completed runs.")
+        else:
+            print("  Modeled savings per run (s): gross {gross_per_run_s:.2f}, "
+                  "classifier delta {classifier_delta_s:.2f}, net {net_per_run_s:.2f}, "
+                  "required {required_saved_per_run_s:.2f}".format(**row["modeled"]))
+            print("  Modeled net total (s): {net_total_s:.2f}".format(**row["modeled"]))
+
+
 def print_summary(result):
     print(f"Attempts requested in [{result['start']}, {result['end']})")
     total = result["total"]
@@ -315,18 +490,30 @@ def print_summary(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("export", type=Path, nargs="?",
-                        default=Path(__file__).with_name("sample.json"))
+    parser.add_argument("export", type=Path, nargs="?")
+    parser.add_argument("--compare", type=Path, nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="compare two annotated Actions exports")
     parser.add_argument("--json", action="store_true", help="include all breakdowns")
     args = parser.parse_args()
+    if args.compare and args.export:
+        parser.error("use a single export or --compare")
+
+    def load(path):
+        return json.loads(path.read_text(encoding="utf-8"))
+
     try:
-        result = report(json.loads(args.export.read_text(encoding="utf-8")))
+        if args.compare:
+            result = compare(*map(load, args.compare))
+        else:
+            result = report(load(args.export or Path(__file__).with_name("sample.json")))
     except ExportError as error:
         parser.error(str(error))
     except (OSError, ValueError, OverflowError, KeyError, AttributeError, TypeError):
         parser.error("unreadable or malformed export, see README")
     if args.json:
         print(json.dumps(result, indent=2))
+    elif args.compare:
+        print_comparison(result)
     else:
         print_summary(result)
 

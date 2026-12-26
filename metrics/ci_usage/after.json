@@ -1,0 +1,52 @@
+{
+  "start": "2025-01-02T00:00:00Z",
+  "end": "2025-01-02T01:00:00Z",
+  "complete": true,
+  "pull_requests": [],
+  "attempts": [
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "Project checks",
+      "workflow_version": "suite-1", "route": "editorial", "change_class": "docs",
+      "run_id": 21, "run_attempt": 1, "head_sha": "abc21",
+      "requested_at": "2025-01-02T00:00:00Z", "status": "completed", "conclusion": "success",
+      "required_checks": ["gate"], "classifier_jobs": ["classify"],
+      "pages": [{"total_count": 3, "jobs": [
+        {"id": 211, "name": "classify", "started_at": "2025-01-02T00:00:10Z", "completed_at": "2025-01-02T00:00:30Z", "conclusion": "success"},
+        {"id": 212, "name": "gate", "started_at": "2025-01-02T00:00:30Z", "completed_at": "2025-01-02T00:01:30Z", "conclusion": "success"},
+        {"id": 213, "name": "preview", "started_at": "2025-01-02T00:00:30Z", "completed_at": "2025-01-02T00:00:40Z", "conclusion": "cancelled"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "Project checks",
+      "workflow_version": "suite-1", "route": "Inspector", "change_class": "ui",
+      "run_id": 22, "run_attempt": 1, "head_sha": "abc22",
+      "requested_at": "2025-01-02T00:00:00Z", "status": "completed", "conclusion": "success",
+      "required_checks": ["gate"], "classifier_jobs": ["classify"],
+      "pages": [{"total_count": 3, "jobs": [
+        {"id": 221, "name": "classify", "started_at": "2025-01-02T00:00:10Z", "completed_at": "2025-01-02T00:00:30Z", "conclusion": "success"},
+        {"id": 222, "name": "inspect", "started_at": "2025-01-02T00:00:30Z", "completed_at": "2025-01-02T00:05:30Z", "conclusion": "success"},
+        {"id": 223, "name": "gate", "started_at": "2025-01-02T00:05:30Z", "completed_at": "2025-01-02T00:06:30Z", "conclusion": "success"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "Project checks",
+      "workflow_version": "suite-1", "route": "full", "change_class": "mixed",
+      "run_id": 23, "run_attempt": 1, "head_sha": "abc23",
+      "requested_at": "2025-01-02T00:00:00Z", "status": "completed", "conclusion": "success",
+      "required_checks": ["gate"], "classifier_jobs": ["classify"],
+      "pages": [{"total_count": 3, "jobs": [
+        {"id": 231, "name": "classify", "started_at": "2025-01-02T00:00:10Z", "completed_at": "2025-01-02T00:00:30Z", "conclusion": "success"},
+        {"id": 232, "name": "tests", "started_at": "2025-01-02T00:00:30Z", "completed_at": "2025-01-02T00:10:30Z", "conclusion": "success"},
+        {"id": 233, "name": "gate", "started_at": "2025-01-02T00:10:30Z", "completed_at": "2025-01-02T00:11:30Z", "conclusion": "success"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "workflow": "ci-1", "name": "Project checks",
+      "workflow_version": "suite-1", "route": "editorial", "change_class": "copy",
+      "run_id": 24, "run_attempt": 1, "head_sha": "abc24",
+      "requested_at": "2025-01-02T00:00:00Z", "status": "queued", "conclusion": null,
+      "required_checks": ["gate"], "classifier_jobs": ["classify"],
+      "pages": [{"total_count": 0, "jobs": []}]
+    }
+  ]
+}
