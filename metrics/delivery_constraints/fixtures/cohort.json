@@ -1,0 +1,128 @@
+{
+  "cohort_id": "synthetic-cohort-2026-w03",
+  "origin": "2026-01-12T00:00:00Z",
+  "as_of": "2026-01-12T01:30:00Z",
+  "issues": [
+    {
+      "issue": "overlap-1",
+      "repository": "example/demo",
+      "github_issue": 1,
+      "timeline_issue": "overlap-1",
+      "review_issue": "overlap-1",
+      "revisions": [
+        {
+          "revision": "r1",
+          "pr": 101,
+          "head_sha": "sha-101-r1",
+          "attempts": ["o1-a1"],
+          "changes": ["pr-101"],
+          "span_ids": ["o1-inf", "o1-bld", "o1-ciq-lint", "o1-cie-lint", "o1-ciq-native", "o1-cie-native", "o1-merge"]
+        }
+      ]
+    },
+    {
+      "issue": "late-reset-2",
+      "repository": "example/demo",
+      "github_issue": 2,
+      "timeline_issue": "late-reset-2",
+      "review_issue": "late-reset-2",
+      "revisions": [
+        {
+          "revision": "r1",
+          "pr": 102,
+          "head_sha": "sha-102-r1",
+          "changes": ["pr-102-r1"],
+          "span_ids": ["l2-r1-inf", "l2-r1-ciq", "l2-r1-cie"]
+        },
+        {
+          "revision": "r2",
+          "pr": 102,
+          "head_sha": "sha-102-r2",
+          "changes": ["pr-102-r2"],
+          "span_ids": ["l2-r2-bld", "l2-r2-ciq", "l2-r2-cie"]
+        },
+        {
+          "revision": "r3",
+          "pr": 102,
+          "head_sha": "sha-102-r3",
+          "changes": ["pr-102-r3"],
+          "span_ids": ["l2-r3-bld", "l2-r3-ciq", "l2-r3-cie"]
+        },
+        {
+          "revision": "r4",
+          "pr": 102,
+          "head_sha": "sha-102-r4",
+          "changes": ["pr-102-r4"],
+          "span_ids": ["l2-r4-inf", "l2-r4-bld", "l2-r4-ciq", "l2-r4-cie", "l2-r4-merge"],
+          "triggered_by_review": {
+            "finding_id": "f-race",
+            "round": 3,
+            "event": "ry11"
+          }
+        }
+      ]
+    },
+    {
+      "issue": "multi-pr-3",
+      "repository": "example/demo",
+      "github_issue": 3,
+      "timeline_issue": "multi-pr-3",
+      "review_issue": "multi-pr-3",
+      "revisions": [
+        {
+          "revision": "r1",
+          "pr": 103,
+          "head_sha": "sha-103-r1",
+          "attempts": ["m3-a1"],
+          "changes": ["pr-103"],
+          "span_ids": ["m3-103-inf", "m3-103-ciq", "m3-103-cie", "m3-103-merge"]
+        },
+        {
+          "revision": "r2",
+          "pr": 104,
+          "head_sha": "sha-104-r2",
+          "attempts": ["m3-a2"],
+          "changes": ["pr-104"],
+          "span_ids": ["m3-104-bld", "m3-104-ciq", "m3-104-cie", "m3-104-merge"]
+        }
+      ]
+    },
+    {
+      "issue": "abandoned-4",
+      "repository": "example/demo",
+      "github_issue": 4,
+      "timeline_issue": "abandoned-4",
+      "review_issue": "abandoned-4",
+      "disposition": "abandoned",
+      "abandoned_at": "2026-01-12T00:45:00Z",
+      "revisions": [
+        {
+          "revision": "r1",
+          "pr": 105,
+          "head_sha": "sha-105-r1",
+          "attempts": ["a4-a1"],
+          "changes": ["pr-105"],
+          "span_ids": ["a4-inf", "a4-ciq", "a4-cie"]
+        }
+      ]
+    },
+    {
+      "issue": "pending-5",
+      "repository": "example/demo",
+      "github_issue": 5,
+      "timeline_issue": "pending-5",
+      "review_issue": null,
+      "disposition": "in_progress",
+      "revisions": [
+        {
+          "revision": "r1",
+          "pr": 106,
+          "head_sha": "sha-106-r1",
+          "attempts": ["p5-a1"],
+          "changes": ["pr-106"],
+          "span_ids": ["p5-inf", "p5-ci-missing"]
+        }
+      ]
+    }
+  ]
+}

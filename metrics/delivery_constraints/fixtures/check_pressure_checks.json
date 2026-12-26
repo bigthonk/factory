@@ -1,0 +1,59 @@
+{
+  "heads": [
+    {
+      "repository": "example/demo",
+      "pr": 101,
+      "head_sha": "sha-101-r1",
+      "required": [
+        {"workflow": "ci", "name": "lint"},
+        {"workflow": "ci", "name": "native"}
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "pr": 102,
+      "head_sha": "sha-102-r4",
+      "required": [
+        {"workflow": "ci", "name": "native"}
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "pr": 103,
+      "head_sha": "sha-103-r1",
+      "required": [
+        {"workflow": "ci", "name": "lint"}
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "pr": 104,
+      "head_sha": "sha-104-r2",
+      "required": [
+        {"workflow": "ci", "name": "lint"}
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "pr": 105,
+      "head_sha": "sha-105-r1",
+      "required": [
+        {"workflow": "ci", "name": "native"}
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "pr": 106,
+      "head_sha": "sha-106-r1",
+      "required": [
+        {"workflow": "ci", "name": "package"}
+      ]
+    }
+  ],
+  "pools": [
+    {"labels": ["general"], "slots": 4},
+    {"labels": ["native"], "slots": 2},
+    {"labels": ["special"], "slots": 1}
+  ],
+  "duplicates": []
+}
