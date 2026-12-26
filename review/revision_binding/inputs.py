@@ -67,36 +67,52 @@ def normalize_generated_inputs(raw, *, allow_scope=True):
 
 
 def _open_root_dir_fd(inputs_root):
-    """Open inputs_root as a directory fd without following symlinks in the root path."""
+    """Open inputs_root by traversing every path component with dir_fd and O_NOFOLLOW."""
     if not isinstance(inputs_root, (str, Path)) or not str(inputs_root):
         raise ValueError("inputs_root must be an existing directory")
-    root_path = Path(inputs_root)
-    if "\x00" in str(root_path):
+    raw_str = str(inputs_root)
+    if "\x00" in raw_str:
         raise ValueError("inputs_root contains NUL byte")
-    # Reject symlinks on inputs_root itself or any of its path components.
+    root_path = Path(raw_str)
+    if any(part == ".." for part in root_path.parts):
+        raise ValueError("inputs_root must not contain '..'")
+
     check_path = root_path if root_path.is_absolute() else Path.cwd() / root_path
-    for prefix in (check_path, *check_path.parents):
-        if prefix.is_symlink():
-            raise ValueError("inputs_root must not be or traverse a symlink")
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    parts = check_path.parts
+    if not parts or parts[0] != os.sep:
+        raise ValueError("inputs_root must resolve to a POSIX directory path")
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        root_fd = os.open(str(check_path), flags)
+        cur_fd = os.open(os.sep, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     except OSError as exc:
-        raise ValueError("inputs_root must be an existing non-symlink directory") from exc
+        raise ValueError("could not open root filesystem directory") from exc
+
     try:
-        st = os.fstat(root_fd)
+        for part in parts[1:]:
+            if part in ("", "."):
+                continue
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                raise ValueError(
+                    "inputs_root must be an existing directory with no symlinks in its path"
+                ) from exc
+            os.close(cur_fd)
+            cur_fd = next_fd
+        st = os.fstat(cur_fd)
         if not stat.S_ISDIR(st.st_mode):
             raise ValueError("inputs_root must be an existing directory")
     except Exception:
-        os.close(root_fd)
+        os.close(cur_fd)
         raise
-    return root_fd
+    return cur_fd
 
 
 def _open_contained_regular_fd(root_fd, relpath):
-    """Open a regular file relative to root_fd using O_NOFOLLOW at every component."""
-    if not isinstance(relpath, str) or not relpath or "\x00" in relpath:
-        raise ValueError("generated input path must be a non-empty relative path")
+    """Open a regular file relative to root_fd using O_NOFOLLOW and O_NONBLOCK."""
+    if not isinstance(relpath, str) or not relpath or "\x00" in relpath or relpath.endswith("/"):
+        raise ValueError("generated input path must be a non-empty relative file path")
     candidate_rel = Path(relpath)
     if candidate_rel.is_absolute():
         raise ValueError("generated input path must be relative to inputs_root")
@@ -105,7 +121,8 @@ def _open_contained_regular_fd(root_fd, relpath):
         raise ValueError("generated input path escapes root or touches .git")
 
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # O_NONBLOCK prevents opening a FIFO/named pipe from hanging indefinitely before fstat.
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
     cur_fd = root_fd
     opened_intermediate = []

@@ -9,6 +9,8 @@ from .inputs import normalize_generated_inputs
 
 REVIEW_VERDICTS = ("approved", "clean", "changes_requested", "commented")
 POSITIVE_VERDICTS = ("approved", "clean")
+FINDING_SEVERITIES = ("nit", "should-fix", "blocker")
+FINDING_SCOPES = ("in", "out")
 CHECK_OUTCOMES = ("passed", "failed", "inconclusive", "missing", "pending", "unknown")
 CHECK_SCOPES = ("candidate_tree", "revision", "head_tree")
 
@@ -22,16 +24,10 @@ def _identity(value):
 
 
 def _boundary_check(artifact, target_boundary):
-    """Return None when access boundary matches, or a (status, reason) pair.
-
-    Fails closed when an artifact declares an access boundary but no independent
-    target boundary was established.
-    """
-    art_boundary = artifact.get("access_boundary")
+    """Require an independently established target boundary matching the artifact boundary."""
     if target_boundary is None:
-        if art_boundary is None:
-            return None
         return "missing_data", "missing_target_access_boundary"
+    art_boundary = artifact.get("access_boundary")
     if art_boundary is None:
         return "missing_data", "missing_access_boundary"
     if not _nonempty_str(art_boundary):
@@ -53,8 +49,8 @@ def _applicable_target_inputs(target_inputs, artifact_kind):
 def _compare_generated_inputs(artifact, target_inputs, artifact_kind):
     """Compare artifact generated_inputs against current target generated_inputs.
 
-    Distinguishes missing data (required current digest unavailable or artifact omitted
-    generated_inputs while current inputs apply) from changed/unbound inputs (stale).
+    Missing current observations always surface status='missing_data' while still
+    preserving any changed/unbound input lists and reasons.
     """
     applicable = _applicable_target_inputs(target_inputs, artifact_kind)
     raw = artifact.get("generated_inputs")
@@ -106,10 +102,10 @@ def _compare_generated_inputs(artifact, target_inputs, artifact_kind):
     if missing_current:
         reasons.append("missing_current_generated_input")
 
-    if changed or unbound:
-        status = "stale"
-    elif missing_current:
+    if missing_current:
         status = "missing_data"
+    elif changed or unbound:
+        status = "stale"
     else:
         status = "match"
     return {
@@ -119,6 +115,84 @@ def _compare_generated_inputs(artifact, target_inputs, artifact_kind):
         "missing_current": missing_current,
         "reasons": reasons,
     }
+
+
+def _validate_evidence(ev, *, required):
+    if ev is None:
+        return not required
+    if not isinstance(ev, dict):
+        return False
+    return _nonempty_str(ev.get("command")) and _nonempty_str(ev.get("observed"))
+
+
+def _validate_review_findings(artifact):
+    """Validate optional findings and fixed lists against the review/route.py schema.
+
+    Returns (findings_list_or_None, fixed_list_or_None, blocking_ids, error_reasons).
+    """
+    errors = []
+    findings = None
+    fixed = None
+    finding_ids = set()
+    blocking_ids = []
+
+    if "findings" in artifact and artifact["findings"] is not None:
+        raw_findings = artifact["findings"]
+        if not isinstance(raw_findings, list):
+            errors.append("invalid_findings")
+        else:
+            valid_list = []
+            for item in raw_findings:
+                if not isinstance(item, dict):
+                    errors.append("invalid_findings")
+                    break
+                fid = item.get("id")
+                sev = item.get("severity")
+                scope = item.get("scope")
+                claim = item.get("claim")
+                if (
+                    not _nonempty_str(fid)
+                    or fid in finding_ids
+                    or sev not in FINDING_SEVERITIES
+                    or scope not in FINDING_SCOPES
+                    or not _nonempty_str(claim)
+                    or not _validate_evidence(item.get("evidence"), required=False)
+                ):
+                    errors.append("invalid_findings")
+                    break
+                finding_ids.add(fid)
+                if scope == "in" and sev in ("should-fix", "blocker"):
+                    blocking_ids.append(fid)
+                valid_list.append(item)
+            else:
+                findings = valid_list
+
+    if "fixed" in artifact and artifact["fixed"] is not None:
+        raw_fixed = artifact["fixed"]
+        if not isinstance(raw_fixed, list):
+            errors.append("invalid_fixed")
+        else:
+            fixed_ids = set()
+            valid_fixed = []
+            for item in raw_fixed:
+                if not isinstance(item, dict):
+                    errors.append("invalid_fixed")
+                    break
+                fid = item.get("id")
+                if (
+                    not _nonempty_str(fid)
+                    or fid in fixed_ids
+                    or fid in finding_ids
+                    or not _validate_evidence(item.get("evidence"), required=True)
+                ):
+                    errors.append("invalid_fixed")
+                    break
+                fixed_ids.add(fid)
+                valid_fixed.append(item)
+            else:
+                fixed = valid_fixed
+
+    return findings, fixed, blocking_ids, errors
 
 
 def _collect_dismissals(dismissals):
@@ -276,8 +350,9 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
         "changes_since": None,
         "generated_inputs_check": None,
         "superseded_by": None,
-        "findings": artifact.get("findings") if isinstance(artifact.get("findings"), list) else None,
-        "fixed": artifact.get("fixed") if isinstance(artifact.get("fixed"), list) else None,
+        "findings": None,
+        "fixed": None,
+        "blocking_finding_ids": [],
     }
 
     boundary_err = _boundary_check(artifact, target["access_boundary"])
@@ -351,15 +426,33 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
             missing_reasons.append(f"missing_{field}")
         elif not valid_oid(val, fmt):
             missing_reasons.append(f"non_exact_{field}")
+
+    findings, fixed, blocking_ids, finding_errors = _validate_review_findings(artifact)
+    missing_reasons.extend(finding_errors)
+
+    unresolved_explicit = None
     if "unresolved_findings" in artifact:
         uf = artifact["unresolved_findings"]
         if type(uf) is not int or uf < 0:
             missing_reasons.append("invalid_unresolved_findings")
+        else:
+            unresolved_explicit = uf
+
+    if (
+        findings is not None
+        and unresolved_explicit is not None
+        and unresolved_explicit != len(blocking_ids)
+    ):
+        missing_reasons.append("contradictory_unresolved_findings_count")
 
     if missing_reasons:
         base_entry["status"] = "missing_data"
         base_entry["invalidation_reasons"] = missing_reasons
         return base_entry
+
+    base_entry["findings"] = findings
+    base_entry["fixed"] = fixed
+    base_entry["blocking_finding_ids"] = blocking_ids
 
     if _identity(artifact["reviewer"]) in author_ids:
         base_entry["status"] = "boundary_rejected"
@@ -388,13 +481,14 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
         reasons.append("repeated_tree_with_new_head")
     reasons.extend(inputs_check["reasons"])
 
-    if changes["claimed_tree_matches_revisions"] is False:
-        base_entry["status"] = "stale"
+    if inputs_check["status"] == "missing_data":
+        base_entry["status"] = "missing_data"
         base_entry["invalidation_reasons"] = reasons
         return base_entry
 
     if (
-        changes["base_changed"]
+        changes["claimed_tree_matches_revisions"] is False
+        or changes["base_changed"]
         or changes["head_changed"]
         or changes["candidate_tree_changed"]
         or inputs_check["status"] == "stale"
@@ -403,17 +497,15 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids):
         base_entry["invalidation_reasons"] = reasons
         return base_entry
 
-    if inputs_check["status"] == "missing_data":
-        base_entry["status"] = "missing_data"
-        base_entry["invalidation_reasons"] = reasons
-        return base_entry
-
-    unresolved = artifact.get("unresolved_findings", 0)
-    if verdict == "changes_requested" or unresolved > 0:
+    unresolved_count = max(len(blocking_ids), unresolved_explicit or 0)
+    if verdict == "changes_requested" or unresolved_count > 0:
         base_entry["status"] = "current_negative"
         base_entry["counts_as_current"] = True
         base_entry["must_repeat"] = False
-        base_entry["invalidation_reasons"] = []
+        if verdict in POSITIVE_VERDICTS and unresolved_count > 0:
+            base_entry["invalidation_reasons"] = ["blocking_findings_present"]
+        else:
+            base_entry["invalidation_reasons"] = []
         return base_entry
 
     if verdict in POSITIVE_VERDICTS:
@@ -566,20 +658,17 @@ def _evaluate_check(ctx, artifact, target):
 
     reasons.extend(inputs_check["reasons"])
 
+    if inputs_check["status"] == "missing_data":
+        entry["status"] = "missing_data"
+        entry["invalidation_reasons"] = reasons
+        return entry
+
     if reasons:
-        if (
-            inputs_check["status"] == "missing_data"
-            and set(reasons) == set(inputs_check["reasons"])
-        ):
-            entry["status"] = "missing_data"
-        else:
-            entry["status"] = "stale"
+        entry["status"] = "stale"
         entry["invalidation_reasons"] = reasons
         return entry
 
     if not deterministic:
-        # Exact-current non-deterministic observations are recorded separately and are
-        # never reported as reusable deterministic evidence.
         entry["remains_valid"] = True
         entry["reusable"] = False
         entry["needs_refresh"] = False
@@ -599,7 +688,7 @@ def _evaluate_check(ctx, artifact, target):
 
 
 def _reconcile_checks(check_entries):
-    """Group checks by logical name, require compatible definitions, and detect contradictions."""
+    """Group checks by logical name, require compatible definitions, and never mask missing_data."""
     by_name = {}
     for entry in check_entries:
         by_name.setdefault(entry["name"], []).append(entry)
@@ -625,8 +714,6 @@ def _reconcile_checks(check_entries):
         if not in_boundary:
             continue
 
-        # Require compatible (deterministic, binding_scope) across same-name checks so a
-        # weaker scope can never silently supersede a required revision-bound check.
         definitions = {
             (c["deterministic"], c["binding_scope"])
             for c in in_boundary
@@ -655,6 +742,7 @@ def _reconcile_checks(check_entries):
         current_valid = [c for c in in_boundary if c["status"] == "current_valid"]
         current_nondet = [c for c in in_boundary if c["status"] == "current_non_deterministic"]
         current_neg = [c for c in in_boundary if c["status"] == "current_negative"]
+        missing_items = [c for c in in_boundary if c["status"] == "missing_data"]
 
         if (current_valid or current_nondet) and current_neg:
             for item in current_valid + current_nondet + current_neg:
@@ -689,6 +777,17 @@ def _reconcile_checks(check_entries):
                 "deterministic": latest_neg["deterministic"],
                 "reused_across_revision_change": latest_neg["reused_across_revision_change"],
             })
+            for item in missing_items:
+                missing.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
+            continue
+
+        # Never let a same-name pass mask incomplete/pending/inconclusive evidence.
+        if missing_items:
+            for item in missing_items:
+                missing.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
+            for item in in_boundary:
+                if item["status"] == "stale":
+                    to_refresh.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
             continue
 
         if current_valid:
@@ -720,9 +819,7 @@ def _reconcile_checks(check_entries):
             continue
 
         for item in in_boundary:
-            if item["status"] == "missing_data":
-                missing.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
-            elif item["status"] == "stale":
+            if item["status"] == "stale":
                 to_refresh.append({"id": item["id"], "name": name, "reasons": item["invalidation_reasons"]})
 
     return {
@@ -792,7 +889,12 @@ def verify_binding(
     if access_boundary is not None and not _nonempty_str(access_boundary):
         raise ValueError("access_boundary must be a non-empty string when provided")
 
-    author_ids = {_identity(a) for a in authors if _nonempty_str(a)}
+    author_ids = set()
+    for author in authors:
+        if not _nonempty_str(author):
+            raise ValueError("each author entry must be a non-empty string")
+        author_ids.add(_identity(author))
+
     dismissal_map = _collect_dismissals(dismissals)
     norm_inputs = normalize_generated_inputs(generated_inputs, allow_scope=True)
 
@@ -825,7 +927,6 @@ def verify_binding(
             for art in deterministic_evidence:
                 check_entries.append(_evaluate_check(ctx, art, target))
     except GitUnavailable as exc:
-        # Clear any partial evaluation results before rebuilding against missing Git target.
         review_entries = []
         check_entries = []
         target = {
@@ -854,7 +955,6 @@ def verify_binding(
 
     git_status = target["git_status"]
 
-    # Determine review_status cleanly; incomplete review artifacts are never masked by an approval.
     if git_status == "missing_data":
         review_status = "missing_data"
     elif git_status == "conflict":
@@ -870,7 +970,6 @@ def verify_binding(
     else:
         review_status = "missing_data"
 
-    # Determine deterministic_status cleanly; non-deterministic checks alone never satisfy it.
     if git_status == "missing_data":
         deterministic_status = "missing_data"
     elif git_status == "conflict":
@@ -886,6 +985,7 @@ def verify_binding(
     else:
         deterministic_status = "missing_data"
 
+    # Consistent aggregate precedence: conflict/negative > missing_data > refresh_required > current.
     if git_status == "missing_data":
         overall_status = "missing_data"
         recommendation = "supply missing data"
@@ -895,15 +995,18 @@ def verify_binding(
     elif review_status == "negative" or deterministic_status == "negative":
         overall_status = "negative"
         recommendation = "fix"
-    elif review_status == "current" and deterministic_status == "current":
-        overall_status = "current"
-        recommendation = "operator decision"
+    elif review_status == "missing_data" or deterministic_status == "missing_data":
+        overall_status = "missing_data"
+        recommendation = "supply missing data"
     elif review_status == "refresh_required":
         overall_status = "refresh_required"
         recommendation = "review"
     elif deterministic_status == "refresh_required":
         overall_status = "refresh_required"
         recommendation = "check"
+    elif review_status == "current" and deterministic_status == "current":
+        overall_status = "current"
+        recommendation = "operator decision"
     else:
         overall_status = "missing_data"
         recommendation = "supply missing data"

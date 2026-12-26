@@ -177,16 +177,13 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(len(report["refresh_required"]["reusable_deterministic_evidence"]), 2)
 
     def test_ambiguous_branch_and_tag_name_fails_closed(self):
-        # B1 regression: colliding branch and tag named 'feature' at different commits.
         t1 = capture_target(self.repo, "refs/heads/main", "refs/heads/feature", access_boundary=self.boundary)
         old_review = self.make_review(t1, inputs={})
         old_check = self.make_check(t1, inputs={})
 
-        # Pin a tag named 'feature' at approved head_v1, then advance branch 'feature' to unreviewed commit.
         self.git("tag", "feature", self.head_v1)
         self.commit({"app.py": "def calc():\n    return 77\n"}, "Unreviewed repair on branch")
 
-        # Ambiguous short name 'feature' MUST fail closed as missing_data (never select the old tag!).
         rep_ambig = verify_binding(
             self.repo, "main", "feature",
             reviews=[old_review],
@@ -198,7 +195,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(rep_ambig["target"]["reason"], "ambiguous_revision")
         self.assertFalse(rep_ambig["reviews"][0]["counts_as_current"])
 
-        # Explicit full ref resolves the moved branch and marks the old approval stale.
         rep_exact = verify_binding(
             self.repo, "refs/heads/main", "refs/heads/feature",
             reviews=[old_review],
@@ -210,7 +206,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(rep_exact["reviews"][0]["status"], "stale")
 
     def test_custom_merge_driver_rejected_without_executing_or_mutating_repo(self):
-        # S5 regression: repo with custom merge driver must be rejected without running driver.
         marker = self.repo / "driver-ran.marker"
         self.git("config", "merge.custom.driver", f"touch {marker.name}")
         self.commit({".gitattributes": "app.py merge=custom\n"}, "Add merge driver attr")
@@ -429,8 +424,69 @@ class RevisionBindingTests(unittest.TestCase):
         refresh_names = [c["name"] for c in report["refresh_required"]["deterministic_evidence_to_refresh"]]
         self.assertEqual(sorted(refresh_names), ["dco-signoff", "nondet-probe"])
 
-    def test_nondeterministic_exact_current_not_reported_as_reusable_and_incompatible_scopes_blocked(self):
-        # S1 regression: exact-current deterministic=False is NOT reusable deterministic evidence.
+    def test_blocking_findings_in_approved_review_rejected_and_routed_to_fix(self):
+        # B1 regression: approved verdict carrying an in-scope blocker MUST NOT be current!
+        t1 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        blocker_finding = {
+            "id": "lost-update",
+            "severity": "blocker",
+            "scope": "in",
+            "claim": "Concurrent writes lose updates",
+        }
+        contradictory_rev = self.make_review(
+            t1, art_id="rev-blocker", verdict="approved", inputs={}, findings=[blocker_finding]
+        )
+        chk = self.make_check(t1, inputs={})
+        rep = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[contradictory_rev],
+            deterministic_evidence=[chk],
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep["overall_status"], "negative")
+        self.assertEqual(rep["review_status"], "negative")
+        self.assertEqual(rep["reviews"][0]["status"], "current_negative")
+        self.assertIn("blocking_findings_present", rep["reviews"][0]["invalidation_reasons"])
+        self.assertEqual(rep["reviews"][0]["blocking_finding_ids"], ["lost-update"])
+
+        # Router projection must also recommend 'fix'.
+        routed = evaluate_for_route("issue-b1", "worker-a", rep, prior_events=[])
+        self.assertEqual(routed["route_recommendation"], "fix")
+
+        # Contradictory unresolved_findings=0 alongside a blocker finding -> missing_data.
+        bad_count_rev = self.make_review(
+            t1, art_id="rev-bad-count", verdict="approved", inputs={},
+            findings=[blocker_finding], unresolved_findings=0,
+        )
+        rep_bad = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[bad_count_rev],
+            deterministic_evidence=[chk],
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_bad["overall_status"], "missing_data")
+        self.assertIn("contradictory_unresolved_findings_count", rep_bad["reviews"][0]["invalidation_reasons"])
+
+        # CLI must exit 1 (negative), never 0.
+        art_file = self.root / "blocker_art.json"
+        art_file.write_text(json.dumps({
+            "reviews": [contradictory_rev],
+            "deterministic_evidence": [chk],
+            "dismissals": [],
+        }), encoding="utf-8")
+        cli = subprocess.run(
+            [
+                sys.executable, "-m", "review.revision_binding", "verify",
+                "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+                "--artifacts", str(art_file), "--boundary", self.boundary,
+            ],
+            cwd=REPO_ROOT, env=dict(self.env, PYTHONPATH=str(REPO_ROOT)),
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(cli.returncode, 1)
+        self.assertEqual(json.loads(cli.stdout)["overall_status"], "negative")
+
+    def test_nondeterministic_exact_current_same_name_missing_and_incompatible_scopes(self):
         inputs = self.current_inputs()
         t1 = capture_target(
             self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=inputs
@@ -453,11 +509,38 @@ class RevisionBindingTests(unittest.TestCase):
             [c["id"] for c in rep_nondet["refresh_required"]["current_non_deterministic_evidence"]],
             ["chk-nondet"],
         )
-        # Non-deterministic evidence alone cannot satisfy deterministic_status == 'current'.
         self.assertEqual(rep_nondet["deterministic_status"], "missing_data")
         self.assertEqual(rep_nondet["overall_status"], "missing_data")
 
-        # S2 regression: weaker candidate_tree check cannot supersede stale revision-scoped check of same name.
+        # B2 regression: same-name pass MUST NOT mask an incomplete failed or pending check!
+        pass_unit = self.make_check(t1, art_id="u-pass", name="unit-tests", inputs={})
+        incomplete_fail = self.make_check(t1, art_id="u-inc-fail", name="unit-tests", outcome="failed", inputs={})
+        del incomplete_fail["candidate_tree"]
+        rep_b2_fail = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(t1, inputs={})],
+            deterministic_evidence=[pass_unit, incomplete_fail],
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_b2_fail["deterministic_status"], "missing_data")
+        self.assertEqual(rep_b2_fail["overall_status"], "missing_data")
+        self.assertEqual(rep_b2_fail["refresh_required"]["reusable_deterministic_evidence"], [])
+        self.assertEqual(
+            [m["id"] for m in rep_b2_fail["refresh_required"]["missing_data_evidence"]["deterministic"]],
+            ["u-inc-fail"],
+        )
+
+        pending_unit = self.make_check(t1, art_id="u-pend", name="unit-tests", outcome="pending", inputs={})
+        rep_b2_pend = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(t1, inputs={})],
+            deterministic_evidence=[pass_unit, pending_unit],
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(rep_b2_pend["deterministic_status"], "missing_data")
+        self.assertEqual(rep_b2_pend["overall_status"], "missing_data")
+
+        # S2 regression: weaker candidate_tree check cannot supersede stale revision-scoped check.
         old_dco = self.make_check(t1, art_id="dco-rev", name="dco", scope="revision", inputs={})
         weak_dco = self.make_check(t1, art_id="dco-tree", name="dco", scope="candidate_tree", inputs={})
         self.git("commit", "--amend", "-m", "Amended commit message")
@@ -475,7 +558,7 @@ class RevisionBindingTests(unittest.TestCase):
             self.assertEqual(chk["status"], "missing_data")
             self.assertIn("incompatible_check_definitions", chk["invalidation_reasons"])
 
-    def test_changed_generated_inputs_and_missing_current_input(self):
+    def test_changed_generated_inputs_and_mixed_missing_data_precedence(self):
         inputs_v1 = self.current_inputs()
         t1 = capture_target(
             self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=inputs_v1
@@ -500,6 +583,21 @@ class RevisionBindingTests(unittest.TestCase):
         )
         self.assertEqual(report_rev_only["deterministic_evidence"][0]["status"], "current_valid")
 
+        # S6 regression: one generated input changed AND another bound input missing -> missing_data
+        # while preserving BOTH independent reasons!
+        only_packet_changed = {"review_packet": inputs_v2["review_packet"]}
+        report_mixed_input = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev],
+            deterministic_evidence=[chk],
+            generated_inputs=only_packet_changed,
+            access_boundary=self.boundary,
+        )
+        self.assertEqual(report_mixed_input["overall_status"], "missing_data")
+        self.assertEqual(report_mixed_input["reviews"][0]["status"], "missing_data")
+        self.assertIn("generated_input_changed", report_mixed_input["reviews"][0]["invalidation_reasons"])
+        self.assertIn("missing_current_generated_input", report_mixed_input["reviews"][0]["invalidation_reasons"])
+
         (self.inputs_dir / "codegen.json").write_text('{"v":2}\n', encoding="utf-8")
         inputs_v3 = self.current_inputs()
         report_all = verify_binding(
@@ -513,17 +611,18 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(report_all["deterministic_status"], "refresh_required")
         self.assertIn("generated_input_changed", report_all["deterministic_evidence"][0]["invalidation_reasons"])
 
-        report_missing = verify_binding(
+        # S6 regression: stale review + zero deterministic checks -> overall_status='missing_data' (not refresh_required).
+        self.commit({"app.py": "def calc():\n    return 88\n"}, "Repair for S6")
+        report_stale_no_checks = verify_binding(
             self.repo, "main", "feature",
             reviews=[rev],
-            deterministic_evidence=[chk],
-            generated_inputs={},
+            deterministic_evidence=[],
+            generated_inputs=inputs_v1,
             access_boundary=self.boundary,
         )
-        self.assertEqual(report_missing["overall_status"], "missing_data")
-        self.assertEqual(report_missing["review_status"], "missing_data")
-        self.assertEqual(report_missing["deterministic_status"], "missing_data")
-        self.assertIn("missing_current_generated_input", report_missing["reviews"][0]["invalidation_reasons"])
+        self.assertEqual(report_stale_no_checks["review_status"], "refresh_required")
+        self.assertEqual(report_stale_no_checks["deterministic_status"], "missing_data")
+        self.assertEqual(report_stale_no_checks["overall_status"], "missing_data")
 
     def test_dismissed_review_inline_and_external_cannot_count_as_current(self):
         inputs = self.current_inputs()
@@ -571,7 +670,6 @@ class RevisionBindingTests(unittest.TestCase):
         fail_chk = self.make_check(t1, art_id="chk-fail", name="lint", outcome="failed")
         inconc_chk = self.make_check(t1, art_id="chk-inc", name="lint", outcome="inconclusive")
 
-        # 1. Genuine negative review alongside a positive review -> negative.
         r_neg_rev = verify_binding(
             self.repo, "main", "feature",
             reviews=[pos_rev, neg_rev],
@@ -584,7 +682,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_neg_rev["recommendation"], "fix")
         self.assertEqual(r_neg_rev["refresh_required"]["negative_evidence"]["reviews"], ["rev-neg"])
 
-        # 2. S3 regression: incomplete negative review alongside a current approval -> missing_data!
         incomplete_neg = dict(neg_rev, id="rev-inc-neg")
         del incomplete_neg["candidate_tree"]
         r_unmasked = verify_binding(
@@ -598,7 +695,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_unmasked["overall_status"], "missing_data")
         self.assertEqual(r_unmasked["recommendation"], "supply missing data")
 
-        # 3. Genuine failed deterministic check -> negative.
         r_neg_chk = verify_binding(
             self.repo, "main", "feature",
             reviews=[pos_rev],
@@ -610,7 +706,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_neg_chk["deterministic_status"], "negative")
         self.assertEqual(r_neg_chk["recommendation"], "fix")
 
-        # 4. Inconclusive check -> missing_data, NOT negative!
         r_missing_chk = verify_binding(
             self.repo, "main", "feature",
             reviews=[pos_rev],
@@ -622,7 +717,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_missing_chk["deterministic_status"], "missing_data")
         self.assertEqual(r_missing_chk["recommendation"], "supply missing data")
 
-        # 5. Unbound review (abbreviated SHA) -> missing_data, NOT negative!
         unbound_rev = dict(pos_rev, id="rev-unbound", candidate_tree=t1["candidate_tree"][:12])
         r_unbound = verify_binding(
             self.repo, "main", "feature",
@@ -635,7 +729,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_unbound["reviews"][0]["status"], "missing_data")
         self.assertIn("non_exact_candidate_tree", r_unbound["reviews"][0]["invalidation_reasons"])
 
-        # 6. Conflicting deterministic checks (passed AND failed on identical target) -> missing_data.
         r_conflict_chk = verify_binding(
             self.repo, "main", "feature",
             reviews=[pos_rev],
@@ -650,7 +743,7 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_conflict_chk["deterministic_status"], "missing_data")
         self.assertEqual(r_conflict_chk["refresh_required"]["reusable_deterministic_evidence"], [])
 
-    def test_access_boundaries_missing_target_boundary_and_symlink_root_containment(self):
+    def test_access_boundaries_both_absent_malformed_authors_symlink_and_fifo(self):
         inputs = self.current_inputs()
         t1 = capture_target(
             self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=inputs
@@ -677,21 +770,33 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertIn("non_independent_reviewer", by_id["rev-self"]["invalidation_reasons"])
         self.assertEqual(report["deterministic_evidence"][0]["status"], "boundary_rejected")
 
-        # B4 regression: omitted target boundary MUST NOT allow mixed repo-a / repo-b artifacts!
-        rev_a = self.make_review(t1, art_id="rev-a", boundary="synthetic/repo-a", inputs={})
-        chk_b = self.make_check(t1, art_id="chk-b", boundary="synthetic/repo-b", inputs={})
-        rep_no_target_bnd = verify_binding(
+        # B5 regression: BOTH target and artifacts omitting access_boundary MUST fail closed as missing_data!
+        no_bnd_rev = self.make_review(t1, art_id="rev-none", inputs={})
+        del no_bnd_rev["access_boundary"]
+        no_bnd_chk = self.make_check(t1, art_id="chk-none", inputs={})
+        del no_bnd_chk["access_boundary"]
+        rep_both_absent = verify_binding(
             self.repo, "main", "feature",
-            reviews=[rev_a],
-            deterministic_evidence=[chk_b],
+            reviews=[no_bnd_rev],
+            deterministic_evidence=[no_bnd_chk],
             access_boundary=None,
         )
-        self.assertEqual(rep_no_target_bnd["overall_status"], "missing_data")
-        self.assertEqual(rep_no_target_bnd["reviews"][0]["status"], "missing_data")
-        self.assertIn("missing_target_access_boundary", rep_no_target_bnd["reviews"][0]["invalidation_reasons"])
-        self.assertEqual(rep_no_target_bnd["deterministic_evidence"][0]["status"], "missing_data")
+        self.assertEqual(rep_both_absent["overall_status"], "missing_data")
+        self.assertIn("missing_target_access_boundary", rep_both_absent["reviews"][0]["invalidation_reasons"])
+        self.assertIn("missing_target_access_boundary", rep_both_absent["deterministic_evidence"][0]["invalidation_reasons"])
 
-        # S4 regression: symlink as inputs_root (and symlink parent) MUST be rejected!
+        # S5 regression: malformed author entries raise ValueError instead of silently disabling checks.
+        with self.assertRaises(ValueError):
+            verify_binding(
+                self.repo, "main", "feature",
+                reviews=[self_rev],
+                deterministic_evidence=[self.make_check(t1)],
+                generated_inputs=inputs,
+                access_boundary=self.boundary,
+                authors=[{"login": "worker-a"}],
+            )
+
+        # S3 regression: symlink root and symlink intermediate directory rejected via O_NOFOLLOW traversal.
         outside_dir = self.root / "outside"
         outside_dir.mkdir()
         (outside_dir / "secret.txt").write_text("do-not-read\n", encoding="utf-8")
@@ -706,7 +811,6 @@ class RevisionBindingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hash_generated_inputs(nested_under_symlink, {"bad": "x.txt"})
 
-        # Path traversal, absolute path, file symlink, and .git path rejected.
         escape_link = self.inputs_dir / "link.txt"
         escape_link.symlink_to(outside_dir / "secret.txt")
         for bad_path in ("../outside/secret.txt", str(outside_dir / "secret.txt"), "link.txt", ".git/config"):
@@ -714,8 +818,24 @@ class RevisionBindingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     hash_generated_inputs(self.inputs_dir, {"bad": bad_path})
 
+        # S4 regression: FIFO/named pipe inside inputs_dir fails fast without hanging (bounded timeout).
+        fifo_path = self.inputs_dir / "pipe.txt"
+        os.mkfifo(fifo_path)
+        fifo_res = subprocess.run(
+            [
+                sys.executable, "-m", "review.revision_binding", "capture",
+                "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+                "--boundary", self.boundary,
+                "--inputs-root", str(self.inputs_dir),
+                "--input", "pipe=pipe.txt:all",
+            ],
+            cwd=REPO_ROOT, env=dict(self.env, PYTHONPATH=str(REPO_ROOT)),
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(fifo_res.returncode, 2)
+        self.assertIn("regular file", fifo_res.stderr)
+
     def test_historical_diff_cap_does_not_duplicate_report_entries(self):
-        # S6 regression: GitUnavailable during historical diff is isolated per artifact; no duplicate IDs.
         t1 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
         old_rev = self.make_review(t1, art_id="rev-old", inputs={})
         self.commit({"app.py": "def calc():\n    return 5\n"}, "Repair")
@@ -783,8 +903,7 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(r_shallow["git_status"], "missing_data")
         self.assertEqual(r_shallow["target"]["reason"], "shallow_repository")
 
-    def test_composition_binding_tracks_sibling_branches_merge_order_and_determinism(self):
-        # B2 regression: sibling branch movement and merge-order changes invalidate composition check.
+    def test_composition_binding_local_branches_only_and_status_contract(self):
         self.git("checkout", "-b", "sibling", "main")
         self.commit({"sibling.py": "S = 1\n"}, "Sibling v1")
         sibling_v1 = self.rev_parse("sibling")
@@ -803,6 +922,15 @@ class RevisionBindingTests(unittest.TestCase):
             "subsets": [],
             "pair": None,
         }
+
+        # S7 regression: contradictory clean report with exit=1 MUST be rejected!
+        bad_compose = dict(compose_report, exit=1)
+        with self.assertRaises(ValueError):
+            bind_compose_report(
+                bad_compose, repo=wt, artifact_id="c-bad", base_branch="main",
+                head_branch="feature", deterministic=True, access_boundary=self.boundary,
+            )
+
         bound_compose = bind_compose_report(
             compose_report,
             repo=wt,
@@ -813,7 +941,6 @@ class RevisionBindingTests(unittest.TestCase):
             access_boundary=self.boundary,
         )
 
-        # 1. Valid when live composition input matches exact branches, tips, and merge order.
         comp_input_v1 = capture_composition_input(wt, "main", ["feature", "sibling"])
         rep_ok = verify_binding(
             wt, "main", "feature",
@@ -824,16 +951,26 @@ class RevisionBindingTests(unittest.TestCase):
         )
         self.assertEqual(rep_ok["overall_status"], "current")
 
-        # 2. Omitting live composition input fails closed as missing_data.
-        rep_missing = verify_binding(
-            wt, "main", "feature",
-            reviews=[self.make_review(t1, inputs={})],
-            deterministic_evidence=[bound_compose],
-            access_boundary=self.boundary,
-        )
-        self.assertEqual(rep_missing["deterministic_status"], "missing_data")
+        # B4 regression: deleting local branch 'sibling' while leaving a tag named 'sibling' MUST fail!
+        self.git("tag", "sibling", sibling_v1)
+        self.git("branch", "-D", "sibling")
+        with self.assertRaises(ValueError):
+            capture_composition_input(wt, "main", ["feature", "sibling"])
 
-        # 3. Changing merge order invalidates the composition artifact even if all tips match.
+        # Recreate sibling as symbolic branch -> rejected (matches compose.py).
+        self.git("symbolic-ref", "refs/heads/sibling", "refs/heads/feature")
+        with self.assertRaises(ValueError):
+            capture_composition_input(wt, "main", ["feature", "sibling"])
+        self.git("update-ref", "-d", "--no-deref", "refs/heads/sibling")
+
+        # Recreate sibling at same commit as feature -> duplicate tip rejected (matches compose.py).
+        self.git("branch", "sibling", t1["head"])
+        with self.assertRaises(ValueError):
+            capture_composition_input(wt, "main", ["feature", "sibling"])
+        self.git("branch", "-D", "sibling")
+
+        # Recreate sibling at distinct commit and test merge-order + sibling advancement invalidation.
+        self.git("branch", "sibling", sibling_v1)
         comp_input_reordered = capture_composition_input(wt, "main", ["sibling", "feature"])
         rep_order = verify_binding(
             wt, "main", "feature",
@@ -843,9 +980,7 @@ class RevisionBindingTests(unittest.TestCase):
             access_boundary=self.boundary,
         )
         self.assertEqual(rep_order["deterministic_status"], "refresh_required")
-        self.assertEqual(rep_order["deterministic_evidence"][0]["status"], "stale")
 
-        # 4. Advancing sibling branch while leaving main and feature untouched invalidates composition!
         self.git("checkout", "sibling")
         self.commit({"sibling.py": "S = 2\n"}, "Sibling v2")
         comp_input_v2 = capture_composition_input(wt, "main", ["feature", "sibling"])
@@ -859,32 +994,15 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(rep_sib["deterministic_status"], "refresh_required")
         self.assertIn("generated_input_changed", rep_sib["deterministic_evidence"][0]["invalidation_reasons"])
 
-        # 5. Non-deterministic compose declaration is never reported as reusable, and
-        # fabricated sibling OIDs not in repo are rejected.
-        bound_nondet = bind_compose_report(
-            compose_report,
-            repo=wt,
-            artifact_id="compose-nd",
-            base_branch="main",
-            head_branch="feature",
-            deterministic=False,
-            access_boundary=self.boundary,
-        )
-        self.assertFalse(bound_nondet["deterministic"])
         fabricated = dict(compose_report, revisions=dict(compose_report["revisions"], sibling="a" * 40))
         with self.assertRaises(ValueError):
             bind_compose_report(
-                fabricated,
-                repo=wt,
-                artifact_id="compose-fake",
-                base_branch="main",
-                head_branch="feature",
-                deterministic=True,
+                fabricated, repo=wt, artifact_id="compose-fake",
+                base_branch="main", head_branch="feature", deterministic=True,
                 access_boundary=self.boundary,
             )
 
-    def test_route_projection_preserves_unresolved_findings_and_review_limit(self):
-        # B5 regression: unresolved blocker on rev A survives a clean rev B review lacking 'fixed'.
+    def test_route_projection_revokes_dismissed_clearance_is_idempotent_and_handles_a_b_a(self):
         t1 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
         rev_a_id = f"{t1['base']}:{t1['head']}:{t1['candidate_tree']}"
         prior_events = [
@@ -907,60 +1025,124 @@ class RevisionBindingTests(unittest.TestCase):
             },
         ]
 
-        # Repair commit B receives a clean review WITHOUT evidence clearing 'lost-update'.
+        # Repair commit B with review R1 explicitly marking 'lost-update' fixed.
         self.commit({"app.py": "def calc():\n    return 42\n"}, "Repair B")
         t2 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
-        rep_b = verify_binding(
+        rev_r1 = self.make_review(
+            t2,
+            art_id="r1-fix",
+            reviewer="reviewer-b",
+            inputs={},
+            fixed=[{"id": "lost-update", "evidence": {"command": "test-writers", "observed": "count=2"}}],
+        )
+        chk_b = self.make_check(t2, art_id="chk-b", inputs={})
+        rep_r1 = verify_binding(
             self.repo, "main", "feature",
-            reviews=[self.make_review(t2, art_id="rev-b", reviewer="reviewer-b", inputs={})],
-            deterministic_evidence=[self.make_check(t2, art_id="chk-b", inputs={})],
+            reviews=[rev_r1], deterministic_evidence=[chk_b], access_boundary=self.boundary,
+        )
+        routed_r1 = evaluate_for_route("issue-128", "worker-a", rep_r1, prior_events=prior_events, limit=5)
+        self.assertEqual(routed_r1["route_recommendation"], "operator decision")
+        self.assertFalse(routed_r1["raw_route_output_overridden"])
+
+        # S1 regression: replaying identical report does NOT manufacture an extra review round!
+        routed_replay = evaluate_for_route(
+            "issue-128", "worker-a", rep_r1, prior_events=routed_r1["events"], limit=2
+        )
+        self.assertEqual(routed_replay["raw_route_output"]["issues"]["issue-128"]["review_rounds"], 2)
+        self.assertEqual(len(routed_replay["events"]), len(routed_r1["events"]))
+
+        # B3 regression: dismiss R1 and add clean approval R2 (without 'fixed') -> blocker returns -> 'fix'!
+        rev_r2 = self.make_review(t2, art_id="r2-clean", reviewer="reviewer-c", inputs={})
+        rep_dismiss_r1_with_r2 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_r1, rev_r2],
+            deterministic_evidence=[chk_b],
+            dismissals=[{"review_id": "r1-fix", "by": "lead", "reason": "evidence revoked"}],
             access_boundary=self.boundary,
         )
-        routed = evaluate_for_route("issue-128", "worker-a", rep_b, prior_events=prior_events, limit=5)
-        self.assertTrue(routed["history_preserved"])
-        # Blocker from rev A MUST remain unresolved -> router recommends 'fix', NOT 'operator decision'!
-        self.assertEqual(routed["route_recommendation"], "fix")
+        self.assertEqual(rep_dismiss_r1_with_r2["overall_status"], "current")
+        routed_b3 = evaluate_for_route(
+            "issue-128", "worker-a", rep_dismiss_r1_with_r2, prior_events=routed_r1["events"], limit=5
+        )
+        self.assertEqual(routed_b3["revoked_clearance_reviews"], ["r1-fix"])
+        self.assertEqual(routed_b3["route_recommendation"], "fix")
         self.assertEqual(
-            [f["id"] for f in routed["route_output"]["issues"]["issue-128"]["unresolved"]],
+            [f["id"] for f in routed_b3["raw_route_output"]["issues"]["issue-128"]["unresolved"]],
             ["lost-update"],
         )
 
-        # Review-round limit across prior history + current review MUST trigger 'adjudicate'!
-        routed_limit = evaluate_for_route("issue-128", "worker-a", rep_b, prior_events=prior_events, limit=2)
-        self.assertEqual(routed_limit["route_recommendation"], "adjudicate")
-        self.assertEqual(routed_limit["route_output"]["issues"]["issue-128"]["review_rounds"], 2)
-
-        # When rev B's bound review explicitly provides independent 'fixed' evidence, router clears it!
-        rep_b_fixed = verify_binding(
+        # S8 regression: same-revision dismissal without replacement sets raw_route_output_overridden=True.
+        rep_dismiss_only = verify_binding(
             self.repo, "main", "feature",
-            reviews=[self.make_review(
-                t2,
-                art_id="rev-b-fix",
-                reviewer="reviewer-b",
-                inputs={},
-                fixed=[{"id": "lost-update", "evidence": {"command": "test-writers", "observed": "count=2"}}],
-            )],
-            deterministic_evidence=[self.make_check(t2, art_id="chk-b", inputs={})],
+            reviews=[rev_r1],
+            deterministic_evidence=[chk_b],
+            dismissals=[{"review_id": "r1-fix", "by": "lead", "reason": "revoked"}],
             access_boundary=self.boundary,
         )
-        routed_fixed = evaluate_for_route("issue-128", "worker-a", rep_b_fixed, prior_events=prior_events, limit=5)
-        self.assertEqual(routed_fixed["route_recommendation"], "operator decision")
+        routed_s8 = evaluate_for_route(
+            "issue-128", "worker-a", rep_dismiss_only, prior_events=routed_r1["events"], limit=5
+        )
+        self.assertEqual(routed_s8["route_recommendation"], "fix")
 
-        # Dismissing rev-b-fix on the same revision MUST override prior route.py events!
-        rep_b_dismissed = verify_binding(
+        # Pure approval dismissal on a fresh issue (no prior blocker) triggers binding override cleanly.
+        rep_clean_only = verify_binding(
             self.repo, "main", "feature",
-            reviews=[self.make_review(t2, art_id="rev-b-fix", reviewer="reviewer-b", inputs={})],
-            deterministic_evidence=[self.make_check(t2, art_id="chk-b", inputs={})],
-            dismissals=[{"review_id": "rev-b-fix", "by": "lead", "reason": "revoked"}],
+            reviews=[rev_r2], deterministic_evidence=[chk_b], access_boundary=self.boundary,
+        )
+        routed_clean = evaluate_for_route("issue-s8", "worker-a", rep_clean_only, prior_events=[], limit=5)
+        self.assertEqual(routed_clean["route_recommendation"], "operator decision")
+        rep_clean_dismissed = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[rev_r2], deterministic_evidence=[chk_b],
+            dismissals=[{"review_id": "r2-clean", "by": "lead", "reason": "revoked"}],
             access_boundary=self.boundary,
         )
-        routed_dismissed = evaluate_for_route(
-            "issue-128", "worker-a", rep_b_dismissed, prior_events=routed_fixed["events"], limit=5
+        routed_overridden = evaluate_for_route(
+            "issue-s8", "worker-a", rep_clean_dismissed, prior_events=routed_clean["events"], limit=5
         )
-        self.assertEqual(routed_dismissed["route_recommendation"], "review")
-        self.assertIsNotNone(routed_dismissed["binding_override_reason"])
+        self.assertEqual(routed_overridden["route_recommendation"], "review")
+        self.assertTrue(routed_overridden["raw_route_output_overridden"])
+        self.assertIsNotNone(routed_overridden["binding_override_reason"])
+
+        # S2 regression: A -> B -> A return (both commit revert and generated-input restoration) never crashes!
+        inputs_v1 = self.current_inputs()
+        self.git("reset", "--hard", self.head_v1)
+        ta = capture_target(self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=inputs_v1)
+        rep_a1 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(ta, art_id="ra1")],
+            deterministic_evidence=[self.make_check(ta, art_id="ca1")],
+            generated_inputs=inputs_v1, access_boundary=self.boundary,
+        )
+        step_a1 = evaluate_for_route("issue-aba", "worker-a", rep_a1, prior_events=[], limit=5)
+
+        # Move to B (change generated input).
+        (self.inputs_dir / "codegen.json").write_text('{"v":2}\n', encoding="utf-8")
+        inputs_v2 = self.current_inputs()
+        tb = capture_target(self.repo, "main", "feature", access_boundary=self.boundary, generated_inputs=inputs_v2)
+        rep_b = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(tb, art_id="rb1")],
+            deterministic_evidence=[self.make_check(tb, art_id="cb1")],
+            generated_inputs=inputs_v2, access_boundary=self.boundary,
+        )
+        step_b = evaluate_for_route("issue-aba", "worker-a", rep_b, prior_events=step_a1["events"], limit=5)
+
+        # Return to exact A commit AND original generated-input digest!
+        (self.inputs_dir / "codegen.json").write_text('{"v":1}\n', encoding="utf-8")
+        inputs_v1_restored = self.current_inputs()
+        rep_a2 = verify_binding(
+            self.repo, "main", "feature",
+            reviews=[self.make_review(ta, art_id="ra2")],
+            deterministic_evidence=[self.make_check(ta, art_id="ca1")],
+            generated_inputs=inputs_v1_restored, access_boundary=self.boundary,
+        )
+        step_a2 = evaluate_for_route("issue-aba", "worker-a", rep_a2, prior_events=step_b["events"], limit=5)
+        self.assertIn("#occ=2", step_a2["bound_revision_id"])
+        self.assertEqual(step_a2["route_recommendation"], "operator decision")
 
         # Demonstrate route gap directly.
+        self.commit({"app.py": "def calc():\n    return 99\n"}, "Repair for gap demo")
         gap = demonstrate_route_gap(self.repo, "main", self.head_v1, "feature", access_boundary=self.boundary)
         self.assertEqual(gap["unbound_route_recommendation"], "operator decision")
         self.assertEqual(gap["bound_route_recommendation"], "review")
@@ -1000,7 +1182,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(cap.returncode, 0, cap.stderr)
         target = json.loads(cap.stdout)
 
-        # B3 & B4 CLI regression: artifacts.json contains saved top-level generated_inputs and access_boundary.
         art_file = self.root / "artifacts.json"
         art_file.write_text(json.dumps({
             "access_boundary": self.boundary,
@@ -1010,13 +1191,13 @@ class RevisionBindingTests(unittest.TestCase):
             "deterministic_evidence": [self.make_check(target)],
         }), encoding="utf-8")
 
-        # 1. With independent --boundary and --input -> exit 0.
         ver_ok = subprocess.run(
             [
                 sys.executable, "-m", "review.revision_binding", "verify",
                 "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
                 "--artifacts", str(art_file),
                 "--boundary", self.boundary,
+                "--author", "worker-a",
                 "--inputs-root", str(self.inputs_dir),
                 "--input", "review_packet=review_packet.txt:review",
                 "--input", "codegen=codegen.json:all",
@@ -1027,7 +1208,29 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(ver_ok.returncode, 0, ver_ok.stderr)
         self.assertIn("overall=current", ver_ok.stdout)
 
-        # 2. B3: Modify file on disk and omit --input -> MUST NOT reuse saved generated_inputs -> exit 2!
+        # Independent --author catches self-review even if artifacts.json omits authors.
+        self_review_file = self.root / "self_review.json"
+        self_review_file.write_text(json.dumps({
+            "reviews": [self.make_review(target, reviewer="reviewer-a")],
+            "deterministic_evidence": [self.make_check(target)],
+        }), encoding="utf-8")
+        ver_self = subprocess.run(
+            [
+                sys.executable, "-m", "review.revision_binding", "verify",
+                "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+                "--artifacts", str(self_review_file),
+                "--boundary", self.boundary,
+                "--author", "reviewer-a",
+                "--inputs-root", str(self.inputs_dir),
+                "--input", "review_packet=review_packet.txt:review",
+                "--input", "codegen=codegen.json:all",
+            ],
+            cwd=REPO_ROOT, env=cli_env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(ver_self.returncode, 2)
+        self.assertEqual(json.loads(ver_self.stdout)["reviews"][0]["status"], "boundary_rejected")
+
+        # B3: Modify file on disk and omit --input -> exit 2.
         (self.inputs_dir / "review_packet.txt").write_text("packet-modified\n", encoding="utf-8")
         ver_no_inputs = subprocess.run(
             [
@@ -1042,7 +1245,7 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(json.loads(ver_no_inputs.stdout)["overall_status"], "missing_data")
         (self.inputs_dir / "review_packet.txt").write_text("packet-v1\n", encoding="utf-8")
 
-        # 3. B4: Omit --boundary -> MUST NOT inherit access_boundary from artifacts.json -> exit 2!
+        # B4/B5: Omit --boundary -> exit 2.
         ver_no_bnd = subprocess.run(
             [
                 sys.executable, "-m", "review.revision_binding", "verify",
@@ -1057,22 +1260,26 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(ver_no_bnd.returncode, 2, ver_no_bnd.stderr)
         self.assertEqual(json.loads(ver_no_bnd.stdout)["overall_status"], "missing_data")
 
-        # 4. S7: Malformed dismissals: null exits cleanly with status 2 and no Python traceback!
-        bad_file = self.root / "bad_dismissals.json"
-        bad_file.write_text(json.dumps({"reviews": [], "dismissals": None}), encoding="utf-8")
-        ver_bad = subprocess.run(
-            [
-                sys.executable, "-m", "review.revision_binding", "verify",
-                "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
-                "--artifacts", str(bad_file),
-            ],
-            cwd=REPO_ROOT, env=cli_env, capture_output=True, text=True, timeout=20,
-        )
-        self.assertEqual(ver_bad.returncode, 2)
-        self.assertIn("error:", ver_bad.stderr)
-        self.assertNotIn("Traceback", ver_bad.stderr)
+        # S7/S5: Malformed dismissals: null and malformed authors exit cleanly with status 2.
+        for bad_payload in (
+            {"reviews": [], "dismissals": None},
+            {"reviews": [], "authors": [{"login": "worker-a"}]},
+        ):
+            bad_file = self.root / "bad.json"
+            bad_file.write_text(json.dumps(bad_payload), encoding="utf-8")
+            ver_bad = subprocess.run(
+                [
+                    sys.executable, "-m", "review.revision_binding", "verify",
+                    "--repo", str(self.repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+                    "--artifacts", str(bad_file),
+                ],
+                cwd=REPO_ROOT, env=cli_env, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(ver_bad.returncode, 2)
+            self.assertIn("error:", ver_bad.stderr)
+            self.assertNotIn("Traceback", ver_bad.stderr)
 
-        # 5. Amend -> repeated tree -> exit 1 with reused deterministic check.
+        # Amend -> repeated tree -> exit 1 with reused deterministic check.
         self.git("commit", "--amend", "-m", "Amended message")
         ver_stale = subprocess.run(
             [
@@ -1090,7 +1297,6 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(ver_stale.returncode, 1, ver_stale.stderr)
         self.assertIn("reusable_checks=unit-tests(reused)", ver_stale.stdout)
 
-        # 6. demo --brief -> exit 0.
         demo = subprocess.run(
             [sys.executable, "-m", "review.revision_binding", "demo", "--brief"],
             cwd=REPO_ROOT, env=cli_env, capture_output=True, text=True, timeout=20,

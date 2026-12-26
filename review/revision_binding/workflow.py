@@ -12,6 +12,7 @@ from .git_snapshot import GitUnavailable, ReadOnlyGitContext, capture_target, va
 from .inputs import normalize_generated_inputs
 
 _ROUTE_MODULE = None
+_RESERVED_COMPOSE_EXITS = (124, 126, 127)
 
 
 def _load_route_module():
@@ -28,7 +29,7 @@ def _load_route_module():
 
 
 def composition_manifest_digest(base_branch, branches, revisions):
-    """Hash the exact base branch, ordered composed branches, and all pinned OIDs."""
+    """Hash the exact base branch, ordered composed branches, and distinct pinned OIDs."""
     if not isinstance(base_branch, str) or not base_branch.strip():
         raise ValueError("base_branch must be a non-empty string")
     if not isinstance(branches, (list, tuple)) or len(branches) < 2:
@@ -47,6 +48,8 @@ def composition_manifest_digest(base_branch, branches, revisions):
         if not (valid_oid(oid, "sha1") or valid_oid(oid, "sha256")):
             raise ValueError(f"invalid commit OID for composition branch {name!r}")
         pinned[name] = oid
+    if len(set(pinned.values())) != len(ordered_names):
+        raise ValueError("composition base and branches must have distinct commit OIDs")
 
     payload = {
         "base": base_branch,
@@ -57,21 +60,54 @@ def composition_manifest_digest(base_branch, branches, revisions):
 
 
 def capture_composition_input(repo, base_branch, branches, *, name="composition-check"):
-    """Resolve current tips of base_branch and ordered branches in repo into a generated_input map.
+    """Resolve current local non-symbolic branch tips in repo into a generated_input map.
 
-    Pass the returned dict in ``verify_binding(..., generated_inputs=...)`` so any sibling
-    branch movement or merge-order change invalidates the bound composition report.
+    Matches review/composition/compose.py by resolving strictly under refs/heads/,
+    rejecting symbolic branches, and requiring distinct tips.
     """
     if not isinstance(base_branch, str) or not base_branch.strip():
         raise ValueError("base_branch must be a non-empty string")
     if not isinstance(branches, (list, tuple)) or len(branches) < 2:
         raise ValueError("branches must be an ordered list of at least two branch names")
-    with ReadOnlyGitContext(repo) as ctx:
-        revisions = {base_branch: ctx.resolve_commit(base_branch)}
-        for branch in branches:
-            revisions[branch] = ctx.resolve_commit(branch)
+    try:
+        with ReadOnlyGitContext(repo) as ctx:
+            revisions = {base_branch: ctx.resolve_local_branch(base_branch)}
+            for branch in branches:
+                revisions[branch] = ctx.resolve_local_branch(branch)
+    except GitUnavailable as exc:
+        raise ValueError(f"cannot capture composition input: {exc.detail}") from exc
     digest = composition_manifest_digest(base_branch, branches, revisions)
     return {f"compose_manifest:{name}": {"sha256": digest, "applies_to": "checks"}}
+
+
+def _validate_compose_status_contract(compose_report, branches):
+    """Validate compose_report status and exit/at/reason fields against compose.py's contract."""
+    status = compose_report.get("status")
+    exit_code = compose_report.get("exit")
+    at_branch = compose_report.get("at")
+    reason = compose_report.get("reason")
+
+    if status == "clean":
+        if type(exit_code) is not int or exit_code != 0:
+            raise ValueError("clean composition report must have integer exit == 0")
+        if at_branch is not None:
+            raise ValueError("clean composition report must not set 'at'")
+        return "passed"
+    if status == "failed":
+        if type(exit_code) is not int or exit_code <= 0 or exit_code in _RESERVED_COMPOSE_EXITS:
+            raise ValueError("failed composition report must have positive non-reserved integer exit")
+        return "failed"
+    if status == "conflict":
+        if not isinstance(at_branch, str) or at_branch not in branches:
+            raise ValueError("conflict composition report must name a branch in 'at'")
+        if exit_code is not None:
+            raise ValueError("conflict composition report must not set 'exit'")
+        return "failed"
+    if status == "inconclusive":
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("inconclusive composition report must provide a non-empty 'reason'")
+        return "inconclusive"
+    raise ValueError(f"unsupported composition report status: {status!r}")
 
 
 def bind_compose_report(
@@ -88,10 +124,9 @@ def bind_compose_report(
 ):
     """Convert a review/composition/compose.py JSON report into a revision-bound check artifact.
 
-    Independently computes the candidate tree for the report's pinned base/head in ``repo``,
-    requires an explicit boolean ``deterministic`` declaration for the operator-selected command,
-    and binds the full ordered branch composition manifest as a required check input so sibling
-    branch movement or merge-order changes invalidate the artifact.
+    Validates compose.py's output contract (including exit codes), verifies every pinned branch
+    commit exists in ``repo``, derives candidate_tree independently, requires an explicit bool
+    ``deterministic`` declaration, and binds the full ordered composition manifest digest.
     """
     if not isinstance(compose_report, dict):
         raise ValueError("compose_report must be a JSON object")
@@ -108,11 +143,11 @@ def bind_compose_report(
     if not isinstance(revisions, dict):
         raise ValueError("compose_report['revisions'] must be a JSON object")
 
+    outcome = _validate_compose_status_contract(compose_report, branches)
     manifest_digest = composition_manifest_digest(base_branch, branches, revisions)
     base_oid = revisions[base_branch]
     head_oid = revisions[head_branch]
 
-    # Independently verify all pinned commits exist in repo and derive candidate_tree for (base, head).
     try:
         with ReadOnlyGitContext(repo) as ctx:
             for branch_name in (base_branch, *branches):
@@ -125,15 +160,6 @@ def bind_compose_report(
                 candidate_tree = None
     except GitUnavailable as exc:
         raise ValueError(f"cannot bind compose report: {exc.detail}") from exc
-
-    status = compose_report.get("status")
-    outcome_map = {
-        "clean": "passed",
-        "failed": "failed",
-        "conflict": "failed",
-        "inconclusive": "inconclusive",
-    }
-    outcome = outcome_map.get(status, "unknown")
 
     bound_inputs = normalize_generated_inputs(generated_inputs, allow_scope=False)
     manifest_key = f"compose_manifest:{name}"
@@ -158,7 +184,7 @@ def bind_compose_report(
     return artifact
 
 
-def _bound_revision_id(target):
+def _bound_revision_token(target):
     rev_id = f"{target['base']}:{target['head']}:{target['candidate_tree']}"
     if target["generated_inputs"]:
         inputs_digest = sha256(
@@ -168,16 +194,38 @@ def _bound_revision_id(target):
     return rev_id
 
 
+def _strip_occurrence(rev_id):
+    return rev_id.split("#occ=", 1)[0]
+
+
+def _review_event_source_id(event_id, issue):
+    """Extract source review artifact ID from a projected rb-review event ID, or None."""
+    if not isinstance(event_id, str):
+        return None
+    prefix = f"rb-review:{issue}:"
+    if not event_id.startswith(prefix):
+        return None
+    rest = event_id[len(prefix):]
+    if "::" not in rest:
+        return None
+    _, review_id = rest.rsplit("::", 1)
+    return review_id or None
+
+
 def evaluate_for_route(issue, author, verification_report, *, prior_events, limit=5):
     """Project verified current evidence onto existing review/route.py history and run its router.
 
-    ``prior_events`` must be supplied (pass ``[]`` only for a new issue with no prior history)
-    so unresolved findings, previous review rounds, and adjudication history are preserved.
-    Stale, dismissed, missing-data, and boundary-rejected artifacts are never emitted as current
-    review or check events for the active bound revision.
+    - Preserves prior route.py events (unresolved findings, review rounds, adjudications).
+    - Idempotent across repeated evaluations of the same report via stable provenance event IDs.
+    - Supports returning to an earlier revision coordinate (A -> B -> A) via occurrence tokens.
+    - Revokes 'fixed' clearances from any previously projected review now marked dismissed.
+    - Exposes a single authoritative ``route_recommendation``; raw router output is labeled
+      ``raw_route_output`` with ``raw_route_output_overridden`` when binding overrides it.
     """
     if not isinstance(prior_events, (list, tuple)):
-        raise ValueError("prior_events must be a list of existing review/route.py events (use [] for a new issue)")
+        raise ValueError(
+            "prior_events must be a list of existing review/route.py events (use [] for a new issue)"
+        )
 
     target = verification_report["target"]
     if verification_report["git_status"] != "ok":
@@ -185,93 +233,115 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
             "issue": issue,
             "bound_revision_id": None,
             "history_preserved": True,
-            "route_recommendation": None,
+            "route_recommendation": verification_report["recommendation"],
             "route_reason": "target Git state unavailable or conflicted",
-            "events": list(prior_events),
-            "route_output": None,
+            "binding_override_reason": "target Git state unavailable or conflicted",
+            "revoked_clearance_reviews": [],
+            "events": [dict(ev) for ev in prior_events],
+            "raw_route_output": None,
+            "raw_route_output_overridden": True,
         }
 
-    rev_id = _bound_revision_id(target)
-    events = [dict(ev) for ev in prior_events]
-    used_ids = {ev.get("id") for ev in events if isinstance(ev, dict)}
+    dismissed_ids = {
+        rev["id"] for rev in verification_report["reviews"] if rev.get("status") == "dismissed"
+    }
+
+    # Reconstruct prior events, revoking 'fixed' clearances from any dismissed review artifact
+    # while preserving its review-round count and reported findings.
+    events = []
+    revoked_clearance_reviews = []
+    for raw_ev in prior_events:
+        ev = dict(raw_ev)
+        src_review_id = _review_event_source_id(ev.get("id"), issue)
+        if src_review_id in dismissed_ids and ev.get("kind") == "review" and ev.get("fixed"):
+            ev.pop("fixed", None)
+            if src_review_id not in revoked_clearance_reviews:
+                revoked_clearance_reviews.append(src_review_id)
+        events.append(ev)
+
+    seen_ids = {ev.get("id") for ev in events if isinstance(ev, dict)}
     minute = max((ev.get("minute", 0) for ev in events if isinstance(ev, dict)), default=0)
 
-    def next_id(prefix):
-        n = 1
-        while f"{prefix}-{n}" in used_ids:
-            n += 1
-        eid = f"{prefix}-{n}"
-        used_ids.add(eid)
-        return eid
-
     issue_events = [ev for ev in events if isinstance(ev, dict) and ev.get("issue") == issue]
-    started = any(ev.get("kind") == "started" for ev in issue_events)
-    if not started:
-        events.append({
-            "id": next_id("rb-start"),
-            "minute": minute,
-            "issue": issue,
-            "kind": "started",
-            "author": author,
-            "revision": rev_id,
-        })
-        minute += 1
+    prior_revs = [
+        ev["revision"] for ev in issue_events
+        if ev.get("kind") in ("started", "revised") and "revision" in ev
+    ]
+
+    base_token = _bound_revision_token(target)
+    if not prior_revs:
+        active_rev_id = base_token
+        start_id = f"rb-start:{issue}:{active_rev_id}"
+        if start_id not in seen_ids:
+            events.append({
+                "id": start_id,
+                "minute": minute,
+                "issue": issue,
+                "kind": "started",
+                "author": author,
+                "revision": active_rev_id,
+            })
+            seen_ids.add(start_id)
+            minute += 1
+    elif _strip_occurrence(prior_revs[-1]) == base_token:
+        # Same active revision coordinate -> reuse existing occurrence ID for idempotency.
+        active_rev_id = prior_revs[-1]
     else:
-        prior_revs = [
-            ev["revision"] for ev in issue_events
-            if ev.get("kind") in ("started", "revised") and "revision" in ev
-        ]
-        if not prior_revs or prior_revs[-1] != rev_id:
+        prior_count = sum(1 for r in prior_revs if _strip_occurrence(r) == base_token)
+        active_rev_id = base_token if prior_count == 0 else f"{base_token}#occ={prior_count + 1}"
+        revise_id = f"rb-revise:{issue}:{active_rev_id}"
+        if revise_id not in seen_ids:
             minute += 1
             events.append({
-                "id": next_id("rb-revise"),
+                "id": revise_id,
                 "minute": minute,
                 "issue": issue,
                 "kind": "revised",
                 "author": author,
-                "revision": rev_id,
+                "revision": active_rev_id,
             })
+            seen_ids.add(revise_id)
             minute += 1
 
-    # Emit check outcome for the bound revision only when verified.
+    # Emit check outcome for the bound revision only when verified, idempotently.
     det_status = verification_report["deterministic_status"]
-    if det_status == "negative":
-        events.append({
-            "id": next_id("rb-check"),
-            "minute": minute,
-            "issue": issue,
-            "kind": "failed",
-            "revision": rev_id,
-        })
-        minute += 1
-    elif det_status == "current":
-        events.append({
-            "id": next_id("rb-check"),
-            "minute": minute,
-            "issue": issue,
-            "kind": "passed",
-            "revision": rev_id,
-        })
-        minute += 1
+    if det_status in ("negative", "current"):
+        check_kind = "failed" if det_status == "negative" else "passed"
+        check_id = f"rb-check:{issue}:{active_rev_id}:{check_kind}"
+        if check_id not in seen_ids:
+            minute += 1
+            events.append({
+                "id": check_id,
+                "minute": minute,
+                "issue": issue,
+                "kind": check_kind,
+                "revision": active_rev_id,
+            })
+            seen_ids.add(check_id)
 
-    # Only emit current positive reviews if review_status itself is not missing_data.
+    # Emit current bound reviews idempotently using stable provenance event IDs.
     allow_positive_reviews = verification_report["review_status"] in ("current", "negative")
     for rev in verification_report["reviews"]:
+        ev_id = f"rb-review:{issue}:{active_rev_id}::{rev['id']}"
+        if ev_id in seen_ids:
+            continue
         if rev["status"] == "current_positive" and allow_positive_reviews:
+            minute += 1
             event = {
-                "id": next_id(f"rb-rev-{rev['id']}"),
+                "id": ev_id,
                 "minute": minute,
                 "issue": issue,
                 "kind": "review",
                 "reviewer": rev["reviewer"],
-                "revision": rev_id,
+                "revision": active_rev_id,
                 "findings": list(rev["findings"]) if rev.get("findings") else [],
             }
             if rev.get("fixed"):
                 event["fixed"] = list(rev["fixed"])
             events.append(event)
-            minute += 1
+            seen_ids.add(ev_id)
         elif rev["status"] == "current_negative":
+            minute += 1
             findings = list(rev["findings"]) if rev.get("findings") else [{
                 "id": f"review-{rev['id']}-changes-requested",
                 "severity": "blocker",
@@ -279,28 +349,25 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
                 "claim": "Current bound review requested changes",
             }]
             event = {
-                "id": next_id(f"rb-rev-{rev['id']}"),
+                "id": ev_id,
                 "minute": minute,
                 "issue": issue,
                 "kind": "review",
                 "reviewer": rev["reviewer"],
-                "revision": rev_id,
+                "revision": active_rev_id,
                 "findings": findings,
             }
             if rev.get("fixed"):
                 event["fixed"] = list(rev["fixed"])
             events.append(event)
-            minute += 1
+            seen_ids.add(ev_id)
 
     route_mod = _load_route_module()
-    routed = route_mod.route(events, limit=limit)
-    issue_summary = routed["issues"][issue]
+    raw_routed = route_mod.route(events, limit=limit)
+    issue_summary = raw_routed["issues"][issue]
     recommendation = issue_summary["recommendation"]
     reason = issue_summary["reason"]
     binding_override_reason = None
-    # route.py has no event kind to revoke a previously recorded review or check on the
-    # same revision (for example, a dismissed review). Never allow 'operator decision'
-    # unless both revision-binding verification and route.py history agree.
     if (
         recommendation == "operator decision"
         and verification_report["overall_status"] != "current"
@@ -313,13 +380,15 @@ def evaluate_for_route(issue, author, verification_report, *, prior_events, limi
         reason = binding_override_reason
     return {
         "issue": issue,
-        "bound_revision_id": rev_id,
+        "bound_revision_id": active_rev_id,
         "history_preserved": True,
         "route_recommendation": recommendation,
         "route_reason": reason,
         "binding_override_reason": binding_override_reason,
+        "revoked_clearance_reviews": revoked_clearance_reviews,
         "events": events,
-        "route_output": routed,
+        "raw_route_output": raw_routed,
+        "raw_route_output_overridden": binding_override_reason is not None,
     }
 
 

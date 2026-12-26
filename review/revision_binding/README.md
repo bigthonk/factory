@@ -45,44 +45,47 @@ against unbound [route.py](../route.py), and a rebase onto a moved base.
    Attach the exact 40-character (SHA-1) or 64-character (SHA-256) object IDs and
    SHA-256 generated input digests to each review and check artifact. For a
    [composition check](../composition/README.md), use `bind_compose_report()`
-   with an explicit `deterministic=True|False` declaration and pass live branch
-   tips via `capture_composition_input()` during verification so sibling branch
-   movement or merge-order changes invalidate the composition result.
+   with an explicit `deterministic=True|False` declaration and pass live local
+   branch tips via `capture_composition_input()` during verification so sibling
+   branch deletion, movement, or merge-order changes invalidate the composition
+   result.
 
 2. **Verify historical artifacts against independent live observations.**
    The artifacts file holds only historical records (`reviews`,
-   `deterministic_evidence`, `dismissals`, `authors`). Current `--boundary` and
-   current `--input` observations must be supplied independently on the command
-   line so an artifact file cannot validate itself:
+   `deterministic_evidence`, `dismissals`, optional `authors`). Current
+   `--boundary`, current `--input` observations, and trusted `--author`
+   identities should be supplied independently on the command line so an
+   artifact file cannot validate itself or omit an author:
 
    ```sh
    python3 -m review.revision_binding verify \
      --repo . --base refs/heads/main --head refs/heads/feature \
      --artifacts artifacts.json \
      --boundary org/repo \
+     --author worker-a \
      --inputs-root ./build/generated \
      --input review_packet=review_packet.txt:review \
      --input schema_lock=schema_lock.json:all \
      --brief
    ```
 
-   Example synthetic `artifacts.json`:
+   Schema structure of `artifacts.json` (placeholder OIDs and SHA-256 digests
+   shown for illustration only; replace with outputs from `capture`):
 
    ```json
    {
-     "authors": ["worker-a"],
      "reviews": [
        {
          "id": "rev-1",
          "reviewer": "reviewer-a",
          "verdict": "approved",
          "access_boundary": "org/repo",
-         "base": "1111111111111111111111111111111111111111",
-         "head": "2222222222222222222222222222222222222222",
-         "candidate_tree": "3333333333333333333333333333333333333333",
+         "base": "<40-or-64-hex-base-commit-oid>",
+         "head": "<40-or-64-hex-head-commit-oid>",
+         "candidate_tree": "<40-or-64-hex-candidate-tree-oid>",
          "generated_inputs": {
-           "review_packet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-           "schema_lock": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+           "review_packet": "<64-hex-sha256>",
+           "schema_lock": "<64-hex-sha256>"
          }
        }
      ],
@@ -94,11 +97,11 @@ against unbound [route.py](../route.py), and a rebase onto a moved base.
          "binding_scope": "candidate_tree",
          "outcome": "passed",
          "access_boundary": "org/repo",
-         "base": "1111111111111111111111111111111111111111",
-         "head": "2222222222222222222222222222222222222222",
-         "candidate_tree": "3333333333333333333333333333333333333333",
+         "base": "<40-or-64-hex-base-commit-oid>",
+         "head": "<40-or-64-hex-head-commit-oid>",
+         "candidate_tree": "<40-or-64-hex-candidate-tree-oid>",
          "generated_inputs": {
-           "schema_lock": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+           "schema_lock": "<64-hex-sha256>"
          }
        }
      ],
@@ -106,26 +109,89 @@ against unbound [route.py](../route.py), and a rebase onto a moved base.
    }
    ```
 
+   End-to-end runnable offline snippet (materializes a synthetic repo, captures
+   exact coordinates, writes matching `artifacts.json`, and verifies to exit `0`):
+
+   ```sh
+   python3 - <<'PY'
+   import json, os, subprocess, sys, tempfile
+   from pathlib import Path
+
+   with tempfile.TemporaryDirectory() as td:
+       root = Path(td).resolve()
+       repo, gen = root / "repo", root / "gen"
+       repo.mkdir(); gen.mkdir()
+       (gen / "packet.txt").write_text("v1\n", encoding="utf-8")
+       env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+       for cmd in (
+           ["git", "init", "-b", "main", "--template="],
+           ["git", "config", "user.name", "Synthetic"],
+           ["git", "config", "user.email", "synthetic@example.invalid"],
+       ):
+           subprocess.check_call(cmd, cwd=repo, env=env)
+       (repo / "a.txt").write_text("base\n", encoding="utf-8")
+       subprocess.check_call(["git", "add", "."], cwd=repo, env=env)
+       subprocess.check_call(["git", "commit", "-m", "Base"], cwd=repo, env=env)
+       subprocess.check_call(["git", "checkout", "-b", "feature"], cwd=repo, env=env)
+       (repo / "a.txt").write_text("patch\n", encoding="utf-8")
+       subprocess.check_call(["git", "add", "."], cwd=repo, env=env)
+       subprocess.check_call(["git", "commit", "-m", "Patch"], cwd=repo, env=env)
+
+       cap = subprocess.check_output(
+           [sys.executable, "-m", "review.revision_binding", "capture",
+            "--repo", str(repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+            "--boundary", "synthetic/example", "--inputs-root", str(gen),
+            "--input", "packet=packet.txt:all"],
+           text=True,
+       )
+       t = json.loads(cap)
+       digests = {k: v["sha256"] for k, v in t["generated_inputs"].items()}
+       art = root / "artifacts.json"
+       art.write_text(json.dumps({
+           "reviews": [{"id": "r1", "reviewer": "reviewer-a", "verdict": "approved",
+                        "access_boundary": "synthetic/example", "base": t["base"],
+                        "head": t["head"], "candidate_tree": t["candidate_tree"],
+                        "generated_inputs": digests}],
+           "deterministic_evidence": [{"id": "c1", "name": "unit-tests", "deterministic": True,
+                        "binding_scope": "candidate_tree", "outcome": "passed",
+                        "access_boundary": "synthetic/example", "base": t["base"],
+                        "head": t["head"], "candidate_tree": t["candidate_tree"],
+                        "generated_inputs": digests}],
+           "dismissals": [],
+       }), encoding="utf-8")
+       subprocess.check_call(
+           [sys.executable, "-m", "review.revision_binding", "verify",
+            "--repo", str(repo), "--base", "refs/heads/main", "--head", "refs/heads/feature",
+            "--artifacts", str(art), "--boundary", "synthetic/example",
+            "--author", "worker-a", "--inputs-root", str(gen),
+            "--input", "packet=packet.txt:all", "--brief"],
+       )
+   PY
+   ```
+
    Exit codes distinguish verified outcomes from missing data:
    - `0`: `overall_status == "current"` (current bound review and current deterministic checks; ready for operator decision under local policy).
    - `1`: `overall_status` is `refresh_required`, `negative`, or `conflict` (evidence is stale/dismissed, a current check/review is negative, or the merge conflicts).
-   - `2`: `overall_status == "missing_data"` or CLI usage error (incomplete binding, missing generated input digest, ambiguous ref, inconclusive check, shallow/partial repo, custom merge driver, or unrelated histories).
+   - `2`: `overall_status == "missing_data"` or CLI usage error (incomplete binding, missing access boundary, missing generated input digest, ambiguous ref, inconclusive check, shallow/partial repo, custom merge driver, or unrelated histories).
 
 3. **Project verified current evidence onto existing [route.py](../route.py) history.**
    `route.py` treats `revision` as an opaque string, so reusing a logical label
    across a repair, rebase, or force push allows an old-head approval to reach
    `operator decision`. `evaluate_for_route(..., prior_events=...)` preserves the
    issue's existing `route.py` event stream (retaining unresolved findings,
-   review rounds, and adjudication limits), appends a `revised` event keyed by
-   `base:head:candidate_tree[:inputs=<sha256>]`, and emits only verified-current
-   review and check events so `route.py` recommends `review`, `check`, `fix`, or
-   `adjudicate` appropriately.
+   review rounds, and adjudication limits), uses stable provenance event IDs for
+   idempotent replay, assigns occurrence suffixes when returning to an earlier
+   revision coordinate (`A -> B -> A`), revokes `fixed` clearances from any
+   previously projected review that has since been dismissed, and exposes a
+   single authoritative `route_recommendation` alongside diagnostic
+   `raw_route_output` and `raw_route_output_overridden`.
 
 ## What stays valid vs what must repeat
 
 | Artifact type | Binding rule | Repeated tree (new `head`, same `candidate_tree`) | Changed `base` only (same `candidate_tree`) | Changed `candidate_tree` | Changed generated input | Dismissed |
 | --- | --- | --- | --- | --- | --- | --- |
-| Independent review | Exact `base`, `head`, `candidate_tree`, applicable `generated_inputs`, active state | **Must repeat** (`stale`, `repeated_tree_with_new_head`). No old-head approval counts as current. | **Must repeat** (`stale`) | **Must repeat** (`stale`) | **Must repeat** (`stale`) | **Must repeat** (`dismissed`) |
+| Independent review | Exact `base`, `head`, `candidate_tree`, applicable `generated_inputs`, active state, zero in-scope blocking findings | **Must repeat** (`stale`, `repeated_tree_with_new_head`). No old-head approval counts as current. | **Must repeat** (`stale`) | **Must repeat** (`stale`) | **Must repeat** (`stale`) | **Must repeat** (`dismissed`) |
 | Deterministic check (`candidate_tree` scope, `deterministic: true`) | Exact `candidate_tree` + applicable `generated_inputs` | **Remains valid** (`current_valid`, `reused_across_revision_change: true`) | **Remains valid** (`current_valid`, `reused_across_revision_change: true`) | **Must refresh** (`stale`) | **Must refresh** if applicable input changed; otherwise remains valid | N/A |
 | Deterministic check (`revision` scope, e.g. DCO or `compose.py`) | Exact `base`, `head`, `candidate_tree` + applicable `generated_inputs` | **Must refresh** (`stale`) | **Must refresh** (`stale`) | **Must refresh** (`stale`) | **Must refresh** if applicable input changed | N/A |
 | Deterministic check (`head_tree` scope, `deterministic: true`) | `head_tree == candidate_tree` + applicable `generated_inputs` | **Remains valid** only when `head_tree == candidate_tree` | **Remains valid** only when `head_tree == candidate_tree` | **Must refresh** (`stale`) | **Must refresh** if applicable input changed | N/A |
@@ -135,22 +201,27 @@ Exact-current non-deterministic passing checks are recorded separately under
 `current_non_deterministic_evidence` (`reusable: false`) and never appear under
 `reusable_deterministic_evidence` or satisfy `deterministic_status == "current"`
 alone. Same-name checks with incompatible `(deterministic, binding_scope)`
-definitions cannot supersede one another and fail closed as `missing_data`.
+definitions cannot supersede one another, and a passing check never masks a
+same-name `missing_data` check.
 
 ## Missing data vs negative result
 
-- **`negative`** (`current_negative`): a current, exact-bound review explicitly
-  returned `changes_requested` (or unresolved blocking findings), or a current
-  check explicitly returned `failed`.
+Aggregate precedence is consistent across reviews, checks, and generated inputs:
+`conflict` / `negative` > `missing_data` > `refresh_required` > `current` (all
+independent stale/changed/missing reasons are preserved in the report).
+
+- **`negative`** (`current_negative`): a current, exact-bound review returned
+  `changes_requested`, reported in-scope `blocker`/`should-fix` findings (even
+  with `verdict: "approved"`), or declared `unresolved_findings > 0`; or a
+  current check returned `failed`.
 - **`missing_data`**: no usable review or deterministic check exists, an
   artifact omits or abbreviates required OIDs, an incomplete review artifact
   cannot be ruled out alongside an approval, a bound generated input digest is
-  missing from independent current observations, an artifact declares an access
-  boundary while no target boundary was supplied, a check returned
-  `inconclusive`/`pending`/`missing`/`unknown`, same-name checks disagree or
-  change definition, or the Git repository is shallow, partial/promisor,
-  configured with custom merge drivers, has ambiguous refs, or has unrelated
-  histories.
+  missing from independent current observations, either the target or artifact
+  omits `access_boundary`, a check returned `inconclusive`/`pending`/`missing`/`unknown`,
+  same-name checks disagree or have incompatible definitions or incomplete peers,
+  or the Git repository is shallow, partial/promisor, configured with custom
+  merge drivers, has ambiguous refs, or has unrelated histories.
 - **`refresh_required`**: complete artifacts exist, none are negative or missing
   data, and at least one review is `stale`/`dismissed` or a check must be re-run.
 - **`conflict`**: `base` and `head` cannot merge cleanly (`candidate_tree` is null
@@ -158,18 +229,23 @@ definitions cannot supersede one another and fail closed as `missing_data`.
 
 ## Access boundaries and read-only guarantees
 
-- **Boundary isolation:** Boundary-bearing artifacts require an independently
-  supplied target `access_boundary` (`--boundary` on the CLI). Mismatched
-  boundaries are classified `boundary_rejected`; missing artifact or target
-  boundaries are classified `missing_data`.
-- **Independent reviewer check:** When `authors` are provided, a review whose
-  normalized `reviewer` identity matches an author is classified
-  `boundary_rejected` (`non_independent_reviewer`).
-- **Contained input hashing:** `hash_generated_inputs()` rejects symlinks on
-  `inputs_root` and its ancestors, opens `inputs_root` and every relative
-  component with `O_NOFOLLOW` descriptor traversal, validates `S_ISREG` on the
-  opened descriptor, and rejects absolute paths, `..`, `.git` components, and
-  files over 16 MiB.
+- **Boundary isolation:** Both an independently supplied target
+  `access_boundary` (`--boundary` on the CLI) and a matching artifact
+  `access_boundary` are required. Mismatched boundaries are classified
+  `boundary_rejected`; missing target or artifact boundaries are classified
+  `missing_data`.
+- **Independent reviewer check:** Author identities should be supplied
+  independently via `--author` on the CLI (authors listed in `artifacts.json`
+  are validated and unioned, but should not be trusted as the sole source when
+  the artifact file is untrusted). Malformed author entries raise an error
+  rather than silently disabling independence checks. A review whose normalized
+  `reviewer` identity matches an author is classified `boundary_rejected`
+  (`non_independent_reviewer`).
+- **Contained input hashing:** `hash_generated_inputs()` traverses every
+  component of `inputs_root` and each relative path via `dir_fd` with
+  `O_NOFOLLOW`, opens leaf files with `O_NOFOLLOW | O_NONBLOCK` (preventing
+  FIFO/named-pipe hangs), validates `S_ISREG` on the opened descriptor, and
+  rejects `..`, absolute paths, `.git` components, and files over 16 MiB.
 - **Read-only Git inspection:** Object and ref commands execute from a temporary
   directory using `--git-dir` and a temporary `GIT_OBJECT_DIRECTORY` backed by
   `info/alternates`, with disabled user/system config, hooks, fsmonitor, and Git

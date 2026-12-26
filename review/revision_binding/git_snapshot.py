@@ -298,6 +298,29 @@ class ReadOnlyGitContext:
         _, oid = matches[0]
         return self._peel_commit(oid, rev)
 
+    def resolve_local_branch(self, branch_name):
+        """Resolve an exact local non-symbolic branch under refs/heads/ (matches compose.py)."""
+        if (
+            not isinstance(branch_name, str)
+            or not branch_name
+            or branch_name != branch_name.strip()
+            or branch_name.startswith("-")
+            or branch_name.startswith("refs/")
+            or any(ch in branch_name for ch in ("\x00", " ", "\t", "\n", "\r", "~", "^", ":", "@{", ".."))
+        ):
+            raise GitUnavailable("invalid_branch", f"invalid local branch name: {branch_name!r}")
+        ref = "refs/heads/" + branch_name
+        fmt_ok = self._git("check-ref-format", ref, check=False)
+        if fmt_ok.returncode != 0:
+            raise GitUnavailable("invalid_branch", f"invalid local branch name: {branch_name!r}")
+        sym = self._git("symbolic-ref", "-q", ref, check=False)
+        if sym.returncode == 0:
+            raise GitUnavailable("symbolic_branch", f"symbolic branch is unsupported: {branch_name}")
+        oid = self._exact_ref_oid(ref)
+        if oid is None or not self.commit_exists(oid):
+            raise GitUnavailable("missing_local_branch", f"local branch unavailable: {branch_name}")
+        return oid
+
     def commit_exists(self, oid):
         if not valid_oid(oid, self.object_format):
             return False

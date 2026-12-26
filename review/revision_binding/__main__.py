@@ -84,13 +84,16 @@ def _cmd_capture(args):
 
 
 def _cmd_verify(args):
-    # Current generated inputs and access boundary MUST come independently from CLI options,
-    # never from the historical artifacts JSON file being verified.
+    # Current generated inputs, access boundary, and --author flags come independently from CLI.
     gen_inputs = _load_generated_inputs(args)
     with Path(args.artifacts).open(encoding="utf-8") as stream:
         payload = json.load(stream, object_pairs_hook=_unique_json_pairs)
     if not isinstance(payload, dict):
         raise ValueError("artifacts file must contain a JSON object")
+    file_authors = payload["authors"] if "authors" in payload else []
+    if not isinstance(file_authors, list):
+        raise ValueError("artifacts 'authors' must be a list of non-empty strings")
+    authors = list(file_authors) + list(args.author or [])
     report = verify_binding(
         args.repo,
         args.base,
@@ -102,7 +105,7 @@ def _cmd_verify(args):
         dismissals=payload["dismissals"] if "dismissals" in payload else [],
         generated_inputs=gen_inputs,
         access_boundary=args.boundary,
-        authors=payload["authors"] if "authors" in payload else [],
+        authors=authors,
     )
     if args.brief:
         print(_format_brief(report))
@@ -300,6 +303,7 @@ def main(argv=None):
     ver.add_argument("--head", required=True, help="Unambiguous head revision, full ref, or commit OID")
     ver.add_argument("--artifacts", required=True, help="JSON file with historical reviews, deterministic_evidence, dismissals")
     ver.add_argument("--boundary", default=None, help="Independent target access boundary identifier")
+    ver.add_argument("--author", action="append", help="Independent author identity (repeatable)")
     ver.add_argument("--inputs-root", default=None, help="Contained non-symlink root directory for generated inputs")
     ver.add_argument("--input", action="append", help="Current generated input as NAME=RELPATH[:all|review|checks]")
     ver.add_argument("--brief", action="store_true", help="Print a concise one-line summary")
