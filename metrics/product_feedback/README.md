@@ -17,7 +17,7 @@ python3 -m unittest discover -s metrics/product_feedback
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 50 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
+The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 57 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
 
 ## What the sample shows
 
@@ -46,7 +46,7 @@ python3 -m metrics.product_feedback --project p1 --digest \
 
 5. Look up the cited rows in your own files, starting with the first group. Decide yourself whether to open an issue, and write it from what you verified.
 
-`--as-of` sets the last capture minute to include. `--top` sets how many groups Markdown shows. Long lists are cut after five rows with a note. `--format json` prints everything.
+`--as-of` sets the last capture minute to include. `--top` sets how many groups Markdown shows. Lists of failures, issues and row numbers are cut after five with a note. `--format json` prints everything.
 
 To try the exporter path on synthetic logs:
 
@@ -68,7 +68,7 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 | `used` | `issue`, `attempt`, `stage`, `capability` | The attempt used this capability, whether or not it failed. Needed for a denominator. |
 | `cause` | `issue`, `failure`, `cause`, `basis`, `evidence`, `by` | An assessment of why it happened on this issue. |
 | `client` | `issue`, `attempt`, `client` | Which client ran the attempt. |
-| `abandoned` | `issue` | Someone gave the issue up. A later attempt reopens it. |
+| `abandoned` | `issue` | Someone gave the issue up. A later attempt or completed delivery overrides it. |
 
 - **Stages** are `claim`, `prepare`, `lookup`, `work`, `check`, `review`, `handoff` and `land`.
 - **Capabilities** are `search`, `read`, `links`, `write`, `access`, `client`, `workspace`, `build`, `review`, `repository` and `other`.
@@ -81,7 +81,7 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 
 ## How to read it
 
-**An issue counts once per failure**, whatever its retries, clients or repeated rows. Only accepted and abandoned issues are ranked. A delivery that was later reopened still counts as accepted.
+**An issue counts once per failure**, whatever its retries, clients or repeated rows. Only accepted and abandoned issues are ranked. A delivery that was later reopened still counts as accepted, unless someone then abandoned it.
 
 **Each closed issue falls in one column.**
 
@@ -89,14 +89,14 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 | --- | --- |
 | Affected | Recorded the failure |
 | Clear | Used the capability, has complete records and did not record the failure. Listed as a counterexample. |
-| Incomplete | Used the capability, but a failure list, lookup or review is missing, or a check or attempt failed and no record ties that to a named failure |
+| Incomplete | Used the capability, but an assignment, failure list, lookup or review is missing, or a check, attempt or review finding has no record tying it to a named failure |
 | Use unknown | Has no record of using the capability |
 
 Checks name a change and never a failure, so an issue with a failed check is never a counterexample. An attempt without memory needs no lookup.
 
 "3 of 5 known results" is affected out of affected plus clear. Failures are recorded more reliably than successes, so treat it as an upper-leaning figure and never as a failure rate.
 
-**A cause stays unknown** unless someone other than the issue's worker cites evidence from outside the inputs. Retries, failed checks, findings, changes and anything else the inputs name are symptoms and never enough. It also stays unknown if assessments disagree or no record says who did the work. The reason is printed.
+**A cause stays unknown** unless someone other than the issue's worker cites evidence from outside the inputs. Retries, failed checks, findings, changes and anything else the inputs name are symptoms and never enough. It also stays unknown if assessments disagree or an attempt has no recorded worker. The reason is printed.
 
 **Groups are ranked by their strongest single failure**, so unrelated failures never add up to a pattern:
 
@@ -114,6 +114,7 @@ Within a tier, more supporting issues rank first, then more affected issues. Fix
 ## Limits
 
 - The tool cannot check that cited evidence exists, that a label is right or that an assessor is independent. It compares names, so give each person and worker one name everywhere.
+- Each issue is assessed separately. If one reproduction is cited on two issues it supports both, so cite what was observed on each.
 - A failure that nobody named is invisible, apart from the counts under **What is missing**. A worker's empty failure list is taken at its word.
 - The job log is assumed to hold the full history, as the handoff audit requires.
 - Attempts are not a random sample. Clients, models and tasks differ, so a pattern across two clients does not show that either one, or the product, is at fault.

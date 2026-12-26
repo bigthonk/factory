@@ -87,5 +87,5 @@ Rework on these issues, whatever the reason: retries 4 (1 recorded), revisions r
 ## What is missing
 
 - Closed issues with no named failure: 1 with complete records, 1 without. Only the first group is a negative result.
-- Closed issues with a failed check or attempt that no record ties to a named failure: 5.
+- Closed issues with a failed check, failed attempt or review finding that no record ties to a named failure: 5.
 - Open issues with a named failure, not ranked yet: 1.

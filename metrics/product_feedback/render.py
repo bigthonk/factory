@@ -12,7 +12,7 @@ REASONS = {
     "contested": "assessments disagree",
     "symptoms_only": "only symptoms cited",
     "self_assessed": "assessed by its own worker",
-    "worker_unknown": "no record of who did the work",
+    "worker_unknown": "a worker is not recorded",
 }
 GAPS = {
     "memory_rows_without_an_attempt": "Memory rows with no matching attempt",
@@ -24,13 +24,18 @@ GAPS = {
 }
 
 
-ROWS = 5  # issues and failures listed per section; the JSON output has them all
+ROWS = 5  # failures, issues and row numbers listed at each place; the JSON output has them all
 
 
 def cut(rows, what):
     """Return the first rows and a note on the rest."""
     more = len(rows) - ROWS
     return rows[:ROWS], [f"{more} more {what} in the JSON output.", ""] if more > 0 else []
+
+
+def some(values):
+    more = len(values) - ROWS
+    return ", ".join(map(str, values[:ROWS])) + (f" and {more} more" if more > 0 else "")
 
 
 def title(group):
@@ -50,7 +55,7 @@ def reference(row):
         cause += f" ({REASONS[row['reason']]})"
     elif row["basis"]:
         cause += f" ({', '.join(row['basis'])})"
-    where = "; ".join(f"{s} {', '.join(map(str, n))}" for s, n in row["rows"].items())
+    where = "; ".join(f"{s} {some(n)}" for s, n in row["rows"].items())
     return [row["issue"], row["outcome"], cause, where]
 
 
@@ -67,9 +72,7 @@ def failure_lines(row):
            f"revisions requested in review {show_known(work['requested_revisions'])}, "
            f"failed checks {work['failed_checks']}, reviews {work['reviews']}, reopened {work['reopened']}.")
     if row["counterexamples"]:
-        shown, more = row["counterexamples"][:ROWS], len(row["counterexamples"]) - ROWS
-        yield (f"Counterexamples, clear of this failure: {', '.join(shown)}"
-               + (f" and {more} more." if more > 0 else "."))
+        yield f"Counterexamples, clear of this failure: {some(row['counterexamples'])}."
 
 
 def to_markdown(report, top=5):
@@ -105,7 +108,7 @@ def to_markdown(report, top=5):
     lines += ["## What is missing", "",
               f"- Closed issues with no named failure: {closed['recorded_without_failure']} with complete records, "
               f"{closed['incomplete_without_failure']} without. Only the first group is a negative result.",
-              f"- Closed issues with a failed check or attempt that no record ties to a named failure: {closed['unnamed_failure']}."]
+              f"- Closed issues with a failed check, failed attempt or review finding that no record ties to a named failure: {closed['unnamed_failure']}."]
     if report["open_with_a_named_failure"]:
         lines.append(f"- Open issues with a named failure, not ranked yet: {report['open_with_a_named_failure']}.")
     lines += [f"- {text}: {report['gaps'][k]}." for k, text in GAPS.items() if report["gaps"][k]]

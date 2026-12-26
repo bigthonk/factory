@@ -208,6 +208,30 @@ class Outcomes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "labels row 2"):
             self.log.report()
 
+    def test_a_later_delivery_outlives_an_earlier_abandonment(self):
+        self.log.add("labels", "abandoned", "a")
+        self.log.accept("a")
+        self.assertEqual(self.log.report()["issues"]["accepted"], 1)
+        self.log.clock += 1
+        self.log.add("events", "reopened", "a")
+        self.assertEqual(self.log.report()["issues"]["accepted"], 1)
+        # Given up again after the reopen, then delivered and reopened once more.
+        self.log.clock += 1
+        self.log.labels[-1] = dict(self.log.labels[-1], minute=self.log.clock)
+        self.assertEqual(self.log.report()["issues"]["abandoned"], 1)
+        self.log.clock += 1
+        self.log.add("events", "accepted", "a", changes=["a-change"])
+        self.log.add("events", "reopened", "a")
+        self.assertEqual(self.log.report()["issues"]["accepted"], 1)
+
+    def test_abandoning_an_acceptance_that_stood_then_is_refused(self):
+        self.log.accept("a")
+        self.log.add("labels", "abandoned", "a")
+        self.log.clock += 1
+        self.log.add("events", "reopened", "a")
+        with self.assertRaisesRegex(ValueError, "labels row 2"):
+            self.log.report()
+
     def test_capture_cutoff(self):
         self.log.accept("a")
         self.log.memory[-1]["captured"] = 50
@@ -263,10 +287,12 @@ class Causes(unittest.TestCase):
         for row in self.log.memory:
             if row.get("worker") == "worker-a":
                 row["worker"] = "lookup-denied"
-        self.log.cause("a", by="lookup-denied")
-        project = digest(dict(events=self.log.events, memory=self.log.memory, audit=[]))
-        group = build(project, self.log.labels, digest="p1")["ranking"][0]
-        self.assertEqual(group["failures"][0]["references"][0]["reason"], "self_assessed")
+        project, plain = digest(dict(events=self.log.events, memory=self.log.memory, audit=[])), self.log.labels
+        for by in ("lookup-denied", opaque("p1", "lookup-denied")):
+            self.log.labels = plain[:]
+            self.log.cause("a", by=by)
+            group = build(project, self.log.labels, digest="p1")["ranking"][0]
+            self.assertEqual(group["failures"][0]["references"][0]["reason"], "self_assessed")
 
     def test_later_rows_do_not_change_an_earlier_report(self):
         self.log.cause("a")
@@ -289,8 +315,14 @@ class Causes(unittest.TestCase):
         # The review export still names the author of b.
         self.log.cause("b", by="Worker-B")
         self.assertEqual(self.reasons()[1], [("unknown", "worker_unknown"), ("unknown", "self_assessed")])
-        self.log.cause("b", by="triager")
-        self.assertEqual(self.reasons()[1][1], ("product", None))
+
+    def test_one_known_worker_does_not_vouch_for_the_others(self):
+        self.log.review("a")
+        self.log.cause("a", by="second-worker")
+        self.assertEqual(self.reasons()[1][0], ("product", None))
+        # The second attempt loses its assignment. The review export names the first worker only.
+        self.log.memory = [r for r in self.log.memory if (r["kind"], r["attempt"]) != ("assigned", "a-2")]
+        self.assertEqual(self.reasons()[1][0], ("unknown", "worker_unknown"))
 
     def test_disagreement_stays_unknown(self):
         self.log.cause("a")
@@ -375,6 +407,15 @@ class Missing(unittest.TestCase):
         self.log.use("b")
         self.assertEqual(self.counts(), [1, 0, 1, 0])
 
+    def test_no_recorded_start_is_not_a_negative_result(self):
+        self.log.accept("b")
+        self.log.add("events", "passed", "c", change="c-change")
+        self.log.simple("c")
+        self.log.use("c")
+        self.assertEqual(self.counts(), [1, 0, 1, 1])
+        closed = self.log.report()["closed"]
+        self.assertEqual((closed["recorded_without_failure"], closed["incomplete_without_failure"]), (0, 2))
+
     def test_unnamed_failures_and_unseen_reviews_are_not_clear(self):
         self.log.simple("check", "outcome", "finding", "review")
         self.log.use("check", "outcome", "finding", "review")
@@ -417,6 +458,23 @@ class Missing(unittest.TestCase):
         self.log.use("b")
         self.assertEqual(self.counts(), [1, 0, 1, 0])
         self.assertEqual(self.log.find()["failures"][0]["counterexamples"], [])
+
+    def test_requested_revisions_need_the_review_that_asked(self):
+        self.log.simple("b")
+        self.log.use("b")
+        self.log.add("audit", "outcome", "b", attempt="b-1", review_rework=0)
+        self.assertEqual(self.counts(), [1, 1, 0, 0])
+        self.log.audit[-1]["review_rework"] = 1
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
+        self.log.add("reviews", "started", "b", author="worker-b", revision="r1")
+        self.log.add("reviews", "review", "b", reviewer="reviewer", revision="r1", findings=[])
+        self.assertEqual(self.counts(), [1, 1, 0, 0])
+
+    def test_a_missing_assignment_leaves_a_control_incomplete(self):
+        self.log.simple("b")
+        self.log.use("b")
+        self.log.memory = [r for r in self.log.memory if (r["kind"], r["issue"]) != ("assigned", "b")]
+        self.assertEqual(self.counts(), [1, 0, 1, 0])
 
     def test_counterexamples_are_named(self):
         self.log.group("garbled")
@@ -500,6 +558,15 @@ class Ranking(unittest.TestCase):
         self.assertIn("issue-12 and 2 more.", text)
         self.assertNotIn("| issue-6 |", text)
 
+    def test_long_row_lists_are_cut_and_say_so(self):
+        log = Log()
+        log.group()
+        for number in range(1, 9):
+            log.attempt("a", number, ["lost"])
+        log.accept("a")
+        self.assertIn("| memory 3, 6, 9, 12, 15 and 3 more |", to_markdown(log.report()))
+        self.assertEqual(len(log.find()["failures"][0]["references"][0]["rows"]["memory"]), 8)
+
     def test_ties_do_not_depend_on_input_order(self):
         orders = []
         for names in (("x", "y"), ("y", "x")):
@@ -575,7 +642,9 @@ class Files(unittest.TestCase):
             (project, labels + [dict(labels[0], id="x", transcript=secret)], reviews),
             (project, labels + [dict(labels[1], id="x", capability=secret)], reviews),
             (project, labels + [dict(labels[1], id="x", stage="land")], reviews),
-            (project, labels, reviews + [dict(reviews[-1], id="x", transcript=secret)]),
+            (project, labels, [dict(reviews[0], transcript=secret)] + reviews[1:]),
+            (project, labels, reviews[:2] + [dict(reviews[2], findings=[
+                dict(reviews[2]["findings"][0], transcript=secret)])] + reviews[3:]),
             (project, labels, reviews + [dict(reviews[-1], id=secret)]),
             (dict(project, memory=project["memory"] + [dict(project["memory"][0], id=secret)]), labels, reviews),
             (dict(project, memory=[dict(project["memory"][0], prompt=secret)]), labels, reviews),

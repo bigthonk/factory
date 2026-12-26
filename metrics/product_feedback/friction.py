@@ -47,11 +47,15 @@ class Issue:
         if attempt:
             seen["attempts"].add(attempt)
 
+    def all_assigned(self):
+        """Whether the exports name the worker on every attempt."""
+        return bool(self.attempts) and not self.raw["unstarted"] and self.attempts <= self.assigned.keys()
+
     def complete(self):
         """Whether an absent failure means that nobody met it, not that nobody recorded it."""
-        if self.raw["unstarted"] or not self.attempts or self.reported < self.attempts:
+        if not self.all_assigned() or self.reported < self.attempts:
             return False
-        if self.unnamed or self.reviewed < self.reviews:
+        if self.unnamed or self.reviewed < self.reviews or any(self.rework.values()) and not self.reviewed:
             return False
         return self.attempts <= self.looked_up | self.memory_off
 
@@ -60,10 +64,10 @@ class Issue:
         return failures.isdisjoint(self.seen) and group in self.used and self.complete()
 
     def assessed_by_outsider(self, by, name):
-        """True, False, or None if nothing says who did the work."""
-        if by.casefold() in self.authors or name(by) in self.assigned.values():
+        """True, False, or None if the records leave out someone who did the work."""
+        if by.casefold() in self.authors or not {by, name(by)}.isdisjoint(self.assigned.values()):
             return False
-        return True if self.authors or self.attempts <= self.assigned.keys() else None
+        return True if self.all_assigned() else None
 
     def in_outage(self, failure):
         """Every sighting came from an attempt that also met an outage."""
@@ -71,16 +75,25 @@ class Issue:
         return not seen["rows"]["reviews"] and seen["attempts"] <= self.outages
 
 
-def outcome(issue, history, delivered):
+def delivery_since(events, name, minute):
+    """When the first delivery not yet reopened at this minute completed, or None."""
+    reopened = [i for i, (_, e) in enumerate(events)
+                if e["issue"] == name and e["kind"] == "reopened" and e["minute"] <= minute]
+    start = reopened[-1] if reopened else 0
+    rest = [row for i, row in enumerate(events)
+            if i >= start or row[1]["issue"] != name or row[1]["kind"] != "accepted"]
+    return next((rest[p][1]["minute"] for n, (p, _, _) in inputs.first_acceptances(rest) if n == name), None)
+
+
+def outcome(issue, name, events, delivered):
     """A reopened delivery stays accepted, as in the handoff audit, unless it was then abandoned."""
-    accepted = issue.score["accepted_minute"]
-    if accepted is None and not issue.abandoned:
-        return "accepted" if delivered else "open"
     if issue.abandoned:
         row, minute = issue.abandoned
-        if accepted is not None and accepted <= minute:
+        completed = delivery_since(events, name, minute)
+        if completed is not None and completed <= minute:
             raise RowError(f"Invalid labels row {row}.")
-        if accepted is None and not any(e["kind"] == "started" and e["minute"] > minute for e in history):
+        resumed = any(e["issue"] == name and e["kind"] == "started" and e["minute"] > minute for _, e in events)
+        if completed is None and not resumed:
             return "abandoned"
     return "accepted" if delivered else "open"
 
@@ -172,9 +185,10 @@ def read_worker_export(project, as_of):
     ran = {(n, a) for n, issue in issues.items() for a in issue.attempts}
 
     assigned = {key(e) for _, e in logged if e["kind"] == "assigned"}
+    joined = ran & assigned
     sidecar = memory.Sidecar()
     for number, e in logged:
-        if key(e) in ran & assigned:
+        if key(e) in joined:
             try:
                 sidecar.add(e, ran)
             except memory.InputError:
@@ -213,12 +227,9 @@ def read_worker_export(project, as_of):
     gaps = dict(memory_rows_without_an_attempt=sum(key(e) not in ran for _, e in logged),
                 audit_rows_without_an_attempt=sum(key(e) not in ran for _, e in audit))
     delivered = {n for n, _ in inputs.first_acceptances(events)}
-    histories = defaultdict(list)
-    for _, e in events:
-        histories[e["issue"]].append(e)
     counts = dict(events=len(events), memory=len(logged), audit=len(audit))
     names = sources.names_in([e for _, e in events + logged + audit])
-    return issues, ran, histories, delivered, names, counts, gaps
+    return issues, ran, events, delivered, names, counts, gaps
 
 
 def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_limit=5):
@@ -229,7 +240,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
     def failure_name(value):
         return value if value in RESERVED else name(value)
 
-    issues, ran, histories, delivered, exported, counts, gaps = read_worker_export(project, as_of)
+    issues, ran, events, delivered, exported, counts, gaps = read_worker_export(project, as_of)
     findings, review_rows = sources.read_reviews(reviews, as_of, review_limit)
     notes = stream({"labels": list(labels)}, "labels", sources.check_label, as_of)
     by_kind = defaultdict(list)
@@ -297,7 +308,7 @@ def build(project, labels=(), reviews=(), digest=None, as_of=FOREVER, review_lim
     gaps["labels_without_a_match"] = unmatched
 
     for source, issue in issues.items():
-        issue.outcome = outcome(issue, histories[source], source in delivered)
+        issue.outcome = outcome(issue, source, events, source in delivered)
         # A check names a change and never a failure, so another failure cannot account for it.
         issue.unnamed |= issue.failed_checks > 0
         for failure in issue.seen:
