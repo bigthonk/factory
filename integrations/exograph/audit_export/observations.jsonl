@@ -1,0 +1,2 @@
+{"project":"p0","id":"o1","kind":"handoff","issue":"7","attempt":"7:2","minute":23,"writer":"agent:writer-a","evidence":"handoff:3626560464392806","actions":[]}
+{"project":"p0","id":"o2","kind":"handoff","issue":"7","attempt":"7:3","minute":37,"writer":"agent:writer-b","evidence":"handoff:1339311346261301","actions":[{"id":"edit-1","minute":29,"change":"pull-13","check":{"by":"agent:reviewer","minute":37,"retained":true}}]}
