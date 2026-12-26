@@ -60,6 +60,17 @@ class Ledger:
             independent = route.identity(event, "reviewer") not in self.change.authors
             self.rounds.append(dict(ref, independent=independent, verdict=verdict, complete=complete,
                                     findings=len(findings) if "findings" in event else None))
+            # The router treats any new evidence as a potential recurrence.
+            # A negative reproduction of a known defect is audit data only.
+            reports = []
+            for item in findings:
+                if before[item["id"]] and flag(item, "reproducible") is False:
+                    route.choice(item, "severity", route.SEVERITIES)
+                    route.choice(item, "scope", ("in", "out"))
+                    route.text(item, "claim")
+                else:
+                    reports.append(item)
+            event["findings"] = reports
             field = "fixed"
         else:
             if "decisions" not in event:
@@ -105,9 +116,9 @@ class Ledger:
                         reopened=applied and item["decision"] == "uphold" and key in closed,
                         reported_as=item["reported_as"]))
         for item in findings:
-            self.report(item, ref, before[item["id"]])
+            self.report(item, ref, before[item["id"]], independent)
 
-    def report(self, item, ref, previous):
+    def report(self, item, ref, previous, independent):
         key = item["id"]
         state = self.change.findings[key]
         proof = route.proof(item)
@@ -116,18 +127,24 @@ class Ledger:
             raise ValueError("reproduction needs evidence")
         reopened = previous in ("fixed", "dismissed") and state["status"] == "open"
         self.history.setdefault(key, []).append(dict(
-            ref, kind="report", reported_as=item["reported_as"], scope=item["scope"],
+            ref, kind="report", reported_as=item["reported_as"], independent=independent, scope=item["scope"],
             severity=item["severity"], reproducible=reproduced, evidence=bool(proof),
             reopened=reopened, status=state["status"]))
 
-        # A weaker report cannot substitute a different test for a blocker.
+        # Pin the first independently confirmed command at this rating.
+        # Only a newer confirmation of that command can refresh the link.
         rank = route.rank(item)
-        if state["status"] == "open" and rank == route.rank(state):
-            target = self.targets.get(key)
-            position = self.change.revisions.index(ref["revision"])
-            if reopened or not target or rank > target["rank"] or position >= target["position"]:
-                self.targets[key] = dict(event=ref["event"], position=position,
-                                         rank=rank, proof=proof if reproduced else None)
+        if state["status"] != "open" or rank != route.rank(state):
+            return
+        target = self.targets.get(key)
+        position = self.change.revisions.index(ref["revision"])
+        confirmed = proof if independent and reproduced else None
+        if target and not reopened and rank == target["rank"]:
+            if not confirmed or position < target["position"]:
+                return
+            if target["proof"] and confirmed["command"] != target["proof"]["command"]:
+                return
+        self.targets[key] = dict(event=ref["event"], position=position, rank=rank, proof=confirmed)
 
     def retest(self, item, ref, state, complete, independent):
         source = item.get("retest_of")

@@ -99,6 +99,46 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(table(self.events[:8])["unresolved"],
                          [dict(id="empty", severity="blocker", report="r1")])
 
+    def test_author_or_changed_command_cannot_redirect_retest(self):
+        for reviewer, command in ((" WRITER ", "different"), ("writer", "table --rows 0"),
+                                  ("other", "different")):
+            with self.subTest(reviewer=reviewer, command=command):
+                events = copy.deepcopy(self.events[:8])
+                events[5]["reviewer"] = reviewer
+                events[5]["findings"][0]["evidence"] = dict(command=command, observed="before")
+                fix = events[7]["fixed"][0]
+                fix["evidence"] = dict(command=command, observed="after")
+                self.assertEqual(table(events)["unresolved"],
+                                 [dict(id="empty", severity="blocker", report="r1")])
+                fix.update(retest_of="r1", evidence=self.events[7]["fixed"][0]["evidence"])
+                self.assertEqual(held(events), [])
+
+    def test_author_cannot_supply_even_the_first_confirmed_target(self):
+        self.events[1]["reviewer"] = "writer"
+        self.assertEqual(held(self.first), ["empty", "width"])
+        self.assertEqual(held(self.events[:8]), ["width"])
+
+    def test_unconfirmed_repeat_preserves_original_reproduction(self):
+        for reproduced in (None, False):
+            events = copy.deepcopy(self.events[:8])
+            repeat = events[5]["findings"][0]
+            del repeat["evidence"]
+            repeat["reproducible"] = reproduced
+            self.assertEqual(table(events)["unresolved"][0]["report"], "r1")
+            events[7]["fixed"][0]["retest_of"] = "r1"
+            self.assertEqual(held(events), [])
+
+    def test_negative_observation_does_not_reopen_fixed_defect(self):
+        repeat = self.events[-1]["findings"][0]
+        repeat["reproducible"] = False
+        repeat["evidence"]["observed"] = "empty table"
+        row = table(self.events)
+        self.assertEqual(row["unresolved"], [])
+        observation = row["findings"]["empty"]["history"][-1]
+        self.assertEqual(observation["status"], "fixed")
+        self.assertFalse(observation["reproducible"])
+        self.assertFalse(observation["reopened"])
+
     def test_limits_and_adjudication(self):
         extra = dict(self.events[8], id="repair", revision="e", minute=10)
         review = dict(copy.deepcopy(self.events[7]), id="r6", revision="e", minute=11)

@@ -54,9 +54,13 @@ breaking ties. Use a new event ID for each new observation.
 | Revision | Optional `"claimed":[{"id":"zero"}]` records a repair attempt only. |
 | Review `fixed` entry or adjudication decision of `fixed` | Alongside the ID and evidence, give `retest_of` (the report event ID) and `passed` (true, false or unknown as above). Record an observed regression as a new finding with the same ID and fresh evidence. |
 
-The retest must target the latest report at the current rating in revision
-order, with file order breaking ties. A weaker repeat cannot replace a
-blocker's test. A fresh reopening starts a new target. `linked` requires a
+The first independent confirmation at the current rating pins the command.
+Retest the latest independent confirmation of that command in revision
+order, with file order breaking ties. A weaker report, a different test,
+an author's report or an unconfirmed repeat cannot replace that evidence.
+A negative reproduction of a known defect stays in history without changing
+its status. A new allegation stays open even without proof. A stronger
+rating or fresh reopening needs its own confirmation. `linked` requires a
 confirmed reproduction, the same canonical finding, the exact source event
 and the same command. `supported` also requires an explicit pass, changed
 observation, complete assessment, open finding and an independent check at a
