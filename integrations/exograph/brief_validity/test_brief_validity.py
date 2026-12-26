@@ -1484,6 +1484,243 @@ class GraphScopeAndPartialTests(unittest.TestCase):
         self.assertEqual((res_s5.status, res_s5.reason, res_s5.reapproval_required),
                          (Eligibility.INVALIDATED, "support_superseded", True))
 
+    def test_round4_regressions_doc_spans_asymmetry_checksums_nodes_cycles_overlaps(self):
+        # B1: 2-line document claiming location.lines=(1, 1) and line_id="obs" where
+        # authoritative resolver maps obs -> 2 (superseded) MUST NOT return eligible.
+        bad_span_doc = make_doc(
+            VAULT, "r4/two.md", "Line 1.\nLine 2.",
+            lines=(1, 1), line_id="obs", superseded=(Superseded(2, ()),),
+        )
+        b1_store = InMemoryEvidence(
+            {(VAULT, "r4/two.md"): bad_span_doc},
+            line_ids={(VAULT, "r4/two.md"): {"obs": 2}},
+        )
+        res_b1 = check_entry(
+            ApprovedEntry("r4-b1", PinnedNote(VAULT, "r4/two.md", bad_span_doc.location.checksum, line_id="obs")),
+            b1_store, self.scope,
+        )
+        self.assertEqual((res_b1.status, res_b1.evidence, res_b1.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        # Normal 2-line document with lines=(1, 2) and line_id=None: resolver maps
+        # obs -> 2 and catches Superseded(2, ()) as target_superseded.
+        valid_span_doc = make_doc(
+            VAULT, "r4/two.md", "Line 1.\nLine 2.",
+            lines=(1, 2), line_id=None, superseded=(Superseded(2, ()),),
+        )
+        res_b1_sup = check_entry(
+            ApprovedEntry("r4-b1-sup", PinnedNote(VAULT, "r4/two.md", valid_span_doc.location.checksum, line_id="obs")),
+            InMemoryEvidence({(VAULT, "r4/two.md"): valid_span_doc},
+                             line_ids={(VAULT, "r4/two.md"): {"obs": 2}}),
+            self.scope,
+        )
+        self.assertEqual((res_b1_sup.status, res_b1_sup.reason),
+                         (Eligibility.INVALIDATED, "target_superseded"))
+
+        # B2: asymmetric correction disclosed only on replacer C's incident link page
+        # (while G's page is empty) must withhold the briefing.
+        top = make_doc(VAULT, "r4/top.md", "Top.")
+        g = make_doc(VAULT, "r4/g.md", "G.")
+        c = make_doc(VAULT, "r4/c.md", "C.")
+        base_docs = {(VAULT, "r4/top.md"): top, (VAULT, "r4/g.md"): g, (VAULT, "r4/c.md"): c}
+        base_links = {
+            (VAULT, "r4/top.md"): (
+                make_link(VAULT, "r4/top.md", VAULT, "r4/g.md", "cites"),
+                make_link(VAULT, "r4/top.md", VAULT, "r4/c.md", "cites"),
+            ),
+            (VAULT, "r4/g.md"): (),
+            (VAULT, "r4/c.md"): (),
+        }
+        cap_b2 = capture_support(NoteRef(VAULT, "r4/top.md"), InMemoryEvidence(base_docs, base_links), self.scope)
+        self.assertTrue(cap_b2.ok)
+        b2_entry = ApprovedEntry(
+            "r4-b2", cap_b2.target,
+            support_pins=cap_b2.support_pins, support_edges=cap_b2.support_edges,
+        )
+        asym_links = dict(base_links)
+        asym_links[(VAULT, "r4/c.md")] = (
+            make_link(VAULT, "r4/c.md", VAULT, "r4/g.md", "supersedes"),
+        )
+        res_b2 = check_entry(b2_entry, InMemoryEvidence(base_docs, asym_links), self.scope)
+        self.assertEqual((res_b2.status, res_b2.reason),
+                         (Eligibility.INVALIDATED, "support_superseded"))
+
+        # B3: contradictory endpoint checksums on replacement and dependency Locations fail closed.
+        g_sup_c1 = replace(
+            g, superseded=(Superseded(1, (Location(note="r4/c.md", vault=VAULT,
+                                                   checksum=c.location.checksum),)),),
+        )
+        b3_docs_ok = {(VAULT, "r4/top.md"): top, (VAULT, "r4/g.md"): g_sup_c1, (VAULT, "r4/c.md"): c}
+        b3_links = {(VAULT, "r4/top.md"): (make_link(VAULT, "r4/top.md", VAULT, "r4/g.md", "cites"),)}
+        acc_b3 = (AcceptedReplacement(NoteRef(VAULT, "r4/g.md"), PinnedNote(VAULT, "r4/c.md", c.location.checksum)),)
+        cap_b3 = capture_support(
+            NoteRef(VAULT, "r4/top.md"), InMemoryEvidence(b3_docs_ok, b3_links),
+            self.scope, accepted_replacements=acc_b3,
+        )
+        self.assertTrue(cap_b3.ok)
+        b3_entry = ApprovedEntry(
+            "r4-b3", cap_b3.target,
+            support_pins=cap_b3.support_pins, support_edges=cap_b3.support_edges,
+            accepted_replacements=acc_b3,
+        )
+        self.assertTrue(check_entry(b3_entry, InMemoryEvidence(b3_docs_ok, b3_links), self.scope).eligible)
+
+        # Change G.superseded.by checksum to "sha256:other" while C still returns original checksum.
+        b3_docs_bad = dict(b3_docs_ok)
+        b3_docs_bad[(VAULT, "r4/g.md")] = replace(
+            g, superseded=(Superseded(1, (Location(note="r4/c.md", vault=VAULT,
+                                                   checksum="sha256:other"),)),),
+        )
+        res_b3_rep = check_entry(b3_entry, InMemoryEvidence(b3_docs_bad, b3_links), self.scope)
+        self.assertEqual((res_b3_rep.status, res_b3_rep.evidence, res_b3_rep.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        # Contradictory checksum on a dependency target Location fails closed too.
+        dep_bad_links = {
+            (VAULT, "r4/top.md"): (Link(
+                kind="relation",
+                source=Location(note="r4/top.md", vault=VAULT),
+                target=Location(note="r4/g.md", vault=VAULT, checksum="sha256:stale"),
+                depth=1, name="cites", actor="agent:synthetic",
+            ),),
+        }
+        res_b3_dep = check_entry(
+            ApprovedEntry("r4-b3-dep", PinnedNote(VAULT, "r4/top.md", top.location.checksum)),
+            InMemoryEvidence({(VAULT, "r4/top.md"): top, (VAULT, "r4/g.md"): g}, dep_bad_links),
+            self.scope,
+        )
+        self.assertEqual((res_b3_dep.status, res_b3_dep.evidence, res_b3_dep.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        # S1: prefetching during line_id normalization MUST NOT exceed max_nodes=3.
+        s1_docs = {(VAULT, "r4/top.md"): top, (VAULT, "r4/g.md"): g}
+        s1_lids = {}
+        s1_rep_links = []
+        s1_acc = []
+        for idx in range(10):
+            rname = f"r4/rep_{idx}.md"
+            rdoc = make_doc(VAULT, rname, f"Rep {idx}.")
+            s1_docs[(VAULT, rname)] = rdoc
+            s1_lids[(VAULT, rname)] = {f"id-{idx}": 1}
+            s1_rep_links.append(make_link(
+                VAULT, rname, VAULT, "r4/g.md", "supersedes", src_line_id=f"id-{idx}",
+            ))
+            s1_acc.append(AcceptedReplacement(
+                NoteRef(VAULT, "r4/g.md"),
+                PinnedNote(VAULT, rname, rdoc.location.checksum, line=1),
+            ))
+        s1_store = TrackingEvidence(
+            s1_docs,
+            {(VAULT, "r4/top.md"): (make_link(VAULT, "r4/top.md", VAULT, "r4/g.md", "cites"),),
+             (VAULT, "r4/g.md"): tuple(s1_rep_links)},
+            line_ids=s1_lids,
+        )
+        res_s1 = check_entry(
+            ApprovedEntry("r4-s1", PinnedNote(VAULT, "r4/top.md", top.location.checksum),
+                          accepted_replacements=tuple(s1_acc)),
+            s1_store, self.scope,
+            limits=TraversalLimits(max_nodes=3, max_calls=100, max_edge_visits=100),
+        )
+        self.assertEqual((res_s1.status, res_s1.evidence, res_s1.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "node_limit"))
+        distinct_reads = {(v, n) for op, v, n in s1_store.calls if op == "read"}
+        self.assertLessEqual(len(distinct_reads), 3)
+        self.assertEqual(res_s1.checked_nodes, len(distinct_reads))
+
+        # S2: scope-aware cycle detection with memoization MUST be lexical-order independent.
+        for a_name, b_name in (("r4/a_node.md", "r4/z_node.md"), ("r4/z_node.md", "r4/a_node.md")):
+            with self.subTest(a_name=a_name, b_name=b_name):
+                a_doc = make_doc(VAULT, a_name, "Line 1.\nLine 2.")
+                b_doc = make_doc(VAULT, b_name, "Node B.")
+                s2_store = InMemoryEvidence(
+                    {(VAULT, "r4/top.md"): top, (VAULT, a_name): a_doc, (VAULT, b_name): b_doc},
+                    {
+                        (VAULT, "r4/top.md"): (
+                            make_link(VAULT, "r4/top.md", VAULT, b_name, "cites"),
+                            make_link(VAULT, "r4/top.md", VAULT, a_name, "cites", dst_lines=(1, 2)),
+                        ),
+                        (VAULT, b_name): (
+                            make_link(VAULT, b_name, VAULT, a_name, "cites", dst_lines=(1, 1)),
+                        ),
+                        (VAULT, a_name): (
+                            make_link(VAULT, a_name, VAULT, b_name, "cites", src_lines=(2, 2)),
+                        ),
+                    },
+                )
+                res_s2 = check_entry(
+                    ApprovedEntry("r4-s2", PinnedNote(VAULT, "r4/top.md", top.location.checksum)),
+                    s2_store, self.scope,
+                )
+                self.assertEqual((res_s2.status, res_s2.reason),
+                                 (Eligibility.INVALIDATED, "support_cyclic"))
+
+        # S3: overlapping AcceptedReplacements are order-independent.
+        g2 = make_doc(
+            VAULT, "r4/g2.md", "Line 1.\nLine 2.",
+            superseded=(
+                Superseded(1, (Location(note="r4/c.md", vault=VAULT),)),
+                Superseded(2, (Location(note="r4/c.md", vault=VAULT),)),
+            ),
+        )
+        s3_store = InMemoryEvidence(
+            {(VAULT, "r4/top.md"): top, (VAULT, "r4/g2.md"): g2, (VAULT, "r4/c.md"): c},
+            {(VAULT, "r4/top.md"): (make_link(VAULT, "r4/top.md", VAULT, "r4/g2.md", "cites"),)},
+        )
+        acc_whole = AcceptedReplacement(NoteRef(VAULT, "r4/g2.md"), PinnedNote(VAULT, "r4/c.md", c.location.checksum))
+        acc_line1 = AcceptedReplacement(NoteRef(VAULT, "r4/g2.md", line=1), PinnedNote(VAULT, "r4/c.md", c.location.checksum))
+        for order in ((acc_whole, acc_line1), (acc_line1, acc_whole)):
+            with self.subTest(order=order):
+                ent = ApprovedEntry(
+                    "r4-s3", PinnedNote(VAULT, "r4/top.md", top.location.checksum),
+                    accepted_replacements=order,
+                )
+                self.assertTrue(check_entry(ent, s3_store, self.scope).eligible)
+
+        # S4: numeric-only approved replacement range (1..99) on a 1-line correction fails.
+        g_sup_c_line1 = replace(
+            g, superseded=(Superseded(1, (Location(note="r4/c.md", vault=VAULT, lines=(1, 1)),)),),
+        )
+        s4_store = InMemoryEvidence(
+            {(VAULT, "r4/top.md"): top, (VAULT, "r4/g.md"): g_sup_c_line1, (VAULT, "r4/c.md"): c},
+            {(VAULT, "r4/top.md"): (make_link(VAULT, "r4/top.md", VAULT, "r4/g.md", "cites"),)},
+        )
+        s4_entry = ApprovedEntry(
+            "r4-s4",
+            PinnedNote(VAULT, "r4/top.md", top.location.checksum),
+            accepted_replacements=(
+                AcceptedReplacement(
+                    NoteRef(VAULT, "r4/g.md"),
+                    PinnedNote(VAULT, "r4/c.md", c.location.checksum, line=1, end_line=99),
+                ),
+            ),
+        )
+        res_s4 = check_entry(s4_entry, s4_store, self.scope)
+        self.assertEqual((res_s4.status, res_s4.reason),
+                         (Eligibility.INVALIDATED, "support_changed"))
+
+        # S5: malformed replacement metadata gives partial_evidence consistently for
+        # capture_support AND for top-note check_entry (not confirmed supersession).
+        mixed_loc = Location(note="r4/c.md", vault=VAULT, repo="sample/other")
+        s5_parent_store = InMemoryEvidence(
+            {(VAULT, "r4/top.md"): top,
+             (VAULT, "r4/g.md"): replace(g, superseded=(Superseded(1, (mixed_loc,)),))},
+            {(VAULT, "r4/top.md"): (make_link(VAULT, "r4/top.md", VAULT, "r4/g.md", "cites"),)},
+        )
+        cap_s5 = capture_support(NoteRef(VAULT, "r4/top.md"), s5_parent_store, self.scope)
+        self.assertFalse(cap_s5.ok)
+        self.assertEqual((cap_s5.status, cap_s5.evidence, cap_s5.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
+        s5_top_store = InMemoryEvidence(
+            {(VAULT, "r4/top.md"): replace(top, superseded=(Superseded(1, (mixed_loc,)),))},
+        )
+        res_s5_top = check_entry(
+            ApprovedEntry("r4-s5-top", PinnedNote(VAULT, "r4/top.md", top.location.checksum)),
+            s5_top_store, self.scope,
+        )
+        self.assertEqual((res_s5_top.status, res_s5_top.evidence, res_s5_top.reason),
+                         (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence"))
+
     def test_status_outage_does_not_mask_local_revocation_or_expiry(self):
         # S5 regression: local revoked/expired checks precede shared read_status().
         outage_store = TrackingEvidence(

@@ -310,6 +310,7 @@ class ApprovedEntry(Quiet):
             seen_pins[key] = pin.checksum
 
         seen_repl = {}
+        seen_rep_checksum = {}
         seen_exact = set()
         for acc in self.accepted_replacements:
             rep_key = acc.replacement.note_key()
@@ -317,6 +318,9 @@ class ApprovedEntry(Quiet):
                 raise ValueError("accepted replacement conflicts with support pin")
             if rep_key == self.target.note_key() and acc.replacement.checksum != self.target.checksum:
                 raise ValueError("accepted replacement conflicts with target checksum")
+            if rep_key in seen_rep_checksum and seen_rep_checksum[rep_key] != acc.replacement.checksum:
+                raise ValueError("conflicting checksums for the same replacement note")
+            seen_rep_checksum[rep_key] = acc.replacement.checksum
             exact = (acc.superseded, acc.replacement.as_ref())
             if exact in seen_exact:
                 raise ValueError("duplicate accepted replacement")

@@ -225,8 +225,10 @@ separating confirmed invalidation from missing or incomplete data:
 - **Line-ID verification over `HostedClient`:** `HostedClient.read(note=...)`
   returns raw note text without a per-line `line_id` map. Entries or
   dependencies pinning `line_id` fail closed as `indeterminate` /
-  `partial_evidence` unless `Document.location.line_id` matches directly or the
-  `EvidenceSource` implements `resolve_line_id(vault, note, line_id)`.
+  `partial_evidence` unless the `EvidenceSource` implements
+  `resolve_line_id(vault, note, line_id)` or the document is a single-line note
+  whose `Document.location.lines == (1, 1)` and `Document.location.line_id`
+  match directly (with no contradicting resolver).
 - **Link taxonomy coverage:** Both `Link.kind` and `Link.name` are checked
   against `LinkPolicy` (`dependency_names`, `dependency_kinds`,
   `replacement_names`, `replacement_kinds`, `inverse_replacement_names`), and
