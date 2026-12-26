@@ -1,6 +1,7 @@
 """Turn what a test left behind into an outcome that a reader can recompute."""
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,73 +11,56 @@ SCOPE = ("synthetic_fixture: The test uses a disposable local note. "
          "It says nothing about a live service.")
 
 
-RECORD = {"attempt", "author", "content", "evidence"}
-# How each variant reports its two deliveries when it works as designed.
-STATUSES = {"append_again": ("unknown", "saved")}
-CONFIRMED = ("verified", "verified")
+# What the fixture delivers, stated again here so that the evidence is held to it.
+DECISION = {"attempt": "decision-1", "evidence": "proof-1", "author": "worker-a",
+            "content": "Write JSON Lines."}
 
 
-def _same(a, b):
+def _key(row):
     """Compare JSON values strictly, so that true and 1 differ."""
-    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+    return json.dumps(row, sort_keys=True)
 
 
-def _reads_agree(trace):
-    """Check that each read fits its place: what it counted, and what relied on it."""
-    count, looked, inside = 0, False, False
-    for row in trace:
-        event = row["event"]
-        if event == "read":
-            if not inside or not _same(row, dict(event="read", records=count)):
-                return False
-            looked = True
-        elif event == "saved":
-            if not looked:
-                return False
-            count, looked = count + 1, False
-        elif event == "deliver":
-            inside, looked = True, False
-        elif event == "delivered":
-            if row["status"] == "verified" and not looked:
-                return False
-            inside = False
-    return True
+TOKENS = {
+    **{_key(dict(event="deliver", number=n, record=DECISION)): f"D{n}" for n in (1, 2)},
+    **{_key(dict(event="read", records=n)): f"R{n}" for n in (0, 1, 2)},
+    _key(dict(event="saved", record="decision-1")): "S",
+    _key(dict(event="ack", state="lost")): "LOST",
+    _key(dict(event="ack", state="received")): "OK",
+    **{_key(dict(event="delivered", number=n, status=status)): f"E{n}:{status}"
+       for n in (1, 2) for status in ("verified", "review", "unknown", "saved")},
+}
+# The complete histories that answer the question, for each writer that can answer it. R1 is a
+# read that found one record. A repeated read of an unchanged note adds nothing. The coordinator
+# would normally save once, but a second save would be a duplicate whatever it reported.
+ANSWERS = {
+    "reconcile": {
+        "single_save": "D1 (R0 )+S LOST (R1 )+E1:verified D2 (R1 )+E2:verified",
+        "duplicate_save": "D1 (R0 )+S LOST (R1 )*E1:(verified|review) "
+                          "D2 (R1 )+S OK (R2 )*E2:(verified|review)"},
+    "append_again": {
+        "duplicate_save": "D1 (R0 )+S LOST E1:unknown D2 (R1 )+S OK E2:saved"},
+}
+COPIES = {"single_save": 1, "duplicate_save": 2}
 
 
 def observe_retry(subject, trace, saved):
-    """Return (observation, None), or (None, gap) when the evidence cannot answer.
-
-    Only two histories count. Both save once and lose that acknowledgement. The second delivery
-    then either confirms the saved record or saves another. Everything else is a gap.
-    """
+    """Return (observation, None), or (None, gap) when the evidence cannot answer."""
     if trace is None:
         return None, "trace_missing: The test left no readable trace."
-    steps = [row for row in trace if row.get("event") != "read"]
-    record = steps[0].get("record") if steps else None
-    if (type(record) is not dict or set(record) != RECORD
-            or not all(type(value) is str and value.strip() for value in record.values())):
-        return None, "delivery_not_observed: The trace does not show what was delivered."
-    first, second = STATUSES.get(subject, CONFIRMED)
-    save = dict(event="saved", record=record["attempt"])
-    before = [dict(event="deliver", number=1, record=record), save, dict(event="ack", state="lost")]
-    if not _same(steps[:3], before):
-        return None, "fault_not_observed: The trace does not show one save and a lost reply to it."
-    if len(steps) < 6 or steps[-1].get("event") != "delivered" or steps[-1].get("number") != 2:
+    tokens = [TOKENS.get(_key(row), "?") for row in trace]
+    if "LOST" not in tokens:
+        return None, "fault_not_observed: No acknowledgement was lost, so nothing was tested."
+    if not tokens[-1].startswith("E2:"):
         return None, "retry_not_observed: The second delivery did not finish."
-    if (steps[3].get("status"), steps[-1].get("status")) != (first, second):
-        return None, "retry_unconfirmed: A delivery did not report the expected status."
     if not saved:
         return None, "saved_records_missing: The saved records could not be read back."
-    if any(not _same(row, record) for row in saved):
+    if any(_key(row) != _key(DECISION) for row in saved):
         return None, "saved_records_unexpected: The note holds something other than this decision."
-    again = [save, dict(event="ack", state="received")] if len(saved) == 2 else []
-    history = before + [dict(event="delivered", number=1, status=first),
-                        dict(event="deliver", number=2, record=record), *again,
-                        dict(event="delivered", number=2, status=second)]
-    if (len(saved) > 2 or not _same(steps, history) or not _reads_agree(trace)
-            or (second == "saved") != (len(saved) == 2)):
-        return None, "evidence_inconsistent: The trace and the saved records disagree."
-    return ("single_save" if len(saved) == 1 else "duplicate_save"), None
+    for observation, pattern in ANSWERS.get(subject, {}).items():
+        if re.fullmatch(pattern, " ".join(tokens)) and len(saved) == COPIES[observation]:
+            return observation, None
+    return None, "evidence_inconclusive: This history does not show what the retry did."
 
 
 @dataclass(frozen=True)

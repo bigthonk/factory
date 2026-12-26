@@ -3,7 +3,6 @@ import copy
 import hashlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -20,7 +19,7 @@ from integrations.exograph.investigations import MARKER, Desk, verify
 from integrations.exograph.investigations.__main__ import FIXTURES, main, preview, simulate
 from integrations.exograph.investigations.evidence import ROOT, observe_retry, source_digests
 from integrations.exograph.investigations.request import (
-    RequestError, canonical, digest, load_config, load_json, parse_request,
+    RequestError, canonical, digest, load_config, load_json, parse_request, read_file,
 )
 
 PROJECT = "sample/export"
@@ -307,7 +306,10 @@ class RunTests(Case):
 
     def test_a_crashing_test_fails(self):
         self.intake()
-        with patch.object(sys, "executable", shutil.which("false")):
+        broken = self.root / "broken"
+        broken.write_text("#!/bin/sh\nexit 3\n")
+        broken.chmod(0o700)
+        with patch.object(sys, "executable", str(broken)):
             answer = self.run_once()
         self.assertEqual(answer["outcome"], "failed")
         self.assertTrue(any(row.startswith("test_error:") for row in answer["limitations"]))
@@ -339,6 +341,12 @@ class RunTests(Case):
                 "odd event": (subject, trace + [dict(event=1)], saved),
                 "saves before the retry": (subject, trace[:4] + trace[2:], saved),
             }
+            for control in ("ack_kept", "stalled"):
+                cases[control] = (control, trace, saved)
+            changed = dict(row, content="CSV")
+            cases["another decision throughout"] = (subject, [
+                dict(step, record=changed) if step["event"] == "deliver" else step
+                for step in trace], [changed] * len(saved))
             for index, step in enumerate(trace):
                 def swap(*rows):
                     return subject, trace[:index] + list(rows) + trace[index + 1:], saved
@@ -350,6 +358,12 @@ class RunTests(Case):
                 for key in step:
                     for wrong in (None, "review", "denied", True, 7, {}):
                         cases[f"{index} {key} {wrong}"] = swap(dict(step, **{key: wrong}))
+                if step["event"] != "read":
+                    cases[f"repeated {index}"] = swap(step, step)
+                if step["event"] in ("ack", "deliver"):
+                    for count in (0, 1, 2):
+                        cases[f"read {count} before {index}"] = swap(
+                            dict(event="read", records=count), step)
             for name, damaged in cases.items():
                 with self.subTest(name, subject=subject):
                     observation, gap = observe_retry(*damaged)
@@ -408,17 +422,13 @@ class RunTests(Case):
         self.assertRefused(self.run_once(config), "held", "runner_busy")
         with self.assertRaisesRegex(ValueError, "running or was interrupted"):
             self.attempts()
-        test = subprocess.run(["pgrep", "-P", str(runner.pid)], capture_output=True, text=True,
-                              check=True).stdout.strip()
         os.kill(runner.pid, signal.SIGKILL)
         runner.wait()
         deadline = time.monotonic() + 20
-        # The test shares the lock, so a new attempt has to wait until it is gone.
+        # The test shares the lock and may run for 600 s. A free lock means that it has exited.
         while self.run_once(replace(config, approvals=[]))["reasons"] == ["runner_busy"]:
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
-        state = subprocess.run(["ps", "-o", "stat=", "-p", test], capture_output=True, text=True)
-        self.assertIn(state.stdout.strip()[:1], ("", "Z"))
         self.assertEqual(list(self.state.glob("attempt-*")), [bystander])
         with patch.object(Desk, "_execute", return_value=("completed", None, None)):
             answer = self.run_once(config)
@@ -430,7 +440,8 @@ class RunTests(Case):
     def test_a_new_attempt_waits_for_an_orphaned_test(self):
         self.intake()
         with Desk(self.state)._runner() as lock:
-            orphan = subprocess.Popen(["sleep", "30"], pass_fds=(lock.fileno(),))
+            orphan = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                      pass_fds=(lock.fileno(),))
         try:
             self.assertRefused(self.run_once(), "held", "runner_busy")
         finally:
@@ -507,6 +518,16 @@ class RunTests(Case):
                 self.assertRaises(ValueError, verify, directory)
         (directory / "result.json").write_text(original)
         self.assertEqual(verify(directory)["attempts"], ["inconclusive", "inconclusive"])
+        second = evidence["previous"][7:]
+        looped = dict(json.loads((path.parent / f"{second}.json").read_text()), attempt=2,
+                      previous="sha256:" + "0" * 64)
+        name = digest(looped)
+        (path.parent / f"{name}.json").write_text(canonical(looped))
+        forge(previous=f"sha256:{name}")
+        with patch("integrations.exograph.investigations.checks.read_file",
+                   side_effect=read_file) as opened:
+            self.assertRaisesRegex(ValueError, "history", verify, directory)
+        self.assertEqual(opened.call_count, 2)
         for refs in ([None], [], None, ["sha256:"], result["result_refs"] * 2):
             (directory / "result.json").write_text(json.dumps(dict(result, result_refs=refs)))
             self.assertRaises(ValueError, verify, directory)
@@ -534,6 +555,10 @@ class RunTests(Case):
         sibling.mkdir()
         with patch.object(Desk, "_execute", side_effect=KeyboardInterrupt):
             self.assertRaises(KeyboardInterrupt, self.run_once)
+        with Desk(self.state)._transaction() as db:
+            home = self.state / db.execute("SELECT home FROM attempts").fetchone()[0]
+        home.mkdir()
+        (home / "sentinel").write_text("keep")
         good = (self.state / "journal.sqlite").read_bytes()
         damage = [
             "UPDATE attempts SET home = '../sibling'",
@@ -542,20 +567,33 @@ class RunTests(Case):
             "UPDATE attempts SET evidence = 'x'",
             "UPDATE attempts SET evidence = x'ff'",
             "UPDATE attempts SET number = 2",
+            "UPDATE attempts SET request_id = 'other'",
+            "UPDATE attempts SET running = 2",
             "UPDATE attempts SET evidence = replace(evidence, 'failed', 'refuted')",
             "UPDATE requests SET content = '[]'",
             "UPDATE requests SET queue_item = 'export-guide'",
             "UPDATE requests SET content = replace(content, 'reconcile', 'ack_kept')",
+            "DELETE FROM requests",
+            "DROP TABLE attempts",
+            "DROP TABLE requests",
+            "ALTER TABLE attempts ADD COLUMN extra",
+            "PRAGMA user_version = 2",
         ]
         for statement in damage:
             with self.subTest(statement), patch("builtins.print") as shown:
                 (self.state / "journal.sqlite").write_bytes(good)
                 with Desk(self.state)._transaction() as db:
-                    self.assertGreater(db.execute(statement).rowcount, 0)
-                code = main(["run", NAME, "--config", str(FIXTURES), "--state", str(self.state)])
-                self.assertEqual((code, json.loads(shown.call_args[0][0])["status"]),
-                                 (2, "unusable"))
+                    self.assertNotEqual(db.execute(statement).rowcount, 0)
+                for name in (NAME, "unknown"):
+                    code = main(["run", name, "--config", str(FIXTURES),
+                                 "--state", str(self.state)])
+                    self.assertEqual((code, json.loads(shown.call_args[0][0])["status"]),
+                                     (2, "unusable"))
                 self.assertTrue(sibling.exists())
+                self.assertTrue((home / "sentinel").exists())
+        (self.state / "journal.sqlite").write_bytes(good)
+        self.assertEqual(self.run_once()["attempt_id"], f"{NAME}:2")
+        self.assertFalse(home.exists())
 
 
 class CommandTests(Case):

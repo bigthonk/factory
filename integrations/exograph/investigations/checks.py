@@ -40,6 +40,11 @@ def _check_evidence(raw):
     evidence = json.loads(raw.decode("ascii"))
     agreed = check_content({key: evidence[key] for key in (
         "project", "queue_item", "request", "test")})
+    number, previous = evidence["attempt"], evidence["previous"]
+    if type(number) is not int or not 1 <= number <= agreed["request"]["max_attempts"]:
+        raise ValueError("invalid attempt number")
+    if (previous is None) != (number == 1):
+        raise ValueError("the attempt history is incomplete")
     approval, sources = evidence["approval"], evidence["sources"]
     if set(approval) != {"id", "digest"} or not is_id(approval["id"]):
         raise ValueError("evidence names no approval")
@@ -62,8 +67,7 @@ def check_history(raws):
     history, previous, content = [], None, None
     for number, raw in enumerate(raws, 1):
         evidence, agreed = _check_evidence(raw)
-        if (type(evidence["attempt"]) is not int or evidence["attempt"] != number
-                or evidence["previous"] != previous or number > agreed["request"]["max_attempts"]
+        if (evidence["attempt"] != number or evidence["previous"] != previous
                 or history and (agreed != content or history[-1]["observation"] is not None)):
             raise ValueError("the attempt history is incomplete or inconsistent")
         history.append(evidence)
@@ -76,16 +80,20 @@ def verify(directory):
     directory = Path(directory)
     with reading("export"):
         latest = load_json(directory / "result.json")
-        raws, wanted = [], latest["result_refs"][0]
-        while not raws or wanted is not None:
+        raws, wanted, left = [], latest["result_refs"][0], None
+        while left != 0:  # Attempt numbers must count down to 1, which bounds the walk.
             name = wanted[len("sha256:"):]
             if not _is_hash(name):
                 raise ValueError("invalid evidence reference")
             raw = read_file(directory / "evidence" / f"{name}.json", EVIDENCE_LIMIT)
             if reference(raw) != wanted:
                 raise ValueError("evidence does not match its reference")
-            raws.insert(0, raw)
-            wanted = json.loads(raw.decode("ascii"))["previous"]
+            evidence, _ = _check_evidence(raw)
+            if left not in (None, evidence["attempt"]):
+                raise ValueError("the attempt history is incomplete or inconsistent")
+            raws.append(raw)
+            wanted, left = evidence["previous"], evidence["attempt"] - 1
+        raws.reverse()
         history = check_history(raws)
         if canonical(latest) != canonical(result(history[-1], digest(history[-1]))):
             raise ValueError("the result does not match its evidence")

@@ -22,6 +22,13 @@ from integrations.exograph.investigations.checks import check_history, reading, 
 
 __all__ = ["Desk", "authorize", "decision", "load_config", "verify"]
 MARKER = "FACTORY_INVESTIGATION"
+SCHEMA = {
+    "requests": """CREATE TABLE requests (
+        id TEXT PRIMARY KEY, content TEXT NOT NULL, queue_item TEXT NOT NULL UNIQUE)""",
+    "attempts": """CREATE TABLE attempts (
+        request_id TEXT NOT NULL, number INTEGER NOT NULL, running INTEGER NOT NULL,
+        home TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY (request_id, number))""",
+}
 
 
 def decision(status, request_id, reasons=(), **details):
@@ -72,12 +79,15 @@ class Desk:
         self.state = Path(state).resolve()
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self._transaction() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS requests (
-                id TEXT PRIMARY KEY, content TEXT NOT NULL, queue_item TEXT NOT NULL UNIQUE)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS attempts (
-                request_id TEXT NOT NULL REFERENCES requests (id), number INTEGER NOT NULL,
-                running INTEGER NOT NULL, home TEXT NOT NULL, evidence TEXT NOT NULL,
-                PRIMARY KEY (request_id, number))""")
+            found = dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if not found and version == 0:
+                for statement in SCHEMA.values():
+                    db.execute(statement)
+                db.execute("PRAGMA user_version = 1")
+            elif found != SCHEMA or version != 1:
+                # Never recreate a missing table, which would forget attempts and limits.
+                raise ValueError("the journal is damaged or from another version")
 
     @contextmanager
     def _transaction(self):
@@ -97,28 +107,28 @@ class Desk:
                 yield file
 
     @staticmethod
-    def _accepted(db, request_id):
-        row = db.execute("SELECT content, queue_item FROM requests WHERE id = ?",
-                         (request_id,)).fetchone()
-        if row is None:
-            return None
+    def _load(db):
+        """Check the whole journal. Return {request id: (approved content, evidence so far)}."""
+        journal, total = {}, 0
         with reading("journal"):
-            saved = check_content(json.loads(row[0]))
-            if (saved["request"]["id"], saved["queue_item"]) != (request_id, row[1]):
+            for name, text, item in db.execute("SELECT * FROM requests").fetchall():
+                saved = check_content(json.loads(text))
+                rows = db.execute("SELECT number, running, home, evidence FROM attempts "
+                                  "WHERE request_id = ? ORDER BY number", (name,)).fetchall()
+                history = check_history([row[3].encode("ascii") for row in rows])
+                sound = (saved["request"]["id"], saved["queue_item"]) == (name, item)
+                for (number, running, home, _), evidence in zip(rows, history):
+                    sound = (sound and number == evidence["attempt"]
+                             and all(evidence[key] == saved[key] for key in saved)
+                             and re.fullmatch("attempt-[0-9a-f]{32}", home) and (
+                                 running == 0 or running == 1 and number == len(rows)
+                                 and evidence["execution"] == "interrupted"))
+                if not sound:
+                    raise ValueError("the journal is damaged")
+                journal[name], total = (saved, history), total + len(rows)
+            if db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] != total:
                 raise ValueError("the journal is damaged")
-        return saved
-
-    @staticmethod
-    def _attempts(db, saved):
-        """Return the checked evidence for every attempt at an accepted request."""
-        rows = db.execute("SELECT number, evidence FROM attempts WHERE request_id = ? "
-                          "ORDER BY number", (saved["request"]["id"],)).fetchall()
-        with reading("journal"):
-            history = check_history([row[1].encode("ascii") for row in rows])
-            if any(number != row["attempt"] or any(row[key] != saved[key] for key in saved)
-                   for (number, _), row in zip(rows, history)):
-                raise ValueError("the journal is damaged")
-        return history
+        return journal
 
     @staticmethod
     def _finished(request, attempts):
@@ -126,16 +136,12 @@ class Desk:
         return bool(attempts) and (attempts[-1]["observation"] is not None
                                    or len(attempts) >= request["max_attempts"])
 
-    def _reserved(self, db, project, request_id):
+    def _reserved(self, journal, project, request_id):
         """Attempts that other requests have used or may still use."""
-        total = 0
-        for (other,) in db.execute("SELECT id FROM requests").fetchall():
-            saved = self._accepted(db, other)
-            if other != request_id and saved["project"] == project:
-                attempts = self._attempts(db, saved)
-                total += (len(attempts) if self._finished(saved["request"], attempts)
-                          else saved["request"]["max_attempts"])
-        return total
+        return sum(len(attempts) if self._finished(saved["request"], attempts)
+                   else saved["request"]["max_attempts"]
+                   for name, (saved, attempts) in journal.items()
+                   if name != request_id and saved["project"] == project)
 
     def intake(self, value, project, config):
         """Map a request to its queue item once. A redelivery gets the same answer."""
@@ -148,16 +154,17 @@ class Desk:
         if MARKER in os.environ:
             return decision("denied", request["id"], ["recursive_request"])
         with self._transaction() as db:
-            saved = self._accepted(db, request["id"])
-            if saved:
+            journal = self._load(db)
+            if request["id"] in journal:
+                saved, _ = journal[request["id"]]
                 if (saved["project"], saved["request"]) != (project, request):
                     return decision("denied", request["id"], ["request_id_reused"])
                 return decision("accepted", request["id"], queue_item=saved["queue_item"],
                                 duplicate=True)
             denied, held, approval = authorize(
-                request, project, config, self._reserved(db, project, request["id"]))
-            if approval and db.execute("SELECT 1 FROM requests WHERE queue_item = ?",
-                                       (approval["queue_item"],)).fetchone():
+                request, project, config, self._reserved(journal, project, request["id"]))
+            if approval and any(saved["queue_item"] == approval["queue_item"]
+                                for saved, _ in journal.values()):
                 denied.append("queue_item_taken")
             if denied or held:
                 return decision("denied" if denied else "held", request["id"], denied + held)
@@ -175,21 +182,19 @@ class Desk:
             if lock is None:
                 return decision("held", request_id, ["runner_busy"])
             with self._transaction() as db:
+                journal = self._load(db)
                 # Nobody else holds the lock, so an attempt still marked running was abandoned.
                 for (home,) in db.execute("SELECT home FROM attempts WHERE running").fetchall():
-                    if type(home) is not str or not re.fullmatch("attempt-[0-9a-f]{32}", home):
-                        raise ValueError("the journal is damaged")
                     shutil.rmtree(self.state / home, ignore_errors=True)
                 db.execute("UPDATE attempts SET running = 0")
-                saved = self._accepted(db, request_id)
-                if not saved:
+                if request_id not in journal:
                     return decision("denied", request_id, ["request_unknown"])
-                attempts = self._attempts(db, saved)
+                saved, attempts = journal[request_id]
                 if self._finished(saved["request"], attempts):
                     return result(attempts[-1], digest(attempts[-1]))
                 denied, held, approval = authorize(
                     saved["request"], saved["project"], config,
-                    self._reserved(db, saved["project"], request_id))
+                    self._reserved(journal, saved["project"], request_id))
                 if approval and approval["digest"] != digest(saved):
                     held.append("approval_mismatch")
                 if denied or held:
@@ -243,8 +248,7 @@ class Desk:
             if db.execute("SELECT 1 FROM attempts WHERE request_id = ? AND running",
                           (request_id,)).fetchone():
                 raise ValueError("an attempt is running or was interrupted, so use run first")
-            saved = self._accepted(db, request_id)
-            return self._attempts(db, saved) if saved else []
+            return self._load(db).get(request_id, (None, []))[1]
 
     def export(self, request_id, directory):
         """Write the latest result and the evidence for every attempt to a new directory."""
