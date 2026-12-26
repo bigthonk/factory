@@ -4,6 +4,7 @@ Reads existing JSON outputs from metrics/verified and (optionally) metrics/score
 totals against the source reports, and writes linked static HTML pages with zero JavaScript.
 """
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -16,10 +17,15 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_VERIFIED = HERE / "fixtures" / "drilldown_verified.json"
 DEFAULT_SCORECARD = HERE / "fixtures" / "drilldown_scorecard.json"
 DEFAULT_OUT = HERE / ".local" / "drilldown"
+MANIFEST_NAME = ".drilldown-manifest.json"
 POLICY = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 DEFAULT_SYNTHETIC_NOTE = (
-    "Synthetic example built from metrics/verified and metrics/scorecard JSON outputs. "
+    "Synthetic example built from bundled metrics/verified and metrics/scorecard fixtures. "
     "All repositories, issues, pull requests and times are invented."
+)
+DEFAULT_MIXED_NOTE = (
+    "Mixed-source offline snapshot: bundled synthetic verified fixture combined with a custom scorecard file. "
+    "Do not publish pages that contain private repository data."
 )
 DEFAULT_CUSTOM_NOTE = (
     "Offline read-only snapshot built from local metrics/verified and metrics/scorecard outputs. "
@@ -38,7 +44,8 @@ OBS_BADGES = {
     "clean_later_regression": ("warn", "Clean in 7d, regressed later"),
     "pending_running": ("warn", "Still in observation"),
     "pending_unwatched": ("warn", "Unwatched past end"),
-    "pending_regressed": ("bad", "Observing — regressed"),
+    "pending_running_regressed": ("bad", "Observing — regressed"),
+    "pending_unwatched_regressed": ("bad", "Unwatched past end — regressed"),
     "regressed": ("bad", "Regressed in 7d"),
     "unclear": ("warn", "Unclear observation"),
     "not_applicable_unverified": ("bad", "Unverified"),
@@ -48,15 +55,12 @@ OBS_BADGES = {
 }
 RECON_BADGES = {
     "reconciled": ("ok", "Reconciled"),
+    "verified_only": ("info", "Verified reconciled"),
     "explained_difference": ("info", "Explained difference"),
+    "incomparable_measure": ("warn", "Incomparable measure"),
     "missing_source": ("warn", "Missing source"),
     "cohort_scope_limit": ("warn", "Cohort scope limit"),
     "mismatch": ("bad", "Mismatch"),
-}
-ROLE_LABELS = {
-    "cross_cohort_landing": "Accepted in another cohort; PR landed this week",
-    "repo_undated": "Repository-level (week undated in verified output)",
-    "scorecard_only": "Scorecard only (missing from verified report)",
 }
 REGRESSION_LABELS = {"reopened": "reopened", "reverted": "reverted", "follow_up": "follow-up fix"}
 LINK_LABELS = {
@@ -108,10 +112,20 @@ def issue_link(rec):
 def show_scorecard_measure(part):
     status = part["status"]
     if status == "observed":
-        return "%d min" % part["minutes"] if "minutes" in part and part["minutes"] is not None else "observed"
+        return "%d min" % part["minutes"]
     if status == "open":
-        return "%d min so far (open)" % part["minutes"] if part.get("minutes") is not None else "open"
+        return "%d min so far (open)" % part["minutes"]
     return status.replace("_", " ")
+
+
+def role_label(rec):
+    if rec["role"] == "cross_cohort_landing":
+        return "Accepted in cohort %s; PR landed this week" % (rec["week"] or "other")
+    if rec["role"] == "repo_undated":
+        return "Repository-level (week undated in verified output)"
+    if rec["role"] == "scorecard_only":
+        return "Scorecard only (missing from verified report)"
+    return None
 
 
 # Page sections --------------------------------------------------------------------
@@ -146,23 +160,30 @@ def section_nav(cohort):
 
 
 def headline(cohort):
+    """Describe cohort landing volume and acceptance outcomes as independent measurements."""
     c = cohort["counts"]
-    unverified_part = (
-        "%s remain unverified" % count(c["unverified"], "landed issue")
-        if c["unverified_status"] == "observed"
-        else "weekly unverified issues are undated (%s in %s)"
-        % (count(c["repo_unverified"], "issue"), cohort["repository"])
-    )
+    if c["unverified_status"] == "observed":
+        unverified_html = '<a href="#bucket-unverified">%s unverified</a>' % count(c["unverified"], "landed issue")
+    else:
+        unverified_html = (
+            'weekly unverified issues are undated (<a href="#bucket-unverified">%s in %s</a>)'
+            % (count(c["repo_unverified"], "issue"), escape(cohort["repository"]))
+        )
     return (
-        "%s on the default branch produced %s: %d clean after 7-day observation, "
-        "%d still in observation (%d already regressed), %d regressed in complete windows "
-        "(%d reopened in 7 days), %d unclear, and %s."
+        'In this cohort: <a href="#pulls-landed">%s</a> on the default branch and '
+        '<a href="#bucket-accepted">%s</a> — '
+        '<a href="#bucket-clean">%d clean</a>, '
+        '<a href="#bucket-observing">%d still in observation</a> '
+        '(<a href="#bucket-pending-regressed">%d already regressed</a>), '
+        '<a href="#bucket-regressed-complete">%d regressed in complete windows</a> '
+        '(<a href="#bucket-reopened">%d reopened in 7 days</a>), '
+        '<a href="#bucket-unclear-window">%d unclear</a>; %s.'
         % (
             count(c["landed_pulls"], "landed PR"),
             count(c["accepted"], "verified accepted issue"),
             c["clean"], c["observing"], c["pending_regressed"],
             c["regressed_complete"], c["reopened_7d"], c["unclear_window"],
-            unverified_part,
+            unverified_html,
         )
     )
 
@@ -176,17 +197,22 @@ def summary_cards(cohort):
     ]
     if c["off_default_pulls"]:
         merged_subs.append(
-            '<li><a href="#merged-pulls">%s merged off default (stack/branch)</a></li>'
+            '<li><a href="#pulls-off-default">%s confirmed off default (stack/branch)</a></li>'
             % count(c["off_default_pulls"], "PR")
+        )
+    if c["unknown_landing_pulls"]:
+        merged_subs.append(
+            '<li><a href="#pulls-unknown-landing">%s with unknown landing status</a></li>'
+            % count(c["unknown_landing_pulls"], "PR")
         )
     if c["unverified_pulls"]:
         merged_subs.append(
-            '<li><a href="#merged-pulls">%s unverified/unlinked on default</a></li>'
+            '<li><a href="#pulls-unverified">%s unverified/unlinked on default</a></li>'
             % count(c["unverified_pulls"], "landed PR")
         )
     card_merged = (
         '<li><h3>Merged work</h3>'
-        '<p class="metric"><a href="#merged-pulls"><b>%d</b> landed %s</a></p>'
+        '<p class="metric"><a href="#pulls-landed"><b>%d</b> landed %s</a></p>'
         '<ul class="sublinks">%s</ul></li>'
         % (c["landed_pulls"], "PR" if c["landed_pulls"] == 1 else "PRs", "".join(merged_subs))
     )
@@ -208,7 +234,8 @@ def summary_cards(cohort):
     obs_subs = [
         '<li><a href="#bucket-observing-running">%d still running (unfinished)</a></li>' % c["pending_running"],
         '<li><a href="#bucket-observing-unwatched">%d unwatched past window end</a></li>' % c["pending_unwatched"],
-        '<li><a href="#bucket-pending-regressed">%d already regressed</a></li>' % c["pending_regressed"],
+        '<li><a href="#bucket-pending-regressed">%d already regressed (%d running, %d unwatched)</a></li>'
+        % (c["pending_regressed"], c["pending_running_regressed"], c["pending_unwatched_regressed"]),
     ]
     card_observing = (
         '<li><h3>Still in observation</h3>'
@@ -250,7 +277,7 @@ def summary_cards(cohort):
         unv_subs = [
             '<li><a href="#bucket-unverified">%d undated in %s</a></li>'
             % (c["repo_unverified"], escape(cohort["repository"])),
-            '<li><a href="#merged-pulls">%d unverified/unlinked PRs this week</a></li>' % c["unverified_pulls"],
+            '<li><a href="#pulls-unverified">%d unverified/unlinked PRs this week</a></li>' % c["unverified_pulls"],
         ]
     card_unverified = (
         '<li><h3>Unverified work</h3>'
@@ -291,8 +318,9 @@ def observation_section(cohort, view):
         [
             "Pending — already regressed",
             '<a href="#bucket-pending-regressed">%d</a>' % c["pending_regressed"],
-            badge("bad", "Regressed during window"),
-            "7-day window is still open, and a regression has already been recorded.",
+            badge("bad", "Regressed (pending watch)"),
+            "Pending window (%d still running, %d unwatched past end) with an in-window regression already recorded."
+            % (c["pending_running_regressed"], c["pending_unwatched_regressed"]),
         ],
         [
             "Regressed in 7 days (complete window)",
@@ -353,22 +381,31 @@ def cohorts_overview_table(view):
     rows = []
     for c in weekly:
         cnt = c["counts"]
-        unv_cell = (
-            str(cnt["unverified"])
-            if cnt["unverified_status"] == "observed"
-            else badge("warn", "Undated") + "<small>%d PR(s) in week; %d in repo</small>"
-            % (cnt["unverified_pulls"], cnt["repo_unverified"])
+        fn = escape(c["filename"])
+        if cnt["unverified_status"] == "observed":
+            unv_cell = '<a href="%s#bucket-unverified">%d</a>' % (fn, cnt["unverified"])
+        else:
+            unv_cell = (
+                '<a href="%s#bucket-unverified">%s</a>'
+                '<small><a href="%s#pulls-unverified">%d PR(s) in week</a>; '
+                '<a href="%s#bucket-unverified">%d in repo</a></small>'
+                % (fn, badge("warn", "Undated"), fn, cnt["unverified_pulls"], fn, cnt["repo_unverified"])
+            )
+        obs_cell = '<a href="%s#bucket-observing">%d</a>' % (fn, cnt["observing"])
+        if cnt["pending_regressed"]:
+            obs_cell += ' (<a href="%s#bucket-pending-regressed">%d regressed</a>)' % (fn, cnt["pending_regressed"])
+        reg_cell = '<a href="%s#bucket-regressed">%d</a> (<a href="%s#bucket-reopened">%d reopened</a>)' % (
+            fn, cnt["regressed_any_7d"], fn, cnt["reopened_7d"]
         )
         rows.append([
-            '<a href="%s">%s</a>' % (escape(c["filename"]), escape(c["label"])),
-            str(cnt["landed_pulls"]),
-            str(cnt["accepted"]),
-            str(cnt["clean"]),
-            "%d (%d regressed)" % (cnt["observing"], cnt["pending_regressed"])
-            if cnt["pending_regressed"] else str(cnt["observing"]),
-            "%d (%d reopened)" % (cnt["regressed_any_7d"], cnt["reopened_7d"]),
-            str(cnt["unclear_window"]),
-            str(cnt["late_evidence"]),
+            '<a href="%s">%s</a>' % (fn, escape(c["label"])),
+            '<a href="%s#pulls-landed">%d</a>' % (fn, cnt["landed_pulls"]),
+            '<a href="%s#bucket-accepted">%d</a>' % (fn, cnt["accepted"]),
+            '<a href="%s#bucket-clean">%d</a>' % (fn, cnt["clean"]),
+            obs_cell,
+            reg_cell,
+            '<a href="%s#bucket-unclear-window">%d</a>' % (fn, cnt["unclear_window"]),
+            '<a href="%s#bucket-late">%d</a>' % (fn, cnt["late_evidence"]),
             unv_cell,
         ])
     return table(
@@ -385,10 +422,11 @@ def reconciliation_section(cohort):
     rows = []
     for item in cohort["reconciliation"]:
         kind, text = RECON_BADGES[item["status"]]
+        target = escape(item["target"])
         rows.append([
-            '<a href="#%s">%s</a>' % (escape(item["target"]), escape(item["metric"])),
+            '<a href="#%s">%s</a>' % (target, escape(item["metric"])),
             escape(item["verified"]),
-            '<a href="#%s">%s</a>' % (escape(item["target"]), escape(item["drilldown"])),
+            '<a href="#%s">%s</a>' % (target, escape(item["drilldown"])),
             escape(item["scorecard"]),
             badge(kind, text),
             escape(item["explanation"]),
@@ -400,11 +438,9 @@ def reconciliation_section(cohort):
     )
 
 
-def merged_pulls_section(cohort):
-    if not cohort["merged_pulls"]:
-        return "<p>No merged pull requests in this cohort.</p>"
+def _pull_table_rows(cohort, pulls):
     rows = []
-    for pull in cohort["merged_pulls"]:
+    for pull in pulls:
         if pull["issue_keys"]:
             linked = ", ".join(issue_link(cohort["issues_by_key"][k]) for k in pull["issue_keys"])
         else:
@@ -412,8 +448,12 @@ def merged_pulls_section(cohort):
         notes = []
         if pull["attribution_note"]:
             notes.append(pull["attribution_note"])
-        if pull["landing"] != "landed":
-            notes.append("Not on default branch (%s)" % pull["landing"].replace("_", " "))
+        if pull["landing"] == "not_on_default":
+            notes.append("Confirmed merged off default branch (not on default)")
+        elif pull["landing"] == "unknown":
+            notes.append("Landing status unknown (missing evidence — not confirmed off default)")
+        elif pull["landing"] == "not_merged":
+            notes.append("Not merged")
         if pull["unresolved_references"]:
             notes.append(
                 "Unresolved references: " + ", ".join("#%d" % n for n in pull["unresolved_references"])
@@ -426,11 +466,47 @@ def merged_pulls_section(cohort):
             linked,
             escape("; ".join(notes)) if notes else "–",
         ])
-    return table(
-        "Merged pull requests",
-        ["Pull request", "Evidence category", "Landing", "Week", "Deduplicated issue(s)", "Notes"],
-        rows,
-    )
+    return rows
+
+
+def merged_pulls_section(cohort):
+    groups = cohort["pull_groups"]
+    sections = [
+        ("pulls-landed", "Landed on default branch", groups["landed"],
+         "Merged pull requests confirmed on the default branch."),
+        ("pulls-unverified", "Unverified or unlinked landed PRs", groups["unverified"],
+         "Landed pull requests on the default branch without a standing acceptance link."),
+    ]
+    if cohort["kind"] != "weekly":
+        sections.append((
+            "pulls-off-default", "Confirmed off default (stack/feature branches)", groups["off_default"],
+            "Merged pull requests confirmed not on the default branch (landing=not_on_default).",
+        ))
+        sections.append((
+            "pulls-unknown-landing", "Unknown landing status (missing evidence)", groups["unknown"],
+            "Merged pull requests whose default-branch landing is unknown — never counted as confirmed off default.",
+        ))
+        if groups["not_merged"]:
+            sections.append((
+                "pulls-not-merged", "Not merged", groups["not_merged"],
+                "Pull requests with landing=not_merged.",
+            ))
+
+    parts = []
+    for anchor, title, pulls, about in sections:
+        header = '<h3 id="%s" tabindex="-1">%s (%d)</h3><p class="about">%s</p>' % (
+            anchor, escape(title), len(pulls), escape(about)
+        )
+        if pulls:
+            body = table(
+                title,
+                ["Pull request", "Evidence category", "Landing", "Week", "Deduplicated issue(s)", "Notes"],
+                _pull_table_rows(cohort, pulls),
+            )
+        else:
+            body = '<p class="about">None in this cohort.</p>'
+        parts.append(header + body)
+    return "\n".join(parts)
 
 
 def buckets_section(cohort):
@@ -469,10 +545,8 @@ def buckets_section(cohort):
 def render_issue_card(rec, has_scorecard):
     st_kind, st_label = STATE_BADGES[rec["state"]]
     obs_kind, obs_label = OBS_BADGES[rec["observation"]["code"]]
-    role_badge = (
-        " " + badge("info", ROLE_LABELS[rec["role"]])
-        if rec["role"] in ROLE_LABELS else ""
-    )
+    r_label = role_label(rec)
+    role_badge = " " + badge("info", r_label) if r_label else ""
     pulls_summary = (
         "%s (%s)" % (count(len(rec["pulls"]), "PR"), ", ".join("#%d" % p for p in rec["pulls"]))
         if rec["pulls"] else "No accepted PRs"
@@ -483,7 +557,6 @@ def render_issue_card(rec, has_scorecard):
     )
     late_badge = " " + badge("info", "Delayed evidence") if rec["late_evidence"] else ""
 
-    # Verified details
     if rec["source"] == "verified":
         reg_text = ", ".join(
             "%s on %s%s%s" % (
@@ -524,7 +597,6 @@ def render_issue_card(rec, has_scorecard):
             ("Verified status", "Missing from verified report (present only in scorecard)."),
         ]
 
-    # Scorecard details
     sc = rec["scorecard"]
     if not has_scorecard:
         sc_dl = [("Scorecard", "No scorecard report provided (unknown, not zero).")]
@@ -532,10 +604,7 @@ def render_issue_card(rec, has_scorecard):
         sc_dl = [("Scorecard", "No matching issue in scorecard report (missing event-log coverage).")]
     else:
         sc_fc = sc["first_check"]
-        sc_fc_text = (
-            sc_fc["result"] if sc_fc["status"] == "observed" and sc_fc["result"]
-            else sc_fc["status"].replace("_", " ")
-        )
+        sc_fc_text = sc_fc["result"] if sc_fc["status"] == "observed" else sc_fc["status"].replace("_", " ")
         sc_ret = sc["retries"]
         sc_ret_text = (
             "%d retry(ies), %d parallel" % (sc_ret["count"], sc_ret["parallel"])
@@ -640,7 +709,7 @@ def render_page(view, cohort, note):
     )
     cohorts_block = (
         '<section aria-labelledby="cohorts-table"><h2 id="cohorts-table" tabindex="-1">Weekly cohorts</h2>'
-        '<p class="about">Select any cohort to drill into its merged PRs, verified outcomes, observation state and reconciliation.</p>'
+        '<p class="about">Select any cohort or count to jump straight into its merged PRs, verified outcomes and deduplicated issues.</p>'
         '%s</section>' % cohorts_overview_table(view)
         if cohort["kind"] == "all" else ""
     )
@@ -675,7 +744,7 @@ def render_page(view, cohort, note):
 %s
 <section aria-labelledby="reconciliation">
 <h2 id="reconciliation" tabindex="-1">Source report reconciliation</h2>
-<p class="about">Every displayed total reconciled against the upstream verified and scorecard reports.</p>
+<p class="about">Every displayed total reconciled against the upstream verified and scorecard reports by exact issue membership where comparable.</p>
 %s
 </section>
 <section aria-labelledby="merged-pulls">
@@ -712,7 +781,7 @@ def render_page(view, cohort, note):
         cohort_nav(view, cohort["id"]),
         section_nav(cohort),
         escape(cohort["label"]),
-        escape(headline(cohort)),
+        headline(cohort),
         summary_cards(cohort),
         observation_section(cohort, view),
         cohorts_block,
@@ -740,6 +809,39 @@ def resolve_cohort(view, requested):
     raise ValueError("unknown cohort %r (available: %s)" % (requested, available))
 
 
+def _check_output_dir(out):
+    """Refuse a symlink at out (or its first existing parent) and refuse non-directories."""
+    if out.is_symlink():
+        raise ValueError("%s is a symlink; refusing to write through directory symlinks" % out)
+    if out.exists():
+        if not out.is_dir():
+            raise ValueError("%s exists and is not a directory" % out)
+        return
+    # Walk up until the first existing ancestor and refuse if it is a symlink.
+    probe = out.parent
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
+        probe = probe.parent
+    if probe.is_symlink():
+        raise ValueError("%s is a symlink; refusing to write through directory symlinks" % probe)
+
+
+def _read_manifest(path):
+    """Return previously generated safe filenames from the manifest, or empty list."""
+    if path.is_symlink() or not path.is_file():
+        return []
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("files"), list):
+        return []
+    safe = []
+    for name in loaded["files"]:
+        if isinstance(name, str) and name == Path(name).name and name.endswith(".html"):
+            safe.append(name)
+    return safe
+
+
 def write_page(path, text):
     """Atomically replace a target file without following symlinks."""
     with tempfile.TemporaryDirectory(prefix=".page-", dir=path.parent) as folder:
@@ -749,25 +851,40 @@ def write_page(path, text):
 
 
 def write_site(view, out, note, protected_inputs=()):
-    """Render and atomically write all linked cohort HTML pages into out."""
+    """Render and atomically write all linked cohort HTML pages, removing stale generated pages."""
     out = Path(out)
-    if out.exists() and not out.is_dir():
-        raise ValueError("%s exists and is not a directory" % out)
-    # Render all pages in memory before writing anything, so failures leave no partial files.
+    _check_output_dir(out)
+    # Render all pages in memory before touching disk so failures leave no partial files.
     rendered = [(cohort["filename"], render_page(view, cohort, note)) for cohort in view["cohorts"]]
     protected = [Path(p) for p in protected_inputs if p is not None and Path(p).exists()]
-    for filename, _ in rendered:
+    new_names = [filename for filename, _ in rendered]
+    for filename in new_names + [MANIFEST_NAME]:
         target = out / filename
         if target.exists():
             for src in protected:
                 if target.samefile(src):
                     raise ValueError("%s is an input file; choose another --out" % target)
+
     out.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / MANIFEST_NAME
+    previous = _read_manifest(manifest_path)
+
     paths = {}
     for filename, html in rendered:
         target = out / filename
         write_page(target, html)
         paths[filename] = target
+
+    # Remove stale pages tracked from an earlier drill-down build without touching user files.
+    new_set = set(new_names)
+    for old_name in previous:
+        if old_name not in new_set:
+            stale = out / old_name
+            if not stale.is_symlink() and stale.is_file():
+                if not any(stale.samefile(src) for src in protected):
+                    stale.unlink()
+
+    write_page(manifest_path, json.dumps({"files": sorted(new_names)}, indent=2) + "\n")
     return paths
 
 
@@ -790,20 +907,26 @@ def main(argv=None):
     if args.no_scorecard and args.scorecard is not None:
         parser.error("--no-scorecard cannot be combined with --scorecard")
 
-    using_default = args.verified is None
-    verified_path = DEFAULT_VERIFIED if using_default else args.verified
+    verified_is_default = args.verified is None
+    verified_path = DEFAULT_VERIFIED if verified_is_default else args.verified
     if args.no_scorecard:
         scorecard_path = None
     elif args.scorecard is not None:
         scorecard_path = args.scorecard
-    elif using_default:
+    elif verified_is_default:
         scorecard_path = DEFAULT_SCORECARD
     else:
         scorecard_path = None
 
-    note = args.note if args.note is not None else (
-        DEFAULT_SYNTHETIC_NOTE if using_default else DEFAULT_CUSTOM_NOTE
-    )
+    if args.note is not None:
+        note = args.note
+    elif verified_is_default and args.scorecard is None:
+        note = DEFAULT_SYNTHETIC_NOTE
+    elif verified_is_default and args.scorecard is not None:
+        note = DEFAULT_MIXED_NOTE
+    else:
+        note = DEFAULT_CUSTOM_NOTE
+
     if not note.strip():
         parser.error("--note must not be empty")
 

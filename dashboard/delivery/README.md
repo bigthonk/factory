@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 77 tests in `dashboard/delivery` (58 for this page and 19 for the drill-down below) and 4 in `examples/replay`, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 78 tests in `dashboard/delivery` (58 for this page and 20 for the drill-down below) and 4 in `examples/replay`, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -133,44 +133,54 @@ python3 -m unittest discover -s examples/replay
 
 The first command writes linked static HTML pages to `dashboard/delivery/.local/drilldown/` (git-ignored) and prints the path to `index.html`. Open it in a browser. The pages have no scripts and load no external files.
 
-To use outputs from your own workflow runs without changing any upstream schema:
+To use outputs from your own workflow runs without changing any upstream schema (shown here with concrete synthetic fixture paths that run directly in POSIX `sh`):
 
 ```sh
-python3 -m metrics.verified.report --outcomes <outcomes.jsonl> --log <log.jsonl> --format json > verified.json
-python3 metrics/scorecard/scorecard.py <events.jsonl> --format json > scorecard.json
-python3 -m dashboard.delivery.drilldown --verified verified.json --scorecard scorecard.json --out dashboard/delivery/.local/drilldown
+mkdir -p dashboard/delivery/.local
+python3 -m metrics.verified.report \
+  --outcomes metrics/verified/fixtures/outcomes.jsonl \
+  --log metrics/verified/fixtures/log.jsonl \
+  --format json > dashboard/delivery/.local/verified.json
+python3 metrics/scorecard/scorecard.py \
+  dashboard/delivery/fixtures/drilldown_events.jsonl \
+  --as-of 26460 --format json > dashboard/delivery/.local/scorecard.json
+python3 -m dashboard.delivery.drilldown \
+  --verified dashboard/delivery/.local/verified.json \
+  --scorecard dashboard/delivery/.local/scorecard.json \
+  --out dashboard/delivery/.local/drilldown
 ```
 
 Useful options:
 
-- `--cohort <id>`: select a specific cohort view (for example `all`, `example/widgets`, or `2026-01-12/example/gadgets`). Unknown cohorts exit with status 2 and write no files.
+- `--cohort ID`: select a specific cohort view (for example `all`, `example/widgets`, or `2026-01-12/example/gadgets`). Unknown cohorts exit with status 2 and write no files.
 - `--no-scorecard`: omit the scorecard report to inspect sparse verified-only output; scorecard columns stay explicitly marked as missing rather than zero.
-- `--note <text>`: override the source banner at the top of the page.
+- `--note TEXT`: override the source banner at the top of the page. The all-synthetic banner is used only when every supplied input is a bundled fixture; mixing a custom `--scorecard` with the bundled verified fixture displays a mixed-source warning.
 
 ## What the drill-down separates
 
-For the selected cohort (`All cohorts`, a single repository, or a `(week, repository)` weekly cohort), the page separates five outcomes and links every displayed count to its bucket and to **deduplicated issue rows** (each unique issue appears once):
+For the selected cohort (`All cohorts`, a single repository, or a `(week, repository)` weekly cohort), the page separates five outcomes and links every displayed count (including headline counts, summary cards, observation rows, weekly cohort overview cells, and reconciliation drill-down values) to its specific PR/bucket anchor and to **deduplicated issue rows** (each unique issue appears once):
 
 | Category | Meaning |
 | --- | --- |
-| **Merged work** | Landed pull requests on the default branch (`merged_pulls` with `landing == "landed"`), kept separate from deduplicated landed issues and from pull requests merged only onto a non-default stack or feature branch. Multiple PRs for one issue link to the same issue row. |
+| **Merged work** | Landed pull requests on the default branch (`merged_pulls` with `landing == "landed"`), kept separate from deduplicated landed issues, confirmed off-default merges (`landing == "not_on_default"`), and uncertain landing states (`landing == "unknown"`). Multiple PRs for one issue link to the same issue row. |
 | **Verified accepted** | Deduplicated issues with standing acceptance evidence whose named PRs reached the default branch, counted once in the week of first acceptance. Partitioned into **clean**, **still in observation**, **regressed in 7 days (complete windows)** and **unclear observation**. |
-| **Still in observation** | Accepted issues whose 7-day window is not complete, explicitly split into **still running** (`ends_at > as_of`), **unwatched past window end** (`ends_at <= as_of` while `observed_through` does not reach `ends_at`), and **pending — already regressed**. None of these is ever counted as clean. |
+| **Still in observation** | Accepted issues whose 7-day window is not complete, explicitly preserving both watch coverage and regression status: **still running** (`ends_at > as_of`), **unwatched past window end** (`ends_at <= as_of` while `observed_through` does not reach `ends_at`), and **pending — already regressed** (further distinguished as running vs unwatched past end). None of these is ever counted as clean. |
 | **Reopened & 7-day regressions** | Deduplicated issues reopened inside the 7-day window (matching `issues_by_regression.reopened`), shown alongside reverts, follow-up fixes and regressions recorded after 7 days. |
 | **Unverified work** | Issues whose work landed without standing acceptance evidence (`state == "unverified"`), shown alongside unclear landings and not-landed/off-default issues. |
 
 ## Missing data vs negative results
 
-- An **unfinished** or **unwatched** observation window is never labeled clean or zero regressions.
+- An **unfinished** or **unwatched** observation window is never labeled clean or zero regressions, and a verified JSON claiming a `clean`, `regressed`, or `unclear` window without watch coverage through `ends_at` is rejected with exit status 2.
+- Window `loose_ends` are surfaced on pending, regressed, and unclear issues alike so unexplained GitHub evidence is never hidden while a window is still pending.
+- Merged pull requests with `landing == "unknown"` are shown in their own unknown-landing category and are never counted as confirmed off-default (`not_on_default`).
 - Missing `first_check`, missing `interventions`, or a missing `--scorecard` report is shown as **Unknown / missing**, never as `failed` or `0`.
-- An **unclear** window (for example, an undated GitHub reopen or unclassified landed PR) is never counted as clean.
 - On weekly cohorts, `metrics/verified` JSON does not assign a UTC week to unverified, unclear or not-landed issues. Rather than showing `0`, the weekly view marks weekly unverified issues as **Unknown (undated)** whenever the repository has undated unverified work or the week has unverified/unlinked landed PRs, and links directly to the repository's undated issue rows.
-- Differences between `metrics/verified` and `metrics/scorecard` are reconciled explicitly instead of smoothed over. For example, in the bundled synthetic fixture both reports report `9` accepted issues, yet only `8` agree: `example/widgets#5` stays accepted (regressed) in `verified` while reopening clears `accepted_minute` in `scorecard`, and `example/gadgets#3` has an `accepted` event in `scorecard` but is `unverified` in `verified` because it lacks acceptance evidence.
+- Cross-report reconciliation compares exact issue membership rather than cardinality alone, distinguishing `Reconciled` (exact issue-set match), `Verified reconciled` (verified-only dimension), `Explained difference` (issue sets diverge — e.g. both reports report `9` accepted and `2` unverified/landed-not-accepted on the bundled fixtures, yet `example/widgets#5` and `example/gadgets#3` diverge), `Incomparable measure` (e.g., 18 verified landed PRs vs 13 scorecard changes on default), `Cohort scope limit`, and `Missing source`.
 
 ## Keyboard navigation and access boundaries
 
-- **Keyboard**: Zero JavaScript. The first Tab stop skips to `#main`. Cohort navigation uses `aria-current="page"`. Every displayed count links to a focusable bucket heading (`tabindex="-1"`), every bucket links to deduplicated `<details><summary id="issue-...">` rows, and Enter or Space toggles issue details. High-contrast `:focus-visible` and `:target` styling work in both light and dark modes.
-- **Access boundaries**: Read-only and completely offline (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`). Refuses private URLs (`://`) in repository, issue or evidence identifiers, refuses to overwrite input files, writes atomically without following symlinks, and exits with status 2 without writing partial files on invalid or self-inconsistent JSON. The dashboard observes upstream reports and grants no merge or acceptance authority. Do not publish pages built from private repository data.
+- **Keyboard**: Zero JavaScript. The first Tab stop skips to `#main`. Cohort navigation uses `aria-current="page"`. Every displayed count links to a focusable bucket or PR sub-section heading (`tabindex="-1"`), every bucket links to deduplicated `<details><summary id="issue-...">` rows, and Enter or Space toggles issue details. High-contrast `:focus-visible` and `:target` styling work in both light and dark modes.
+- **Access boundaries**: Read-only and completely offline (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`). Refuses private URLs (`://`) in repository, issue or evidence identifiers; refuses `--out` when `--out` or its first existing parent is a directory symlink; refuses to overwrite input files; replaces output files atomically via `os.replace` without writing through target-file symlinks; tracks generated HTML files in `.drilldown-manifest.json` so rebuilding a smaller site removes stale generated pages without touching unrelated files; and exits with status 2 without writing partial files on malformed or contradictory JSON. The dashboard observes upstream reports and grants no merge or acceptance authority. Do not publish pages built from private repository data.
 
 ## Limitations
 

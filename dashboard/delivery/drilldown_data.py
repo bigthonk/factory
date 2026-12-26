@@ -7,10 +7,8 @@ import json
 import re
 from collections import Counter
 from datetime import datetime
-from pathlib import Path
 
 from dashboard.delivery.report import STATUSES, issue_key
-from metrics.scorecard import scorecard
 from metrics.verified import report as verified
 
 STATES = ("accepted", "unverified", "unclear", "not_landed")
@@ -83,12 +81,6 @@ def _check_summary_block(block, where):
         raise ValueError(where + "invalid interventions summary")
 
 
-def _expected_summary_fields(rows, merges):
-    """Recompute verified.summarize fields from issue and merged_pull rows."""
-    computed = verified.summarize(rows, merges)
-    return computed
-
-
 def _verify_block_matches(reported, computed, where):
     keys = (
         "accepted_issues", "late_evidence", "landed_pulls", "windows",
@@ -103,7 +95,7 @@ def _verify_block_matches(reported, computed, where):
 
 
 def validate_verified(data):
-    """Validate a metrics/verified JSON report and check internal reconciliation."""
+    """Validate a metrics/verified JSON report, observation coverage and internal reconciliation."""
     if not isinstance(data, dict):
         raise ValueError("verified report must be a JSON object")
     required = {
@@ -130,11 +122,17 @@ def validate_verified(data):
             raise ValueError("invalid repository name: %r" % (repo_name,))
         if not isinstance(repo_info, dict):
             raise ValueError("repository %s must be an object" % repo_name)
-        if not verified.is_time(repo_info.get("read_at")):
+        if "read_at" not in repo_info or not verified.is_time(repo_info["read_at"]):
             raise ValueError("repository %s has invalid read_at" % repo_name)
-        obs = repo_info.get("observed_through")
+        if repo_info["read_at"] > data["as_of"]:
+            raise ValueError("repository %s read_at cannot be after as_of" % repo_name)
+        if "observed_through" not in repo_info:
+            raise ValueError("repository %s is missing observed_through" % repo_name)
+        obs = repo_info["observed_through"]
         if obs is not None and not verified.is_time(obs):
             raise ValueError("repository %s has invalid observed_through" % repo_name)
+        if obs is not None and obs > repo_info["read_at"]:
+            raise ValueError("repository %s observed_through cannot exceed read_at" % repo_name)
         _check_summary_block(repo_info, "repository %s: " % repo_name)
 
     summary = data["summary"]
@@ -195,9 +193,30 @@ def validate_verified(data):
                 raise ValueError(where + time_field + " must be a UTC timestamp or null")
         if row["week"] is not None and not is_week(row["week"]):
             raise ValueError(where + "week must be YYYY-MM-DD or null")
+        if not isinstance(row["regressions"], list):
+            raise ValueError(where + "regressions must be a list")
+        for reg in row["regressions"]:
+            if (not isinstance(reg, dict)
+                    or set(reg) != {"kind", "at", "pull", "in_window"}
+                    or reg["kind"] not in REGRESSION_KINDS
+                    or not verified.is_time(reg["at"])
+                    or (reg["pull"] is not None and not verified.is_number(reg["pull"]))
+                    or not isinstance(reg["in_window"], bool)):
+                raise ValueError(where + "invalid regression record")
         if row["state"] == "accepted":
-            if row["accepted_at"] is None or row["evidence"] is None or row["week"] is None:
-                raise ValueError(where + "accepted issue needs accepted_at, evidence and week")
+            if (row["accepted_at"] is None or row["evidence"] is None
+                    or row["evidence_recorded_at"] is None or row["week"] is None):
+                raise ValueError(
+                    where + "accepted issue needs accepted_at, evidence, evidence_recorded_at and week"
+                )
+            if row["evidence_recorded_at"] > data["as_of"]:
+                raise ValueError(where + "evidence_recorded_at cannot be after as_of")
+            expected_week = verified.week_of(row["accepted_at"])
+            if row["week"] != expected_week:
+                raise ValueError(where + "week does not match accepted_at")
+            expected_late = row["evidence_recorded_at"] >= verified.add_days(expected_week + "T00:00:00Z", 7)
+            if row["late_evidence"] != expected_late:
+                raise ValueError(where + "late_evidence does not match evidence_recorded_at and week")
             if not row["pulls"]:
                 raise ValueError(where + "accepted issue needs at least one pull")
             if row["first_check"] not in CHECK_RESULTS:
@@ -211,32 +230,36 @@ def validate_verified(data):
                     or not isinstance(win["loose_ends"], list)
                     or not all(isinstance(s, str) for s in win["loose_ends"])):
                 raise ValueError(where + "accepted issue has invalid window")
+            expected_end = verified.add_days(row["accepted_at"], data["window_days"])
+            if win["ends_at"] != expected_end:
+                raise ValueError(where + "window.ends_at does not match accepted_at + window_days")
+            for reg in row["regressions"]:
+                if reg["at"] < row["accepted_at"]:
+                    raise ValueError(where + "regression timestamp precedes accepted_at")
+                if reg["in_window"] != (reg["at"] < win["ends_at"]):
+                    raise ValueError(where + "regression in_window flag does not match window.ends_at")
+            in_win = any(r["in_window"] for r in row["regressions"])
+            if win["regressed"] != in_win:
+                raise ValueError(where + "window.regressed does not match in_window regressions")
+            obs = repositories[repo]["observed_through"]
+            if obs is None or obs < win["ends_at"]:
+                expected_status = "pending"
+            elif win["regressed"]:
+                expected_status = "regressed"
+            elif win["loose_ends"]:
+                expected_status = "unclear"
+            else:
+                expected_status = "clean"
+            if win["status"] != expected_status:
+                raise ValueError(
+                    "%swindow.status (%s) contradicts observation coverage and evidence (expected %s)"
+                    % (where, win["status"], expected_status)
+                )
         else:
             if row["window"] is not None:
                 raise ValueError(where + "non-accepted issue must not have a window")
             if row["first_check"] is not None and row["first_check"] not in CHECK_RESULTS:
                 raise ValueError(where + "invalid first_check")
-        if not isinstance(row["regressions"], list):
-            raise ValueError(where + "regressions must be a list")
-        for reg in row["regressions"]:
-            if (not isinstance(reg, dict)
-                    or set(reg) != {"kind", "at", "pull", "in_window"}
-                    or reg["kind"] not in REGRESSION_KINDS
-                    or not verified.is_time(reg["at"])
-                    or (reg["pull"] is not None and not verified.is_number(reg["pull"]))
-                    or not isinstance(reg["in_window"], bool)):
-                raise ValueError(where + "invalid regression record")
-        if row["state"] == "accepted":
-            win = row["window"]
-            in_win = any(r["in_window"] for r in row["regressions"])
-            if win["regressed"] != in_win:
-                raise ValueError(where + "window.regressed does not match in_window regressions")
-            if win["status"] == "regressed" and not win["regressed"]:
-                raise ValueError(where + "regressed window must have regressed=true")
-            if win["status"] == "clean" and (win["regressed"] or win["loose_ends"]):
-                raise ValueError(where + "clean window cannot have regressions or loose ends")
-            if win["status"] == "unclear" and (win["regressed"] or not win["loose_ends"]):
-                raise ValueError(where + "unclear window must have loose ends and no in-window regression")
         people = row["interventions"]
         if (not isinstance(people, dict)
                 or set(people) != {"status", "count", "minutes", "without_minutes"}
@@ -292,14 +315,14 @@ def validate_verified(data):
         seen_cohorts.add((repo, week))
         _check_summary_block(cohort, where)
 
-    for index, item in enumerate(data["unnamed_links"] if isinstance(data["unnamed_links"], list) else []):
+    if not isinstance(data["unnamed_links"], list):
+        raise ValueError("verified report unnamed_links must be a list")
+    for index, item in enumerate(data["unnamed_links"]):
         if (not isinstance(item, dict) or set(item) != {"repository", "issue", "count"}
                 or item["repository"] not in repositories
                 or not verified.is_number(item["issue"])
                 or not is_nonneg_int(item["count"])):
             raise ValueError("unnamed_links[%d]: invalid entry" % index)
-    if not isinstance(data["unnamed_links"], list):
-        raise ValueError("verified report unnamed_links must be a list")
 
     if not isinstance(data["unmatched_records"], list):
         raise ValueError("verified report unmatched_records must be a list")
@@ -311,7 +334,7 @@ def validate_verified(data):
             raise ValueError("unmatched_records[%d]: invalid entry" % index)
 
     # Check internal reconciliation of verified report against its own rows.
-    _verify_block_matches(summary, _expected_summary_fields(issues, merged_pulls), "summary: ")
+    _verify_block_matches(summary, verified.summarize(issues, merged_pulls), "summary: ")
     states = Counter(row["state"] for row in issues)
     expected_states = {state: states[state] for state in STATES}
     if summary["issues"] != expected_states:
@@ -324,7 +347,7 @@ def validate_verified(data):
     for repo_name, repo_info in repositories.items():
         repo_issues = [r for r in issues if r["repository"] == repo_name]
         repo_merges = [m for m in merged_pulls if m["repository"] == repo_name]
-        _verify_block_matches(repo_info, _expected_summary_fields(repo_issues, repo_merges),
+        _verify_block_matches(repo_info, verified.summarize(repo_issues, repo_merges),
                               "repository %s: " % repo_name)
     landed_pulls = [m for m in merged_pulls if m["landing"] == "landed"]
     expected_keys = {(r["repository"], r["week"]) for r in issues if r["week"]}
@@ -335,13 +358,13 @@ def validate_verified(data):
         repo, week = cohort["repository"], cohort["week"]
         c_issues = [r for r in issues if (r["repository"], r["week"]) == (repo, week)]
         c_merges = [m for m in landed_pulls if (m["repository"], m["week"]) == (repo, week)]
-        _verify_block_matches(cohort, _expected_summary_fields(c_issues, c_merges),
+        _verify_block_matches(cohort, verified.summarize(c_issues, c_merges),
                               "cohort (%s, %s): " % (repo, week))
     return data
 
 
 def validate_scorecard(data):
-    """Validate a metrics/scorecard JSON report and check internal reconciliation."""
+    """Validate a metrics/scorecard JSON report, nested types and internal reconciliation."""
     if not isinstance(data, dict):
         raise ValueError("scorecard report must be a JSON object")
     required = {"as_of_minute", "events", "summary", "issues"}
@@ -370,23 +393,46 @@ def validate_scorecard(data):
             val = row[minute_field]
             if val is not None and not is_nonneg_int(val):
                 raise ValueError(where + minute_field + " must be a nonnegative integer or null")
+        if row["accepted_minute"] is not None and row["landed_minute"] is None:
+            raise ValueError(where + "accepted_minute requires landed_minute")
         if not isinstance(row["verified_off_default"], bool):
             raise ValueError(where + "verified_off_default must be boolean")
         if not is_nonneg_int(row["reopened"]) or not is_nonneg_int(row["interventions"]):
             raise ValueError(where + "reopened and interventions must be nonnegative integers")
+
         fc = row["first_check"]
-        if (not isinstance(fc, dict) or fc.get("status") not in SCORECARD_STATUSES
-                or fc.get("result") not in (None, "passed", "failed")):
+        if not isinstance(fc, dict) or "status" not in fc or "result" not in fc:
             raise ValueError(where + "invalid first_check")
+        if fc["status"] not in SCORECARD_STATUSES:
+            raise ValueError(where + "invalid first_check status")
+        if fc["status"] == "observed":
+            if fc["result"] not in ("passed", "failed"):
+                raise ValueError(where + "observed first_check requires passed or failed result")
+        elif fc["result"] is not None:
+            raise ValueError(where + "non-observed first_check must have null result")
+
         ret = row["retries"]
-        if (not isinstance(ret, dict) or ret.get("status") not in SCORECARD_STATUSES
-                or (ret.get("count") is not None and not is_nonneg_int(ret["count"]))
-                or (ret.get("parallel") is not None and not is_nonneg_int(ret["parallel"]))):
+        if not isinstance(ret, dict) or not {"status", "count", "parallel"} <= set(ret):
             raise ValueError(where + "invalid retries")
+        if ret["status"] not in SCORECARD_STATUSES:
+            raise ValueError(where + "invalid retries status")
+        if ret["status"] == "observed":
+            if not is_nonneg_int(ret["count"]) or not is_nonneg_int(ret["parallel"]):
+                raise ValueError(where + "observed retries require nonnegative integer count and parallel")
+        elif ret["count"] is not None or ret["parallel"] is not None:
+            raise ValueError(where + "non-observed retries must have null count and parallel")
+
         for timing in ("queue_time", "active_time", "review_delay"):
             part = row[timing]
-            if not isinstance(part, dict) or part.get("status") not in SCORECARD_STATUSES:
+            if not isinstance(part, dict) or "status" not in part or "minutes" not in part:
                 raise ValueError(where + "invalid " + timing)
+            if part["status"] not in SCORECARD_STATUSES:
+                raise ValueError(where + "invalid " + timing + " status")
+            if part["status"] in ("observed", "open"):
+                if not is_nonneg_int(part["minutes"]):
+                    raise ValueError(where + timing + " requires nonnegative integer minutes")
+            elif part["minutes"] is not None:
+                raise ValueError(where + timing + " must have null minutes when " + part["status"])
 
     summary = data["summary"]
     if not isinstance(summary, dict) or not {"issues", "outcomes", "changes"} <= set(summary):
@@ -453,7 +499,7 @@ def unique_slugs(keys, prefix):
 
 
 def observation_detail(row, repo_info, as_of):
-    """Classify an issue's observation state, distinguishing unfinished/unwatched from clean."""
+    """Classify an issue's observation state, preserving both watch coverage and regressions."""
     if row["state"] != "accepted":
         if row["state"] == "unverified":
             return dict(
@@ -479,6 +525,10 @@ def observation_detail(row, repo_info, as_of):
     observed_through = repo_info["observed_through"]
     watched_text = observed_through or "never"
     later = [r for r in row["regressions"] if not r["in_window"]]
+    loose_note = (
+        " Unexplained loose ends also present: %s." % "; ".join(win["loose_ends"])
+        if win["loose_ends"] else ""
+    )
 
     if status == "clean":
         if later:
@@ -498,35 +548,45 @@ def observation_detail(row, repo_info, as_of):
         return dict(
             code="regressed",
             label="Regressed in 7 days",
-            detail="Complete 7-day window ending %s recorded an in-window regression." % ends_at,
+            detail="Complete 7-day window ending %s recorded an in-window regression.%s"
+            % (ends_at, loose_note),
         )
     if status == "unclear":
         return dict(
             code="unclear",
             label="Unclear observation (not clean)",
             detail="Window reached %s, but unexplained evidence remains: %s."
-            % (ends_at, "; ".join(win["loose_ends"]) or "unresolved loose ends"),
+            % (ends_at, "; ".join(win["loose_ends"])),
         )
-    # status == "pending"
+    # status == "pending": preserve both coverage status (elapsed unwatched vs still running)
+    # and regression status.
+    elapsed = ends_at <= as_of
     if win["regressed"]:
+        if elapsed:
+            return dict(
+                code="pending_unwatched_regressed",
+                label="Unwatched past end — regressed",
+                detail="7-day window ended at %s, repository watch covers only through %s (missing watch coverage), and an in-window regression is already recorded.%s"
+                % (ends_at, watched_text, loose_note),
+            )
         return dict(
-            code="pending_regressed",
+            code="pending_running_regressed",
             label="Still in observation — already regressed",
-            detail="7-day window runs to %s (watched through %s) and has already recorded a regression."
-            % (ends_at, watched_text),
+            detail="7-day window runs until %s (watched through %s) and has already recorded an in-window regression.%s"
+            % (ends_at, watched_text, loose_note),
         )
-    if ends_at <= as_of:
+    if elapsed:
         return dict(
             code="pending_unwatched",
             label="Unwatched past window end (not clean)",
-            detail="7-day window ended at %s, but repository regression watch only covers through %s. Missing watch evidence — not clean."
-            % (ends_at, watched_text),
+            detail="7-day window ended at %s, but repository regression watch only covers through %s. Missing watch evidence — not clean.%s"
+            % (ends_at, watched_text, loose_note),
         )
     return dict(
         code="pending_running",
         label="Still in observation (unfinished)",
-        detail="7-day observation window is unfinished until %s (watched through %s). Not clean yet."
-        % (ends_at, watched_text),
+        detail="7-day observation window is unfinished until %s (watched through %s). Not clean yet.%s"
+        % (ends_at, watched_text, loose_note),
     )
 
 
@@ -552,7 +612,7 @@ def missing_evidence_for_issue(row, repo_info, as_of, sc_row, has_scorecard, unn
                 "Delayed acceptance evidence: recorded at %s, after the %s cohort week ended."
                 % (row["evidence_recorded_at"], row["week"])
             )
-        if row["evidence_recorded_at"] and row["evidence_recorded_at"] < row["accepted_at"]:
+        if row["evidence_recorded_at"] < row["accepted_at"]:
             gaps.append(
                 "Acceptance recorded at %s before default-branch landing completed at %s (e.g., stack parent or multi-PR landing)."
                 % (row["evidence_recorded_at"], row["accepted_at"])
@@ -568,9 +628,9 @@ def missing_evidence_for_issue(row, repo_info, as_of, sc_row, has_scorecard, unn
                     "Unfinished observation period: window runs until %s (watched through %s); cannot be counted as clean."
                     % (win["ends_at"], watched_text)
                 )
-        elif win["status"] == "unclear":
-            for end in win["loose_ends"]:
-                gaps.append("Unclear window: %s." % end)
+        # Surface window loose ends regardless of whether the window is pending, regressed or unclear.
+        for end in win["loose_ends"]:
+            gaps.append("Unexplained window evidence: %s." % end)
         if row["first_check"] == "missing":
             gaps.append("First check is missing (unrecorded, conflicting, or a pull request landed before the first logged check).")
 
@@ -732,6 +792,26 @@ def _sort_issue_keys(keys):
     return sorted(keys, key=key_fn)
 
 
+def _compare_issue_sets(v_keys, s_keys):
+    """Compare two issue sets by exact membership, returning (status, agreed, v_only, s_only)."""
+    v_set, s_set = set(v_keys), set(s_keys)
+    agreed = _sort_issue_keys(v_set & s_set)
+    v_only = _sort_issue_keys(v_set - s_set)
+    s_only = _sort_issue_keys(s_set - v_set)
+    status = "reconciled" if not v_only and not s_only else "explained_difference"
+    return status, agreed, v_only, s_only
+
+
+def _format_set_diff(agreed, v_only, s_only, suffix=""):
+    parts = ["%d matched in both" % len(agreed)]
+    if v_only:
+        parts.append("verified only: " + ", ".join(v_only))
+    if s_only:
+        parts.append("scorecard only: " + ", ".join(s_only))
+    text = "; ".join(parts) + "."
+    return text + (" " + suffix if suffix else "")
+
+
 def _build_cohort_view(
     cohort_id, kind, filename, label, repository, week,
     verified_data, scorecard_data, pull_map, unnamed_map,
@@ -757,8 +837,6 @@ def _build_cohort_view(
             if name not in all_verified_by_key and (issue_key(name) or (None, None))[0] == repository
         )
     else:
-        # Weekly cohort: cohort accepted issues + any cross-cohort issue linked to a landed PR this week
-        # + repository undated (unverified/unclear/not_landed) issues so every count link resolves.
         for key in cohort_accepted_keys:
             issue_roles[key] = "cohort_accepted"
         for pull in scope_pulls:
@@ -816,13 +894,31 @@ def _build_cohort_view(
             attribution_note=note,
         ))
 
+    # Partition PRs by landing state without conflating unknown landing with confirmed off-default.
+    landed_pull_rows = [p for p in pull_rows if p["landing"] == "landed"]
+    off_default_pull_rows = [p for p in pull_rows if p["landing"] == "not_on_default"]
+    unknown_landing_pull_rows = [p for p in pull_rows if p["landing"] == "unknown"]
+    not_merged_pull_rows = [p for p in pull_rows if p["landing"] == "not_merged"]
+    unverified_landed_pull_rows = [
+        p for p in landed_pull_rows if p["link"] in ("unverified", "uncertain_link", "no_link")
+    ]
+
     # Compute exact bucket memberships (deduplicated issue keys!).
     accepted_keys = _sort_issue_keys(cohort_accepted_keys)
     clean_keys = [k for k in accepted_keys if issues_by_key[k]["window"]["status"] == "clean"]
     pending_keys = [k for k in accepted_keys if issues_by_key[k]["window"]["status"] == "pending"]
     pending_running_keys = [k for k in pending_keys if issues_by_key[k]["observation"]["code"] == "pending_running"]
     pending_unwatched_keys = [k for k in pending_keys if issues_by_key[k]["observation"]["code"] == "pending_unwatched"]
-    pending_regressed_keys = [k for k in pending_keys if issues_by_key[k]["observation"]["code"] == "pending_regressed"]
+    pending_regressed_keys = [
+        k for k in pending_keys
+        if issues_by_key[k]["observation"]["code"] in ("pending_running_regressed", "pending_unwatched_regressed")
+    ]
+    pending_running_regressed_keys = [
+        k for k in pending_keys if issues_by_key[k]["observation"]["code"] == "pending_running_regressed"
+    ]
+    pending_unwatched_regressed_keys = [
+        k for k in pending_keys if issues_by_key[k]["observation"]["code"] == "pending_unwatched_regressed"
+    ]
     regressed_complete_keys = [k for k in accepted_keys if issues_by_key[k]["window"]["status"] == "regressed"]
     unclear_win_keys = [k for k in accepted_keys if issues_by_key[k]["window"]["status"] == "unclear"]
     regressed_any_7d_keys = [
@@ -842,55 +938,48 @@ def _build_cohort_view(
     regressed_later_keys = [k for k in accepted_keys if issues_by_key[k]["later_regressions"]]
     late_keys = [k for k in accepted_keys if issues_by_key[k]["late_evidence"]]
 
+    repo_unverified_keys = [
+        k for k in _sort_issue_keys(issue_roles) if issues_by_key[k]["state"] == "unverified"
+    ]
+    repo_unclear_keys = [
+        k for k in _sort_issue_keys(issue_roles) if issues_by_key[k]["state"] == "unclear"
+    ]
+    repo_not_landed_keys = [
+        k for k in _sort_issue_keys(issue_roles) if issues_by_key[k]["state"] == "not_landed"
+    ]
+
     if kind in ("all", "repository"):
-        repo_unverified_keys = [
-            k for k in _sort_issue_keys(issue_roles) if issues_by_key[k]["state"] == "unverified"
-        ]
-        repo_unclear_keys = [
-            k for k in _sort_issue_keys(issue_roles) if issues_by_key[k]["state"] == "unclear"
-        ]
-        repo_not_landed_keys = [
-            k for k in _sort_issue_keys(issue_roles) if issues_by_key[k]["state"] == "not_landed"
-        ]
         merged_issue_keys = _sort_issue_keys(set(accepted_keys) | set(repo_unverified_keys))
-        landed_pulls_count = sum(p["landing"] == "landed" for p in pull_rows)
-        off_default_pulls_count = sum(p["landing"] != "landed" for p in pull_rows)
-        unverified_pulls_count = sum(
-            p["landing"] == "landed" and p["link"] in ("unverified", "uncertain_link", "no_link")
-            for p in pull_rows
-        )
+        landed_pulls_count = len(landed_pull_rows)
+        off_default_pulls_count = len(off_default_pull_rows)
+        unknown_landing_pulls_count = len(unknown_landing_pull_rows)
+        unverified_pulls_count = len(unverified_landed_pull_rows)
         unverified_status = "observed"
         unverified_count = len(repo_unverified_keys)
         unverified_note = (
             "Issues with landed work on the default branch but no standing acceptance evidence."
             if repo_unverified_keys else "No unverified landed issues in this scope."
         )
+        merged_note = (
+            "%d landed PR(s) on the default branch linked to %d deduplicated landed issue(s)."
+            % (landed_pulls_count, len(merged_issue_keys))
+            + (" %d landed PR(s) have unverified, uncertain or missing issue links."
+               % unverified_pulls_count if unverified_pulls_count else "")
+        )
     else:
-        repo_unverified_keys = [
-            k for k in _sort_issue_keys(issue_roles)
-            if issues_by_key[k]["state"] == "unverified"
-        ]
-        repo_unclear_keys = [
-            k for k in _sort_issue_keys(issue_roles)
-            if issues_by_key[k]["state"] == "unclear"
-        ]
-        repo_not_landed_keys = [
-            k for k in _sort_issue_keys(issue_roles)
-            if issues_by_key[k]["state"] == "not_landed"
-        ]
-        cross_cohort_keys = [
-            k for k in _sort_issue_keys(issue_roles)
-            if issue_roles[k] == "cross_cohort_landing"
-        ]
-        # In a weekly cohort, merged_issue_keys are the deduplicated issues whose PR(s) actually landed in this week.
+        # In a weekly cohort, merged_issue_keys are deduplicated issues whose PR(s) landed in this week.
         merged_issue_keys = _sort_issue_keys(
-            {k for pull in pull_rows for k in pull["issue_keys"]}
+            {k for pull in landed_pull_rows for k in pull["issue_keys"]}
         )
-        landed_pulls_count = len(pull_rows)
+        cross_weeks = sorted({
+            issues_by_key[k]["week"]
+            for k in merged_issue_keys
+            if issue_roles.get(k) == "cross_cohort_landing" and issues_by_key[k]["week"]
+        })
+        landed_pulls_count = len(landed_pull_rows)
         off_default_pulls_count = None
-        unverified_pulls_count = sum(
-            p["link"] in ("unverified", "uncertain_link", "no_link") for p in pull_rows
-        )
+        unknown_landing_pulls_count = None
+        unverified_pulls_count = len(unverified_landed_pull_rows)
         if not repo_unverified_keys and not unverified_pulls_count:
             unverified_status = "observed"
             unverified_count = 0
@@ -904,6 +993,24 @@ def _build_cohort_view(
                 "undated unverified issue(s) overall (listed below)."
                 % (unverified_pulls_count, repository, len(repo_unverified_keys))
             )
+        cross_note = (
+            " Includes PR landings for issues whose acceptance cohort is another week (%s)."
+            % ", ".join(cross_weeks)
+            if cross_weeks else ""
+        )
+        merged_note = (
+            "%d landed PR(s) on the default branch in this week attributed to %d deduplicated issue(s)."
+            % (landed_pulls_count, len(merged_issue_keys))
+            + cross_note
+            + (" %d landed PR(s) have unverified, uncertain or missing issue links."
+               % unverified_pulls_count if unverified_pulls_count else "")
+        )
+
+    pending_regressed_note = (
+        "Pending observation windows with an in-window regression already recorded "
+        "(%d still running, %d unwatched past window end)."
+        % (len(pending_running_regressed_keys), len(pending_unwatched_regressed_keys))
+    )
 
     # Build buckets with direct deduplicated issue links.
     buckets = [
@@ -912,14 +1019,7 @@ def _build_cohort_view(
             label="Merged work (deduplicated landed issues)",
             count=len(merged_issue_keys),
             status="observed",
-            note=(
-                "%d landed PR(s) on the default branch linked to %d deduplicated issue(s)."
-                % (landed_pulls_count, len(merged_issue_keys))
-                + (" Includes cross-cohort PR landings from issues accepted in an earlier week."
-                   if kind == "weekly" and len(merged_issue_keys) > len(accepted_keys) else "")
-                + (" %d landed PR(s) have unverified, uncertain or missing issue links."
-                   % unverified_pulls_count if unverified_pulls_count else "")
-            ),
+            note=merged_note,
             issue_keys=merged_issue_keys,
         ),
         dict(
@@ -928,8 +1028,8 @@ def _build_cohort_view(
             count=len(accepted_keys),
             status="observed",
             note=(
-                "Issues counted once in their first standing acceptance cohort (clean + observing + regressed + unclear = %d)."
-                % len(accepted_keys)
+                "Issues counted once in their first standing acceptance cohort "
+                "(clean + observing + regressed + unclear = %d)." % len(accepted_keys)
             ),
             issue_keys=accepted_keys,
         ),
@@ -947,14 +1047,16 @@ def _build_cohort_view(
             count=len(pending_keys),
             status="observed",
             note=(
-                "7-day observation window is not complete (%d still running, %d unwatched past window end, %d already regressed). Never counted as clean."
-                % (len(pending_running_keys), len(pending_unwatched_keys), len(pending_regressed_keys))
+                "7-day observation window is not complete (%d still running, %d unwatched past window end, "
+                "%d already regressed [%d running, %d unwatched]). Never counted as clean."
+                % (len(pending_running_keys), len(pending_unwatched_keys), len(pending_regressed_keys),
+                   len(pending_running_regressed_keys), len(pending_unwatched_regressed_keys))
             ),
             issue_keys=pending_keys,
         ),
         dict(
             id="bucket-observing-running",
-            label="Still running (unfinished window)",
+            label="Still running (unfinished window, no regression yet)",
             count=len(pending_running_keys),
             status="observed",
             note="7-day observation window ends after as_of with no regression recorded yet; not clean yet.",
@@ -962,7 +1064,7 @@ def _build_cohort_view(
         ),
         dict(
             id="bucket-observing-unwatched",
-            label="Unwatched past window end",
+            label="Unwatched past window end (no regression recorded)",
             count=len(pending_unwatched_keys),
             status="observed",
             note="7-day window ended at or before as_of, but repository watch coverage has not reached its end. Missing watch evidence — not clean.",
@@ -973,7 +1075,7 @@ def _build_cohort_view(
             label="Pending observation — already regressed",
             count=len(pending_regressed_keys),
             status="observed",
-            note="Still inside the 7-day window, but a regression has already been recorded.",
+            note=pending_regressed_note,
             issue_keys=pending_regressed_keys,
         ),
         dict(
@@ -1089,27 +1191,31 @@ def _build_cohort_view(
         ))
     buckets_by_id = {b["id"]: b for b in buckets}
 
-    # Build source reconciliation rows against verified and scorecard reports!
+    # Build source reconciliation rows comparing exact issue membership where comparable.
     reconciliation = _reconcile_cohort(
-        kind, repository, verified_data, scorecard_data, source_block,
-        issues_by_key, accepted_keys, clean_keys, pending_keys, pending_regressed_keys,
-        regressed_complete_keys, unclear_win_keys, reopened_7d_keys, reverted_7d_keys,
+        kind, repository, scorecard_data, source_block,
+        issues_by_key, merged_issue_keys, accepted_keys, clean_keys,
+        pending_keys, pending_regressed_keys, regressed_complete_keys,
+        unclear_win_keys, reopened_7d_keys, reverted_7d_keys,
         follow_up_7d_keys, regressed_later_keys, late_keys,
-        repo_unverified_keys, repo_unclear_keys, repo_not_landed_keys,
-        sc_only_keys, pull_rows, landed_pulls_count, off_default_pulls_count,
+        repo_unverified_keys, repo_not_landed_keys, sc_only_keys,
+        landed_pulls_count, off_default_pulls_count, unknown_landing_pulls_count,
+        unverified_pulls_count,
     )
 
-    # Collect cohort-level evidence gaps.
     gaps = _cohort_gaps(
-        kind, repository, week, verified_data, scorecard_data,
+        kind, repository, verified_data, scorecard_data,
         issues_list, pull_rows, pending_running_keys, pending_unwatched_keys,
-        unclear_win_keys, repo_unverified_keys, sc_only_keys,
+        pending_unwatched_regressed_keys, unclear_win_keys,
+        repo_unverified_keys, unknown_landing_pull_rows, sc_only_keys,
     )
 
     counts = dict(
         landed_pulls=landed_pulls_count,
         merged_pulls_total=len(pull_rows),
         off_default_pulls=off_default_pulls_count,
+        unknown_landing_pulls=unknown_landing_pulls_count,
+        not_merged_pulls=len(not_merged_pull_rows) if kind != "weekly" else None,
         unverified_pulls=unverified_pulls_count,
         merged_issues=len(merged_issue_keys),
         accepted=len(accepted_keys),
@@ -1118,6 +1224,8 @@ def _build_cohort_view(
         pending_running=len(pending_running_keys),
         pending_unwatched=len(pending_unwatched_keys),
         pending_regressed=len(pending_regressed_keys),
+        pending_running_regressed=len(pending_running_regressed_keys),
+        pending_unwatched_regressed=len(pending_unwatched_regressed_keys),
         regressed_complete=len(regressed_complete_keys),
         regressed_any_7d=len(regressed_any_7d_keys),
         unclear_window=len(unclear_win_keys),
@@ -1146,6 +1254,13 @@ def _build_cohort_view(
         buckets=buckets,
         buckets_by_id=buckets_by_id,
         merged_pulls=pull_rows,
+        pull_groups=dict(
+            landed=landed_pull_rows,
+            off_default=off_default_pull_rows,
+            unknown=unknown_landing_pull_rows,
+            not_merged=not_merged_pull_rows,
+            unverified=unverified_landed_pull_rows,
+        ),
         issues=issues_list,
         issues_by_key=issues_by_key,
         reconciliation=reconciliation,
@@ -1156,14 +1271,17 @@ def _build_cohort_view(
 
 
 def _reconcile_cohort(
-    kind, repository, verified_data, scorecard_data, source_block,
-    issues_by_key, accepted_keys, clean_keys, pending_keys, pending_regressed_keys,
-    regressed_complete_keys, unclear_win_keys, reopened_7d_keys, reverted_7d_keys,
+    kind, repository, scorecard_data, source_block,
+    issues_by_key, merged_issue_keys, accepted_keys, clean_keys,
+    pending_keys, pending_regressed_keys, regressed_complete_keys,
+    unclear_win_keys, reopened_7d_keys, reverted_7d_keys,
     follow_up_7d_keys, regressed_later_keys, late_keys,
-    repo_unverified_keys, repo_unclear_keys, repo_not_landed_keys,
-    sc_only_keys, pull_rows, landed_pulls_count, off_default_pulls_count,
+    repo_unverified_keys, repo_not_landed_keys, sc_only_keys,
+    landed_pulls_count, off_default_pulls_count, unknown_landing_pulls_count,
+    unverified_pulls_count,
 ):
     has_scorecard = scorecard_data is not None
+    can_compare_sc = has_scorecard and kind in ("all", "repository")
     rows = []
 
     def add(metric, v_val, d_val, s_val, status, explanation, target):
@@ -1172,100 +1290,116 @@ def _reconcile_cohort(
             status=status, explanation=explanation, target=target,
         ))
 
-    if has_scorecard and kind == "all":
-        sc_sum = scorecard_data["summary"]
-        sc_out = sc_sum["outcomes"]
-        sc_chg = sc_sum["changes"]
-        sc_landed_issues = sc_out["landed"]
-        sc_accepted = sc_out["accepted"]
-        sc_reopened = sc_out["reopened"]
-        sc_landed_not_acc = sc_out["landed_not_accepted"]
-        sc_off_default = sc_out["verified_off_default"]
-        sc_changes_on_default = sc_chg["on_default"]
-        sc_changes_elsewhere = sc_chg["landed_elsewhere"]
-        sc_total_issues = sc_sum["issues"]
-    elif has_scorecard and kind == "repository":
-        scoped_sc = [
-            rec["scorecard"] for rec in issues_by_key.values() if rec["scorecard"] is not None
-        ]
-        sc_landed_issues = sum(r["landed_minute"] is not None for r in scoped_sc)
-        sc_accepted = sum(r["accepted_minute"] is not None for r in scoped_sc)
-        sc_reopened = sum(r["reopened"] > 0 for r in scoped_sc)
-        sc_landed_not_acc = sc_landed_issues - sc_accepted
-        sc_off_default = sum(r["verified_off_default"] for r in scoped_sc)
-        sc_changes_on_default = None
-        sc_changes_elsewhere = None
-        sc_total_issues = len(scoped_sc)
+    if can_compare_sc:
+        scoped_sc = {
+            k: rec["scorecard"] for k, rec in issues_by_key.items() if rec["scorecard"] is not None
+        }
+        sc_landed_keys = _sort_issue_keys(k for k, r in scoped_sc.items() if r["landed_minute"] is not None)
+        sc_accepted_keys = _sort_issue_keys(k for k, r in scoped_sc.items() if r["accepted_minute"] is not None)
+        sc_reopened_keys = _sort_issue_keys(k for k, r in scoped_sc.items() if r["reopened"] > 0)
+        sc_landed_not_acc_keys = _sort_issue_keys(
+            k for k, r in scoped_sc.items() if r["landed_minute"] is not None and r["accepted_minute"] is None
+        )
+        sc_off_default_keys = _sort_issue_keys(k for k, r in scoped_sc.items() if r["verified_off_default"])
+        sc_changes_on_default = scorecard_data["summary"]["changes"]["on_default"] if kind == "all" else None
+        sc_changes_elsewhere = scorecard_data["summary"]["changes"]["landed_elsewhere"] if kind == "all" else None
+        sc_total_issues = scorecard_data["summary"]["issues"] if kind == "all" else len(scoped_sc)
     else:
-        sc_landed_issues = sc_accepted = sc_reopened = sc_landed_not_acc = None
-        sc_off_default = sc_changes_on_default = sc_changes_elsewhere = sc_total_issues = None
+        sc_landed_keys = sc_accepted_keys = sc_reopened_keys = None
+        sc_landed_not_acc_keys = sc_off_default_keys = None
+        sc_changes_on_default = sc_changes_elsewhere = sc_total_issues = None
 
-    # 1. Landed pull requests on default branch
+    # 1. Landed pull requests on default branch (unit differs from scorecard changes)
+    if sc_changes_on_default is not None:
+        pr_status = "incomparable_measure"
+        pr_sc_text = "%d changes on default" % sc_changes_on_default
+        pr_note = (
+            "Drill-down matches verified landed_pulls (%d) exactly. Scorecard counts event-log changes on default (%d), "
+            "which is a different unit and coverage (excludes unlinked/rework PRs without events)."
+            % (landed_pulls_count, sc_changes_on_default)
+        )
+    elif has_scorecard:
+        pr_status = "cohort_scope_limit" if kind == "weekly" else "incomparable_measure"
+        pr_sc_text = "not week-sliced in scorecard" if kind == "weekly" else "not per-repository in scorecard"
+        pr_note = "Drill-down matches verified landed_pulls (%d) exactly; scorecard change totals are global only." % landed_pulls_count
+    else:
+        pr_status = "missing_source"
+        pr_sc_text = "no scorecard supplied"
+        pr_note = "Drill-down matches verified landed_pulls (%d) exactly; no scorecard was provided." % landed_pulls_count
     add(
         "Landed pull requests (on default)",
         str(source_block["landed_pulls"]),
         str(landed_pulls_count),
-        "%d changes on default" % sc_changes_on_default if sc_changes_on_default is not None else (
-            "not per-repository in scorecard" if has_scorecard and kind == "repository"
-            else "not week-sliced in scorecard" if has_scorecard else "no scorecard supplied"
-        ),
-        "reconciled" if landed_pulls_count == source_block["landed_pulls"] else "mismatch",
-        "Matches verified landed_pulls exactly. Multiple PRs can belong to one issue, and rework/unlinked PRs are counted here.",
-        "merged-pulls",
+        pr_sc_text,
+        pr_status,
+        pr_note,
+        "pulls-landed",
     )
 
-    # 2. Verified accepted issues
-    if has_scorecard and sc_accepted is not None:
-        both_acc = sum(
-            1 for k in accepted_keys
-            if issues_by_key[k]["scorecard"] and issues_by_key[k]["scorecard"]["accepted_minute"] is not None
+    # 2. Deduplicated landed issues (set comparison when repository/all + scorecard)
+    if can_compare_sc:
+        st, agreed, v_only, s_only = _compare_issue_sets(merged_issue_keys, sc_landed_keys)
+        add(
+            "Landed issues (deduplicated)",
+            "%d (%d accepted + %d unverified)" % (len(merged_issue_keys), len(accepted_keys), len(repo_unverified_keys)),
+            str(len(merged_issue_keys)),
+            "%d landed" % len(sc_landed_keys),
+            st,
+            _format_set_diff(agreed, v_only, s_only, "Compares exact issue membership across verified landed issues and scorecard landed issues."),
+            "bucket-merged",
         )
-        v_only_acc = [
-            k for k in accepted_keys
-            if not issues_by_key[k]["scorecard"] or issues_by_key[k]["scorecard"]["accepted_minute"] is None
-        ]
-        s_only_acc = [
-            k for k, rec in issues_by_key.items()
-            if k not in accepted_keys and rec["scorecard"] and rec["scorecard"]["accepted_minute"] is not None
-        ]
-        if not v_only_acc and not s_only_acc:
-            acc_status = "reconciled"
-            acc_note = "Exact agreement between verified and scorecard (%d issues)." % both_acc
-        else:
-            acc_status = "explained_difference"
-            parts = ["%d accepted in both" % both_acc]
-            if v_only_acc:
-                parts.append("verified only: " + ", ".join(v_only_acc))
-            if s_only_acc:
-                parts.append("scorecard only: " + ", ".join(s_only_acc))
-            acc_note = "; ".join(parts) + ". Reopens clear scorecard acceptance, while verified requires evidence."
+    elif kind in ("all", "repository"):
+        add(
+            "Landed issues (deduplicated)",
+            "%d (%d accepted + %d unverified)" % (len(merged_issue_keys), len(accepted_keys), len(repo_unverified_keys)),
+            str(len(merged_issue_keys)),
+            "no scorecard supplied",
+            "missing_source",
+            "Matches verified accepted + unverified landed issues; no scorecard supplied for cross-report check.",
+            "bucket-merged",
+        )
     else:
-        acc_status = "reconciled" if not has_scorecard else "cohort_scope_limit"
-        acc_note = (
+        add(
+            "Landed issues attributed in week",
+            "derived from landed_pulls (%d)" % landed_pulls_count,
+            str(len(merged_issue_keys)),
+            "not week-sliced in scorecard" if has_scorecard else "no scorecard supplied",
+            "cohort_scope_limit" if has_scorecard else "verified_only",
+            "Deduplicated issues linked to PRs that landed in this week (may include issues accepted in another week).",
+            "bucket-merged",
+        )
+
+    # 3. Verified accepted issues (set comparison)
+    if can_compare_sc:
+        st, agreed, v_only, s_only = _compare_issue_sets(accepted_keys, sc_accepted_keys)
+        acc_note = _format_set_diff(
+            agreed, v_only, s_only,
+            "Reopens clear scorecard acceptance while verified keeps first acceptance and requires evidence."
+            if st != "reconciled" else "Exact issue-set agreement between verified and scorecard.",
+        )
+        add("Verified accepted issues", str(source_block["accepted_issues"]), str(len(accepted_keys)),
+            str(len(sc_accepted_keys)), st, acc_note, "bucket-accepted")
+    else:
+        add(
+            "Verified accepted issues",
+            str(source_block["accepted_issues"]),
+            str(len(accepted_keys)),
+            "not week-sliced in scorecard" if has_scorecard else "no scorecard supplied",
+            "cohort_scope_limit" if has_scorecard else "missing_source",
             "Matches verified accepted_issues (%d = %d clean + %d observing + %d regressed + %d unclear)."
             % (len(accepted_keys), len(clean_keys), len(pending_keys),
-               len(regressed_complete_keys), len(unclear_win_keys))
+               len(regressed_complete_keys), len(unclear_win_keys)),
+            "bucket-accepted",
         )
-    add(
-        "Verified accepted issues",
-        str(source_block["accepted_issues"]),
-        str(len(accepted_keys)),
-        str(sc_accepted) if sc_accepted is not None else (
-            "no weekly cohort in scorecard" if has_scorecard else "no scorecard supplied"
-        ),
-        acc_status,
-        acc_note,
-        "bucket-accepted",
-    )
 
-    # 3. Observation windows (clean, observing, regressed, unclear)
+    # 4. Observation windows (verified-only dimension; scorecard does not track 7-day windows)
     add(
         "Clean (complete 7-day window)",
         str(source_block["windows"]["clean"]),
         str(len(clean_keys)),
         "not tracked in scorecard",
-        "reconciled",
-        "Only complete watched windows with no in-window regression and no loose ends.",
+        "verified_only",
+        "Matches verified windows.clean. Only complete watched windows with no in-window regression and no loose ends.",
         "bucket-clean",
     )
     add(
@@ -1273,8 +1407,8 @@ def _reconcile_cohort(
         str(source_block["windows"]["pending"]),
         "%d (%d already regressed)" % (len(pending_keys), len(pending_regressed_keys)),
         "not tracked in scorecard",
-        "reconciled",
-        "Unfinished or unwatched 7-day observation periods; kept separate from clean.",
+        "verified_only",
+        "Matches verified windows.pending and pending_with_regression. Unfinished or unwatched windows stay separate from clean.",
         "bucket-observing",
     )
     add(
@@ -1282,7 +1416,7 @@ def _reconcile_cohort(
         str(source_block["windows"]["regressed"]),
         str(len(regressed_complete_keys)),
         "not tracked in scorecard",
-        "reconciled",
+        "verified_only",
         "Matches verified windows.regressed. Total deduplicated 7-day regressed including pending = %d."
         % (len(regressed_complete_keys) + len(pending_regressed_keys)),
         "bucket-regressed-complete",
@@ -1292,95 +1426,108 @@ def _reconcile_cohort(
         str(source_block["windows"]["unclear"]),
         str(len(unclear_win_keys)),
         "not tracked in scorecard",
-        "reconciled",
-        "Complete windows with unexplained GitHub activity (never counted as clean).",
+        "verified_only",
+        "Matches verified windows.unclear. Complete windows with unexplained GitHub activity (never counted as clean).",
         "bucket-unclear-window",
     )
 
-    # 4. Reopened issues
-    if has_scorecard and sc_reopened is not None:
-        reop_status = "reconciled" if sc_reopened == len(reopened_7d_keys) else "explained_difference"
-        reop_note = (
-            "Verified counts in-window reopens (%d); scorecard counts any event-log reopen (%d). "
-            "Other 7-day regressions in verified: %d reverted, %d follow-up fix."
-            % (len(reopened_7d_keys), sc_reopened, len(reverted_7d_keys), len(follow_up_7d_keys))
+    # 5. Reopened issues (set comparison)
+    if can_compare_sc:
+        st, agreed, v_only, s_only = _compare_issue_sets(reopened_7d_keys, sc_reopened_keys)
+        reop_note = _format_set_diff(
+            agreed, v_only, s_only,
+            "Verified counts in-window reopens; scorecard counts any event-log reopen. "
+            "Other verified 7-day regressions: %d reverted, %d follow-up fix."
+            % (len(reverted_7d_keys), len(follow_up_7d_keys)),
         )
+        add("Reopened issues (7-day window)", str(source_block["issues_by_regression"]["reopened"]),
+            str(len(reopened_7d_keys)), str(len(sc_reopened_keys)), st, reop_note, "bucket-reopened")
     else:
-        reop_status = "reconciled"
-        reop_note = (
+        add(
+            "Reopened issues (7-day window)",
+            str(source_block["issues_by_regression"]["reopened"]),
+            str(len(reopened_7d_keys)),
+            "not week-sliced in scorecard" if has_scorecard else "no scorecard supplied",
+            "cohort_scope_limit" if has_scorecard else "missing_source",
             "Matches verified issues_by_regression.reopened. Other 7-day regressions: %d reverted, %d follow-up fix; after 7 days: %d."
-            % (len(reverted_7d_keys), len(follow_up_7d_keys), len(regressed_later_keys))
+            % (len(reverted_7d_keys), len(follow_up_7d_keys), len(regressed_later_keys)),
+            "bucket-reopened",
         )
-    add(
-        "Reopened issues (7-day window)",
-        str(source_block["issues_by_regression"]["reopened"]),
-        str(len(reopened_7d_keys)),
-        str(sc_reopened) if sc_reopened is not None else (
-            "no weekly cohort in scorecard" if has_scorecard else "no scorecard supplied"
-        ),
-        reop_status,
-        reop_note,
-        "bucket-reopened",
-    )
 
-    # 5. Delayed / late acceptance evidence
+    # 6. Delayed / late acceptance evidence (verified-only)
     add(
         "Delayed acceptance (late evidence)",
         str(source_block["late_evidence"]),
         str(len(late_keys)),
         "not tracked in scorecard",
-        "reconciled",
-        "Issues whose acceptance evidence was recorded after the cohort week ended.",
+        "verified_only",
+        "Matches verified late_evidence: acceptance evidence recorded after the cohort week ended.",
         "bucket-late",
     )
 
-    # 6. Unverified landed issues
+    # 7. Unverified landed issues vs scorecard landed_not_accepted (set comparison!)
     if kind in ("all", "repository"):
-        v_unv = str(len(repo_unverified_keys))
-        d_unv = str(len(repo_unverified_keys))
-        if has_scorecard and sc_landed_not_acc is not None:
-            unv_status = "reconciled" if sc_landed_not_acc == len(repo_unverified_keys) else "explained_difference"
-            unv_note = (
-                "Verified unverified issues (%d) vs scorecard landed_not_accepted (%d). "
-                "Differences arise when reopened issues lose scorecard acceptance or an acceptance lacks evidence."
-                % (len(repo_unverified_keys), sc_landed_not_acc)
+        if can_compare_sc:
+            st, agreed, v_only, s_only = _compare_issue_sets(repo_unverified_keys, sc_landed_not_acc_keys)
+            unv_note = _format_set_diff(
+                agreed, v_only, s_only,
+                "Differences arise when reopened issues lose scorecard acceptance or an acceptance lacks verified evidence."
+                if st != "reconciled" else "Exact issue-set agreement.",
             )
+            add("Unverified landed issues", str(len(repo_unverified_keys)), str(len(repo_unverified_keys)),
+                "%d landed_not_accepted" % len(sc_landed_not_acc_keys), st, unv_note, "bucket-unverified")
         else:
-            unv_status = "reconciled"
-            unv_note = "Issues with landed work on the default branch and no standing acceptance."
+            add("Unverified landed issues", str(len(repo_unverified_keys)), str(len(repo_unverified_keys)),
+                "no scorecard supplied", "missing_source",
+                "Matches verified issues with state=unverified; no scorecard supplied.", "bucket-unverified")
     else:
         v_unv = "undated by week (%d in %s)" % (len(repo_unverified_keys), repository)
-        d_unv = "0" if (not repo_unverified_keys and not sum(
-            p["link"] in ("unverified", "uncertain_link", "no_link") for p in pull_rows
-        )) else "Unknown for week (%d in %s)" % (len(repo_unverified_keys), repository)
-        unv_status = "cohort_scope_limit" if repo_unverified_keys else "reconciled"
-        unv_note = "Verified output does not assign a week to unverified issues; shown at repository level instead of assuming zero."
-    add(
-        "Unverified landed issues",
-        v_unv,
-        d_unv,
-        "%d landed_not_accepted" % sc_landed_not_acc if sc_landed_not_acc is not None else (
-            "no weekly cohort in scorecard" if has_scorecard else "no scorecard supplied"
-        ),
-        unv_status,
-        unv_note,
-        "bucket-unverified",
-    )
-
-    # 7. Off-default / stack merges & scorecard coverage
-    if kind in ("all", "repository"):
-        add(
-            "Merged off default (stack/feature branches)",
-            "%d merged PR(s) not on default" % off_default_pulls_count,
-            "%d PR(s), %d not-landed issue(s)" % (off_default_pulls_count, len(repo_not_landed_keys)),
-            (
-                "%d verified_off_default issue(s)" % sc_off_default
-                + (", %d change(s) landed elsewhere" % sc_changes_elsewhere if sc_changes_elsewhere is not None else "")
-            ) if sc_off_default is not None else "no scorecard supplied",
-            "reconciled" if has_scorecard else "missing_source",
-            "Merged into a stack or non-default branch does not count as landed on the default branch or verified accepted.",
-            "bucket-not-landed",
+        d_unv = "0" if (not repo_unverified_keys and not unverified_pulls_count) else (
+            "Unknown for week (%d in %s)" % (len(repo_unverified_keys), repository)
         )
+        add(
+            "Unverified landed issues",
+            v_unv,
+            d_unv,
+            "not week-sliced in scorecard" if has_scorecard else "no scorecard supplied",
+            "cohort_scope_limit" if (repo_unverified_keys or unverified_pulls_count or has_scorecard) else "verified_only",
+            "Verified output does not assign a week to unverified issues; shown at repository level instead of assuming zero.",
+            "bucket-unverified",
+        )
+
+    # 8. Confirmed off-default vs unknown landing & scorecard coverage
+    if kind in ("all", "repository"):
+        v_off_default_issues = _sort_issue_keys(
+            k for k in repo_not_landed_keys if issues_by_key[k]["github_status"] == "merged_elsewhere"
+        )
+        if can_compare_sc:
+            st, agreed, v_only, s_only = _compare_issue_sets(v_off_default_issues, sc_off_default_keys)
+            sc_text = "%d verified_off_default issue(s)" % len(sc_off_default_keys) + (
+                ", %d change(s) landed elsewhere" % sc_changes_elsewhere if sc_changes_elsewhere is not None else ""
+            )
+            off_note = _format_set_diff(
+                agreed, v_only, s_only,
+                "Counts confirmed off-default (not_on_default / merged_elsewhere) work separately from unknown landing states.",
+            )
+            add("Merged off default (confirmed)", "%d not_on_default PR(s)" % off_default_pulls_count,
+                "%d PR(s), %d merged_elsewhere issue(s)" % (off_default_pulls_count, len(v_off_default_issues)),
+                sc_text, st, off_note, "pulls-off-default")
+        else:
+            add("Merged off default (confirmed)", "%d not_on_default PR(s)" % off_default_pulls_count,
+                "%d PR(s), %d merged_elsewhere issue(s)" % (off_default_pulls_count, len(v_off_default_issues)),
+                "no scorecard supplied", "missing_source",
+                "Counts confirmed off-default (not_on_default) PRs separately from unknown landing evidence.",
+                "pulls-off-default")
+        if unknown_landing_pulls_count:
+            add(
+                "Merged PRs with unknown landing",
+                "%d unknown PR(s)" % unknown_landing_pulls_count,
+                str(unknown_landing_pulls_count),
+                "not tracked in scorecard",
+                "verified_only",
+                "Missing landing evidence: kept separate from confirmed off-default merges.",
+                "pulls-unknown-landing",
+            )
         v_total = sum(1 for r in issues_by_key.values() if r["source"] == "verified")
         joined = sum(1 for r in issues_by_key.values() if r["source"] == "verified" and r["scorecard"] is not None)
         add(
@@ -1392,15 +1539,15 @@ def _reconcile_cohort(
             ),
             "%d (%d joined, %d scorecard-only)" % (sc_total_issues, joined, len(sc_only_keys))
             if sc_total_issues is not None else "no scorecard supplied",
-            "reconciled" if (has_scorecard and joined == v_total and not sc_only_keys) else (
-                "explained_difference" if has_scorecard else "missing_source"
+            "reconciled" if (can_compare_sc and joined == v_total and not sc_only_keys) else (
+                "explained_difference" if can_compare_sc else "missing_source"
             ),
             (
                 "All verified and scorecard issues match 1-to-1."
-                if (has_scorecard and joined == v_total and not sc_only_keys)
+                if (can_compare_sc and joined == v_total and not sc_only_keys)
                 else "Verified issues without scorecard: %d. Scorecard issues without verified: %d."
                 % (v_total - joined, len(sc_only_keys))
-                if has_scorecard
+                if can_compare_sc
                 else "No scorecard report supplied; only verified issues are present."
             ),
             "issues",
@@ -1409,9 +1556,10 @@ def _reconcile_cohort(
 
 
 def _cohort_gaps(
-    kind, repository, week, verified_data, scorecard_data,
+    kind, repository, verified_data, scorecard_data,
     issues_list, pull_rows, pending_running_keys, pending_unwatched_keys,
-    unclear_win_keys, repo_unverified_keys, sc_only_keys,
+    pending_unwatched_regressed_keys, unclear_win_keys,
+    repo_unverified_keys, unknown_landing_pull_rows, sc_only_keys,
 ):
     gaps = []
     if verified_data["recorded_later"]:
@@ -1436,20 +1584,30 @@ def _cohort_gaps(
             "%d accepted issue(s) are still inside an unfinished 7-day observation window (%s) and must not be read as clean."
             % (len(pending_running_keys), ", ".join(pending_running_keys))
         )
-    if pending_unwatched_keys:
+    unwatched_all = _sort_issue_keys(set(pending_unwatched_keys) | set(pending_unwatched_regressed_keys))
+    if unwatched_all:
         gaps.append(
-            "%d accepted issue(s) passed their 7-day end time without watch coverage (%s) and cannot be marked clean."
-            % (len(pending_unwatched_keys), ", ".join(pending_unwatched_keys))
+            "%d accepted issue(s) passed their 7-day end time without complete watch coverage (%s) and cannot be marked clean."
+            % (len(unwatched_all), ", ".join(unwatched_all))
         )
     if unclear_win_keys:
         gaps.append(
             "%d accepted issue(s) have unclear 7-day windows (%s) due to unexplained GitHub activity."
             % (len(unclear_win_keys), ", ".join(unclear_win_keys))
         )
+    for rec in issues_list:
+        if rec["window"] and rec["window"]["status"] != "unclear" and rec["window"]["loose_ends"]:
+            for end in rec["window"]["loose_ends"]:
+                gaps.append("%s (%s window): %s." % (rec["key"], rec["window"]["status"], end))
     if kind == "weekly" and repo_unverified_keys:
         gaps.append(
             "Verified output does not assign a week to unverified issues (%d undated in %s: %s)."
             % (len(repo_unverified_keys), repository, ", ".join(repo_unverified_keys))
+        )
+    for pull in unknown_landing_pull_rows:
+        gaps.append(
+            "Merged PR %s#%d has unknown landing status (missing default-branch evidence; not confirmed off default)."
+            % (pull["repository"], pull["pull"])
         )
     for pull in pull_rows:
         if pull["link"] in ("no_link", "uncertain_link"):
@@ -1511,7 +1669,6 @@ def build(verified_data, scorecard_data=None):
     }
     sc_issues = scorecard_data["issues"] if scorecard_data is not None else {}
 
-    # Build deterministic cohort registry: All cohorts, Repositories, Weekly cohorts.
     specs = [("all", "all", "All cohorts", None, None, verified_data["summary"])]
     for repo_name in sorted(verified_data["repositories"]):
         specs.append((
