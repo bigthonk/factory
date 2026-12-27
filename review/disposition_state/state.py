@@ -253,8 +253,12 @@ class Assessment:
                     ignored=sorted(set(self.ignored)), objections=self.objections)
 
 
-def assess(events, *, issue, head, eligible=(), route_held=False, humans=()):
-    """Inspect a single authorized issue history. No approval or workflow actions."""
+def assess(events, *, issue, head, eligible=(), route_held=False, humans=(), policy=None):
+    """Inspect one authorized history. Only held routes consume trusted policy."""
+    if policy is not None:
+        check_access(policy)
+        if not route_held:
+            raise ValueError("policy requires held routing")
     label({"issue": issue}, "issue")
     label({"head": head}, "head")
     events = history(events, issue)
@@ -262,7 +266,7 @@ def assess(events, *, issue, head, eligible=(), route_held=False, humans=()):
     for event in events:
         assessment.apply(event)
     if route_held:
-        return handoff(events, issue, assessment, humans)
+        return handoff(events, issue, assessment, humans, policy)
     return assessment.summary()
 
 
@@ -275,20 +279,30 @@ if __name__ == "__main__":
     parser.add_argument("--route", action="store_true", help="request a held recommendation")
     parser.add_argument("--human", action="append", default=[],
                         help="independently confirmed human adjudicator (repeatable, with --route)")
+    parser.add_argument("--policy", type=Path, action="append",
+                        help="one trusted held-case policy JSON file (with --route)")
     args = parser.parse_args()
     if args.human and not args.route:
         parser.error("--human requires --route")
+    if args.policy and (not args.route or len(args.policy) != 1):
+        parser.error("supply one --policy with --route")
     try:
+        policy = None
+        if args.policy:
+            with args.policy[0].open(encoding="utf-8") as stream:
+                policy = json.load(stream, object_pairs_hook=distinct_fields)
+            if not isinstance(policy, dict):
+                parser.error("expected a policy object")
         with args.export.open(encoding="utf-8") as stream:
             events = (json.loads(line, object_pairs_hook=distinct_fields) for line in stream if line.strip())
             result = assess(events, issue=args.issue, head=args.head, eligible=args.eligible,
-                            route_held=args.route, humans=args.human)
+                            route_held=args.route, humans=args.human, policy=policy)
     except AccessDenied:
-        parser.error("export access unavailable")
+        parser.error("export or policy access unavailable")
     except OSError:
-        parser.error("cannot read export")
+        parser.error("cannot read export or policy")
     except (ValueError, RecursionError):
-        parser.error("invalid review history or identifiers")
+        parser.error("invalid review history, identifiers or policy")
     print(json.dumps(result, indent=2))
     if args.route and result["status"] != "routed":
         raise SystemExit(1)

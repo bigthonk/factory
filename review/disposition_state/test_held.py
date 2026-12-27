@@ -8,10 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from review import route
-from review.disposition_state.state import assess
+from review.disposition_state.state import AccessDenied, assess
 
 
 SAMPLE = Path(__file__).with_name("events.jsonl")
+POLICY = SAMPLE.with_name("policy.json")
 
 
 class HeldTests(unittest.TestCase):
@@ -19,13 +20,15 @@ class HeldTests(unittest.TestCase):
         self.events = route.load(SAMPLE)
         self.decision = self.events[-1]
         self.items = self.decision["decisions"]
+        self.policy = json.loads(POLICY.read_text(encoding="utf-8"))
         self.router = patch.object(route, "route", wraps=route.route)
         self.calls = self.router.start()
         self.addCleanup(self.router.stop)
 
-    def run_case(self, events=None, head="g1", eligible=("arbiter",), humans=("arbiter",)):
+    def run_case(self, events=None, head="g1", eligible=("arbiter",), humans=("arbiter",),
+                 policy=None):
         return assess(iter(self.events if events is None else events), issue="grid", head=head,
-                      eligible=eligible, route_held=True, humans=humans)
+                      eligible=eligible, route_held=True, humans=humans, policy=policy)
 
     def stopped(self, **options):
         result = self.run_case(**options)
@@ -190,6 +193,105 @@ class HeldTests(unittest.TestCase):
         self.assertEqual(result["unresolved"], ["empty", "width"])
         self.assertIsNone(result["recommendation"])
 
+    def test_same_pinned_agent_needs_explicit_permission(self):
+        self.decision.update(policy=self.policy, human=True, verified=True)
+        missing = self.stopped(humans=[])
+        self.assertEqual(missing["status"], "missing")
+        required = self.stopped(humans=[], policy=dict(self.policy, human_only=True))
+        self.assertEqual((required["status"], required["reason"]), ("refused", "human required"))
+        for hold in (missing, required):
+            self.assertEqual(hold["unresolved"], ["empty", "width"])
+        allowed = self.run_case(humans=[], policy=self.policy)
+        self.calls.assert_called_once()
+        self.assertEqual(allowed["policy"], dict(id="grid-policy", decision_class="routine",
+                                                 human_only=False, kind="agent"))
+        self.assertEqual(allowed["review"], "r5")
+        self.assertEqual(allowed["disposition"], "decision")
+        self.assertEqual(allowed["unresolved"], [])
+        self.assertEqual(allowed["recommendation"], "check")
+        self.assertEqual(allowed["assessment"], self.run_case()["assessment"])
+
+    def test_reserved_case_requires_consistent_policy_and_confirmed_human(self):
+        reserved = dict(self.policy, decision_class="reserved", human_only=True)
+        self.stopped(humans=[], policy=reserved)
+        self.stopped(policy=self.policy)  # agent also named as a confirmed human
+        person = dict(reserved, kind="human")
+        self.assertEqual(self.stopped(humans=[], policy=person)["status"], "missing")
+        for policy, humans in ((reserved, []), (person, ["arbiter"])):
+            hold = self.stopped(humans=humans, policy=dict(policy, human_only=False))
+            self.assertEqual(hold["reason"], "conflicting policy")
+        self.assertEqual(self.run_case(policy=person)["recommendation"], "check")
+
+    def test_policy_cannot_replace_trust_or_evidence(self):
+        self.stopped(humans=[], eligible=[], policy=self.policy)
+        for key in self.policy:
+            with self.subTest(key=key):
+                incomplete = self.policy.copy()
+                del incomplete[key]
+                self.assertEqual(self.stopped(humans=[], policy=incomplete)["status"], "missing")
+        for change in (dict(verified=False), dict(kind="unknown"), dict(decision_class="other")):
+            hold = self.stopped(humans=[], policy=dict(self.policy, **change))
+            self.assertEqual(hold["status"], "refused")
+        for change in (dict(human_only=0), dict(verified=1), dict(override=True)):
+            with self.assertRaises(ValueError):
+                self.run_case(humans=[], policy=dict(self.policy, **change))
+        self.decision["authenticated"] = False
+        self.stopped(humans=[], policy=self.policy)
+        self.decision["authenticated"] = True
+        del self.items[0]["evidence"]
+        self.stopped(humans=[], policy=self.policy)
+
+    def test_policy_scope_must_match_the_entire_handoff(self):
+        for key in ("case", "issue", "head", "review", "disposition", "adjudicator"):
+            with self.subTest(key=key):
+                changed = dict(self.policy, **{key: "elsewhere"})
+                self.assertEqual(self.stopped(humans=[], policy=changed)["status"], "refused")
+        self.events.append(dict(self.events[0], id="amend", kind="revised",
+                                revision="g2", minute=7))
+        self.stopped(humans=[], policy=self.policy)
+
+    def test_owner_aliases_cover_earlier_authors_and_reviewers(self):
+        self.events.insert(1, dict(self.events[0], id="edit", kind="revised"))
+        self.events[0].update(author="former", revision="g0")
+        self.events[2].update(reviewer="prior")
+        owners = dict(self.policy["owners"], former="pine", prior="birch")
+        for alias in owners:
+            with self.subTest(alias=alias):
+                incomplete = owners.copy()
+                del incomplete[alias]
+                policy = dict(self.policy, owners=incomplete)
+                self.assertEqual(self.stopped(humans=[], policy=policy)["status"], "missing")
+                if alias != "arbiter":
+                    policy = dict(self.policy, owners=dict(owners, **{alias: " ASH "}))
+                    self.assertEqual(self.stopped(humans=[], policy=policy)["reason"], "shared ownership")
+        for extra in ({" ARBITER ": "cedar"}, {"reader": "oak"}):
+            self.stopped(humans=[], policy=dict(self.policy, owners={**owners, **extra}))
+        self.assertEqual(self.run_case(humans=[], policy=dict(self.policy, owners=owners))["status"],
+                         "routed")
+
+    def test_dissent_after_agent_judgment_keeps_the_hold_and_evidence(self):
+        self.events.append(dict(self.events[1], id="late", minute=7))
+        result = self.stopped(humans=[], policy=self.policy)
+        self.assertEqual(result["unresolved"], ["empty", "width"])
+        finding = result["assessment"]["findings"]["empty"]
+        self.assertEqual(finding["status"], "ambiguous")
+        self.assertEqual(finding["reports"], ["r1", "late"])
+        self.assertEqual(finding["judgments"], [dict(event="decision", decision="dismiss")])
+
+    def test_agent_cannot_waive_checks_or_approve(self):
+        for kind, expected in (("failed", "escalate"), ("passed", "operator decision")):
+            check = dict(self.events[0], id="check", minute=7, kind=kind)
+            row = self.run_case(events=self.events + [check], humans=[], policy=self.policy)
+            self.assertEqual((row["recommendation"], row["checks"]), (expected, kind))
+            self.assertEqual(row["review_rounds_remaining"], 0)
+            self.assertEqual(row["escalation_owner"], "operator")
+
+    def test_policy_access_checked_even_for_missing_history(self):
+        with self.assertRaises(AccessDenied):
+            self.run_case(events=[], policy=dict(self.policy, hidden={"authorized": None}))
+        with self.assertRaises(ValueError):
+            assess(self.events, issue="grid", head="g1", policy=self.policy)
+
     def cli(self, *args):
         with tempfile.TemporaryDirectory() as home:
             path = Path(home) / "history.jsonl"
@@ -221,3 +323,20 @@ class HeldTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertNotIn("withheld", result.stderr)
         self.assertIn("access unavailable", result.stderr)
+
+    def test_policy_cli_keeps_owner_details_private_and_rejects_conflicts(self):
+        result = self.cli("--policy", str(POLICY))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), self.run_case(humans=[], policy=self.policy))
+        for private in ("arbiter", "reader", "ash", "elm", "grid wide"):
+            self.assertNotIn(private, result.stdout)
+        repeated = self.cli("--policy", str(POLICY), "--policy", str(POLICY))
+        self.assertEqual((repeated.returncode, repeated.stdout), (2, ""))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.json"
+            for data in ('{"human_only":true,"human_only":false}', 'null',
+                         '{"withheld":{"authorized":false}}'):
+                path.write_text(data, encoding="utf-8")
+                result = self.cli("--human", "arbiter", "--policy", str(path))
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertNotIn("withheld", result.stderr)

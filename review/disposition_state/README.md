@@ -55,8 +55,8 @@ so `unresolved` is empty. There are zero review rounds remaining.
 
 Supply both repeatable lists from trusted sources outside the export.
 `--eligible` covers independent actors who can confirm fixes or decide
-findings. `--human` identifies confirmed human adjudicators. A held
-disposition requires a person on both lists who never authored, reviewed
+findings. `--human` identifies confirmed human adjudicators. By default a
+held disposition requires a person on both lists who never authored, reviewed
 or verified this change. The tool cannot verify personhood. A field in a
 review, an author claim or a passing check cannot provide that confirmation.
 
@@ -67,8 +67,8 @@ adjudications cannot substitute. The adapter reuses the validated events in
 memory. It keeps the round count, original event IDs and canonical finding
 IDs, passes only blocking reports, accepted review fixes and current checks,
 and leaves the repair plan validation to the router. Find the original alias,
-proof or planned paths by looking up the source event. No separate input or
-finding ledger export is needed.
+proof or planned paths by looking up the source event. No separate finding
+ledger export is needed.
 
 Read the **top-level** result when using `--route`.
 
@@ -88,6 +88,59 @@ existing held workflow with its own verification and scope checks. This
 handoff ends before repair and refuses verification or landing histories.
 It cannot update a queue, approve or merge. Keep the report within the
 source access boundary.
+
+## Route an explicitly eligible agent
+
+For a second simulation, treat `arbiter` as a verified agent. Run the same
+history with the [synthetic policy](policy.json) from the repository root.
+
+```sh
+python3 -m review.disposition_state.state review/disposition_state/events.jsonl --issue grid --head g1 --eligible arbiter --route --policy review/disposition_state/policy.json
+```
+
+| Policy for this agent | Top-level status | Result on `g1` |
+| --- | --- | --- |
+| Set `human_only` to true in a copy | `refused` | Keep `empty` and `width` pending |
+| Use the supplied routine policy | `routed` | Both dismissed, `check` still required |
+| Omit `--policy` | `missing` | Keep both pending until trust is established |
+
+The Python equivalent is `assess(events, issue="grid", head="g1",
+eligible=["arbiter"], route_held=True, policy=policy)` with one decoded
+policy object. Use the following local fields only for a held route.
+
+1. Obtain an authorized policy separately from the review export. Give
+   it an opaque `id` and bind it to the exact `issue`, `case` (start event
+   ID), `head`, `review` (fifth event of kind review), `disposition`
+   (decision event ID) and `adjudicator`. Scope all IDs to one repository
+   and audience upstream. Refresh the policy when anything changes.
+2. Set `decision_class` from trusted classification and `human_only` from
+   current policy. Only `routine` with explicit false permits an agent.
+   `reserved` requires true and a confirmed human. Conflicting settings
+   hold even for a human. Use `kind` of `human` with `--human`, or `agent`
+   without human confirmation for that actor. Both still require `--eligible`.
+3. Map each author and reviewer across all revisions and the adjudicator
+   to canonical owner IDs in `owners`. Aliases of one owner must have the
+   same value. Actor and owner comparisons trim spaces and ignore case.
+   Missing owners hold the route. Owners may repeat within a role, but
+   sharing across roles or duplicate normalized actor keys refuses it.
+4. Set `verified` to true only after independently verifying the case,
+   identities, owner map and current eligibility. A proposal from the
+   [held planner](../../scheduling/reviewer_reserve/README.md) can identify
+   a candidate. Recheck restrictions, evidence, access and the actual
+   decision before supplying policy. A proposal or event field cannot
+   grant permission. The adapter cannot authenticate inputs, infer aliases,
+   detect revoked policy or verify completeness.
+
+Absent or null required fields mean missing information. Explicit failed
+verification, stale scope or a conflicting identity refuse the route.
+Supply one file with exactly the fields shown and optional `authorized`.
+Duplicate JSON keys, repeated policy flags and denied access stop the CLI
+without a report. Access restrictions apply recursively to both inputs.
+The routed report includes the policy ID, class, human restriction and
+kind alongside the original evidence pointers. Keep it under both inputs'
+permissions. A failed check on this clearance recommends `escalate`.
+A passing check leaves the decision to the operator. No policy runs tests,
+waives checks, approves a PR or changes settings.
 
 ## How to read the evidence
 
