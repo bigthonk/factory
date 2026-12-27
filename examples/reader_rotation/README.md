@@ -1,6 +1,7 @@
 # Rehearse a reader credential renewal while queued workers keep starting
 
-Run offline from the repository root with Python 3.9+ and the standard library.
+Run offline from the root of a Factory checkout with Python 3.9+.
+The example imports the local Factory packages and the standard library.
 No account, live service, external endpoint, model call, or installation step is
 required. Everything runs against the
 [disposable loopback server](../../integrations/exograph/client/fixture_server.py),
@@ -9,8 +10,9 @@ isolated temporary homes, and a controlled integer clock.
 ```sh
 (
   set -eu
-  export HOME="$(mktemp -d)"
-  trap 'rmdir "$HOME"' EXIT
+  test_home="$(mktemp -d)"
+  export HOME="$test_home"
+  trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$test_home"' EXIT
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s integrations/exograph/renewal
   python3 -m unittest discover -s workers/outage_drill
@@ -35,11 +37,11 @@ repository (`sample/export`), vault (`team/smoke`), and read-only scope:
 | Second | Step | Renewal state (`loss_at`) | Active gen | Cache / reason | Launches | Verified evidence |
 | ---: | --- | --- | ---: | --- | ---: | --- |
 | 100 | `baseline` | `warning` (400, `[300]`) | 1 | `cold` / `ok` | 1 | `handoff:1` (`CSV`) |
-| 105 | `warm-before-rotation` | `warning` (400) | 1 | `warm` (age 5) / `cached` | 1 | `handoff:1` (`CSV`), 0 requests |
+| 105 | `warm-before-rotation` | `warning` (400) | 1 | `warm` (age 5) / `cached` | 1 | `handoff:1` (`CSV`), fresh status only |
 | 350 | Stage gen 2 | `warning` (400, `[300, 60]`) -> `covered` (800, `[]`) | 1 | Fresh project check (`handoff:2`) | 0 | Queued for assignment boundary |
 | 355 | `post-cutover` | `covered` (800) | 2 | `1->2:activated`, `cold` / `ok` | 1 | `handoff:2` (`JSON Lines`) |
 | 356 | Retire gen 1 | `covered` (800), reader 1 `revocation` | 2 | Fresh session probe -> HTTP 401 | 0 | Retained `credential_refused` |
-| 360 | `warm-after-rotation` | `covered` (800) | 2 | `warm` (age 5) / `cached` | 1 | `handoff:2` (`JSON Lines`), 0 requests |
+| 360 | `warm-after-rotation` | `covered` (800) | 2 | `warm` (age 5) / `cached` | 1 | `handoff:2` (`JSON Lines`), fresh status only |
 | 365 | `post-cutover` (redelivery) | `covered` (800) | 2 | `bypassed` / `duplicate` | 0 | Deduplicated, 0 launches |
 | 366 | `fallback-disabled` | `covered` (800) | 2 | `bypassed` / `disabled` | 1 | No brief, build passes |
 | 400 | `after-old-deadline` | `covered` (800) | 2 | `cold` / `ok` | 1 | `handoff:2` (`JSON Lines`) |
@@ -98,7 +100,11 @@ real trusted launcher:
   fresh assignment read via `worker_read.preflight(..., project=...)`. The
   fixture asserts `writes == 0` and only `status` and `read` tool calls.
 - **Authorization-bound cache**: cache receipts pin `(generation, MemoryConfig,
-  checked, auth_until, sha256(bytes))` privately inside the launcher. Warm hits
+  project, checked, auth_until, sha256(bytes))` privately inside the launcher.
+  A warm entry saves a note read. Each hit still requires a fresh supervised
+  session and a successful read-only status check (four HTTP requests including
+  setup and teardown). A refusal, changed scope or outage discards the entry
+  and the worker proceeds without memory. A hit never extends the TTL. Warm hits
   are refused if `now >= auth_until`, if the generation is revoked, if clock
   skew is unknown, if the clock rolls back, if `age >= ttl`, or if a cutover
   activated a new generation. The launcher checks authorization again after
@@ -117,7 +123,7 @@ real trusted launcher:
 
 | Surface | Missing or indeterminate data | Negative result |
 | --- | --- | --- |
-| Renewal monitor (`renewal.report`) | `state="unknown"` (`unknown_skew`, `missing_inventory`, `missing_receipt`, `stale_receipt`, `ambiguous_receipt`, `cached`, `unavailable`, `clock_rollback`) | `state="uncovered"` (confirmed `expiry`, `early_expiry`, `revocation`, or broker `refused`) |
+| Renewal monitor (`renewal.report`) | `state="unknown"` (`unknown_skew`, `missing_inventory`, `missing_receipt`, `stale_receipt`, `ambiguous_receipt`, `cached`, `unavailable`, `clock_rollback`, `invalid_snapshot`) | `state="uncovered"` (confirmed `expiry`, `early_expiry`, `revocation`, or broker `refused`) |
 | Worker preflight (`worker_read`) | `coverage="unknown"` (`not_found`, `unavailable`, `timeout`, `credentials`, `denied`, `cached`) or `coverage="partial"` (`partial`, `stale`) | `coverage="complete"` with `reason="no_hits"` (authorized project note was read completely and contained no matching records) |
 | Staged verification (`stage`) | `state="unknown"` for a missing note (`note_missing`), partial or ambiguous evidence (`lookup_unverified`), or outage (`validation_unavailable`) | `state="failed"` for a complete read with no match (`no_hits`), access or lifetime mismatch, refusal, or stale citation |
 | Prior refusal probe (`retire_prior`) | `state="unknown"` (`probe_incomplete` on HTTP 503 or transport failure; never treated as refused) | `state="refused"` (explicit HTTP 401 `credential_refused`) vs `state="still_accepted"` (old grant still returned HTTP 200) |
@@ -128,12 +134,11 @@ real trusted launcher:
   `FixtureServer`, synthetic decisions, and a serial single-launcher process.
   No live Exograph server, real credential broker, real model provider,
   deployment hook, or production rotation is exercised.
-- **Unseen server-side revocation**: if the server revokes a token without
-  updating the launcher's inventory, a warm cache with remaining TTL and
-  remaining confirmed window cannot detect the unseen revocation until an
-  online check runs (cache expiry, authorization expiry, or revocation notice).
-  Where every launch requires an online authorization check, disable caching
-  (`ttl=0`).
+- **Freshness**: a status check verifies the reader at the time of the check.
+  It cannot detect a note edit, a change to note visibility within the vault,
+  or a revocation after the check. Use `ttl=0` to read the note on every
+  eligible assignment. The fixture assumes a fixed project and vault with
+  one decision per note and unique citation numbers across revisions.
 - **Controlled vs real clocks**: renewal windows, cooldowns, cache age, and
   controlled broker lifetimes use the synthetic integer clock; HTTP deadlines
   and `resolve_secret` wall-clock bounds use real time.

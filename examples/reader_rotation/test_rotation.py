@@ -82,11 +82,11 @@ class RotationTests(unittest.TestCase):
         self.assertEqual((baseline["generation"], baseline["citation"], baseline["decision"]),
                          (1, "handoff:1", "CSV"))
         self.assertEqual((warm1["cache"], warm1["requests"], warm1["coverage"], warm1["citation"]),
-                         ("warm", 0, "unknown", "handoff:1"))
+                         ("warm", 4, "unknown", "handoff:1"))
         self.assertEqual((cutover["generation"], cutover["cutover"], cutover["citation"], cutover["decision"]),
                          (2, "1->2:activated", "handoff:2", "JSON Lines"))
         self.assertEqual((warm2["generation"], warm2["cache"], warm2["requests"], warm2["citation"]),
-                         (2, "warm", 0, "handoff:2"))
+                         (2, "warm", 4, "handoff:2"))
         self.assertEqual((dup["launches"], dup["requests"]), (0, 0))
         self.assertEqual((disabled["coverage"], disabled["brief"], disabled["launches"], disabled["build"]),
                          ("disabled", False, 1, "pass"))
@@ -101,7 +101,7 @@ class RotationTests(unittest.TestCase):
             for _, _, headers, msg in self.server.seen
             if msg and msg.get("method") == "tools/call" and msg["params"]["name"] == "read"
         ]
-        self.assertGreaterEqual(len(sessions), 4)
+        self.assertEqual(len(sessions), 4)
         self.assertEqual(len(set(sessions)), len(sessions))
 
     def test_replacement_with_wrong_project_rejected_both_locally_and_from_server(self):
@@ -171,7 +171,7 @@ class RotationTests(unittest.TestCase):
         self.launcher.now = 399
         warm = self.launcher.dispatch("still-authorized")
         self.assertEqual((warm["cache"], warm["reason"], warm["requests"], warm["citation"]),
-                         ("warm", "cached", 0, "handoff:1"))
+                         ("warm", "cached", 4, "handoff:1"))
 
         # At 400 (age=5 < TTL=10, but authorization ended at 400): warm cache MUST NOT be served.
         self.launcher.now = 400
@@ -238,12 +238,16 @@ class RotationTests(unittest.TestCase):
         self.launcher.now = 395
         self.launcher.dispatch("prime")
         self.launcher.now = 399
+        checks = []
 
         def advance_past_auth(attempt):
-            self.launcher.now = 400  # Crosses auth_until=400 while age=5 < TTL=10
+            checks.append(attempt)
+            if len(checks) == 2:  # After the supervised status check
+                self.launcher.now = 400  # Crosses auth_until=400 while age=5 < TTL=10
             return True
 
         row = self.launcher.dispatch("crossed-at-boundary", owns=advance_past_auth)
+        self.assertEqual(len(checks), 2)
         self.assertEqual((row["second"], row["cache"], row["reason"], row["brief"],
                           row["citation"], row["launches"], row["build"]),
                          (400, "auth_expired", "auth_expired", False, None, 1, "pass"))
@@ -405,12 +409,15 @@ class RotationTests(unittest.TestCase):
             return True
 
         # Staging completes while assignment "in-flight" is checking ownership.
-        # The in-flight assignment stays on generation 1 and launches exactly once.
+        # Generation 1's fresh status check authorizes the still-warm cached
+        # decision. The changed note itself is read only after the switch.
         in_flight = self.launcher.dispatch("in-flight", owns=stage_during_assignment)
         self.assertEqual(staged_mid_flight[0]["state"], "verified")
         self.assertEqual((in_flight["generation"], in_flight["cutover"], in_flight["citation"],
                           in_flight["launches"], in_flight["build"]),
                          (1, None, "handoff:1", 1, "pass"))
+        self.assertEqual((in_flight["cache"], self.launcher.active_id, self.launcher.pending_cutover),
+                         ("warm", 1, 2))
 
         # Cutover takes effect cleanly at the start of the NEXT assignment.
         next_job = self.launcher.dispatch("after-boundary")
@@ -420,6 +427,64 @@ class RotationTests(unittest.TestCase):
                          (2, "1->2:activated", "ok", "handoff:2", "JSON Lines", 1, "pass"))
         self.assertEqual([r.id for r in self.launcher.launched],
                          ["prime", "in-flight", "after-boundary"])
+        # Inspect which credential actually authenticated each session,
+        # including the read-only verification in the middle of the attempt.
+        readers = {f"Bearer {value}": name for name, value in self.server.tokens.items()}
+        calls = [
+            (readers.get(headers["Authorization"]), msg["params"]["name"])
+            for _, _, headers, msg in self.server.seen if msg and msg["method"] == "tools/call"
+        ]
+        old, new = "worker-b", "staged-reader-2"
+        self.assertEqual(calls, [
+            (old, "status"), (old, "read"), (new, "status"), (new, "read"),
+            (old, "status"), (new, "status"), (new, "read"),
+        ])
+
+    def test_warm_cache_requires_current_read_only_scope(self):
+        reader = self.launcher.principals["worker-b"]
+        for field, invalid in (
+            ("write_vaults", [VAULT]), ("vaults", [VAULT, "team/other"]),
+            ("role", "writer"), ("identity", "agent:other"), ("version", "1.9.0"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(self.launcher.dispatch("prime-" + field)["reason"], "ok")
+                self.launcher.now += 5
+                start = len(self.server.seen)
+                with patch.dict(reader, {field: invalid}):
+                    row = self.launcher.dispatch("changed-" + field)
+                tools = [msg["params"]["name"] for _, _, _, msg in self.server.seen[start:]
+                         if msg and msg["method"] == "tools/call"]
+                self.assertEqual(tools, ["status"])
+                self.assertEqual((row["cache"], row["reason"], row["brief"], row["launches"], row["build"]),
+                                 ("warm", "denied", False, 1, "pass"))
+                self.assertIsNone(self.launcher.receipt)
+
+    def test_warm_cache_cannot_hide_server_only_revocation_or_outage(self):
+        self.launcher.dispatch("prime")
+        self.launcher.now += 1
+
+        def outage(handler, message):
+            self.server.reply(handler, 503)
+            return True
+
+        self.server.intercept = outage
+        unavailable = self.launcher.dispatch("outage")
+        self.assertEqual((unavailable["cache"], unavailable["reason"], unavailable["brief"],
+                          unavailable["launches"]), ("warm", "unavailable", False, 1))
+        self.server.intercept = None
+        self.launcher.now += 5
+        self.assertEqual(self.launcher.dispatch("recover")["reason"], "ok")
+        self.launcher.now += 1
+        self.launcher.revoke(1, server_only=True)
+        refused = self.launcher.dispatch("refused")
+        self.assertEqual((refused["cache"], refused["reason"], refused["brief"], refused["launches"]),
+                         ("warm", "credentials", False, 1))
+        self.assertEqual(self.launcher.monitor()["state"], "uncovered")
+        self.assertEqual(self.launcher.dispatch("latched")["requests"], 0)
+
+    def test_invalid_monitor_parameters_are_not_reported_as_clock_rollback(self):
+        self.launcher.leads = ()
+        self.assertEqual(self.launcher.monitor()["reason"], "invalid_snapshot")
 
     def test_pending_cutover_revoked_before_boundary_is_skipped(self):
         self.launcher.now = 350
@@ -672,6 +737,7 @@ class RotationTests(unittest.TestCase):
         # Clock rollback invalidates warm cache and returns unknown renewal report safely.
         self.launcher.now = 99
         self.assertEqual(self.launcher.monitor()["state"], "unknown")
+        self.assertEqual(self.launcher.monitor()["reason"], "clock_rollback")
         self.launcher.now = 100
         self.launcher.dispatch("clock-prime")
         self.launcher.now = 99

@@ -20,17 +20,20 @@ from typing import Optional
 from integrations.exograph.client.fixture_server import FixtureServer, VAULT, WORKERS
 from integrations.exograph.client.hosted import ClientConfig, HostedClient
 from integrations.exograph.client.model import AuthenticationError, ClientError
-from integrations.exograph.preflight import Claim, Query, Status
+from integrations.exograph.preflight import Brief, Claim, Query, Status
 from integrations.exograph.renewal import report as renewal_report
 from integrations.exograph.renewal.rehearsal import RELEASE
 from integrations.exograph.worker_read import Result, preflight
 from integrations.exograph.worker_read.snapshot import Snapshot, note_path
 from providers.contract import Budget, Request
+from providers.memory.access import ISSUED
 from providers.memory.settings import (
     MAX_SECRET_SECONDS,
     MIN_SECRET_SECONDS,
     MemoryConfig,
+    Problem,
     Secret,
+    resolve_secret,
 )
 from workers.memory import Supervisor
 from workers.outage_drill import AFTER, BEFORE, CATALOG as BASE_CATALOG, LIMITS, NOTE, TASK, TTL
@@ -72,6 +75,7 @@ class CacheReceipt:
 
     generation: int
     scope: MemoryConfig
+    project: str
     checked: int
     auth_until: int
     digest: bytes
@@ -233,10 +237,11 @@ class RotationRehearsal:
         try:
             return renewal_report(snapshot, now=self.now, leads=self.leads, max_age=self.max_age)
         except ValueError:
+            rollback = any(event["at"] > self.now for event in snapshot["receipts"])
             return dict(
                 role="reader_custodian",
                 state="unknown",
-                reason="clock_rollback",
+                reason="clock_rollback" if rollback else "invalid_snapshot",
                 loss_at=None,
                 remaining=None,
                 warnings=[],
@@ -649,23 +654,49 @@ class RotationRehearsal:
         self.refusal_evidence.append(outcome)
         return outcome
 
-    def _verify_access(self, info, document) -> str:
-        """Trusted worker_read project callback enforcing read-only access on every read."""
+    def _check_reader(self, info):
         if (info.identity_trust != "credential"
                 or info.chain != (self.config.identity,)
                 or info.role != "reader"
                 or info.vaults != (self.vault,)
                 or info.write_vaults
-                or info.version != RELEASE
-                or document.location.note != note_path(self.project)
+                or info.version != RELEASE):
+            raise PermissionError
+
+    def _verify_access(self, info, document) -> str:
+        """Trusted worker_read project callback enforcing read-only access on every read."""
+        self._check_reader(info)
+        if (document.location.note != note_path(self.project)
                 or document.location.vault != self.vault):
             raise PermissionError
         return document.text
 
+    def _check_cached_reader(self, call):
+        """Recheck access in a fresh, supervised session without rereading the note."""
+        try:
+            secret = resolve_secret(self.config, self.broker, time.time, ISSUED)
+        except Problem:
+            raise PermissionError from None
+        try:
+            settings = ClientConfig(enabled=True, endpoint=self.config.endpoint,
+                                    timeout=1, allow_loopback_http=True)
+            client = HostedClient(settings, secret.reveal)
+            try:
+                with call.io():
+                    client.open(cancel=call.cancellation)
+                with call.io():
+                    self._check_reader(client.status(cancel=call.cancellation))
+            finally:
+                client.close()
+        finally:
+            secret.clear()
+        return Brief(Status.OK)
+
     def _cached(self):
         if self.receipt is None:
             return "cold", None, ""
-        if self.receipt.generation != self.active_id or self.receipt.scope != self.config:
+        if (self.receipt.generation != self.active_id or self.receipt.scope != self.config
+                or self.receipt.project != self.project):
             return "invalid", None, ""
         age = self.now - self.receipt.checked
         if age < 0:
@@ -694,20 +725,26 @@ class RotationRehearsal:
             return "bypassed", None, preflight(task, MemoryConfig())
 
         cache, age, brief = self._cached()
-        if brief:
-            return cache, age, Result("cached", "cached", "unknown", brief)
-
-        self._invalidate_cache()
         requests_before = len(self.server.seen)
-        result = preflight(
-            task,
-            self.config,
-            catalog=self.catalog,
-            broker=self.broker,
-            supervisor=self.supervisor,
-            owns=owns,
-            project=self._verify_access,
-        )
+        if brief:
+            session = self.supervisor.session(attempt, owns)
+            report = session.preflight(self._check_cached_reader)
+            if report.reason == "ok":
+                return cache, age, Result("cached", "cached", "unknown", brief)
+            self._invalidate_cache()
+            result = Result(report.state.value, report.reason, "unknown",
+                            continue_task=report.continue_task)
+        else:
+            self._invalidate_cache()
+            result = preflight(
+                task,
+                self.config,
+                catalog=self.catalog,
+                broker=self.broker,
+                supervisor=self.supervisor,
+                owns=owns,
+                project=self._verify_access,
+            )
         if result.reason == "credentials" and len(self.server.seen) > requests_before:
             # The server explicitly refused this active generation with HTTP 401.
             self._record_receipt(self.active_id, "refused", None)
@@ -733,6 +770,7 @@ class RotationRehearsal:
                     self.receipt = CacheReceipt(
                         generation=self.active_id,
                         scope=self.config,
+                        project=self.project,
                         checked=self.now,
                         auth_until=auth["loss_at"],
                         digest=hashlib.sha256(data).digest(),
@@ -937,7 +975,7 @@ class RotationRehearsal:
             and baseline["decision"] == "CSV"
             and warm1["generation"] == 1
             and warm1["cache"] == "warm"
-            and warm1["requests"] == 0
+            and warm1["requests"] > 0
             and warm1["citation"] == "handoff:1"
             and warm1["decision"] == "CSV"
             and cutover["generation"] == 2
@@ -948,7 +986,7 @@ class RotationRehearsal:
             and cutover["decision"] == "JSON Lines"
             and warm2["generation"] == 2
             and warm2["cache"] == "warm"
-            and warm2["requests"] == 0
+            and warm2["requests"] > 0
             and warm2["citation"] == "handoff:2"
             and warm2["decision"] == "JSON Lines"
             and after_old["generation"] == 2
