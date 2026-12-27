@@ -125,20 +125,25 @@ class _Snapshot:
     reopened: set
 
 
-def _candidate(snapshot, issue, pair, bundle, support, rules, decisions):
+def _handoff(pair, bundle):
+    """Identify even excluded handoffs from the same audit snapshot as the decision."""
+    n = pair["audit_row"]
+    if n is not None:
+        row = bundle["audit"][n - 1]
+        return row["evidence"], row
+    if pair["evidence"] is not None:
+        # A snapshot alone can identify an exclusion, never a verified use.
+        m, position = pair["evidence"]
+        return bundle["memory"][m - 1]["evidence"][position - 1], None
+    return None, None
+
+
+def _candidate(snapshot, issue, pair, name, row, support, rules, decisions):
     if issue["reopened"]:
         return Result("withheld", "reopened")
     if pair["verified"] is False:
         return Result("withheld", "not_verified")
-    n = pair["audit_row"]
-    row = bundle["audit"][n - 1] if n is not None else None
-    if row is not None:
-        name = row["evidence"]
-    elif pair["evidence"] is not None:
-        # A snapshot alone can identify an exclusion, never a verified use.
-        m, position = pair["evidence"]
-        name = bundle["memory"][m - 1]["evidence"][position - 1]
-    else:
+    if name is None:
         return Result("unknown", "verification_missing")
     if name in snapshot.superseded:
         return Result("withheld", "superseded")
@@ -206,16 +211,26 @@ def propose(path, *, access, now, records, support, rules, decisions):
     Use minutes from the export's origin. Inspect completed acceptances before
     now and include all captures through now, including reopens.
     """
+    return tuple(result for _, result in _evaluate(
+        path, access=access, now=now, records=records, support=support,
+        rules=rules, decisions=decisions))
+
+
+def _evaluate(path, *, access, now, records, support, rules, decisions):
+    """Pair each result with its private evidence ID for local reconciliation."""
+    def failure(status, reason):
+        return ((None, Result(status, reason)),)
+
     if type(access) is not Access or type(access.authorized) is not bool:
-        return (Result("unknown", "access_unknown"),)
+        return failure("unknown", "access_unknown")
     if access.authorized is not True:
-        return (Result("withheld", "denied"),)
+        return failure("withheld", "denied")
     if access.project == "p0":
-        return (Result("withheld", "fixture"),)
+        return failure("withheld", "fixture")
     if type(access.repository) is str and not re.fullmatch(SLUG + "/" + SLUG, access.repository):
-        return (Result("withheld", "invalid_repository"),)
+        return failure("withheld", "invalid_repository")
     if any(value is None for value in (records, support, rules, decisions)):
-        return (Result("unknown", "inventory_missing"),)
+        return failure("unknown", "inventory_missing")
     try:
         check_project(access.project)
         if type(access.repository) is not str or not access.server.strip() or not access.vault.strip():
@@ -232,10 +247,14 @@ def propose(path, *, access, now, records, support, rules, decisions):
         superseded = {r["evidence"] for r in rows
                       if any(a.get("superseded") for a in r.get("actions", []))}
         snapshot = _Snapshot(access, now, sha256(bundle), by_name, disputed, superseded, reopened)
-        results = tuple(_candidate(snapshot, issue, pair, bundle, support, rules, decisions)
-                        for issue in report["issues"] for attempt in issue["attempts"]
-                        for pair in attempt["handoffs"])
-        return results or (Result("unknown", "no_linked_handoffs"),)
+        results = []
+        for issue in report["issues"]:
+            for attempt in issue["attempts"]:
+                for pair in attempt["handoffs"]:
+                    name, row = _handoff(pair, bundle)
+                    result = _candidate(snapshot, issue, pair, name, row, support, rules, decisions)
+                    results.append((name, result))
+        return tuple(results) or failure("unknown", "no_linked_handoffs")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError,
             RecursionError, OverflowError):
-        return (Result("unknown", "unavailable"),)
+        return failure("unknown", "unavailable")

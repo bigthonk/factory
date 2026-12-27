@@ -57,10 +57,17 @@ payload = serialize_request(
     records=approved_records, support=inventory,
     rules=rules, decisions=latest_reviews,
 )
-fd = os.open("request.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+fd = os.open("request.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as stream:
     json.dump(payload, stream)
 ```
+
+Use a fresh filename for each request. Relative audit paths resolve from
+the request directory. Supply a complete review map keyed by evidence digest.
+An absent decision in that map means withdrawal. If the store is unavailable
+or incomplete, pass `None` instead. Only use public routing labels for
+repository, vault, topic and selectors. Pattern screening cannot detect
+arbitrary sensitive identifiers.
 
 Then preview or explicitly write the local manifest:
 
@@ -124,7 +131,9 @@ prose, raw reviewer name, raw service URL/hostname or execution permission
 - **Narrowing vs rejection**: Export-time narrowing may add required tags,
   narrow a project-wide scope to one `capability` or `issue`, or shorten
   `expires`. CLI narrowing flags also cannot widen restrictions already present
-  in the serialized request. Widening any field (`widened_scope`) or supplying
+  in the serialized request. Narrowing applies to this invocation only.
+  Include persistent restrictions in the reviewed rule or every request.
+  Widening any field (`widened_scope`) or supplying
   ambiguous/repeated scalar selectors, wildcards, secret-like tags or colliding
   approved candidates for the same topic/evidence (`ambiguous_scope`) is
   rejected with `withheld`.
@@ -238,6 +247,11 @@ with fresh inputs. Explicit `write` serializes local writers on one host using
 a private sibling advisory lock file (`fcntl.flock` on POSIX) and re-validates
 the destination boundary before atomic replacement; advisory locks do not
 coordinate across network filesystems or non-cooperating external writers.
+Writing requires POSIX locking. Use regular files inside a trusted private
+directory. Preview and write each evaluate one snapshot. The launcher must
+supply current inputs on every invocation.
+Discard stale requests. Never rely on an old manifest after an incomplete
+evaluation or a failed write.
 A launcher consuming a manifest must independently verify current access,
 commit revision, expiration, and `record_digest` when looking up
 `references.handoff`.

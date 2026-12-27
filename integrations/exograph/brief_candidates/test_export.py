@@ -6,7 +6,7 @@ import stat
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +26,7 @@ from integrations.exograph.brief_candidates.export import (
 )
 from integrations.exograph.reconciliation.reader import Located, located, locator
 from integrations.exograph.worker_write.record import build, sha256
+from metrics.handoff_audit import inputs
 
 
 def _synthetic_secret_tag():
@@ -225,6 +226,45 @@ class BriefExportTests(unittest.TestCase):
         self.assertEqual((replay_write.status, replay_write.reason), ("ok", "exported"))
         self.assertFalse(replay_write.wrote)
         self.assertEqual(self.manifest_path.read_bytes(), first_bytes)
+
+    def test_negative_decisions_and_evidence_come_from_one_snapshot(self):
+        self.approve()
+        saved = export_briefings(self.path, **self.args).manifest
+        rejected = replace(self.args["decisions"][self.name], decision="reject")
+        with patch.object(inputs, "load", wraps=inputs.load) as load:
+            result = export_briefings(
+                self.path, **dict(self.args, decisions={self.name: rejected}), existing=saved)
+        load.assert_called_once_with(self.path, ACCESS.project)
+        self.assertEqual(result.diff["removed"][0]["reason"], "rejected")
+
+    def test_broken_rules_and_review_keys_cannot_remove_entries(self):
+        _, review = self.approve()
+        export_briefings(self.path, **self.args, write_to=self.manifest_path)
+        before = self.manifest_path.read_bytes()
+        for changes, reason in (
+            (dict(decisions={"broken": review}), "invalid_decision"),
+            (dict(decisions={self.name: replace(review, reviewer=" ")}), "invalid_decision"),
+            (dict(rules={"buffer": Scope(("*",), expires=20)}), "ambiguous_scope"),
+            (dict(rules={"buffer": Scope(("batch-export",), expires=False)}), "ambiguous_scope"),
+        ):
+            with self.subTest(reason=reason):
+                result = export_briefings(
+                    self.path, **dict(self.args, **changes), write_to=self.manifest_path)
+                self.assertEqual(result.reason, reason)
+                self.assertIsNone(result.manifest)
+                self.assertEqual(self.manifest_path.read_bytes(), before)
+
+    def test_no_unlocked_write_or_private_argument_echo(self):
+        self.approve()
+        with patch("integrations.exograph.brief_candidates.export.fcntl", None):
+            result = export_briefings(self.path, **self.args, write_to=self.manifest_path)
+        self.assertEqual((result.status, result.reason), ("unknown", "write_failed"))
+        self.assertFalse(self.manifest_path.exists())
+        errors = io.StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+            main(["preview", "--input", "request.json", "--expires", _synthetic_secret_tag()])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertNotIn(_synthetic_secret_tag(), errors.getvalue())
 
     def test_default_proposal_path_unchanged(self):
         original = self.path.read_bytes()
@@ -570,6 +610,8 @@ class BriefExportTests(unittest.TestCase):
                 (dict(authorized=None), ("unknown", "access_unknown")),
                 (dict(project="p0"), ("withheld", "fixture")),
                 (dict(repository="*"), ("withheld", "invalid_repository")),
+                (dict(repository="sample/" + _synthetic_secret_tag()),
+                 ("withheld", "invalid_repository")),
                 (dict(vault=_synthetic_secret_tag()), ("withheld", "invalid_vault")),
             ):
                 res = export_briefings(
