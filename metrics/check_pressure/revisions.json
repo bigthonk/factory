@@ -1,0 +1,47 @@
+{
+  "repository": "sample/widget",
+  "pr": 1,
+  "complete": true,
+  "parents": {
+    "cccccccccccccccccccccccccccccccccccccccc": [
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "dddddddddddddddddddddddddddddddddddddddd": [
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ]
+  },
+  "revisions": [
+    {
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "submitted_at": "2025-01-01T00:00:00Z",
+      "superseded_at": "2025-01-01T00:06:00Z",
+      "required": [
+        {
+          "workflow": "ci",
+          "name": "browser"
+        },
+        {
+          "workflow": "ci",
+          "name": "lint"
+        }
+      ]
+    },
+    {
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "submitted_at": "2025-01-01T00:07:00Z",
+      "superseded_at": null,
+      "required": [
+        {
+          "workflow": "ci",
+          "name": "browser"
+        },
+        {
+          "workflow": "ci",
+          "name": "lint"
+        }
+      ]
+    }
+  ]
+}

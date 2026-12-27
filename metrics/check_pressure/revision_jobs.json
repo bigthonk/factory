@@ -1,0 +1,118 @@
+{
+  "start": "2025-01-01T00:00:00Z",
+  "end": "2025-01-01T00:30:00Z",
+  "complete": true,
+  "pull_requests": [
+    {
+      "repository": "sample/widget",
+      "number": 1,
+      "state": "open",
+      "merged_at": null
+    }
+  ],
+  "attempts": [
+    {
+      "repository": "sample/widget",
+      "workflow": "ci",
+      "run_id": 10,
+      "run_attempt": 1,
+      "pr": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "requested_at": "2025-01-01T00:01:00Z",
+      "event": "pull_request",
+      "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "conclusion": "failure",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            { "id": 1, "name": "lint", "created_at": "2025-01-01T00:01:00Z", "started_at": "2025-01-01T00:02:00Z", "completed_at": "2025-01-01T00:04:00Z", "conclusion": "success" },
+            { "id": 2, "name": "browser", "created_at": "2025-01-01T00:01:00Z", "started_at": "2025-01-01T00:03:00Z", "completed_at": "2025-01-01T00:14:00Z", "conclusion": "failure" }
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "workflow": "ci",
+      "run_id": 11,
+      "run_attempt": 1,
+      "pr": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "requested_at": "2025-01-01T00:04:00Z",
+      "event": "pull_request",
+      "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "conclusion": "cancelled",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            { "id": 3, "name": "preview", "created_at": "2025-01-01T00:04:00Z", "started_at": "2025-01-01T00:05:00Z", "completed_at": "2025-01-01T00:08:00Z", "conclusion": "cancelled" }
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "workflow": "ci",
+      "run_id": 12,
+      "run_attempt": 1,
+      "pr": 1,
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "requested_at": "2025-01-01T00:07:00Z",
+      "event": "pull_request",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "conclusion": "failure",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            { "id": 4, "name": "lint", "created_at": "2025-01-01T00:07:00Z", "started_at": "2025-01-01T00:07:00Z", "completed_at": "2025-01-01T00:11:00Z", "conclusion": "success" },
+            { "id": 5, "name": "browser", "created_at": "2025-01-01T00:07:00Z", "started_at": "2025-01-01T00:08:00Z", "completed_at": "2025-01-01T00:10:00Z", "conclusion": "failure" }
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "workflow": "ci",
+      "run_id": 12,
+      "run_attempt": 2,
+      "pr": 1,
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "requested_at": "2025-01-01T00:13:00Z",
+      "event": "pull_request",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "conclusion": "success",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            { "id": 6, "name": "browser", "created_at": "2025-01-01T00:13:00Z", "started_at": "2025-01-01T00:14:00Z", "completed_at": "2025-01-01T00:17:00Z", "conclusion": "success" }
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "workflow": "ci",
+      "run_id": 13,
+      "run_attempt": 1,
+      "pr": null,
+      "head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "requested_at": "2025-01-01T00:00:00Z",
+      "event": "push",
+      "ref": "refs/heads/main",
+      "tested_revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "conclusion": "failure",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            { "id": 7, "name": "browser", "created_at": "2025-01-01T00:00:00Z", "started_at": "2025-01-01T00:01:00Z", "completed_at": "2025-01-01T00:21:00Z", "conclusion": "failure" }
+          ]
+        }
+      ]
+    }
+  ]
+}

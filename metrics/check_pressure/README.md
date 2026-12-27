@@ -188,3 +188,97 @@ Missing policy or unresolved checks also leave PR savings unknown. A numeric
 zero is a modelled result. `wait_saved_s` compares the last required finishes
 for one head. Per-check queue seconds include dependency waits. Do not sum
 these measures or treat runner time as billed savings.
+
+## Which jobs blocked a repair before its head changed?
+
+After [failure triage](../../integrations/github/failure_ownership/README.md),
+replay the repair's history alongside the current-head report. From the
+repository root, run the synthetic example in an empty home.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s metrics/check_pressure
+python3 -m metrics.check_pressure.revisions metrics/check_pressure/revision_jobs.json metrics/check_pressure/revisions.json
+)
+```
+
+The [jobs](revision_jobs.json) and [revision history](revisions.json) give
+these independent measurements in minutes. JSON reports seconds.
+
+| Work | Intervals waiting for required jobs | Elapsed | Runner | Runner after supersession |
+| --- | --- | ---: | ---: | ---: |
+| First head | 1–6 | 5 | 2 + 11 + 3 | 8 + 2 |
+| Replacement | 7–11 and 13–17 | 8 | 4 + 2 + 3 | 0 |
+| Main | outside the PR | — | 20 | — |
+
+Browser job 2 failed at minute 14, eight minutes after its head changed.
+Cancelled preview 3 also ran past the change. Neither delayed the replacement
+in this accounting. Browser 5 failed at minute 10 while lint was running.
+The exact rerun (same run, checkout and check, next attempt) passed at 17.
+Both outcomes survive. Main's failure at 21 stays separate. The repair spent
+**780 seconds** waiting. All jobs consumed **2,700 runner-seconds**, including
+**600** on superseded work.
+
+### Prepare a private replay
+
+1. Use the frozen [CI usage export](../ci_usage/README.md#local-export-format)
+   for one repository and PR, including comparable main pushes. Cover every
+   request and attempt-specific page for the repair, including retries,
+   cancellations and full job durations. The request window remains
+   `[start, end)`. Supply attempt `event`, `conclusion`, `ref` for pushes
+   and the actual `tested_revision` from saved checkout evidence. Leave it
+   absent if jobs used different or unknown checkouts. Keep `head_sha` as
+   the checked PR head. A push to `refs/heads/main` stays separate even if
+   linked to the PR. Only `pull_request` attempts with that PR number qualify.
+2. In the local history file use the same `repository` and `pr`. Copy the
+   [failure origin](../../integrations/github/failure_origin/README.md)
+   `parents` entries for the actual tested merges. Use full lowercase
+   40-digit hexadecimal commit IDs. A direct head checkout matches by
+   equality. A merge needs exactly two distinct ordered parents
+   `[base, head]` with the checked head second. Never substitute today's
+   merge ref or infer parentage from finish order.
+3. List distinct heads in order. From the repair timeline supply each
+   `submitted_at` and the actual transition away from it (`superseded_at`).
+   Use explicit null only for a final head known current through the last
+   observation. Omit unknown times. Use whole seconds with timezone offsets.
+   Copy the trusted `required` workflow and exact job names for **each**
+   head, including matrix suffixes. An empty list means no requirements.
+   Mark the history `complete` only with coverage through all job results.
+   Reusing a head after a revert needs additional identity evidence and is
+   unsupported.
+4. Substitute those paths in the command. Use only already authorized
+   exports in one access boundary. Keep inputs and output private outside
+   the checkout. Output includes identifiers and job names. The command
+   reads two files and prints JSON. It cannot verify provenance, obtain
+   missing permissions, change workflows, waive checks or cancel runs.
+
+### Read the measurements
+
+Each attempt retains its conclusion, checkout match and jobs. For a required
+job intersect request to completion (including queue and dependencies) with
+submission to supersession. Each interval excludes its end. Union these
+intervals per head for `required_wait_s`. This counts concurrent waits once
+and excludes idle gaps before a rerun. A failure or cancellation ends that
+observation without resolving policy. This measures time with outstanding
+required jobs. It cannot prove that other work stopped or that the PR could
+merge. A late job may still indirectly compete for runners.
+
+`runner_s` sums start to finish across all jobs, including optional work,
+retries and cancellations. Revision rows include only matched jobs. The
+overall total also includes main and unmatched jobs. `post_supersession_s`
+is the subset executed after the matched head's cutoff, excluding queue
+time. Skips and confirmed `never_started` cancellations use zero execution.
+These observations imply neither cancellation cause nor potential savings.
+
+Inspect `warnings`, revision `gaps` and attempt `match` before interpreting
+zeros. Incomplete inventory or pages suppress totals. Incomplete history
+suppresses waits and late execution. Unknown parentage retains outcomes and
+overall execution but withholds attribution for the affected head. Missing
+policy, required jobs or completion evidence can leave wait null even with
+known execution. A missing start alone leaves execution unknown while a
+completed wait can still be measured. Null also marks inapplicable job
+metrics such as optional-job wait. Reports with gaps exit 0. Conflicting
+deliveries, overlapping windows and malformed files exit 2.
