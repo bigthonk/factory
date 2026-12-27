@@ -139,3 +139,40 @@ class Recovery(ResumeFixture):
         result = self.cli("save", json.dumps(request).encode())
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(REF.encode(), result.stdout + result.stderr)
+
+    def test_legacy_labels_are_redacted_without_losing_independent_work(self):
+        # Recreate labels accepted by the previous writer on a private copy.
+        path = self.root / (self.old + ".json")
+        record = json.loads(path.read_text())
+        progress = record["progress"]
+        progress["next"] = "evidence-8"
+        progress["completed"] = ["done-evidence-9"]
+        progress["checks"][REF] = progress["checks"].pop("experiment")
+        progress["checks"]["approve-" + REF] = progress["checks"].pop("land")
+        path.write_text(json.dumps(record))
+        self.assertIsNone(self.read()["checkpoint"])
+        brief = self.brief()
+        self.assertNotIn("evidence-", json.dumps(brief))
+        self.assertEqual(brief["renew_access"], ["legacy", "<redacted>"])
+        self.assertEqual(brief["renew_approvals"], ["<redacted>"])
+        self.assertEqual(brief["observations"]["probe"]["evidence"], "local-1")
+        self.assertNotIn("released", self.read_brief())
+
+    def test_labelled_legacy_checkpoint_has_no_cli_verdict(self):
+        self.checks = {"old": dict(result="pass", evidence="evidence-8")}
+        self.publish()
+        brief = self.brief()
+        self.assertEqual(brief, dict(
+            status="assessed", current=self.base, observations={}, rerun={},
+            renew_approvals=[], renew_access=["old"],
+        ))
+        for hidden in ("evidence-8", "pass", "fail"):
+            self.assertNotIn(hidden, json.dumps(brief))
+
+    def test_missing_clock_rejects_before_reading_release_tick(self):
+        with self.leases._transaction() as db:
+            db.execute("DELETE FROM clock")
+        result = self.cli("resume", options=("--current", self.base))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"Checkpoint unavailable or request rejected.\n")

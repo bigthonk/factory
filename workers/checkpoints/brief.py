@@ -9,7 +9,7 @@ import sqlite3
 
 from experiments.proposal_intake.release import Access, Approval, Result, release
 
-from . import _latest, _private, _restricted
+from . import _cites_result, _latest, _private, _restricted
 from .tree import _git, changed_paths, observe, valid_revision
 
 
@@ -102,7 +102,12 @@ def _brief(workspace, record, tree, current, *, attempt, recipient, destination,
 
     checks = {}
     for name, check in record["progress"]["checks"].items():
-        if check.get("kind") == "approval":
+        if _cites_result(name):
+            # Even the check name could disclose a different result. This
+            # placeholder cannot collide with a valid public check ID.
+            action = "renew_approvals" if check.get("kind") == "approval" else "renew_access"
+            brief.setdefault(action, []).append("<redacted>")
+        elif check.get("kind") == "approval":
             brief["renew_approvals"].append(name)
         elif _restricted(check) and not _admitted(
                 check["evidence"], grants, attempt, saved["repository"], recipient,
@@ -151,6 +156,7 @@ def resume(root: Path, attempt: str, *, current: str, base="main",
         with db:
             db.execute("BEGIN")
             record = _latest(db, root, attempt)
+            # _latest requires a live lease against this same clock snapshot.
             now, = db.execute("SELECT minute FROM clock").fetchone()
         workspace = root / attempt
         brief = _brief(workspace, record, observe(workspace, base), current,

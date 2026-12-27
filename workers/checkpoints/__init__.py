@@ -13,9 +13,16 @@ LIMIT = 65536
 
 
 def _label(value):
-    # Check IDs can survive a refusal in renewal instructions.
-    return (type(value) is str and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value)
-            and not re.search(r"evidence-[0-9]", value))
+    return type(value) is str and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value)
+
+
+def _cites_result(label):
+    return re.search(r"evidence-[0-9]", label)
+
+
+def _has_private_labels(progress):
+    labels = [progress["next"], *progress["completed"], *progress["checks"]]
+    return any(map(_cites_result, labels))
 
 
 def _restricted(check):
@@ -138,6 +145,10 @@ def save(leases: Leases, attempt: str, *, version, tree, progress, base="main"):
     data = json.dumps(record, sort_keys=True).encode("ascii")
     snapshot = decode(data)
     _validate(snapshot["progress"])
+    # Older snapshots can contain citations in step names. Read those
+    # privately, but never publish a new snapshot with ambiguous labels.
+    if _has_private_labels(snapshot["progress"]):
+        raise ValueError("expected public progress labels")
     if _observe(leases, attempt, base) != snapshot["tree"]:
         raise ValueError("tree changed or unavailable")
     # The lease transaction serializes publication with advance, claim and finish.
@@ -197,8 +208,10 @@ def handoff(leases: Leases, attempt: str, *, base="main"):
     # Raw history includes advice, results and approvals. Never provide a
     # second way to retrieve them around the replacement brief's policy gate.
     version = record["version"] if source == attempt else 0
-    if any(_restricted(check) or check.get("kind") == "approval"
-           for check in record["progress"]["checks"].values()):
+    progress = record["progress"]
+    if _has_private_labels(progress) or any(
+            _restricted(check) or check.get("kind") == "approval"
+            for check in progress["checks"].values()):
         reasons.append("requires_resume")
         record = None
     return dict(status="invalidated" if reasons else "reusable",

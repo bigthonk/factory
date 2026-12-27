@@ -20,9 +20,10 @@ test recreates the same commits in a new workspace and replays the old writer.
 
 This shell example claims an attempt through [Leases](../README.md), prepares
 a standalone checkout in its workspace and saves a synthetic observation
-and approval. It prints the handoff before and after moving the local
-base branch, then resumes a replacement on a newer commit in a second
-standalone worktree.
+and approval. The approval makes both handoffs return `requires_resume`
+and a null checkpoint, even before the base moves. After moving the base
+to HEAD, the example prints the filtered brief on the original lease.
+It then resumes a replacement on a newer commit in a second worktree.
 
 ```sh
 (
@@ -54,6 +55,7 @@ print(json.dumps(dict(version=before["version"], tree=before["tree"], progress=p
   python3 -m workers.checkpoints handoff "$root" "$attempt"
   git -C "$work" branch -f main HEAD
   python3 -m workers.checkpoints handoff "$root" "$attempt"
+  python3 -m workers.checkpoints resume "$root" "$attempt" --current "$(git -C "$work" rev-parse main)"
 
   git clone -q --bare --no-hardlinks "$work" "$root/mirror"
   retry=$(python3 -c 'import sys
@@ -76,7 +78,7 @@ print(leases.claim("A").attempt_id)' "$root")
 Use `resume ROOT ATTEMPT --current FULL_COMMIT [--base main]` before starting
 the replacement's own investigation. The Python equivalent is
 `workers.checkpoints.brief.resume(root, attempt, current=commit, base="main")`.
-The example keeps `parser` with `local-7` and requires fresh approval for
+Both briefs keep `parser` with `local-7` and require fresh approval for
 `land`. Only the example dispatcher advances the clock and claims a retry.
 
 1. Before the first handoff, the dispatcher assigns a unique public label
@@ -190,8 +192,13 @@ existing heartbeat and simulated clock.
    only results obtained on that tree. After edits, observe again and rerun
    affected checks. A changed observation or a stale version rejects the save.
 3. After interruption, stop the old process before reusing a workspace.
-   Read again, including after an ambiguous save. Continue at `progress.next`
-   only for reusable work. Check the lease again before acting or completing.
+   Read again, including after an ambiguous save. For `reusable` work,
+   continue at `progress.next`. For `requires_resume`, use the filtered
+   brief even on the same lease. Pin the checkout to the trusted current
+   base first, preserving any work separately. If that is impossible,
+   start fresh. Rebuild the next step from verified observations, renew
+   required decisions and keep the handoff version for the next save.
+   Check the lease again before acting or completing.
 
 | Handoff status | What the reader knows |
 | --- | --- |
@@ -224,8 +231,12 @@ reset a live lease's version by moving its checkpoint.
   with an evidence ID (`local-` or `evidence-` and 1–10 digits) or null. Absent checks
   are unknown. Null evidence means no reference was supplied. IDs start
   with a lowercase letter and use lowercase letters, digits and hyphens
-  (40 characters maximum). Keep `evidence-` followed by digits out of
-  progress labels, including check IDs. Such records are rejected.
+  (40 characters maximum). New saves reject progress labels containing
+  `evidence-` immediately followed by a digit. The bare prefix is allowed.
+  Old labels containing citations suppress raw handoff. Resume omits old
+  advice and replaces each affected check ID with `<redacted>` in the
+  renewal list. Have the dispatcher reconcile these privately before
+  assigning public names. Unaffected checks remain eligible.
   Use public, non-sensitive labels and filenames.
   No free-form field, command, transcript or check output is accepted.
   The format cannot detect secrets deliberately encoded in valid names.
