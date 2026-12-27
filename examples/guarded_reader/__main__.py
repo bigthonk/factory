@@ -17,9 +17,11 @@ from integrations.exograph.worker_write.service import LocalTeam, Relay, TeamMem
 from providers.memory.settings import MemoryConfig, Secret
 
 from . import INDEX, trial
+from .profiling import Profile
 
 
 PLAIN = note_path(INDEX.repository)
+READS = {PLAIN: "index", JOURNAL: "journal", NOTE: "source"}
 RECORD = f"- factory-v1 7 calibration r2 {TABLE} compact-64 2"
 POLICY = dict(organisation="smoke", chain=[READER], required_reads=[VAULT], allowed_writes=[])
 
@@ -28,6 +30,7 @@ class ScopedMemory(TeamMemory):
     """Enforce the fixture reader's grant and match the stored checksum on read."""
     writable = False
     delegated = False
+    delegate_on_read = False
 
     def tool_status(self, worker, given):
         body = super().tool_status(worker, given)
@@ -47,6 +50,8 @@ class ScopedMemory(TeamMemory):
         if given.get("vault") != VAULT:
             return failure("refused")
         body = super().tool_read(worker, given)
+        if self.delegate_on_read and given["note"] == PLAIN:
+            self.delegated = True
         if "text" in body:
             # TeamMemory's checksum excludes its extra wire newline.
             body["text"] = body["text"].removesuffix("\n")
@@ -55,8 +60,10 @@ class ScopedMemory(TeamMemory):
 
 class Observe(Relay):
     """Count reader calls on the wire to either server without retaining headers."""
-    def __init__(self, server):
+    def __init__(self, server, profile=None):
         super().__init__(server.url)
+        self.profile = profile
+        self.drop = False
         self.calls = []
         self.valid = True
         self.reader = server.tokens[READER]
@@ -64,21 +71,45 @@ class Observe(Relay):
     def answer(self, handler, body):
         if handler.headers.get("Authorization") != "Bearer " + self.reader:
             self.valid = False
-        if body:
-            message = json.loads(body)
-            if message["method"] == "tools/call":
-                params = message["params"]
-                name, args = params["name"], params["arguments"]
-                if name == "status" and args == {}:
-                    self.calls.append("status")
-                elif name == "read" and args in [dict(note=n, vault=VAULT) for n in (PLAIN, JOURNAL, NOTE)]:
-                    self.calls.append("read")
-                else:
-                    self.valid = False
+        try:
+            self.observe(body)
+        except Exception:
+            self.valid = False
+            raise
+        if self.drop:
+            handler.close_connection = True
+            return
         super().answer(handler, body)
 
+    def observe(self, body):
+        if not body:
+            if self.profile:
+                self.profile.close()
+            return
+        message = json.loads(body)
+        if message["method"] != "tools/call":
+            if self.profile and message["method"] == "initialize":
+                self.profile.open()
+            return
+        params = message["params"]
+        name, args = params["name"], params["arguments"]
+        if name == "status" and args == {}:
+            purpose = "status"
+        elif name == "read" and args in [dict(note=n, vault=VAULT) for n in READS]:
+            purpose = READS[args["note"]]
+        else:
+            self.valid = False
+            return
+        self.calls.append(name)
+        if self.profile:
+            self.profile.tool(purpose)
 
-def exercise(server, name, audit=FixtureAudit):
+
+def exercise(server, name, audit=FixtureAudit, *, profile=False):
+    trace = None
+    if profile:
+        check(name != "portable" and audit is FixtureAudit)
+        audit = trace = Profile()
     # A separate writer seeds only synthetic data. No writer credential crosses
     # into the reader path. The portable team server cannot meet the policy.
     first = recheck.save(server)
@@ -92,8 +123,17 @@ def exercise(server, name, audit=FixtureAudit):
         memory.writable = name == "excess"
 
     def change():
+        if trace:
+            trace.after_delivery()
         if name == "delegated":
             memory.delegated = True
+        elif name == "during_read":
+            memory.delegate_on_read = True
+        elif name == "changed_source":
+            # Keep the reviewed receipt and plain index unchanged.
+            memory.notes[NOTE][-1] = memory.notes[NOTE][-1].replace("compact-64", "compact-80")
+        elif name == "dropped":
+            relay.drop = True
         elif name == "revoked":
             del server.tokens[READER]
         elif name == "empty":
@@ -103,7 +143,7 @@ def exercise(server, name, audit=FixtureAudit):
         elif name == "portable":
             recheck.revoke(server)
 
-    with tempfile.TemporaryDirectory() as folder, Observe(server) as relay:
+    with tempfile.TemporaryDirectory() as folder, Observe(server, trace) as relay:
         policy = Path(folder) / "policy.json"
         policy.write_text(json.dumps(POLICY), encoding="utf-8")
         config = MemoryConfig("retrieval_only", relay.url, VAULT, READER,
@@ -113,6 +153,8 @@ def exercise(server, name, audit=FixtureAudit):
         try:
             row = trial(config, secret, evidence, change, endpoint=relay.url, policy=policy, audit=audit)
             check(relay.valid)
+            if trace:
+                row.update(trace.report())
             return dict(row, status=relay.calls.count("status"), reads=relay.calls.count("read"))
         finally:
             secret.clear()
@@ -128,14 +170,27 @@ CASES = {
     "portable": ("policy_mismatch", "denied"),
 }
 
+PROFILE_CASES = {
+    "scoped": "ok",
+    "delegated": "policy_mismatch",
+    "changed_source": "protocol",
+    "dropped": "indeterminate",
+    "empty": "no_hits",
+    "missing": "indeterminate",
+    "during_read": "policy_mismatch",
+}
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--exograph", type=Path, help="also test a trusted portable team server")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--exograph", type=Path, help="also test a trusted portable team server")
+    mode.add_argument("--profile", action="store_true", help="measure a shadow shortcut on fixtures only")
     args = parser.parse_args(argv)
     rows = {}
     try:
-        for name, reasons in CASES.items():
+        cases = {name: ("ok", reason) for name, reason in PROFILE_CASES.items()} if args.profile else CASES
+        for name, reasons in cases.items():
             if name == "portable":
                 if args.exograph is None:
                     continue
@@ -145,11 +200,15 @@ def main(argv=None):
                 service.memory = ScopedMemory()
             with service as server:
                 try:
-                    row = exercise(server, name)
+                    row = exercise(server, name, profile=args.profile)
                     check((row["initial_reason"], row["final_reason"]) == reasons)
                     rows[name] = row
                 finally:
                     server.tokens.clear()
+        if args.profile:
+            reject = any(row["candidate"]["verdict_changed"] for row in rows.values())
+            check(reject)
+            rows = dict(decision="reject", cases=rows)
     except Exception:
         print(json.dumps(dict(state="unverified")))
         return 1

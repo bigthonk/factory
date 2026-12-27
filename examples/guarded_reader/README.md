@@ -10,6 +10,7 @@ trap 'rmdir "$HOME"' EXIT
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s examples/guarded_reader
 python3 -m examples.guarded_reader
+python3 -m examples.guarded_reader --profile
 )
 ```
 
@@ -50,6 +51,50 @@ protocol fixture. Both modes use the [audit protocol double](../../integrations/
 against actual session replies. Run from a checkout including the authority
 tests, which supply that fixture. To try a separately trusted access-audit
 module in the parent, pass it as `audit` to `exercise` in [the driver](__main__.py).
+
+## Which calls could we skip?
+
+Use `--profile` in the same disposable workflow before considering a change
+to `lookup`. This mode runs only the synthetic service and fixture audit.
+It keeps the existing gate and receiver. Look at `cases.scoped.observed`
+for the assignment and action phases. In each phase the reader attempts
+three sessions in order.
+
+| Purpose | Reader requests in order | Boundary |
+| --- | --- | --- |
+| `screen` | status, index, status | Check policy before and after the plain index read |
+| `evidence` | status, journal, source | Check the new session's identity and vault, then verify corrections and the stamped source against receipts and review |
+| `release` | status, index, status | Independently check policy around a fresh index read and require agreement with both earlier briefs |
+
+The relay counts reader tool requests, including failed reads. Each key in
+`by_purpose` represents one observed open attempt. An empty list means no
+tool request followed. Handshakes, closes and writer setup are excluded from
+`status` and `reads`. Every assignment below took 5 status and 4 read calls.
+
+| Change after delivery | Action status / reads | Final state and reason | Possible status skips over both phases |
+| --- | --- | --- | --- |
+| None | 5 / 4 | ready, ok | 2 |
+| Delegation changed | 1 / 0 | withheld, policy_mismatch | 1 |
+| Stamped source changed under the original review | 3 / 3 | withheld, protocol | 2 |
+| Relay dropped connection on open | 0 / 0 | withheld, indeterminate | 1 |
+| Complete index with only an unrelated record | 2 / 1 | no_hits, no_hits | 2 |
+| Index missing | 1 / 1 | withheld, indeterminate | 1 |
+| Delegation changed during the action screen read | 2 / 1 | withheld, policy_mismatch | 2 |
+
+The [shadow comparison](profiling.py) asks what would happen if the reader
+used its first successful screen audit once more after reading the index.
+It pairs that verdict with the fresh audit on the same run, only within
+the same phase, session and query revision. It clears the saved verdict
+on use or close. It never substitutes a reply, skips a read or touches
+the release decision. A phase absent from `candidate.audits` had no
+eligible pair. `possible_status_savings` counts pairs even when unsafe.
+
+**Reject this shortcut.** In `during_read`, the reused verdict says
+`match` while the fresh audit says `policy_mismatch`. A single changed
+audit disqualifies reuse even if another check might catch it later.
+The receiver abstains. Actual requests saved are zero. These are counts
+from one serial fixture trial per case. They cannot establish latency
+savings or predict what a skipped request would have changed downstream.
 
 ## At the two boundaries
 
