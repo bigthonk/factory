@@ -25,6 +25,7 @@ python3 -m metrics.decision_gain
 python3 -m metrics.decision_gain --format json
 python3 -m metrics.decision_gain --aggregate
 python3 -m metrics.decision_gain --replay
+python3 -m metrics.decision_gain.action_replay --aggregate
 )
 ```
 
@@ -42,6 +43,8 @@ python3 -m metrics.decision_gain --replay
 - `python3 -m metrics.decision_gain --replay` runs the live synthetic replay
   through [assignment evidence](../../workers/assignment_evidence/) in fresh
   isolated temporary homes (`python3 -I -S`).
+- [Compare written reports with first actions](#compare-written-reports-with-first-actions)
+  using the separate amber/blue replay.
 
 ## Outcome classification
 

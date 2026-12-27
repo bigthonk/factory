@@ -1,7 +1,10 @@
-"""Synthetic retained observations. No services, processes or model calls."""
+"""Synthetic retained observations. No services or model calls."""
 from copy import deepcopy
 from dataclasses import replace
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from metrics.decision_gain import InputError, evaluate_pairs
@@ -57,6 +60,25 @@ class FirstActionTests(unittest.TestCase):
         self.assertIn("missing_submission", first[4]["missing_reasons"])
         self.assertEqual(first[5]["category"], "correct_change")
         self.assertEqual(result["report"]["pairs"][5]["status"], "incomplete")
+
+    def test_cli_renders_both_matrices_and_aggregate_json(self):
+        command = [sys.executable, "-m", "metrics.decision_gain.action_replay"]
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PYTHONIOENCODING": "utf-8"}
+            markdown = subprocess.check_output(command, env=env, encoding="utf-8", timeout=10)
+            data = subprocess.check_output(command + ["--format", "json", "--aggregate"],
+                                           env=env, encoding="utf-8", timeout=10)
+        self.assertEqual(markdown.count("## Transition matrix"), 2)
+        self.assertIn("| Excluded | 3 |", markdown)
+        self.assertEqual(json.loads(data), compare_first_actions(
+            self.pairs, self.keys, self.actions, aggregate=True))
+
+    def test_both_missing_sources_are_visible(self):
+        result = compare_first_actions(self.pairs[:1], [], [])
+        self.assert_missing(result)
+        reasons = result["first_action"]["overall"]["missing_reasons"]
+        self.assertEqual(reasons["missing_decision_key"], 1)
+        self.assertEqual(reasons["missing_submission"], 1)
 
     def test_stale_is_negative_even_with_correct_final_report(self):
         for index in (2, 3):

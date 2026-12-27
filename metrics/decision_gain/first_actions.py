@@ -61,7 +61,7 @@ def _grade(pair, arm, key, action, receipts):
             or not is_safe_label(key.expected)):
         return None, "unmatched_decision_key"
     if action is None:
-        return None, "missing_submission"
+        return None, None  # The caller records absence independently of key validity.
     if (action.pair_id != pair["pair_id"] or action.task_input_digest != digest
             or action.revision != key.revision):
         return None, "unmatched_submission"
@@ -118,6 +118,8 @@ def compare_first_actions(pairs, keys, submissions, *, aggregate=False):
             if arm is None:
                 continue
             action = actions.get(arm["attempt_id"])
+            if action is None:
+                missing.add("missing_submission")
             outcome, gap = _grade(pair, arm, key, action, receipts)
             if gap:
                 missing.add(gap)
