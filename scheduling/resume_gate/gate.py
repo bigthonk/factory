@@ -53,23 +53,27 @@ class Claim:
 
     def pause(self):
         """Apply current claim-specific controls before consulting shared evidence."""
-        for control, reason in ((self.active, "inactive"), (self.authorized, "denied")):
-            if control is not True:
-                return reason if control is False else "unknown"
-        if self.work.kind == "review" and self.independent is not True:
-            return "not_independent" if self.independent is False else "unknown"
-        if self.work.kind not in ("build", "review"):
-            return "unsupported_role"
-        offer = self.offer
-        if offer is None:
-            return "unknown"
-        if offer.provider != self.work.provider:
-            return "provider_mismatch"
-        if offer.billing != "included" or not is_count(offer.extra_cents) or offer.extra_cents:
-            return "included_only"
-        if not _label(offer.unit) or not is_count(offer.amount, 1):
-            return "invalid_demand"
-        return None
+        if self.active is not True:
+            return "inactive" if self.active is False else "unknown"
+        return _route_pause(self.work, self.offer, self.authorized, self.independent)
+
+
+def _route_pause(work, offer, authorized, independent):
+    if authorized is not True:
+        return "denied" if authorized is False else "unknown"
+    if work.kind == "review" and independent is not True:
+        return "not_independent" if independent is False else "unknown"
+    if work.kind not in ("build", "review"):
+        return "unsupported_role"
+    if offer is None:
+        return "unknown"
+    if offer.provider != work.provider:
+        return "provider_mismatch"
+    if offer.billing != "included" or not is_count(offer.extra_cents) or offer.extra_cents:
+        return "included_only"
+    if not _label(offer.unit) or not is_count(offer.amount, 1):
+        return "invalid_demand"
+    return None
 
 
 @dataclass(frozen=True)
@@ -100,20 +104,45 @@ class Decision:
         return self.reason == "held" and not self.checked
 
 
-class Gate:
-    """One serialized dispatcher and access domain. Only negative evidence survives."""
+class _Holds:
+    """Local quota evidence only. Each admission path owns its own cache."""
 
     def __init__(self):
         self._minute = 0
         self._holds = {}
 
-    def scan(self, minute: int, claims: Iterable[Claim],
-             check: Callable[[Scope], Optional[Reading]], *,
-             recoveries: Iterable[Reading] = ()) -> list[Decision]:
+    def _advance(self, minute):
         if not is_count(minute, self._minute):
             raise ValueError("expected nondecreasing whole minutes")
         self._minute = minute
         self._holds = {key: hold for key, hold in self._holds.items() if hold[1] > minute}
+
+    def _lookup(self, scope, check):
+        """Return reason, whether a comparison ran and the exclusive retry minute."""
+        if scope in self._holds:
+            return "held", False, self._holds[scope][1]
+        minute = self._minute
+        reading = check(scope)
+        if (not isinstance(reading, Reading) or not reading.valid_at(minute)
+                or reading.scope != scope or reading.observed != minute):
+            return "unknown", True, None
+        if reading.state == "available":
+            return "eligible", True, None
+        # A fresh refusal can carry an obsolete reset estimate.
+        due = minute + RECHECK_MINUTES
+        if reading.reset is not None:
+            due = min(due, max(minute + 1, reading.reset))
+        self._holds[scope] = (minute, due)
+        return "held", True, due
+
+
+class Gate(_Holds):
+    """One serialized dispatcher and access domain. Only negative evidence survives."""
+
+    def scan(self, minute: int, claims: Iterable[Claim],
+             check: Callable[[Scope], Optional[Reading]], *,
+             recoveries: Iterable[Reading] = ()) -> list[Decision]:
+        self._advance(minute)
         for report in recoveries:
             if (report.valid_at(minute) and report.state == "available"
                     and report.scope in self._holds
@@ -126,23 +155,7 @@ class Gate:
             if reason:
                 decisions.append(Decision(claim, reason))
                 continue
-            scope = claim.scope
-            if scope in self._holds:
-                decisions.append(Decision(claim, "held", retry_at=self._holds[scope][1]))
-                continue
-            reading = check(scope)
-            if (reading is None or not reading.valid_at(minute)
-                    or reading.scope != scope or reading.observed != minute):
-                decisions.append(Decision(claim, "unknown", checked=True))
-            elif reading.state == "available":
-                decisions.append(Decision(claim, "eligible", checked=True))
-            else:
-                # A fresh refusal can carry an obsolete reset estimate.
-                due = minute + RECHECK_MINUTES
-                if reading.reset is not None:
-                    due = min(due, max(minute + 1, reading.reset))
-                self._holds[scope] = (minute, due)
-                decisions.append(Decision(claim, "held", checked=True, retry_at=due))
+            decisions.append(Decision(claim, *self._lookup(claim.scope, check)))
         return decisions
 
     def snapshot(self) -> str:
