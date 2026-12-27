@@ -1,0 +1,58 @@
+{
+  "project": "p0",
+  "repository": "sample/pools",
+  "vault": "demo",
+  "issue": "1",
+  "as_of": 9,
+  "max_age": 20,
+  "events": [
+    {"id":"s","issue":"1","minute":1,"kind":"started","attempt":"a"},
+    {"id":"t","issue":"1","minute":5,"kind":"stopped","attempt":"a"},
+    {"id":"l","issue":"1","minute":6,"kind":"landed","change":"pull-11"},
+    {"id":"a","issue":"1","minute":7,"kind":"accepted","changes":["pull-11"]}
+  ],
+  "memory": [
+    {"id":"m","issue":"1","attempt":"a","minute":1,"kind":"assigned","worker":"reader","memory":"on","model":"fixture","task":"other","risk":"low","size":"small"},
+    {"id":"r","issue":"1","attempt":"a","minute":2,"kind":"read","evidence":["limit-r2"]},
+    {"id":"c","issue":"1","attempt":"a","minute":3,"kind":"cited","evidence":["limit-r2"]}
+  ],
+  "landing": {"repository":"sample/pools","issue":"1","event":"l","attempt":"a","change":"pull-11","revision":"merge-11"},
+  "acceptance": {"event":"a","attempt":"a","revision":"merge-11","by":"reviewer","independent":true},
+  "trials": [
+    {
+      "attempt": "a",
+      "writer": "author",
+      "evidence": "limit-r2",
+      "snapshot": "3386457e44d4a708b9d689a7d99b5c80b6899cdc215f5474de3e4a10e144705b",
+      "assignment": "1786f42f082c5c52e170282f0a60017edd986a04da5db1a3b6af2df521a4c19d",
+      "selected": {
+        "scope": "3fcc72ccd03d2f1a4339b3b0b214ed29dade102f0c04284445d59e14fa9d2510",
+        "evidence": "3386457e44d4a708b9d689a7d99b5c80b6899cdc215f5474de3e4a10e144705b",
+        "assignment": "1786f42f082c5c52e170282f0a60017edd986a04da5db1a3b6af2df521a4c19d",
+        "cached_at": 95,
+        "rendered_at": 100,
+        "expires_at": 120
+      },
+      "entry": {
+        "scope": "3fcc72ccd03d2f1a4339b3b0b214ed29dade102f0c04284445d59e14fa9d2510",
+        "assignment": "1786f42f082c5c52e170282f0a60017edd986a04da5db1a3b6af2df521a4c19d",
+        "entered_at": 105,
+        "origin": {
+          "scope": "3fcc72ccd03d2f1a4339b3b0b214ed29dade102f0c04284445d59e14fa9d2510",
+          "evidence": "3386457e44d4a708b9d689a7d99b5c80b6899cdc215f5474de3e4a10e144705b",
+          "assignment": "1786f42f082c5c52e170282f0a60017edd986a04da5db1a3b6af2df521a4c19d",
+          "cached_at": 95,
+          "rendered_at": 100,
+          "expires_at": 120
+        }
+      },
+      "actions": [
+        {"id":"pool-choice","change":"pull-11","minute":4,"evidence":"limit-r2","expected":"large"}
+      ],
+      "check": {
+        "attempt":"a","evidence":"limit-r2","artifact":"pool-choice","revision":"merge-11",
+        "by":"checker","independent":true,"minute":8,"observed":"large"
+      }
+    }
+  ]
+}
