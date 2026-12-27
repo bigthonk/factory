@@ -801,9 +801,13 @@ def _summarize_group(entries):
 
 def evaluate_pairs(pairs, *, aggregate=False):
     """Validate and score matched trial pairs, returning a shareable report dict."""
+    return _build_report(_classify_pairs(pairs), aggregate=aggregate)
+
+
+def _classify_pairs(pairs):
     validated = validate_pairs(pairs)
     reused_sessions, cross_exposed = _index_cross_pair_contamination(validated)
-    classified = [
+    return [
         classify_pair(
             pair,
             f"pair-{idx}",
@@ -813,6 +817,8 @@ def evaluate_pairs(pairs, *, aggregate=False):
         for idx, pair in enumerate(validated, 1)
     ]
 
+
+def _build_report(classified, *, aggregate):
     by_family = defaultdict(list)
     for entry in classified:
         by_family[entry["task_family"]].append(entry)
