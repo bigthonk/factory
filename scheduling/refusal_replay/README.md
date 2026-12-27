@@ -7,7 +7,6 @@ no approval.
 ```sh
 python3 -m scheduling.refusal_replay
 python3 -m scheduling.refusal_replay --details
-python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s scheduling/refusal_replay
 ```
 
@@ -15,10 +14,15 @@ python3 -m unittest discover -s scheduling/refusal_replay
 
 Grove and Orchard share one independent reviewer. The minute 10 assignment
 precedes quota refusals at 11 and 12. The second refusal extends the hold
-through minute 16. At 14, both builds wait even though the static window
-still shows a free seat. A completion at 14 confirms recovery, but the
-report arrives at 15. At that point a separate task rejection holds only
-Grove, so Unlock can select Orchard. At 20 the task hold has expired.
+through minute 16 unless a recovery report arrives. At 14, both builds
+wait even though the static window still shows a free seat.
+
+At 15 a `recovered` history entry reports availability observed at 14.
+This report clears the shared hold. The completion in Grove's service
+trace alone would leave both builds waiting. A separate task rejection
+at 15 holds only `demo/grove#15`, so Unlock can select Orchard. At 20
+the report shows that task hold as expired. This snapshot queues a new
+attempt, `demo/grove#20`, which was always outside the earlier task hold.
 
 | Preview | Planning | Admitted | Completed | Unreviewed | Total wait (min) | Oldest wait (min) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -58,8 +62,8 @@ rm "$sample"
    Use the selected subscription route ID as `reviewer` and keep it stable
    for that reviewer within a provider. Unlock accepts a nonblank route
    name for future reviews. Reserve also excludes `#` in waiting offer
-   names. Bind reports to trusted selections
-   upstream. Audit events alone lack the route and receipt time, so the
+   names. Bind reports to trusted selections upstream. Audit events
+   alone lack the route and receipt time, so the
    replay never infers history from later outcomes. Use `[]` for confirmed
    empty history or `null` for incomplete history. The latter returns only
    the unchanged comparison and leaves adjusted results null.
@@ -80,9 +84,11 @@ rm "$sample"
 
 `withheld` lists paused builds and withdrawn waiting offers. The future
 review handoff stays intact. For both previews a local build pause
-(`build_denied` with message
-`review_refusal_window`) preserves priority aging and path holds even
-though Reserve normally admits builds without future review coverage.
+(`build_denied` with message `review_refusal_window`) preserves priority
+aging and path holds. This pause applies even with zero reviewer quota
+because unchanged Reserve can admit a build with `quota_exhausted`
+coverage. Inspect the unchanged audit for that diagnostic.
+
 For waiting reviews only affected offers with positive capacity are
 withdrawn. Other independently authorized offers still compete for shared
 provider seats. Missing and exhausted capacity retain their original

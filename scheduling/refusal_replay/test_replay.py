@@ -43,8 +43,10 @@ class ReplayTests(unittest.TestCase):
         first, outage, returned, expired = report["passes"]
         self.assertEqual(first["unchanged"], first["adjusted"])
         self.assertEqual(outage["windows"][0]["until"], 17)
-        self.assertEqual([w["status"] for w in returned["windows"]], ["recovered", "blocked"])
-        self.assertEqual(expired["windows"][1]["status"], "expired")
+        self.assertEqual({w["issue"]: w["status"] for w in returned["windows"]},
+                         {None: "recovered", "demo/grove#15": "blocked"})
+        self.assertIn(("demo/grove#15", "expired"),
+                      [(w["issue"], w["status"]) for w in expired["windows"]])
         for policy in POLICIES:
             self.assertFalse(outage["adjusted"][policy]["admitted"])
             self.assertEqual(list(returned["adjusted"][policy]["admitted"]), ["demo/orchard#15"])
@@ -76,6 +78,28 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(original["adjusted"][policy][key], missing["adjusted"][policy][key])
             self.assertEqual(list(original["adjusted"][policy]["admitted"]),
                              list(missing["adjusted"][policy]["admitted"]))
+
+    def test_service_completion_without_a_recovery_report_leaves_hold_in_place(self):
+        data = fixture()
+        data["history"] = [e for e in data["history"] if e["kind"] != "recovered"]
+        first, _, later, _ = replay(data)["passes"]
+        for policy in POLICIES:
+            self.assertTrue(first["adjusted"][policy]["admitted"][FIRST]["completed"])
+            self.assertFalse(later["adjusted"][policy]["admitted"])
+
+    def test_same_attempt_is_reconsidered_at_task_window_expiry(self):
+        earlier = deepcopy(self.batch)
+        snapshot = earlier["snapshot"]
+        snapshot["minute"] = snapshot["pressure"]["observed"] = 9
+        snapshot["evidence"]["observed"] = 9
+        for window in snapshot["windows"].values():
+            window["observed"] = 9
+        earlier["idle"] = None
+        data = dict(history=[signal(5, "task", issue=FIRST)], passes=[earlier, self.batch])
+        blocked, retried = replay(data)["passes"]
+        for policy in POLICIES:
+            self.assertNotIn(FIRST, blocked["adjusted"][policy]["admitted"])
+            self.assertIn(FIRST, retried["adjusted"][policy]["admitted"])
 
     def test_repeated_refusal_extends_until_boundary_without_restarting_on_receipt(self):
         expired = self.run_pass(signal(5, known=10))
@@ -161,10 +185,13 @@ class ReplayTests(unittest.TestCase):
         self.add_waiter(["claude"])
         self.snapshot["windows"]["claude"]["remaining"] = 0
         result = self.run_pass(signal())
+        self.assertEqual(result["unchanged"]["reserve"]["admitted"][FIRST]["coverage"],
+                         "quota_exhausted")
         for policy in POLICIES:
             row, = result["adjusted"][policy]["waiting"]
             self.assertEqual(row["action"], "wait_for_capacity")
             self.assertIsNone(row["provider"])
+            self.assertFalse(result["adjusted"][policy]["admitted"])
 
     def test_build_cannot_take_last_independent_reviewer_after_refusal(self):
         self.snapshot["waiting"] = [job("demo/library", "1", 8, ["gemini", "codex"],
