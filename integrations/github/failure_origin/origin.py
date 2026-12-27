@@ -51,45 +51,50 @@ def attempts(export, history, root, gaps):
     """Keep every browser attempt, including successes and out-of-window jobs."""
     by_revision = defaultdict(list)
     rows = []
+    window = []
     run_keys = {}
     numbers = defaultdict(set)
     names = set()
     ancestors = set(history)
     for job in clusters.unique_jobs(export["jobs"]):
+        tested, target = job.get("tested_revision"), job.get("target")
+        outside = (target == "main" and valid_sha(tested)
+                   and tested == job.get("revision") and tested not in ancestors)
+        if not outside:
+            window.append(job)
         if not clusters.valid_metadata(job) or job["kind"] != "browser":
-            continue  # The cluster report already records metadata gaps.
-        names.add(job["name"])
+            continue  # The cluster report records metadata gaps inside the window.
         ref = clusters.reference(job)
         run, number, job_id = ref["run_id"], ref["run_attempt"], ref["job_id"]
-        tested, target = job.get("tested_revision"), job.get("target")
         outcome = job.get("conclusion")
         row = dict(ref, link=f"{root}/actions/runs/{run}/job/{job_id}",
                    conclusion=outcome if outcome in CONCLUSIONS else "unknown",
                    tested_revision=tested if valid_sha(tested) else None,
                    target=target if target in ("pr", "main") else "unknown")
         rows.append(row)
-        if len(names) > 1 or number in numbers[run]:
-            raise ValueError
-        numbers[run].add(number)
         if row["target"] != "unknown" and row["tested_revision"]:
             key = (target, job["revision"], tested)
             if run_keys.setdefault(run, key) != key:
                 raise ValueError
+        if outside:
+            row["excluded"] = "outside_verified_ancestry"
+            continue
+        names.add(job["name"])
+        if len(names) > 1 or number in numbers[run]:
+            raise ValueError
+        numbers[run].add(number)
 
         if target == "pr" and job["revision"] == export["head"] and tested == export["merge"]:
             by_revision[tested].append(job)
         elif target == "main" and job["revision"] == tested:
-            if tested in ancestors:
-                by_revision[tested].append(job)
-            else:
-                row["excluded"] = "outside_verified_ancestry"
+            by_revision[tested].append(job)
         else:
             row["excluded"] = "unverified_checkout"
             gaps.append(dict(reason=row["excluded"], job_id=job_id))
     for run, seen in numbers.items():
         if len(seen) != max(seen):
             gaps.append(dict(reason="missing_run_attempt", run_id=run))
-    return rows, by_revision
+    return rows, by_revision, window
 
 
 def controls(export, history, by_revision, gaps):
@@ -124,17 +129,20 @@ def controls(export, history, by_revision, gaps):
 
 
 def analyze(export):
-    report = clusters.analyze(export)
+    if not isinstance(export, dict) or not isinstance(export.get("jobs"), list):
+        raise ValueError
     repo = export.get("repository")
     if not isinstance(repo, str) or not re.fullmatch(
             r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repo):
         raise ValueError
     root = f"https://github.com/{repo}"
-    gaps = report["gaps"]
+    gaps = []
+    history = mainline(export, gaps)
+    rows, by_revision, window = attempts(export, history, root, gaps)
+    report = clusters.analyze(dict(jobs=window, complete=export.get("complete")))
+    gaps.extend(report["gaps"])
     if not report["inventory_complete"]:
         gaps.append(dict(reason="incomplete_inventory"))
-    history = mainline(export, gaps)
-    rows, by_revision = attempts(export, history, root, gaps)
     comparable = controls(export, history, by_revision, gaps)
     pr_ids = {job["job_id"] for job in by_revision[export["merge"]]}
     observations = []
@@ -161,7 +169,8 @@ def analyze(export):
             first_observed_main_failure=matches[0]["revision"] if matches else None,
             observed_on_base=on_base if on_base or not gaps else None,
         ))
-    return dict(base=export["base"], head=export["head"], merge=export["merge"],
+    return dict(repository=repo, start=export["start"],
+                base=export["base"], head=export["head"], merge=export["merge"],
                 mainline=history, attempts=rows, observations=observations,
                 coverage="partial" if gaps else "complete", gaps=gaps,
                 confidence_limit="Exported attempts only. The first match may follow earlier failures.",

@@ -6,15 +6,24 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+
+SAMPLE = Path(__file__).resolve().with_name("sample.json")
+ROOT = SAMPLE.parents[3]
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(ROOT))
 
 from integrations.github.failure_origin.origin import analyze
 
 
-SAMPLE = Path(__file__).with_name("sample.json")
-
-
 class OriginTests(unittest.TestCase):
     def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        environment = patch.dict(os.environ, HOME=home.name, PYTHONNOUSERSITE="1")
+        environment.start()
+        self.addCleanup(environment.stop)
         self.data = json.loads(SAMPLE.read_text(encoding="utf-8"))
         self.jobs = self.data["jobs"]
         self.base, self.pr, self.old, self.pr_retry, self.base_retry = self.jobs
@@ -121,12 +130,27 @@ class OriginTests(unittest.TestCase):
 
     def test_broken_chain_does_not_bridge_to_older_match(self):
         self.data["parents"].pop(self.data["base"])
+        report = analyze(self.data)
+        self.assertEqual(report["start"], self.start)
+        self.assertEqual(report["repository"], self.data["repository"])
         shared, _ = self.check_gap("incomplete_ancestry")
         self.assertEqual(shared["first_observed_main_failure"], self.data["base"])
         self.data["parents"][self.merge].reverse()
         shared, _ = self.check_gap("unverified_merge_parents")
         self.assertEqual(shared["observation"], "inconclusive")
         self.assertEqual(shared["main_matches"], [])
+
+    def test_outside_main_attempt_gaps_do_not_change_window_coverage(self):
+        original = analyze(self.data)
+        outside = dict(self.old, job_id=19, run_id=109, revision="e" * 40,
+                       tested_revision="e" * 40)
+        for extra in (dict(outside, run_attempt=2), dict(outside, log_complete=False)):
+            with self.subTest(attempt=extra["run_attempt"]):
+                report = analyze(dict(self.data, jobs=self.jobs + [extra]))
+                self.assertEqual(report["attempts"][-1]["excluded"], "outside_verified_ancestry")
+                self.assertEqual(report["gaps"], [])
+                self.assertEqual(report["coverage"], "complete")
+                self.assertEqual(report["observations"], original["observations"])
 
     def test_head_or_stale_merge_cannot_stand_in_for_tested_merge(self):
         self.data["jobs"] = [self.base, self.pr, self.old]
@@ -158,26 +182,24 @@ class OriginTests(unittest.TestCase):
             analyze(self.data)
 
     def test_cli_redacts_logs_and_rejects_ambiguous_input(self):
-        with tempfile.TemporaryDirectory() as home:
-            def run(path):
-                return subprocess.run(
-                    [sys.executable, "-m", "integrations.github.failure_origin.origin", str(path)],
-                    capture_output=True, text=True,
-                    env=dict(os.environ, HOME=home, PYTHONNOUSERSITE="1"))
+        def run(path):
+            return subprocess.run(
+                [sys.executable, "-m", "integrations.github.failure_origin.origin", str(path)],
+                cwd=ROOT, capture_output=True, text=True)
 
-            result = run(SAMPLE)
-            self.assertEqual(result.returncode, 0)
-            self.assertEqual(json.loads(result.stdout), analyze(self.data))
-            for detail in ("Remove item", "getByText", "cart.spec.ts", "chromium"):
-                self.assertNotIn(detail, result.stdout)
-            path = Path(home) / "hidden.json"
-            for content in ('{"jobs":[],"jobs":[]}', json.dumps(dict(self.data, repository="../hidden")),
-                            "hidden"):
-                path.write_text(content, encoding="utf-8")
-                result = run(path)
-                self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stdout, "")
-                self.assertNotIn("hidden", result.stderr)
+        result = run(SAMPLE)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), analyze(self.data))
+        for detail in ("Remove item", "getByText", "cart.spec.ts", "chromium"):
+            self.assertNotIn(detail, result.stdout)
+        path = Path(os.environ["HOME"]) / "hidden.json"
+        for content in ('{"jobs":[],"jobs":[]}', json.dumps(dict(self.data, repository="../hidden")),
+                        "hidden"):
+            path.write_text(content, encoding="utf-8")
+            result = run(path)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("hidden", result.stderr)
 
 
 if __name__ == "__main__":

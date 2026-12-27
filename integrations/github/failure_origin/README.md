@@ -6,8 +6,9 @@ Python 3.9+ and the standard library.
 
 ```sh
 (set -e
-export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-trap 'rmdir "$HOME"' EXIT
+test_home="$(mktemp -d)"
+trap 'rmdir "$test_home" || echo "Temporary home retained for inspection" >&2' EXIT
+export HOME="$test_home" PYTHONNOUSERSITE=1
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s integrations/github/failure_clusters
 python3 -m unittest discover -s integrations/github/failure_origin
@@ -52,7 +53,10 @@ window. These additional fields are local to this command.
 - `parents` maps commits to ordered parent lists. Include the tested merge's
   `[base, head]` and each main commit back to, but excluding, `start`.
   Only the first parent traces main. Side branches and later main tips
-  cannot supply controls. Missing edges stop the walk.
+  cannot supply controls. Main attempts with a verified checkout outside
+  this history remain visible, but their logs and attempt numbers do not
+  affect window coverage. Missing edges stop the walk. The report includes
+  the requested repository and start even when the walk is incomplete.
 - `sources` maps each tested revision (including the merge) to the tree ID
   of the same test directory covering the suite. Omit unknown IDs. Even a
   change to an unrelated file in that tree limits comparison.
@@ -92,6 +96,6 @@ but digests can be guessed and linked. Repository, revisions, positions
 and job references remain visible.
 
 Reports exit 0 even with gaps. Invalid required IDs, conflicting deliveries,
-duplicate JSON keys, multiple browser job names, conflicting attempts in
-one run, cycles encountered during traversal and unreadable files exit 2
-with a generic error.
+duplicate JSON keys, multiple browser job names or duplicate attempt
+numbers in the window, conflicting known checkouts in one run, cycles
+encountered during traversal and unreadable files exit 2 with a generic error.
