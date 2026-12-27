@@ -49,9 +49,11 @@ def _outcome(counts, witness, limit):
         return dict(reason=reason, exhausted=False, first_eligible=witness)
     if counts["not_independent"]:
         reason = "missing_independent_reviewer"
-    elif any(counts[key] for key in ("held", "denied", "included_only",
-                                     "provider_mismatch", "incompatible_provider")):
+    elif counts["held"] or counts["incompatible_provider"]:
         reason = "hard_provider_block"
+    elif counts.keys() & {"inactive", "denied", "included_only", "provider_mismatch",
+                          "invalid_demand"}:
+        reason = "claim_blocked"
     else:
         reason = "queue_exhausted"
     return dict(reason=reason, exhausted=True)

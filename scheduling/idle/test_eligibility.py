@@ -37,6 +37,7 @@ class Eligibility(unittest.TestCase):
             self.assertEqual(result["stall_status"], "unused_eligible_capacity")
             self.assertEqual(result["model_calls"], 0)
             self.assertNotIn(self.last.account, json.dumps(result))
+            self.assertNotIn(self.snapshot.resumes[0].account, json.dumps(result))
         short, held, missing = [reports[name]["slots"]["second"]
                                 for name in ("short_scan", "all_held", "missing")]
         self.assertEqual(short["reason"], "scan_cutoff")
@@ -155,6 +156,24 @@ class Eligibility(unittest.TestCase):
         self.assertEqual(row["held_by_scope"], [dict(first_position=1, rows=1),
                                                dict(first_position=4, rows=1)])
         self.assertEqual(row["local_checks"], 2)
+
+    def test_claim_controls_do_not_establish_a_provider_block(self):
+        offer = self.last.offer
+        cases = {
+            "denied": replace(self.last, authorized=False),
+            "inactive": replace(self.last, active=False),
+            "provider_mismatch": replace(self.last, offer=replace(offer, provider="other")),
+            "invalid_demand": replace(self.last, offer=replace(offer, amount=0)),
+            "included_only": replace(self.last, offer=replace(offer, extra_cents=1)),
+        }
+        for reason, claim in cases.items():
+            with self.subTest(reason=reason):
+                self.snapshot = replace(self.snapshot, resumes=(), backlog=(claim,))
+                row = self.row()
+                self.assertEqual(row["reason"], "claim_blocked")
+                self.assertEqual(row["decisions"], {reason: 1})
+                self.assertEqual(row["held_by_scope"], [])
+                self.assertEqual(row["local_checks"], 0)
 
     def test_dispatcher_and_pool_constraints_before_witness(self):
         dispatcher = self.snapshot.bundle["projects"]["demo/berry"]["dispatcher"]["data"]

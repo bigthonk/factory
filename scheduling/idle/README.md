@@ -263,11 +263,16 @@ These are alternatives. Do not add their counts or use them as assignments.
 
 - `scan_cutoff` identifies the first qualifying row outside the window.
   `eligible_in_window` means the cutoff alone cannot explain the vacancy.
-- `hard_provider_block` covers an unavailable or forbidden route, pool
-  limit or confirmed hold. `missing_independent_reviewer` covers no free
-  reviewer for builds or explicit failed review independence. Inspect
-  `stall_reason` (the original build probe) and `decisions` for mixed causes.
-  Pressure limits, failed intake and zero role capacity stay separate.
+- `missing_independent_reviewer` covers no free reviewer for builds or
+  explicit failed review independence. `hard_provider_block` covers an
+  offline or incompatible provider, missing spend permission for the
+  slot, pool limit or confirmed hold. `claim_blocked` identifies inactive
+  or denied claims, mismatched offers, extra spend or invalid demand.
+  These claim checks happen before looking up quota. When several causes
+  rule out the list, the summary prioritizes independence, then provider,
+  then claim controls. Inspect `stall_reason` (the original build probe)
+  and `decisions` for details. Pressure limits, failed intake and zero role
+  capacity stay separate.
 - `exhausted: true` means the supplied candidates were fully ruled out
   for that slot, including an all-held list. `queue_exhausted` covers an
   empty list or no remaining qualifying work after other exclusions such
