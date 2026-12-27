@@ -27,9 +27,15 @@ class CapabilityTests(unittest.TestCase):
     def result(self):
         return report(self.repo, self.spec, self.releases, self.receipts)
 
-    def cli(self, *extra):
+    def cli(self, *extra, single=False):
         args = [sys.executable, "-m", "metrics.release_coverage", "--repo", self.repo]
-        for name, data in (("capability", self.spec), ("releases", self.releases),
+        mode, query = "capability", self.spec
+        if single:
+            mode = "query"
+            query = dict(project=self.spec["project"], platform=self.spec["platform"],
+                         tags=self.spec["tags"], acceptance=self.observer["acceptance"],
+                         revision=self.observer["revision"], probe=self.observer["probe"])
+        for name, data in ((mode, query), ("releases", self.releases),
                            ("receipts", self.receipts)):
             if data is not None:
                 path = self.home / name
@@ -68,6 +74,13 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(complete["missing"], [])
         self.assertIsNone(complete["rows"][2]["verified"])
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_packed_sha256_history_with_backports_and_receipts(self):
+        repo = self.home / "sha256"
+        spec, releases, receipts = scenario(repo, "sha256")
+        releases[0]["backports"] = [releases[0].pop("backport")]
+        git(repo, "gc", "--quiet")
+        self.assertEqual(report(repo, spec, releases, receipts), self.result())
 
     def test_no_receipts_keeps_unknown_and_does_not_mask_negative_evidence(self):
         self.receipts = None
@@ -188,10 +201,9 @@ class CapabilityTests(unittest.TestCase):
                 self.result()
 
     def test_cli_rejects_mixed_modes_or_untrusted_scope_without_disclosure(self):
-        for extra in (("--receipt", "unused"), ()):
-            if not extra:
-                self.receipts[-1]["repository"] = "example/other"
-            process = self.cli(*extra)
+        mixed = [self.cli("--receipt", "unused"), self.cli(single=True)]
+        self.receipts[-1]["repository"] = "example/other"
+        for process in [*mixed, self.cli()]:
             self.assertEqual(process.returncode, 2)
             self.assertEqual(process.stdout, b"")
             self.assertEqual(process.stderr, b"Invalid arguments, scope or input. See --help.\n")

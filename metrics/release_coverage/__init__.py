@@ -1,4 +1,4 @@
-"""Report delivery evidence for one acceptance, build platform and client check."""
+"""Report delivery evidence for one acceptance or a capability on one platform."""
 import re
 
 from metrics.handoff_audit.inputs import fields, require

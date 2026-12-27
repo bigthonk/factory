@@ -171,9 +171,10 @@ python3 -m metrics.release_coverage --repo "$REPO" \
   --receipts "$PRIVATE/receipts.json"
 ```
 
-Each release retains the three findings below for every row. A row needs
-all three plus an available build to verify. A release needs all required
-rows on that tag and platform with the same published package digest.
+Each release retains [tag, artifact and client findings](#read-the-evidence)
+for every row. A row needs all three plus an available build to verify.
+A release needs all required rows on that tag and platform with the same
+published package digest.
 A negative required result or withdrawal gives false. Otherwise a missing
 required result gives null. Optional findings never affect the verdict.
 `first_verified` is the first true tag in query order, or null. Earlier

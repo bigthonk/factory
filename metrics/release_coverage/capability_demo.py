@@ -8,8 +8,8 @@ from .capability import report
 from .demo import example, git
 
 
-def scenario(repo):
-    query, (_, observer_only, partial), _ = example(repo)
+def scenario(repo, algorithm="sha1"):
+    query, (_, observer_only, partial), _ = example(repo, algorithm)
     partial["backport"]["evidence"] = "observer-comparison"
     (repo / "worker").write_text("use observation", encoding="ascii")
     git(repo, "add", "worker")
