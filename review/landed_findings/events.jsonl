@@ -1,0 +1,15 @@
+{"issue":"table","id":"t0","minute":0,"kind":"started","revision":"t1","author":"writer"}
+{"issue":"table","id":"t-review","minute":1,"kind":"review","revision":"t1","reviewer":"reader","verdict":"changes-requested","findings":[{"id":"empty","scope":"in","severity":"blocker","claim":"Empty input crashes"},{"id":"wide","scope":"in","severity":"blocker","claim":"Wide columns overlap"},{"id":"sum","scope":"in","severity":"blocker","claim":"Totals omit the first row"}]}
+{"issue":"table","id":"t-merge","minute":2,"kind":"landed","head":"t1","revision":"t1","subsequent":[]}
+{"issue":"squash","id":"s0","minute":3,"kind":"started","revision":"s1","author":"writer"}
+{"issue":"squash","id":"s-review","minute":4,"kind":"review","revision":"s1","reviewer":"reader","findings":[{"id":"empty","scope":"in","severity":"blocker","claim":"Empty input crashes","reproducible":true,"evidence":{"command":"grid empty","observed":"crash"}}]}
+{"issue":"squash","id":"s-merge","minute":5,"kind":"landed","head":"s1","revision":"s2","author":"writer","subsequent":[{"parent":"s2","revision":"s3","author":"repairer"}]}
+{"issue":"squash","id":"s-check","minute":6,"kind":"disposition","revision":"s3","adjudicator":"arbiter","finding":"empty","report":"s-review","decision":"fixed","reason":"The follow-up handles zero rows","retest_of":"s-review","passed":true,"evidence":{"command":"grid empty","observed":"zero rows"}}
+{"issue":"stale","id":"d0","minute":7,"kind":"started","revision":"d1","author":"writer"}
+{"issue":"stale","id":"d-review","minute":8,"kind":"review","revision":"d1","reviewer":"reader","findings":[{"id":"header","scope":"in","severity":"blocker","claim":"Empty tables lack a header"}]}
+{"issue":"stale","id":"d-merge","minute":9,"kind":"landed","head":"d1","revision":"d1","subsequent":[],"description":"Blocker remains for empty tables"}
+{"issue":"stale","id":"d-check","minute":10,"kind":"disposition","revision":"d1","adjudicator":"arbiter","finding":"header","report":"d-review","decision":"dismiss","reason":"Headers are required only for nonempty tables","evidence":{"command":"grid empty","observed":"no output as specified"}}
+{"issue":"unrelated","id":"u0","minute":11,"kind":"started","revision":"u1","author":"writer"}
+{"issue":"unrelated","id":"u-review","minute":12,"kind":"review","revision":"u1","reviewer":"reader","findings":[{"id":"empty","scope":"in","severity":"blocker","claim":"Empty input crashes","evidence":{"command":"grid empty","observed":"crash"}},{"id":"wide","scope":"in","severity":"should-fix","claim":"Wide columns overlap"}]}
+{"issue":"unrelated","id":"u-merge","minute":13,"kind":"landed","head":"u1","revision":"u1","subsequent":[{"parent":"u1","revision":"u2","author":"editor","description":"Correct a spelling error in the guide"}]}
+{"issue":"unrelated","id":"u-check","minute":14,"kind":"disposition","revision":"u2","adjudicator":"arbiter","finding":"empty","report":"u-review","decision":"uphold","reason":"The crash still reproduces","passed":false,"evidence":{"command":"grid empty","observed":"crash"}}
