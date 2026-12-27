@@ -3,6 +3,7 @@
 Run from the repository root with Python 3.9 or newer. The first two commands
 read the same [synthetic export](sample.json). The next two run the
 [matched comparison](#compare-waiting-with-starting-another-build).
+For a held queue, [compare one extra turn, reviewer or worker](#which-held-cases-would-gain-a-reviewer).
 The report uses only the standard library and Factory.
 
 ```sh
@@ -184,3 +185,74 @@ These are descriptive counts. Matching leaves differences in difficulty,
 other projects' demand and available reviewers. Missing observations can
 also bias the sample. The comparison estimates no causal savings and
 changes no scheduling decisions.
+
+## Which held cases would gain a reviewer?
+
+Run the synthetic two-case example from the repository root, then compare
+the same single-case snapshot with the planner's explanation.
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m metrics.review_capacity_cost --marginal
+  python3 -m scheduling.reviewer_reserve.outstanding --explain scheduling/reviewer_reserve/outstanding.json
+  python3 -m metrics.review_capacity_cost --marginal scheduling/reviewer_reserve/outstanding.json
+  python3 -m unittest discover -s metrics/review_capacity_cost -p test_marginal.py
+)
+```
+
+In the [two-case example](../../scheduling/reviewer_reserve/README.md#explain-why-an-outstanding-case-is-waiting),
+Grid has the only available human reviewer. Width requires a human.
+The one remaining included turn is reserved for ordinary reviews.
+
+| Single change | Covered | Effect |
+| --- | --- | --- |
+| Current | 1 of 2 | Grid gets `arbiter` |
+| Included turns from 1 to 2 | 2 of 2 | Grid moves to `cedar`, Width gets `arbiter` |
+| Idle workers from 2 to 3 | 1 of 2 | Width still waits |
+| One eligible busy reviewer returns | Untested | No such reviewer in this snapshot |
+
+The tests add a busy human `elm` to Width's approved list. Releasing Elm
+alone also covers Width, with Grid staying put. Width counts once even
+when two distinct changes would help. Another test caps the batch at one
+and makes Grid eligible only for Cedar. The extra turn then replaces Width
+with Grid for zero net gain.
+
+### Read an authorized batch
+
+Pass the **input snapshot** used by
+[outstanding](../../scheduling/reviewer_reserve/README.md#export-one-authorized-json-object)
+to `--marginal`. The report consumes `preview(snapshot, explain=True)` in
+memory so every run checks the full export, including deferred records.
+An explicit denial or unknown authorization anywhere stops the command
+with exit 2 and no report. The exporter must authenticate the snapshot,
+eligibility, identities, included balances and permission to see all cases
+together. Keep inputs and results under the same access controls.
+
+- `current` maps each covered issue to its proposed reviewer. `pending`
+  counts distinct admitted cases, including those still `waiting`. Check
+  `deferred` reasons and `closed` separately. Missing or stale batches
+  have null counts. An observed empty batch has zero.
+- Each entry in `scenarios` starts from that same plan. Add one included
+  turn or idle worker to one provider, or make one eligible busy reviewer
+  available. `value` is the resulting balance or state. The planner retains
+  human requirements, exclusions, ordinary reserves, priority and batch
+  limit. There is no new identity, combined change or limit increase.
+  An empty scenario means no trial ran. A tested `net` of zero means
+  unchanged total coverage. Check `newly_covered`, `moved` and `displaced`.
+- Find an issue in `waiting` for all changes that cover it. `more_coverage`
+  means at least one also increases total coverage. With `replacement`
+  every gain costs another case its slot. Never sum alternative trials.
+  `policy_blocked` means the approved list is empty or all listed options
+  face role, human, refusal or reservation restrictions. Otherwise
+  `no_gain` applies only to the tested changes and `untested` means none ran.
+- Inspect `incomplete_cases`, `unknown_pools` and each wait's `evidence`
+  even for positive results. An incumbent's missing option could free a
+  reviewer for someone else. With gaps anywhere in the admitted batch,
+  the report conservatively labels unresolved capacity questions
+  `incomplete`. Use `--explain` on the original snapshot for details.
+
+Coverage means a proposed review start. This simulation cannot predict a
+refill, dispatch work, decide findings or establish acceptance.
