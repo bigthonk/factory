@@ -28,56 +28,105 @@ The sample sets up a new independent synthetic trial on each invocation.
    as a unit. Here `execution` is the executor approval with the same policy.
    Keep this record independent of the report. After successful reconciliation,
    index the actual completed history row as the private release `Result`.
-3. Obtain a fresh independent recipient `Access` and current tick. Check the
-   complete, authorized register snapshot. Verify the three original findings
-   in alias order against the sample below. Supply their full references as a
-   tuple and every raw `[closed]` JSON object as a list, including manual
-   closures. Use `[]` only for a register known to have no closures. An
-   existing request must already match the exact scheduled line. Stop on
-   missing, conflicting or unreadable history. Supply the next event sequence
-   after all findings and prior closures (9 in the eight-event sample).
+3. Obtain a fresh independent recipient `Access` and current tick. For a
+   reviewed register use [preview_register](preview.py) as follows. The
+   existing `preview` entry point is only for the explicit dated Quill
+   sample. Never retry a refusal with the sample.
+
+## Review the register
+
+Keep the private executor approval unchanged. That executor still charges
+the published Quill retry with source aliases `a1`, `b1`, `c1`. A separate
+review maps each alias to an original register finding and authorizes
+the receipt destination. This does not let a caller retarget the private
+trial, change its question or release it to a different recipient.
+
+1. Keep a trusted [Profile](register.py) with the reservation. Include the
+   approval ID, attempt and result IDs, exact audience (a frozen set including
+   the recipient), vault, frozen project set, receipt project and ISO date
+   for the proposed lines. Pin the three full finding references in alias
+   order and the exact already scheduled request reference. Verify this
+   mapping against the plan before accepting it. The reviewer is responsible
+   for the correspondence between private sources and public projects.
+2. Use the [published reader](https://github.com/bigthonk/exograph/blob/1a75e47499173657a382ac50b988aa8ad31c5d32/examples/exploration/README.md#recover-a-retry-trial-on-another-machine)
+   with both topics (`writes` and `search`) on the same authorized snapshot.
+   Require complete coverage. Retain each original physical entry in note
+   order, including the scope and project markers, history and receipts.
+   Pair each indexed full reference (`vault/exploration/project.md#^line_id`)
+   with its exact UTF-8 Markdown text including `- ` and excluding LF. The
+   summary alone cannot supply these inputs. Never reserialize a source
+   object to reconstruct a missing line.
+3. Independently recheck permission to share the specific receipt and
+   closure with **every** member of the actual vault audience. Obtain a
+   `Grant` for the exact reviewed profile and the complete frozen set of
+   currently readable line references from that check. Use the same trusted
+   tick as `Access` and the earliest exclusive expiry across grants. Omit
+   the grant on any uncertainty. Never infer permission from the register,
+   the old approval, a successful read or a matching hash.
 
 ```python
-from integrations.exograph.trial_closure.preview import Handoff, preview
+from integrations.exograph.trial_closure.preview import preview_register
+from integrations.exograph.trial_closure.register import Line
 
-response = preview(handoff, result=record, current=access, now=tick,
-                   history=history, fixture=fixture, report=report,
-                   findings=refs, closures=closed_rows, closed_seq=9)
+records = tuple(Line(ref, quote) for ref, quote in verified_entries)
+response = preview_register(
+    handoff, result=record, current=access, now=tick, history=history,
+    fixture=fixture, report=report, profile=reviewed, grant=fresh_grant,
+    records=records, reader=reader_report)
 ```
 
-The adapter calls `release` on every preview before recovering against a copy
-of the private history. A missing grant, changed premise, unmeasured attempt,
-invalid fixture or reused ID gives only `{"status": "withheld"}`. This gives
-no verdict and never restores a charge. Keep the original report, receipt,
-approval and evidence private. The preview stays with the authorized exporter.
-The recipient release permits returning the opaque reference alone. Sharing
-any additional fields with a vault audience requires separate authorization
-and a fresh check of every reader's access.
+The adapter checks the original statement hashes, dated scope, request,
+findings and prior IDs. It chooses one past the greatest finding or closure
+sequence. It checks the exact private policy and sources, calls `release`
+and repeats recovery on a copy of history. It makes no grant, write or
+delivery. Keep the preview, approval and raw evidence private. Release
+alone permits returning only the opaque reference.
 
-## Compare with the reader
+* `preview` retains the decoded request, receipt and closure, scope and
+  budget for inspection. The request already exists. For comparison use
+  `lines["receipt"]` in the reviewed destination and `lines["closed"]` in
+  history, both in the reviewed vault. These are the exact proposed lines.
+  Reordering fields or changing whitespace in the receipt breaks its citation.
+* `withheld` gives no verdict and never restores a charge. Missing access,
+  incomplete evidence, malformed JSON, duplicate keys, stale or conflicting
+  records and ID reuse require reconciliation. Only verified counts can
+  support duplication (`[1, 2, 2]`) or refute it (`[1, 1, 1]`) for this retry.
 
-This adapter targets the [public recovery fixture](https://github.com/bigthonk/exograph/blob/1a75e47499173657a382ac50b988aa8ad31c5d32/examples/exploration/test_recovery.py).
-Only the published `org` sample is supported. Its Quill, Atlas and Loft
-findings have sequences 1, 2 and 3, trigger `retry_after_ack_loss` and
-symptom `duplicate_save`. The lines use the sample date 2026-03-20.
-Use the unchanged Python `json.dumps` serialization of each nested payload
-with the [dated statement format](https://github.com/bigthonk/exograph/blob/1a75e47499173657a382ac50b988aa8ad31c5d32/examples/exploration/README.md#recover-a-retry-trial-on-another-machine).
-Changing the date, spacing, field order or destination changes line IDs.
+This subset accepts direct dated statements and three original
+`retry_after_ack_loss duplicate_save` findings in distinct projects.
+Copies, extra retry findings, changed private policies, unresolved history
+and other trials need separate review. Supply the reader's ASCII project
+names and a date no earlier than the snapshot and no later than today.
+The adapter trusts the serial dispatcher, authority, clock and complete
+reader view. It cannot authenticate them, detect consistent omissions,
+lock the register, detect concurrent revocation or ensure a later reader
+will see new lines. Recheck before any separately authorized sharing.
 
-| Local field | Proposed register content |
-| --- | --- |
-| `request` | The scheduled history request with original ID and resolved evidence refs. Compare with the existing line without duplicating it. |
-| `receipt` | Quill project receipt pointing to that request. Quill is the approved destination here. The published test uses Atlas. |
-| `closed` | History closure citing the receipt and carrying the v1 result with the original reserved reference. |
+## Optional comparison with the published reader
 
-Scope and budget are for local review only. The executor verifies one first
-save before retry, counts physical writes excluding setup after retry and
-checks unchanged storage across rebuild. Recovery recounts the rebuilt
-note. Thus `[1, 2, 2]` supports duplication and a verified `[1, 1, 1]` refutes
-it for this retry. The read-first and file-create controls cannot close it.
+Use a trusted local copy of the linked revision and Exograph 0.2.0 on
+Linux. Set `reader` to the checkout root. Only this synthetic
+[comparison](verify_reader.py) uses the upstream test harness to stage
+notes in temporary homes. It checks the pending request, copies just the
+notes, discards the writer and invokes the reader in another process.
+Without the harness and binary this comparison remains unverified.
 
-This assumes a trusted serial dispatcher, intact reservation and result
-index, complete snapshot, trusted clock and no concurrent changes. The
-preview cannot authenticate the inputs, detect omitted records, lock the
-register or deliver anything. It exports no raw write evidence. A different
-fixture, date, destination or audience needs independent review.
+```sh
+(
+  set -eu
+  binary="$(command -v exograph)"
+  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m integrations.exograph.trial_closure.verify_reader \
+    --reader "$reader/examples/exploration" --binary "$binary"
+)
+```
+
+Both fixtures include UTF-8 text and non-breaking spaces in cited findings.
+The second request uses sorted keys and compact JSON. Each new home should
+recover the original IDs, one prior result and zero candidates.
+
+| Statement date | Receipt project | Closure sequence | Counts | Outcome |
+| --- | --- | --- | --- | --- |
+| 2025-05-07 | Peak | 18 | 1, 2, 2 | supported |
+| 2026-02-17 | Ash | 48 | 1, 1, 1 | refuted |
