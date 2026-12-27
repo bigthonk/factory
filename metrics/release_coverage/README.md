@@ -53,7 +53,10 @@ executes a probe or publishes a release.
    artifact verification. Leave missing verification out.
 3. Optionally supply one receipt from a prior check of the installed
    client. Record the tag and package digest actually installed, even for
-   an older version. Bind the check to the acceptance and the behavior
+   an older version. A v1 receipt with only v2 requested leaves the v2
+   client result unknown (`different_tag`). It never adds v1 to the Git
+   reads or output. To see a v1 row as well, authorize and include v1 in
+   the query and export its release. Bind the check to the acceptance and the behavior
    tested. A version string, server status or successful installation
    alone provides no behavior result. Repeat for each client or observation.
 
@@ -119,7 +122,9 @@ stage has a reason, with null for unknown and false for a negative result.
   A moved tag or unavailable history gives unknown. A reachable accepted
   commit establishes inclusion. Otherwise, a claimed backport needs both
   a reachable target and named equivalence evidence. Without a claim,
-  `not_ancestor` only rules out direct ancestry. The report cannot discover
+  `not_ancestor_no_backport_claim` only rules out direct ancestry.
+  A cherry-pick omitted from the export will also produce that negative
+  answer even when its behavior is present. The report cannot discover
   unstated backports, judge equivalence or detect later reverts.
 - **Artifact.** For the requested platform, the exported build must match
   the release commit and the measured digest must match the published one.
@@ -139,7 +144,10 @@ the local root, and checks access and revocation before collection and use.
 Keep inputs and reports private. Never accept paths, scope or evidence
 claims from issue text or untrusted workers. The report neither grants
 access nor authenticates signatures, provenance, freshness or probe quality.
-It rejects mismatched scope, duplicate rows or keys, malformed fields and
+The project and repository must match throughout. Releases must be among
+the requested tags. The receipt must match the issue, acceptance ID,
+revision and probe even if its installed tag or platform differs.
+The report rejects mismatched scope, duplicate rows or keys, malformed fields and
 unexpected keys before Git inspection with exit 2 and a generic diagnostic.
 Only query tag labels and fixed results appear on stdout.
 

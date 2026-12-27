@@ -142,6 +142,24 @@ class CoverageTests(unittest.TestCase):
         self.assertTrue(new["included_in_tag"])
         self.assertIsNone(new["installed_working"])
 
+    def test_older_installed_tag_outside_query_never_expands_git_scope(self):
+        self.receipt.update(tag="v1", sha256=self.releases[0]["assets"][0]["sha256"])
+        self.query["tags"] = ["v2"]
+        self.releases = [self.releases[1]]
+        row, = self.cli()
+        self.assertEqual(row["tag"], "v2")
+        self.assertTrue(row["included_in_tag"])
+        self.assertTrue(row["artifact_verified"])
+        self.assertIsNone(row["installed_working"])
+        self.assertEqual(row["installed_reason"], "different_tag")
+        with patch("metrics.release_coverage.inclusion", return_value=(True, "ancestor")) as check:
+            self.assertEqual(self.rows(), [row])
+            check.assert_called_once_with(self.repo, self.query["revision"], "v2", self.releases[0])
+
+    def test_undeclared_pick_can_only_rule_out_direct_ancestry(self):
+        del self.releases[2]["backport"]
+        self.assertEqual(self.rows()[2]["tag_reason"], "not_ancestor_no_backport_claim")
+
     def test_moved_and_absent_tags_do_not_erase_other_stages(self):
         git(self.repo, "tag", "-f", "v1", "main")
         git(self.repo, "tag", "-d", "v2")
@@ -168,6 +186,18 @@ class CoverageTests(unittest.TestCase):
         (meta / "refs/tags/v2").write_bytes(b"ref: refs/heads/main\n")
         self.assertIsNone(self.rows()[1]["included_in_tag"])
 
+    def test_unreadable_parent_is_not_negative_ancestry(self):
+        missing = self.releases[1]["revision"]
+        git(self.repo, "commit", "-qm", "another", "--allow-empty")
+        git(self.repo, "tag", "-f", "v2")
+        self.releases[1]["revision"] = self.build["revision"] = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / ".git" / "objects" / missing[:2] / missing[2:]).unlink()
+        row = self.rows()[1]
+        self.assertIsNone(row["included_in_tag"])
+        self.assertEqual(row["tag_reason"], "history_unavailable")
+        self.assertTrue(row["artifact_verified"])
+        self.assertIs(row["installed_working"], False)
+
     def test_packed_refs_and_objects_in_both_formats(self):
         for algorithm in ("sha1", "sha256"):
             repo = self.home / algorithm
@@ -192,7 +222,7 @@ class CoverageTests(unittest.TestCase):
 
     def test_mismatched_scope_rejected_before_git(self):
         with patch("metrics.release_coverage.inclusion", side_effect=AssertionError):
-            for key in ("project", "repository", "issue", "acceptance_id", "revision", "probe", "tag"):
+            for key in ("project", "repository", "issue", "acceptance_id", "revision", "probe"):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     report(self.repo, self.query, self.releases, dict(self.receipt, **{key: "elsewhere"}))
             for key in ("project", "repository", "tag"):
@@ -203,6 +233,7 @@ class CoverageTests(unittest.TestCase):
 
     def test_conflicts_bad_types_and_unapproved_expressions(self):
         for obj, key, value in ((self.receipt, "passed", 1), (self.receipt, "issue", True),
+                                (self.receipt, "tag", "../v1"),
                                 (self.build, "withdrawn", "false"), (self.build, "sha256", "short"),
                                 (self.query, "tags", ["../main"]), (self.query, "revision", "HEAD"),
                                 (self.query, "tags", ["v2", "v2"]),
@@ -216,3 +247,6 @@ class CoverageTests(unittest.TestCase):
         self.cli(invalid=True, raw='{"project":"sample",' + json.dumps(self.query)[1:])
         del self.query["acceptance"]["evidence"]
         self.cli(invalid=True)
+
+    def test_deep_json_gets_generic_diagnostic(self):
+        self.cli(invalid=True, raw="[" * 10000)

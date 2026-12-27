@@ -18,7 +18,11 @@ def _hex(value, width):
 def _scope(query, record):
     require(record["project"] == query["project"])
     require(record["repository"] == query["acceptance"]["repository"])
-    require(record["tag"] in query["tags"])
+
+
+def _tag(tag):
+    _label(tag)
+    require(".." not in tag and not tag.endswith((".", ".lock")))
 
 
 def _validate(query, releases, receipt):
@@ -34,8 +38,7 @@ def _validate(query, releases, receipt):
     tags = query["tags"]
     require(isinstance(tags, list) and 1 <= len(tags) <= 32)
     for tag in tags:
-        _label(tag)
-        require(".." not in tag and not tag.endswith((".", ".lock")))
+        _tag(tag)
     require(len(set(tags)) == len(tags))
 
     require(isinstance(releases, list))
@@ -43,6 +46,7 @@ def _validate(query, releases, receipt):
     for release in releases:
         fields(release, ("project", "repository", "tag", "revision", "assets"), ("backport",))
         _scope(query, release)
+        require(release["tag"] in tags)
         _hex(release["revision"], width)
         require(release["tag"] not in indexed)
         indexed[release["tag"]] = release
@@ -70,6 +74,8 @@ def _validate(query, releases, receipt):
         fields(receipt, ("project", "repository", "issue", "acceptance_id", "revision",
                          "probe", "tag", "platform", "sha256", "passed"))
         _scope(query, receipt)
+        # An older install is an observation, never an instruction to read another ref.
+        _tag(receipt["tag"])
         require(type(receipt["issue"]) is int and receipt["issue"] == accepted["issue"])
         require(receipt["acceptance_id"] == accepted["id"])
         require(receipt["revision"] == query["revision"] and receipt["probe"] == query["probe"])

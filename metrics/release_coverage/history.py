@@ -40,14 +40,15 @@ def inclusion(root, revision, tag, release):
             def git(*args):
                 return subprocess.check_output(
                     ["git", *args], cwd=home, env=env, timeout=5,
-                    stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
             def contains(commit):
                 require(git("cat-file", "-t", commit) == b"commit\n")
                 try:
                     git("merge-base", "--is-ancestor", commit, tip)
                 except subprocess.CalledProcessError as error:
-                    if error.returncode == 1:
+                    # Git can also exit 1 after failing to read a parent.
+                    if error.returncode == 1 and not error.stderr:
                         return False
                     raise
                 return True
@@ -61,7 +62,7 @@ def inclusion(root, revision, tag, release):
                 return True, "ancestor"
             port = release and release.get("backport")
             if not port:
-                return False, "not_ancestor"
+                return False, "not_ancestor_no_backport_claim"
             if not contains(port["target"]):
                 return False, "backport_not_in_tag"
             if not port.get("evidence"):
