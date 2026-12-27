@@ -366,3 +366,61 @@ the exporter to bind each repository, history, policy and test run to its
 case, authenticate pins and enforce access. It cannot detect omissions,
 forged labels or changes since export. No scanner, remote calls, file
 references inside records, evidence execution or queue writes are involved.
+
+## Explain why an outstanding case is waiting
+
+Add `--explain` to the outstanding command above, using the same authorized
+input. The Python equivalent is `preview(data, explain=True)`. Keep the
+whole report within the export's access boundary. It links issues, reviewer
+roles and shared balances across the batch. The same access checks apply
+even to records that would be deferred. To try two synthetic cases, run
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  trap 'unlink "$HOME/batch.json" && rmdir "$HOME"' EXIT
+  python3 -c 'import json; from scheduling.reviewer_reserve.replay import contention_fixture; print(json.dumps(contention_fixture()))' > "$HOME/batch.json"
+  python3 -m scheduling.reviewer_reserve.outstanding --explain "$HOME/batch.json"
+  python3 -m unittest discover -s scheduling/reviewer_reserve -p test_explain.py
+)
+```
+
+Both cases can use `arbiter`, who can take only one. Grid wins the tie
+by issue ID. Width requires a human, and `reader` already reviewed it.
+Grid could move to `cedar`, but the only remaining Codex turn is protected
+for ordinary review. One more idle worker leaves coverage at one of two.
+One more confirmed included turn lets Grid move and Width take `arbiter`,
+covering both with the reserve intact.
+
+Read `capacity` alongside the unchanged plan.
+
+- Find the issue in `waiting`. Each listed candidate shows its roster state,
+  the case using it (`assigned_to`), owner or provider conflicts by historical
+  role or explicit exclusion, and `blocked_by`. Check `human_only` and the
+  original case's `unknown` map too. A null candidate map means missing
+  eligibility. An empty map means no listed candidates. Missing roster
+  entries and incomplete evidence are unknown. A stale or missing batch
+  gives `capacity: null`.
+- `limit_left` counts unused batch slots. For each referenced provider,
+  `unreserved` is the smaller of idle workers and included turns after
+  protecting `review_reserve`, floored at zero. Subtract the starts in
+  `used_by` to get `left`. A null balance is unknown. `tight` lists each
+  balance too low for another start.
+- Each trial reruns [the planner](held.py) on the same admitted batch,
+  including flexible incumbents. It changes one known input at a time.
+  A busy eligible owner becomes available, an approved provider has one
+  more idle worker or included turn, or a full batch has one more permitted
+  slot. Trials keep all roles, policies, eligibility lists, refusals and
+  ordinary reserves fixed. No trial uses paid capacity or assumes a refill
+  at reset.
+- Check `gained` for the waiting issue and `moved` for reassignments.
+  A gain with `additional: 0` displaces another case. Only a positive
+  `additional` increases total coverage. Inspect `displaced` before acting.
+  Empty trials mean no changes were tested. Zero improvement applies only
+  to the tested single changes on confirmed evidence. Combined changes
+  and larger refills are outside the simulation.
+
+These are conditional results for one snapshot. The tool cannot predict
+when capacity will return. Confirm current permission, pressure, ownership
+and included balances in a fresh export before planning a handoff.
