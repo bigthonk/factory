@@ -174,8 +174,11 @@ issues as denominators. `accepted_candidates` is a subset of `accepted`.
 Count the first standing `accepted_at` and measured repeat starts from the
 decision minute up to, excluding, the end. Late evidence can revise prior
 figures, so retain `as_of`. A known unverified landing or unlanded issue
-contributes zero verified acceptances. Union clipped waits by reviewer
-and route within each decision only.
+contributes zero verified acceptances. Attempts completed at or after the
+end cannot add a repeat because the base must change after readiness.
+The table's `reviewer_minutes` come from each decision in `pairs`. They
+union clipped waits by reviewer and route. Summing across decisions
+could double count shared reviewer time, so `comparison` omits that sum.
 
 These are descriptive counts. Matching leaves differences in difficulty,
 other projects' demand and available reviewers. Missing observations can

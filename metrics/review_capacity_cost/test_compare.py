@@ -70,6 +70,31 @@ class Comparison(unittest.TestCase):
         with self.assertRaises(ReceiptConflict):
             compare(self.data)
 
+    def test_reject_same_receipt_on_another_attempt_of_same_issue(self):
+        key = REPO + "#retry"
+        self.data["attempts"][key] = 1
+        self.capacity["builds"][key] = self.capacity["builds"][FIRST]
+        self.capacity["observations"][key] = self.capacity["observations"][FIRST]
+        with self.assertRaises(ReceiptConflict):
+            compare(self.data)
+
+    def test_later_attempt_cannot_expose_a_base_change_before_completion(self):
+        key = REPO + "#retry"
+        self.data["attempts"][key] = 1
+        self.capacity["observations"][key] = dict(
+            ready=11, events=[dict(minute=12, provider="claude", kind="started")])
+        checks = dict(complete=True, jobs=[dict(self.jobs[0], id=3, started=8, completed=9),
+                                          dict(self.jobs[1], id=4, started=10, completed=11)])
+        self.capacity["builds"][key] = dict(self.capacity["builds"][FIRST], completed=11,
+                                            changes=[dict(minute=9, base="blue")], checks=checks)
+        for complete in (True, False):
+            checks["complete"] = complete
+            result = compare(self.data)
+            self.assertEqual(result["pairs"][0]["wait"]["issues"][0]["repeated"], [2])
+        self.capacity["observations"][key]["ready"] = 8
+        with self.assertRaises(ValueError):
+            compare(self.data)
+
     def test_only_in_window_repeat_starts_count(self):
         self.jobs.pop()
         self.jobs[-1].update(started=11, completed=12)

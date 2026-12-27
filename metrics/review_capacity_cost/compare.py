@@ -66,6 +66,8 @@ def _cost(builds, attempts, start, end, intervals, gaps):
     """Clip existing waits and measured rerun starts to one decision window."""
     repeated = []
     for key, row in attempts:
+        # report() requires completed <= ready < exposed change <= repeat start.
+        # Even an unknown job inventory here cannot add an in-window repeat.
         if row["completed"] >= end:
             continue
         build = builds[key]
