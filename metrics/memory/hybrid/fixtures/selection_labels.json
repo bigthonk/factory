@@ -1,0 +1,12 @@
+{
+  "snapshot": "bounded-sample",
+  "labels": [
+    {"issue": "a", "case": "irrelevant_keyword", "relevant": ["drain"]},
+    {"issue": "b", "case": "renamed_code", "relevant": ["archive"]},
+    {"issue": "c", "case": "renamed_code", "relevant": ["chunks"]},
+    {"issue": "d", "case": "shared_filename", "relevant": ["expiry"]},
+    {"issue": "e", "case": "other", "relevant": ["drain"]},
+    {"issue": "f", "case": "other", "relevant": ["drain"]},
+    {"issue": "g", "case": "other", "relevant": []}
+  ]
+}
