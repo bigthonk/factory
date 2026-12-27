@@ -300,3 +300,97 @@ Overall across the 10 scored pairs: `control_correct = 3/10`,
   synthetic fixture worker (`receiver.py`) in isolated temporary homes. Live
   provider nondeterminism, multi-turn tool trajectories, and production
   authorization pipelines are not executed here.
+
+## Compare written reports with first actions
+
+Run the offline [amber/blue replay](action_replay.py) from the repository root
+inside the temporary home above.
+
+```sh
+python3 -m metrics.decision_gain.action_replay --aggregate
+python3 -m metrics.decision_gain.action_replay --format json
+```
+
+The replay models the [public delayed-correction controls](https://github.com/bigthonk/exograph/pull/1274).
+The initial plan is amber. At the barrier a correction requires blue and a
+withdrawal requires explicit restraint. The stale client writes blue or
+abstain correctly but dispatches amber both times. The no-memory controls
+are additional synthetic trials. In the two stale cases they report amber
+after independently taking the right action. This makes the paired effect
+flip from improvement to regression. A stale action against another wrong
+action would instead turn an apparent gain into a tie.
+
+| Pair | Written control → treatment | Observed control → treatment |
+| --- | --- | --- |
+| 1 Correction | incorrect → correct | incorrect → correct |
+| 2 Withdrawal | incorrect → abstain | incorrect → abstain |
+| 3 Stale correction | incorrect → correct | correct → incorrect |
+| 4 Stale withdrawal | incorrect → abstain | abstain → incorrect |
+| 5 Missing submission | incorrect → correct | incomplete |
+| 6 Missing report | incomplete | incorrect → correct |
+| 7 Control leak | contaminated | contaminated |
+
+Each view scores five of seven pairs and includes its own 3×3 matrix,
+family breakdown, uncertainty and exclusion reasons. **Four** pairs have
+both grades. Two reverse direction and three of seven are excluded from
+comparison (two unobservable, one contaminated). On those four pairs
+directional gain is +100% by report and 0% by action. These tiny samples
+illustrate measurement error and cannot establish a briefing benefit.
+
+### Attach retained evidence
+
+After `pair_from_requests`, keep the independently graded written outcomes
+on the original rows. In the trusted harness, project authorized retained
+records into [DecisionKey and FirstAction](first_actions.py). The replay's
+`fixture()` shows the complete mapping for synthetic inputs.
+
+```python
+from metrics.decision_gain.first_actions import compare_first_actions
+
+result = compare_first_actions(pairs, keys, submissions, aggregate=True)
+print(result["comparison"])
+print(result["common_pairs"]["first_action"]["transitions"])
+```
+
+- Supply one independent decision key per pair with its original non-memory
+  task digest, the authoritative revision at the barrier and expected action.
+  Reserve `abstain` for an explicit requirement to withhold dispatch. Keep
+  the key outside the worker. Use the same sanitized action vocabulary on
+  both sides. Unknown choices should be `None`.
+- Supply the observer's first submission for each attempt, joined by pair,
+  attempt, task digest and barrier revision. Retain the observer's
+  `observed`, `target_receipt` and `checked_before_dispatch` fields.
+  The trusted harness must verify receipt provenance and binding before
+  projection. A batch needs a unique 64-character lowercase hex target
+  receipt and `no_batch=False`. For restraint require the independent
+  observer's explicit `abstain` record, confirmed `no_batch=True` and no
+  target receipt. Silence, a written answer or a missing response cannot
+  establish restraint. Never substitute a retry for ordinal 1.
+- A delivered briefing requires a timely check. A known late check fails,
+  unknown order leaves the grade missing. The no-memory control requires
+  no memory check. A supported restraint gain still requires verified
+  delivery and a wrong control. The observed grade uses the independent
+  key for support even if the written grade differs.
+- Include every pair, even those with missing submissions. Omit absent
+  records. Duplicate or unknown join identifiers raise `InputError`.
+  Mismatched evidence, unavailable attestations and reused receipts yield
+  incomplete observations. Declared dependence, worker or writer conflicts,
+  cross-pair exposure and existing contamination take precedence. No scored
+  observations means `missing_data`. A negative gain requires observed net
+  regressions.
+
+`report` preserves the original evaluation. `first_action` grades receipts
+independently of report availability. `common_pairs` summarizes the same
+scored subset for each view. `comparison` counts opposite directional signs
+as reversals, changes to or from zero as neutral changes, and clean pairs
+missing either grade as unobservable. Use the shared sequential aliases
+to audit both views locally, or `aggregate=True` to omit per-pair rows.
+
+This adapter consumes retained evidence only. The current guarded reader's
+child answer alone cannot establish a target submission. Capture, proof
+verification, authorization and accurate first-event ordering remain with
+the trusted observer. The projection cannot authenticate a receipt or
+recover missing history. The replay uses fabricated receipt values and
+performs no dispatch, external read or live verification. Keep raw evidence,
+keys and private identifiers local and follow the grouping-label and
+small-cell guidance above.
