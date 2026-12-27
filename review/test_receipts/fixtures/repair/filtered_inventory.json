@@ -1,0 +1,9 @@
+{
+  "run_id": "run-11",
+  "revision": "rev-b",
+  "platform": "linux-x64",
+  "suites": {
+    "cargo:parser": ["parse::small", "parse::large"],
+    "browser:checkout": ["cart", "pay"]
+  }
+}
