@@ -18,11 +18,17 @@ COMMAND = "journal-test --deleted-attempt && echo untrusted"
 
 class Planning(unittest.TestCase):
     def setUp(self):
+        for name in ("os.system", "subprocess.Popen", "sqlite3.connect"):
+            guard = patch(name, side_effect=AssertionError)
+            guard.start()
+            self.addCleanup(guard.stop)
         self.events = [json.loads(line) for line in HISTORY.read_text(encoding="utf-8").splitlines()]
         self.source = ledger(self.events)
         self.state = self.source["issues"][ISSUE]
         self.record = self.state["findings"][FINDING]
-        self.report = self.record["history"][0]
+        self.report, = [row for row in self.record["history"] if row["event"] == "r5"]
+        self.review, = [row for row in self.state["rounds"] if row["event"] == "r5"]
+        self.target, = [row for row in self.state["unresolved"] if row["id"] == FINDING]
 
     def run_plan(self, selectors=SELECTORS, raw=None):
         if raw is None:
@@ -38,6 +44,7 @@ class Planning(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIsNone(result["plan"])
         self.assertIsNone(result["reproduced"])
+        self.assertEqual(result["reason"], "need one approved mapping and matching open report with evidence")
 
     def test_same_plan_after_unrelated_pass(self):
         original = deepcopy(self.source)
@@ -69,29 +76,28 @@ class Planning(unittest.TestCase):
 
     def test_original_command_is_discarded_upstream(self):
         original = self.run_plan()
-        self.events[-1]["findings"][0]["evidence"]["command"] = COMMAND
-        with patch("os.system", side_effect=AssertionError), patch(
-                "subprocess.Popen", side_effect=AssertionError), patch(
-                "sqlite3.connect", side_effect=AssertionError):
-            self.source = ledger(self.events)
-            self.assertEqual(self.run_plan(), original)
+        event, = [row for row in self.events if row["id"] == "r5"]
+        finding, = [row for row in event["findings"] if row["id"] == FINDING]
+        finding["evidence"]["command"] = COMMAND
+        self.source = ledger(self.events)
+        self.assertEqual(self.run_plan(), original)
 
     def test_wrong_or_missing_pin(self):
         for args in [(ISSUE, FINDING, "rev-6"), (ISSUE, FINDING, "rev"),
                      ("another", FINDING, REVISION), (ISSUE, "other", REVISION)]:
             with self.subTest(args=args):
                 self.refused(selectors=args)
-        for node in [self.state, self.report, self.state["rounds"][-1]]:
+        for node in [self.state, self.report, self.review]:
             with patch.dict(node, revision="rev-4"):
                 self.refused()
-        with patch.dict(self.state["unresolved"][0], report="r4"):
+        with patch.dict(self.target, report="r4"):
             self.refused()
         self.source = ledger(self.events, brief=True)
         self.refused()
 
     def test_open_report_and_evidence_required(self):
         for key, value in [("evidence", None), ("evidence", 1), ("evidence", False),
-                           ("independent", False),
+                           ("independent", False), ("reopened", "yes"),
                            ("reproducible", False), ("reproducible", None),
                            ("scope", "out"), ("round", 4), ("reported_as", "other")]:
             with self.subTest(key=key), patch.dict(self.report, {key: value}):
@@ -107,7 +113,7 @@ class Planning(unittest.TestCase):
         expected = self.run_plan()
         del self.state["last_review_complete"]
         self.assertEqual(self.run_plan(), expected)
-        with patch.dict(self.state["rounds"][-1], complete=False):
+        with patch.dict(self.review, complete=False):
             self.refused()
         self.events.append(dict(id="r6", issue=ISSUE, minute=15, kind="review",
                                 revision=REVISION, reviewer="reader-6"))

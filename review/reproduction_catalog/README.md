@@ -40,9 +40,19 @@ Exit 0 returns this JSON, reformatted for readability.
 }
 ```
 
-Exit 1 returns a null plan and null reproduction for missing evidence,
+Exit 1 returns a fixed refusal for missing evidence,
 unknown or ambiguous mappings, stale revisions, invalid arguments or
-unreadable input. Keep the hold. For example, replace `rev-5` with `rev-6`
+unreadable input.
+
+```json
+{
+  "plan": null,
+  "reason": "need one approved mapping and matching open report with evidence",
+  "reproduced": null
+}
+```
+
+Keep the hold. For example, replace `rev-5` with `rev-6`
 or the finding ID with the single quoted string `'journal-test --deleted-attempt'`.
 Neither selects a test. Never substitute reviewer text into a shell.
 

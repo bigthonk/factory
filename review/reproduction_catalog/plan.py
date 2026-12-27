@@ -74,6 +74,7 @@ def check_report(entry, ledger):
     if (report["revision"] != revision or report["kind"] != "report"
             or type(report["round"]) is not int or report["round"] != review["round"]
             or report["scope"] != "in" or report["status"] != "open"
+            or type(report["reopened"]) is not bool
             or report["severity"] != entry.severity or report["reported_as"] != finding
             or report["independent"] is not True or report["evidence"] is not True
             or report["reproducible"] is not True):
