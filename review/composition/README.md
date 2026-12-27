@@ -118,6 +118,62 @@ and inventory, and enforce access. This comparison cannot detect fabricated
 reports or omitted runs. It opens only the named files and never executes
 evidence, contacts a service or writes events.
 
+## Separate final-round findings from the hold
+
+After the fifth review and before repair, use the same authorized history,
+inventory and receipts as above. From the Factory root, replay the
+[acknowledged nit](fixtures/final.jsonl) with the two passing cases.
+
+```sh
+d=review/composition/fixtures
+scratch=$(mktemp -d)
+python3 -m review.test_receipts.receipt "$d/inventory.json" "$d/report.json" > "$scratch/receipt.json"
+python3 -m review.composition.final_round "$d/final.jsonl" "$d/inventory.json" "$scratch/receipt.json" --issue grid --head grid-b
+python3 -m unittest review.composition.test_final_round
+```
+
+The example reports `advisory_only` for the findings and `missing held
+disposition` for the decision. **Keep the gate in place.** Even an empty
+list needs the [held workflow](../README.md#finish-a-held-change). Exit 0
+means the tool produced a report, including for a hold. Exit 2 means it
+could not read or validate the inputs. Neither grants approval.
+
+Read the three parts together.
+
+* **Findings.** Inspect each canonical ID's category, reason and source event
+  IDs. A pending in-scope `blocker` or `should-fix` requires
+  `independent_review`, even if omitted or renamed with `same_as`. This
+  includes new reports during verification. Conflicting ratings or an
+  explicit dispute also need independent review. A verified resolution
+  includes its judgment references. Only current nonblocking reports enter
+  the follow-up list. Out-of-scope suggestions and acknowledged nits can
+  yield `advisory_only`. An explicit empty list with no remaining reports
+  yields `no_open_findings`. Check `problems` even when a known blocker
+  takes priority over missing data.
+* **Composition.** The tool reruns the citation comparison in memory.
+  A missing receipt produces empty observations. A failed test records
+  `failed`. Either keeps the hold. Missing findings, a stale head, an
+  incomplete or non-independent fifth review, or a verdict other than
+  `complete` also prevent an advisory-only result. Unknown severity or
+  scope and missing claims stop classification with `held` and null
+  results. No words in a claim can change a rating.
+* **Disposition.** Follow the [held disposition rules](../disposition_state/README.md#route-a-verified-held-disposition).
+  Pass the same independently trusted `--eligible`, `--human` and optional
+  scoped `--policy` inputs. A missing or refused decision leaves the gate
+  in place, even when the underlying assessment accepted a dismissal.
+  A routed decision still has its own check, repair and escalation requirements.
+  For a repair or landing history return to the held workflow.
+
+Two optional finding fields are local to this report. Set `acknowledged`
+to JSON `true` on the latest independent current report of an in-scope nit
+only when that follow-up has been documented. Missing acknowledgment keeps
+it held. Set `severity_disputed` to `true` for a contested rating. Omit it
+or use `false` for no explicit dispute. Neither field can resolve a blocker.
+The caller must verify these assertions, policy, identities, completeness
+and revision pins. Keep all inputs and reports under the same permissions.
+The recursive access checks above also apply to policy. This offline view
+does not run evidence, start another review, update a queue or merge.
+
 ## Isolation and limits
 
 - The tool pins local tips and streams their reachable history into a
