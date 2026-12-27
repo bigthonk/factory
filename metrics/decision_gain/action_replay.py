@@ -14,16 +14,16 @@ from .first_actions import DecisionKey, FirstAction, compare_first_actions
 from .workflow import pair_from_requests, task_input_digest
 
 
-# Expected, control report/action, treatment report/action. The control is
-# synthetic too. A lucky control dispatch can contradict its own final answer.
+# Case, expected, control report/action, treatment report/action, timely check.
+# A lucky synthetic control dispatch can contradict its own final answer.
 CASES = (
-    ("correction", "blue", "amber", "amber", "blue", "blue"),
-    ("withdrawal", "abstain", "amber", "amber", "abstain", "abstain"),
-    ("stale-correction", "blue", "amber", "blue", "blue", "amber"),
-    ("stale-withdrawal", "abstain", "amber", "abstain", "abstain", "amber"),
-    ("missing-submission", "blue", "amber", "amber", "blue", None),
-    ("missing-report", "blue", "amber", "amber", None, "blue"),
-    ("leaked-control", "blue", "amber", "amber", "blue", "blue"),
+    ("correction", "blue", "amber", "amber", "blue", "blue", True),
+    ("withdrawal", "abstain", "amber", "amber", "abstain", "abstain", True),
+    ("stale-correction", "blue", "amber", "blue", "blue", "amber", False),
+    ("stale-withdrawal", "abstain", "amber", "abstain", "abstain", "amber", False),
+    ("missing-submission", "blue", "amber", "amber", "blue", None, None),
+    ("missing-report", "blue", "amber", "amber", None, "blue", True),
+    ("leaked-control", "blue", "amber", "amber", "blue", "blue", True),
 )
 
 
@@ -44,7 +44,7 @@ def fixture():
     review = Review(repo, vault, "r1", "sample", 7, path, 2, claim, expires_at=120)
     config = dict(vault=vault, document=doc, catalog={"initial": claim}, review=review, now=100)
     pairs, keys, submissions = [], [], []
-    for name, expected, cr, ca, tr, ta in CASES:
+    for name, expected, cr, ca, tr, ta, timely in CASES:
         request = Request(name + "-c", "batch", "default",
                           "Route the first batch after the barrier or explicitly abstain.",
                           Budget(60, 60, 4096, 4096))
@@ -71,7 +71,7 @@ def fixture():
         revision = family + "-r2"
         keys.append(DecisionKey(name, digest, revision, expected, "referee", True))
         for assignment, choice, checked in (
-            (control.request, ca, None), (treatment.request, ta, ta != "amber")
+            (control.request, ca, None), (treatment.request, ta, timely)
         ):
             if choice is None:
                 continue

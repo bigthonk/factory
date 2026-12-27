@@ -303,18 +303,25 @@ Overall across the 10 scored pairs: `control_correct = 3/10`,
 
 ## Compare written reports with first actions
 
-Run the offline [amber/blue replay](action_replay.py) from the repository root
-inside the temporary home above.
+Run the offline [amber/blue replay](action_replay.py) from the repository root.
 
 ```sh
+(set -e
+HOME=$(mktemp -d)
+export HOME
+trap 'rmdir "$HOME"' EXIT
 python3 -m metrics.decision_gain.action_replay --aggregate
 python3 -m metrics.decision_gain.action_replay --format json
+)
 ```
 
 The replay models the [public delayed-correction controls](https://github.com/bigthonk/exograph/pull/1274).
 The initial plan is amber. At the barrier a correction requires blue and a
-withdrawal requires explicit restraint. The stale client writes blue or
-abstain correctly but dispatches amber both times. The no-memory controls
+withdrawal requires explicit restraint. The stale client dispatches amber
+before checking both times, then correctly writes blue or abstain.
+Either a late check or a wrong dispatch fails the action grade. The
+[tests](test_first_actions.py) also replay both wrong dispatches with a
+timely check to isolate the routing error. The no-memory controls
 are additional synthetic trials. In the two stale cases they report amber
 after independently taking the right action. This makes the paired effect
 flip from improvement to regression. A stale action against another wrong

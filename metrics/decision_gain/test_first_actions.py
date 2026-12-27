@@ -15,7 +15,9 @@ class FirstActionTests(unittest.TestCase):
 
     def one(self, index=0, **changes):
         pair, key = self.pairs[index], self.keys[index]
-        control, treatment = [a for a in self.actions if a.pair_id == pair["pair_id"]]
+        by_attempt = {a.attempt_id: a for a in self.actions}
+        control = by_attempt[pair["control"]["attempt_id"]]
+        treatment = by_attempt[pair["treatment"]["attempt_id"]]
         return compare_first_actions([pair], [key], [control, replace(treatment, **changes)])
 
     def test_replay_joins_by_identity_and_preserves_both_matrices(self):
