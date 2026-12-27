@@ -1,0 +1,876 @@
+"""Join #162 delivery receipts to queue snapshots without losing held work."""
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+import json
+import os
+from pathlib import Path
+from typing import Optional
+
+from dispatcher import plan
+from integrations.exograph import delivery_receipts
+from integrations.exograph.delivery_receipts import Entry, Spec
+from integrations.queue_export import export as queue_export
+from scheduling.refill import report as refill_report
+
+CLASSIFICATIONS = (
+    "awaiting_entry",
+    "confirmed_entry",
+    "replaced_attempt",
+    "failed_launch",
+    "insufficient_evidence",
+)
+RECEIPT_SOURCES = ("specs", "launches", "entries", "releases")
+LAUNCH_STATUSES = ("started", "failed")
+
+
+@dataclass(frozen=True, repr=False)
+class SpecRecord:
+    """Private association between a queue attempt and its #162 spec receipt."""
+
+    repository: str
+    vault: str
+    issue: str
+    attempt: str
+    spec: Optional[Spec]
+    reads: tuple[str, ...] = ()
+    writes: tuple[str, ...] = ()
+    replaces: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class LaunchRecord:
+    """Observed launcher outcome for one assignment attempt."""
+
+    repository: str
+    issue: str
+    attempt: str
+    status: str
+    launch_id: Optional[str] = None
+
+
+@dataclass(frozen=True, repr=False)
+class EntryRecord:
+    """Private association between a worker launch and its #162 ingress receipt."""
+
+    repository: str
+    vault: str
+    issue: str
+    attempt: str
+    launch_id: Optional[str]
+    entry: Optional[Entry]
+
+
+@dataclass(frozen=True)
+class ReleaseRecord:
+    """Authoritative release of a specific attempt's hold."""
+
+    repository: str
+    issue: str
+    attempt: str
+    authority: str
+    released_at: int
+
+
+def source(observed, data, *, complete=True):
+    """Wrap one observation feed with its oldest minute and coverage flag."""
+    return dict(observed=observed, complete=complete, data=data)
+
+
+def _name(value, where):
+    return plan.names([value], where)[0]
+
+
+def _optional_name(value, where):
+    return None if value is None else _name(value, where)
+
+
+def _validate_paths(paths, where):
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError(f"{where}: expected a list or tuple of paths")
+    values = list(paths)
+    plan.scope(values, where)
+    return sorted(set(values))
+
+
+def _expected_scope(repository, vault, issue, attempt):
+    if type(vault) is not str or not vault.strip():
+        return None
+    probe = delivery_receipts.worker_entry(
+        repository, vault, issue, attempt,
+        received_digest="0" * 64, origin=None, now=0,
+    )
+    return None if probe is None else probe.scope
+
+
+def _valid_spec_for(spec, repository, vault, issue, attempt):
+    if not isinstance(spec, Spec) or type(vault) is not str or not vault.strip():
+        return False
+    probe = delivery_receipts.worker_entry(
+        repository, vault, issue, attempt,
+        received_digest=spec.assignment, origin=spec, now=spec.rendered_at,
+    )
+    return delivery_receipts.report(spec, probe, max_age=0)["matches"] is True
+
+
+def _valid_entry_for(entry, repository, vault, issue, attempt):
+    if not isinstance(entry, Entry):
+        return False
+    scope = _expected_scope(repository, vault, issue, attempt)
+    return scope is not None and entry.scope == scope
+
+
+def _read_receipt_sources(project_receipts, repo, now):
+    if not isinstance(project_receipts, dict):
+        raise ValueError("expected per-repository receipt sources")
+    plan.fields(project_receipts, "receipts", (), RECEIPT_SOURCES)
+    data, observed, problems = {}, {}, defaultdict(set)
+    for name in RECEIPT_SOURCES:
+        feed = project_receipts.get(name)
+        observed[name] = None
+        if feed is None:
+            problems[name].add("missing")
+            continue
+        plan.fields(feed, name, ("observed", "complete", "data"))
+        observed[name] = feed["observed"]
+        age_problem = refill_report.problem(refill_report.age(now, observed[name]))
+        if type(feed["complete"]) is not bool:
+            raise ValueError(f"{name}: expected boolean coverage")
+        if feed["data"] is not None:
+            if not isinstance(feed["data"], list):
+                raise ValueError(f"{name}: expected record list")
+            data[name] = feed["data"]
+        else:
+            problems[name].add("missing")
+        if not feed["complete"]:
+            problems[name].add("partial")
+        if age_problem:
+            problems[name].add(age_problem)
+
+    specs = _validate_specs(data.get("specs", []), repo)
+    launches = _validate_launches(data.get("launches", []), repo)
+    entries = _validate_entries(data.get("entries", []), repo)
+    releases = _validate_releases(data.get("releases", []), repo, now, problems)
+    return dict(specs=specs, launches=launches, entries=entries, releases=releases), observed, problems
+
+
+def _validate_specs(rows, repo):
+    validated = []
+    for row in rows:
+        if not isinstance(row, SpecRecord):
+            raise ValueError("specs: expected SpecRecord")
+        if _name(row.repository, "spec repository") != repo:
+            raise ValueError("specs: repository does not match project key")
+        _name(row.vault, "spec vault")
+        _name(row.issue, "spec issue")
+        _name(row.attempt, "spec attempt")
+        if row.spec is not None and not isinstance(row.spec, Spec):
+            raise ValueError("specs: expected delivery_receipts.Spec or None")
+        reads = _validate_paths(row.reads, "spec reads")
+        writes = _validate_paths(row.writes, "spec writes")
+        replaces = _optional_name(row.replaces, "spec replaces")
+        if replaces == row.attempt:
+            raise ValueError("specs: attempt cannot replace itself")
+        validated.append((row, reads, writes, replaces))
+    return validated
+
+
+def _validate_launches(rows, repo):
+    validated = []
+    for row in rows:
+        if not isinstance(row, LaunchRecord):
+            raise ValueError("launches: expected LaunchRecord")
+        if _name(row.repository, "launch repository") != repo:
+            raise ValueError("launches: repository does not match project key")
+        _name(row.issue, "launch issue")
+        _name(row.attempt, "launch attempt")
+        if row.status not in LAUNCH_STATUSES:
+            raise ValueError("launches: unknown launch status")
+        _optional_name(row.launch_id, "launch_id")
+        validated.append(row)
+    return validated
+
+
+def _validate_entries(rows, repo):
+    validated = []
+    for row in rows:
+        if not isinstance(row, EntryRecord):
+            raise ValueError("entries: expected EntryRecord")
+        if _name(row.repository, "entry repository") != repo:
+            raise ValueError("entries: repository does not match project key")
+        _name(row.vault, "entry vault")
+        _name(row.issue, "entry issue")
+        _name(row.attempt, "entry attempt")
+        _optional_name(row.launch_id, "entry launch_id")
+        if row.entry is not None and not isinstance(row.entry, Entry):
+            raise ValueError("entries: expected delivery_receipts.Entry or None")
+        validated.append(row)
+    return validated
+
+
+def _validate_releases(rows, repo, now, problems):
+    validated = []
+    for row in rows:
+        if not isinstance(row, ReleaseRecord):
+            raise ValueError("releases: expected ReleaseRecord")
+        if _name(row.repository, "release repository") != repo:
+            raise ValueError("releases: repository does not match project key")
+        _name(row.issue, "release issue")
+        _name(row.attempt, "release attempt")
+        _name(row.authority, "release authority")
+        released_at = plan.integer(row.released_at, "released_at")
+        if released_at > now:
+            problems["releases"].add("future")
+        else:
+            validated.append(row)
+    return validated
+
+
+def _group_unique(items, key_fn, equal_fn):
+    """Group items by key, deduplicating identical redeliveries and flagging conflicts."""
+    by_key, ambiguous = {}, set()
+    for item in items:
+        key = key_fn(item)
+        if key in ambiguous:
+            continue
+        if key not in by_key:
+            by_key[key] = item
+        elif not equal_fn(by_key[key], item):
+            ambiguous.add(key)
+    return by_key, ambiguous
+
+
+def _explicit_replacements(specs_by_key, spec_ambiguous):
+    """Map (issue, old_attempt) -> replacing attempt IDs; reject replacement cycles."""
+    by_issue = defaultdict(dict)
+    replaced_by = defaultdict(set)
+    for (issue, attempt), (_row, _reads, _writes, replaces) in specs_by_key.items():
+        if (issue, attempt) in spec_ambiguous or replaces is None:
+            continue
+        by_issue[issue][attempt] = replaces
+        replaced_by[(issue, replaces)].add(attempt)
+
+    for issue, edges in by_issue.items():
+        for start in edges:
+            seen, current = {start}, edges[start]
+            while current in edges:
+                if current in seen:
+                    raise ValueError(f"specs: cyclic replacement for {issue!r}")
+                seen.add(current)
+                current = edges[current]
+    return replaced_by
+
+
+def _can_trust_absence(feed_name, observed, problems, *, after_feed=None):
+    if problems.get(feed_name):
+        return False
+    if after_feed is not None:
+        if observed.get(after_feed) is None or observed.get(feed_name) is None:
+            return False
+        if observed[feed_name] < observed[after_feed]:
+            return False
+    return True
+
+
+def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_launches):
+    q_data, q_observed, q_problems = queue_export.observations(project, now)
+    base_claims, evidence, expired, _base_without_pr = queue_export.reconcile(
+        q_data, now, q_problems,
+    )
+    queue = q_data.get("queue")
+    if queue is not None and not isinstance(queue, dict):
+        raise ValueError("expected queue map")
+    refill_report.inventory(queue, None, {})
+    holds = {i: state for i, state in (queue or {}).items() if state in refill_report.HOLDS}
+
+    r_data, r_observed, r_problems = _read_receipt_sources(project_receipts, repo, now)
+    observed = {**q_observed, **r_observed}
+    problems = {}
+    for bucket in (q_problems, r_problems):
+        for key, reasons in bucket.items():
+            if reasons:
+                problems.setdefault(key, set()).update(reasons)
+
+    # Index queue-snapshot records by (issue, attempt) and issue.
+    active_assignments = defaultdict(list)
+    expired_assignments = defaultdict(list)
+    open_pr_issues = set()
+    dispatcher_claim_issues = set()
+    for issue, witnesses in evidence.items():
+        for witness in witnesses:
+            if witness["source"] == "assignments":
+                active_assignments[(issue, witness["id"])].append(witness)
+            elif witness["source"] == "prs":
+                open_pr_issues.add(issue)
+            elif witness["source"] == "dispatcher":
+                dispatcher_claim_issues.add(issue)
+    for row in expired:
+        expired_assignments[(row["issue"], row["id"])].append(row)
+
+    tasks_by_issue = {}
+    snapshot = q_data.get("dispatcher")
+    if snapshot is not None and snapshot.get("tasks"):
+        for task in snapshot["tasks"]:
+            tasks_by_issue[task["issue"]] = task
+
+    # Group receipt records by (issue, attempt), rejecting conflicting duplicates.
+    specs_by_key, spec_ambiguous = _group_unique(
+        r_data["specs"],
+        key_fn=lambda item: (item[0].issue, item[0].attempt),
+        equal_fn=lambda a, b: (a[0] == b[0] and a[1] == b[1]
+                               and a[2] == b[2] and a[3] == b[3]),
+    )
+    spec_scopes_by_key = defaultdict(lambda: (set(), set()))
+    for row, reads, writes, _replaces in r_data["specs"]:
+        key = (row.issue, row.attempt)
+        spec_scopes_by_key[key][0].update(reads)
+        spec_scopes_by_key[key][1].update(writes)
+    launches_by_key, launch_ambiguous = _group_unique(
+        r_data["launches"],
+        key_fn=lambda row: (row.issue, row.attempt),
+        equal_fn=lambda a, b: a == b,
+    )
+    entries_by_key, entry_ambiguous = _group_unique(
+        r_data["entries"],
+        key_fn=lambda row: (row.issue, row.attempt),
+        equal_fn=lambda a, b: a == b,
+    )
+    releases_by_key = {}
+    if not problems.get("releases"):
+        for row in r_data["releases"]:
+            key = (row.issue, row.attempt)
+            prev = releases_by_key.get(key)
+            if prev is None or row.released_at >= prev.released_at:
+                releases_by_key[key] = row
+
+    # Collect all known attempts (active assignments + receipt/launch/entry attempts).
+    # Expired assignments with verified absence of receipts stay plain expired leases.
+    attempt_keys = (
+        set(active_assignments)
+        | set(specs_by_key)
+        | set(launches_by_key)
+        | set(entries_by_key)
+    )
+    # Include any expired assignment explicitly named in a `replaces` edge.
+    explicit_replacements = _explicit_replacements(specs_by_key, spec_ambiguous)
+    attempt_keys |= {key for key in explicit_replacements if key in expired_assignments}
+
+    # Build valid spec map so we can also detect implicit replacements safely.
+    valid_specs = {}
+    for key, (row, _reads, _writes, _replaces) in specs_by_key.items():
+        if key not in spec_ambiguous and _valid_spec_for(
+            row.spec, repo, row.vault, row.issue, row.attempt,
+        ):
+            valid_specs[key] = row.spec
+
+    attempts_by_issue = defaultdict(list)
+    for issue, attempt in sorted(attempt_keys):
+        attempts_by_issue[issue].append(attempt)
+
+    # Determine replacements per (issue, attempt).
+    replaced_map = {}
+    for issue, attempt_list in attempts_by_issue.items():
+        for attempt in attempt_list:
+            key = (issue, attempt)
+            explicit = sorted(explicit_replacements.get(key, ()))
+            if explicit:
+                replaced_map[key] = explicit[-1]
+                continue
+            # Implicit replacement: an inactive attempt superseded by an active lease
+            # or a strictly newer valid spec on the same (repo, issue).
+            if key in active_assignments:
+                continue
+            my_spec = valid_specs.get(key)
+            my_rendered = None if my_spec is None else my_spec.rendered_at
+            candidates = []
+            for other in attempt_list:
+                if other == attempt:
+                    continue
+                other_key = (issue, other)
+                other_spec = valid_specs.get(other_key)
+                other_rendered = None if other_spec is None else other_spec.rendered_at
+                if my_rendered is not None and other_rendered is not None:
+                    if other_rendered <= my_rendered:
+                        continue
+                elif other_key not in active_assignments:
+                    continue
+                candidates.append((other_rendered if other_rendered is not None else -1, other))
+            if candidates:
+                candidates.sort()
+                replaced_map[key] = candidates[-1][1]
+
+    # Classify each attempt and decide whether it preserves a hold.
+    attempt_rows = []
+    preserved_witnesses = defaultdict(list)
+    issue_attempts = defaultdict(list)
+
+    launches_future = "future" in problems.get("launches", ())
+    entries_future = "future" in problems.get("entries", ())
+
+    for issue, attempt in sorted(attempt_keys):
+        key = (issue, attempt)
+        spec_item = specs_by_key.get(key)
+        spec_row = None if spec_item is None else spec_item[0]
+        launch_row = None if launches_future else launches_by_key.get(key)
+        entry_row = None if entries_future else entries_by_key.get(key)
+        released = key in releases_by_key
+        replaced_by = replaced_map.get(key)
+
+        missing_records = []
+        reasons = []
+        receipt_summary = None
+
+        has_valid_spec = key in valid_specs
+        if key in spec_ambiguous:
+            reasons.append("ambiguous_spec")
+        elif spec_item is None or spec_row.spec is None:
+            missing_records.append("spec")
+        elif not has_valid_spec:
+            reasons.append("invalid_spec_receipt")
+
+        has_valid_entry = (
+            entry_row is not None
+            and key not in entry_ambiguous
+            and _valid_entry_for(entry_row.entry, repo, entry_row.vault, issue, attempt)
+        )
+        if key in entry_ambiguous:
+            reasons.append("ambiguous_entry")
+        elif entry_row is not None and entry_row.entry is None:
+            missing_records.append("worker_entry")
+        elif entry_row is not None and not has_valid_entry:
+            reasons.append("invalid_entry_receipt")
+
+        launch_id = None
+        if key in launch_ambiguous:
+            reasons.append("ambiguous_launch")
+        elif launch_row is not None:
+            launch_id = launch_row.launch_id
+        elif entry_row is not None and entry_row.launch_id is not None:
+            launch_id = entry_row.launch_id
+
+        launch_collision = False
+        for candidate_id in {
+            None if launch_row is None else launch_row.launch_id,
+            None if entry_row is None else entry_row.launch_id,
+        }:
+            if candidate_id is not None and candidate_id in colliding_launches:
+                launch_collision = True
+        if launch_collision:
+            reasons.append("launch_identity_collision")
+
+        if has_valid_spec and has_valid_entry:
+            receipt_summary = delivery_receipts.report(
+                valid_specs[key], entry_row.entry, max_age=max_age,
+            )
+
+        # Classification decision tree.
+        if replaced_by is not None:
+            classification = "replaced_attempt"
+            reasons.append("superseded_by_retry")
+        elif (
+            key in spec_ambiguous
+            or key in launch_ambiguous
+            or key in entry_ambiguous
+            or launch_collision
+        ):
+            classification = "insufficient_evidence"
+        elif launch_row is not None and launch_row.status == "failed":
+            if entry_row is not None:
+                classification = "insufficient_evidence"
+                if entry_row.entry is not None:
+                    reasons.append("conflicting_launch_and_entry")
+            else:
+                classification = "failed_launch"
+                reasons.append("failed_start")
+        elif launch_row is not None and launch_row.status == "started":
+            if launch_row.launch_id is None:
+                classification = "insufficient_evidence"
+                missing_records.append("launch_identity")
+            elif entry_row is not None and entry_row.entry is not None:
+                if entry_row.launch_id is None:
+                    classification = "insufficient_evidence"
+                    missing_records.append("launch_identity")
+                elif entry_row.launch_id != launch_row.launch_id:
+                    classification = "insufficient_evidence"
+                    reasons.append("launch_identity_mismatch")
+                elif not has_valid_spec:
+                    classification = "insufficient_evidence"
+                elif not has_valid_entry:
+                    classification = "insufficient_evidence"
+                elif receipt_summary["state"] == "confirmed":
+                    classification = "confirmed_entry"
+                else:
+                    classification = "insufficient_evidence"
+                    reasons.append(f"receipt_{receipt_summary['state']}")
+            elif entry_row is not None and entry_row.entry is None:
+                classification = "insufficient_evidence"
+            elif not has_valid_spec:
+                classification = "insufficient_evidence"
+                if not _can_trust_absence("entries", observed, problems, after_feed="launches"):
+                    missing_records.append("worker_entry")
+            elif _can_trust_absence("entries", observed, problems, after_feed="launches"):
+                classification = "awaiting_entry"
+            else:
+                classification = "insufficient_evidence"
+                missing_records.append("worker_entry")
+        else:
+            # No launch record observed for this attempt.
+            if entry_row is not None and entry_row.entry is not None:
+                classification = "insufficient_evidence"
+                missing_records.append("launch")
+            elif (
+                has_valid_spec
+                and entry_row is None
+                and _can_trust_absence("launches", observed, problems, after_feed="specs")
+                and _can_trust_absence("entries", observed, problems, after_feed="specs")
+            ):
+                classification = "failed_launch"
+                reasons.append("no_launch_observed")
+            else:
+                classification = "insufficient_evidence"
+                missing_records.append("launch")
+                if not _can_trust_absence("entries", observed, problems):
+                    missing_records.append("worker_entry")
+
+        # Hold preservation: preserve until authoritative release.
+        # A replaced attempt that never launched and has no observed worker entry
+        # hands off the hold to its retry; otherwise its hold stays until authoritative release.
+        started_launch = launch_row is not None and launch_row.status == "started"
+        observed_entry = entry_row is not None and entry_row.entry is not None
+        needs_receipt_hold = (
+            not released
+            and (classification != "replaced_attempt" or observed_entry or started_launch)
+        )
+        active_in_queue = key in active_assignments
+        hold_preserved = active_in_queue or needs_receipt_hold
+
+        if hold_preserved:
+            spec_reads, spec_writes = spec_scopes_by_key.get(key, (set(), set()))
+            spec_reads, spec_writes = set(spec_reads), set(spec_writes)
+            if not active_in_queue:
+                reads, writes = set(spec_reads), set(spec_writes)
+                for row in expired_assignments.get(key, ()):
+                    reads.update(row["reads"])
+                    writes.update(row["writes"])
+                if not reads and not writes and issue in tasks_by_issue:
+                    reads.update(tasks_by_issue[issue]["reads"])
+                    writes.update(tasks_by_issue[issue]["writes"])
+                if not reads and not writes and issue not in evidence:
+                    problems.setdefault("specs", set()).add("missing_scope")
+                preserved_witnesses[issue].append(dict(
+                    id=attempt, issue=issue, reads=sorted(reads), writes=sorted(writes),
+                    source="receipt_hold", classification=classification,
+                ))
+            elif spec_reads or spec_writes:
+                preserved_witnesses[issue].append(dict(
+                    id=attempt, issue=issue, reads=sorted(spec_reads), writes=sorted(spec_writes),
+                    source="receipt_hold", classification=classification,
+                ))
+
+        attempt_record = dict(
+            issue=issue,
+            attempt=attempt,
+            classification=classification,
+            launch_id=launch_id,
+            has_open_pr=issue in open_pr_issues,
+            replaced_by=replaced_by,
+            released=released,
+            hold_preserved=hold_preserved,
+            missing_records=sorted(set(missing_records)),
+            reasons=sorted(set(reasons)),
+            receipt=receipt_summary,
+        )
+        attempt_rows.append(attempt_record)
+        issue_attempts[issue].append(attempt_record)
+
+    # Fold preserved holds into claims (each issue reserved once with union of scopes).
+    merged_evidence = {issue: list(rows) for issue, rows in evidence.items()}
+    for issue, witnesses in preserved_witnesses.items():
+        merged_evidence.setdefault(issue, []).extend(witnesses)
+
+    if snapshot is not None and set(merged_evidence).intersection(snapshot["completed"] or []):
+        problems.setdefault("dispatcher", set()).add("claimed_and_completed")
+
+    merged_claims = []
+    for issue, witnesses in sorted(merged_evidence.items()):
+        claim = {"issue": issue}
+        for field in ("reads", "writes"):
+            claim[field] = sorted({path for row in witnesses for path in row[field]})
+        merged_claims.append(claim)
+
+    # Build issue-level reconciliation (each issue counted ONCE).
+    reconciled_issues = sorted(
+        set(issue_attempts) | dispatcher_claim_issues
+    )
+    issues_audit = {}
+    for issue in reconciled_issues:
+        rows = issue_attempts.get(issue, [])
+        replaced = [r["attempt"] for r in rows if r["classification"] == "replaced_attempt"]
+        active_rows = [r for r in rows if r["classification"] != "replaced_attempt"]
+        unreleased_rows = [r for r in active_rows if r["hold_preserved"]]
+        chosen_rows = unreleased_rows or active_rows or rows
+
+        if not chosen_rows:
+            issue_class = "insufficient_evidence"
+            current_attempt = None
+            issue_missing = ["attempt", "spec", "launch", "worker_entry"]
+        elif len(chosen_rows) == 1:
+            issue_class = chosen_rows[0]["classification"]
+            current_attempt = chosen_rows[0]["attempt"]
+            issue_missing = list(chosen_rows[0]["missing_records"])
+        else:
+            classes = {r["classification"] for r in chosen_rows}
+            issue_class = next(iter(classes)) if len(classes) == 1 else "insufficient_evidence"
+            current_attempt = None
+            issue_missing = sorted({m for r in chosen_rows for m in r["missing_records"]})
+
+        hold_sources = sorted({w["source"] for w in merged_evidence.get(issue, ())})
+        issues_audit[issue] = dict(
+            classification=issue_class,
+            current_attempt=current_attempt,
+            attempts=[r["attempt"] for r in rows],
+            replaced_attempts=replaced,
+            held=issue in merged_evidence,
+            hold_sources=hold_sources,
+            has_open_pr=issue in open_pr_issues,
+            missing_records=issue_missing,
+        )
+
+    # Assigned without open PR now includes preserved receipt holds too.
+    held_without_pr = sorted(
+        issue for issue, witnesses in merged_evidence.items()
+        if issue not in open_pr_issues
+        and any(w["source"] != "prs" for w in witnesses)
+    )
+
+    # Build scheduling.refill project input.
+    # Inventory depends on queue, dispatcher, assignments, prs, and specs (an unavailable
+    # specs feed could hide an unreleased spec). Unavailable entries/launches/releases
+    # keep all observed holds intact and still let scheduling.refill compute ready counts.
+    inventory_blocking = {"dispatcher", "assignments", "prs", "specs"}
+    has_inventory_problem = any(problems.get(key) for key in inventory_blocking)
+    times = [observed[key] for key in ("dispatcher", "assignments", "prs", "specs")]
+    oldest = min(times) if None not in times else None
+    refill_snapshot = None
+    if not has_inventory_problem and snapshot is not None:
+        refill_snapshot = dict(snapshot, claims=merged_claims)
+    refill_project = dict(
+        target=project["target"],
+        dispatcher=refill_snapshot,
+        queue=None if problems.get("queue") else queue,
+        observed=dict(queue=observed["queue"], dispatcher=oldest),
+    )
+
+    attempt_counts = Counter(r["classification"] for r in attempt_rows)
+    issue_counts = Counter(row["classification"] for row in issues_audit.values())
+    counts = dict(
+        issues=dict(
+            total=len(issues_audit),
+            held=sum(1 for row in issues_audit.values() if row["held"]),
+            **{name: issue_counts[name] for name in CLASSIFICATIONS},
+        ),
+        attempts=dict(
+            total=len(attempt_rows),
+            **{name: attempt_counts[name] for name in CLASSIFICATIONS},
+        ),
+    )
+
+    repo_audit = dict(
+        observed=observed,
+        problems={key: sorted(reasons) for key, reasons in sorted(problems.items()) if reasons},
+        claims=merged_evidence,
+        expired=None if problems.get("assignments") else expired,
+        holds=None if problems.get("queue") else holds,
+        assigned_without_open_pr=held_without_pr,
+        attempts=attempt_rows,
+        issues=issues_audit,
+        counts=counts,
+    )
+    return refill_project, repo_audit
+
+
+def _find_launch_collisions(receipts):
+    """Detect launch_ids claimed by more than one (repository, issue, attempt)."""
+    owners = defaultdict(set)
+    for repo, project_receipts in receipts.items():
+        if not isinstance(project_receipts, dict):
+            continue
+        for feed_name in ("launches", "entries"):
+            feed = project_receipts.get(feed_name)
+            if not isinstance(feed, dict) or not isinstance(feed.get("data"), list):
+                continue
+            for row in feed["data"]:
+                if isinstance(row, (LaunchRecord, EntryRecord)) and row.launch_id is not None:
+                    owners[row.launch_id].add((repo, row.issue, row.attempt))
+    return {lid for lid, keys in owners.items() if len(keys) > 1}
+
+
+def reconcile(bundle, receipts, now, *, max_age=20):
+    """Reconcile #162 assignment receipts with queue snapshots and report refill readiness."""
+    plan.integer(now, "minute")
+    if type(max_age) is not int or not (0 <= max_age < 2**53):
+        raise ValueError("max_age: expected whole seconds in [0, 2^53)")
+    plan.fields(bundle, "bundle", ("projects",))
+    if not isinstance(bundle["projects"], dict) or not bundle["projects"]:
+        raise ValueError("expected projects")
+    if not isinstance(receipts, dict):
+        raise ValueError("expected receipts map")
+    extra_repos = sorted(set(receipts) - set(bundle["projects"]))
+    if extra_repos:
+        raise ValueError(f"receipts for unknown repositories: {extra_repos}")
+
+    colliding_launches = _find_launch_collisions(receipts)
+    projects, audit_projects = {}, {}
+    for repo, project in sorted(bundle["projects"].items()):
+        project_receipts = receipts.get(repo, {})
+        refill_project, repo_audit = _reconcile_repo(
+            repo, project, project_receipts, now, max_age, colliding_launches,
+        )
+        projects[repo] = refill_project
+        audit_projects[repo] = repo_audit
+
+    refill_input = dict(projects=projects)
+    planned = refill_report.preview(refill_input, now)
+    for repo, row in planned["projects"].items():
+        audit_projects[repo]["unknown"] = row["unknown"]
+        if row["unknown"]:
+            audit_projects[repo]["assigned_without_open_pr"] = None
+    audit = dict(minute=now, max_age_seconds=max_age, projects=audit_projects)
+    return refill_input, planned, audit
+
+
+def demo_scenario():
+    """Build a synthetic offline scenario covering all five classifications across two repos."""
+    from dataclasses import asdict
+    import hashlib
+    from integrations.exograph.worker_read.snapshot import note_path
+    from integrations.queue_export.example import inputs
+    from workers.assignment_evidence import demo as evidence_demo
+
+    def wire_digest(request):
+        wire = json.dumps(asdict(request), default=sorted).encode("ascii")
+        return hashlib.sha256(wire).hexdigest()
+
+    def make_spec(repo, issue, attempt, *, now_sec=100, cached_at=95):
+        location = replace(evidence_demo.DOCUMENT.location, note=note_path(repo))
+        req = replace(evidence_demo.assignment(attempt, 9, "abstain"), issue=issue)
+        prepared, spec = delivery_receipts.create_spec(
+            req,
+            replace(evidence_demo.QUERY, repository=repo, issue=issue),
+            vault="demo",
+            document=replace(evidence_demo.DOCUMENT, location=location),
+            catalog=evidence_demo.CATALOG,
+            review=replace(evidence_demo.REVIEW, repository=repo),
+            cached_at=cached_at,
+            now=now_sec,
+            enabled=True,
+        )
+        return prepared.request, spec
+
+    def make_entry(repo, issue, attempt, req, origin, *, now_sec=105):
+        return delivery_receipts.worker_entry(
+            repo, "demo", issue, attempt,
+            received_digest=wire_digest(req), origin=origin, now=now_sec,
+        )
+
+    apple_repo, berry_repo = "demo/apple", "demo/berry"
+    apple = inputs()
+    berry = inputs()
+
+    # demo/apple:
+    # - work-00: confirmed_entry before first PR (active lease, no PR yet)
+    # - work-01: awaiting_entry (spec + started launch, complete entries negative)
+    # - work-02: failed_launch (spec + explicit failed start, hold preserved)
+    # - work-03: insufficient_evidence (spec + started launch, worker receipt unavailable)
+    # - work-04: attempt-4a replaced_attempt (stale spec after retry) + attempt-4b confirmed_entry
+    # - work-05: failed_launch with expired lease + authoritative release -> READY in refill
+    # - work-06: failed_launch (spec created, launcher never started child, lease expired, NO release) -> HELD
+    apple["assignments"]["data"] = [
+        dict(id="attempt-0", issue="work-00", reads=[], writes=["parts/0"], expires=65),
+        dict(id="attempt-1", issue="work-01", reads=[], writes=["parts/1"], expires=65),
+        dict(id="attempt-2", issue="work-02", reads=[], writes=["parts/2"], expires=65),
+        dict(id="attempt-3", issue="work-03", reads=[], writes=["parts/3"], expires=65),
+        dict(id="attempt-4a", issue="work-04", reads=[], writes=["parts/4"], expires=59),
+        dict(id="attempt-4b", issue="work-04", reads=[], writes=["parts/4"], expires=65),
+        dict(id="attempt-5", issue="work-05", reads=[], writes=["parts/5"], expires=60),
+        dict(id="attempt-6", issue="work-06", reads=[], writes=["parts/6"], expires=60),
+    ]
+    apple["prs"]["data"] = []
+
+    req0, spec0 = make_spec(apple_repo, "work-00", "attempt-0")
+    _, spec1 = make_spec(apple_repo, "work-01", "attempt-1")
+    _, spec2 = make_spec(apple_repo, "work-02", "attempt-2")
+    _, spec3 = make_spec(apple_repo, "work-03", "attempt-3")
+    _, spec4a = make_spec(apple_repo, "work-04", "attempt-4a", now_sec=100)
+    req4b, spec4b = make_spec(apple_repo, "work-04", "attempt-4b", now_sec=104)
+    _, spec5 = make_spec(apple_repo, "work-05", "attempt-5")
+    _, spec6 = make_spec(apple_repo, "work-06", "attempt-6")
+
+    apple_receipts = dict(
+        specs=source(60, [
+            SpecRecord(apple_repo, "demo", "work-00", "attempt-0", spec0),
+            SpecRecord(apple_repo, "demo", "work-01", "attempt-1", spec1),
+            SpecRecord(apple_repo, "demo", "work-02", "attempt-2", spec2),
+            SpecRecord(apple_repo, "demo", "work-03", "attempt-3", spec3),
+            SpecRecord(apple_repo, "demo", "work-04", "attempt-4a", spec4a),
+            SpecRecord(apple_repo, "demo", "work-04", "attempt-4b", spec4b, replaces="attempt-4a"),
+            SpecRecord(apple_repo, "demo", "work-05", "attempt-5", spec5),
+            SpecRecord(apple_repo, "demo", "work-06", "attempt-6", spec6),
+        ]),
+        launches=source(60, [
+            LaunchRecord(apple_repo, "work-00", "attempt-0", "started", "launch-a0"),
+            LaunchRecord(apple_repo, "work-01", "attempt-1", "started", "launch-a1"),
+            LaunchRecord(apple_repo, "work-02", "attempt-2", "failed", None),
+            LaunchRecord(apple_repo, "work-03", "attempt-3", "started", "launch-a3"),
+            LaunchRecord(apple_repo, "work-04", "attempt-4b", "started", "launch-a4b"),
+            LaunchRecord(apple_repo, "work-05", "attempt-5", "failed", None),
+        ]),
+        entries=source(60, [
+            EntryRecord(apple_repo, "demo", "work-00", "attempt-0", "launch-a0",
+                        make_entry(apple_repo, "work-00", "attempt-0", req0, spec0)),
+            EntryRecord(apple_repo, "demo", "work-03", "attempt-3", "launch-a3", None),
+            EntryRecord(apple_repo, "demo", "work-04", "attempt-4b", "launch-a4b",
+                        make_entry(apple_repo, "work-04", "attempt-4b", req4b, spec4b, now_sec=106)),
+        ]),
+        releases=source(60, [
+            ReleaseRecord(apple_repo, "work-05", "attempt-5", "dispatcher", 60),
+        ]),
+    )
+
+    # demo/berry uses the same issue ID (work-00) and attempt ID (attempt-0), with a failed launch.
+    berry["assignments"]["data"] = [
+        dict(id="attempt-0", issue="work-00", reads=[], writes=["parts/0"], expires=65),
+    ]
+    _, berry_spec0 = make_spec(berry_repo, "work-00", "attempt-0")
+    berry_receipts = dict(
+        specs=source(60, [SpecRecord(berry_repo, "demo", "work-00", "attempt-0", berry_spec0)]),
+        launches=source(60, [LaunchRecord(berry_repo, "work-00", "attempt-0", "failed", None)]),
+        entries=source(60, []),
+        releases=source(60, []),
+    )
+
+    bundle = dict(projects={apple_repo: apple, berry_repo: berry})
+    receipts = {apple_repo: apple_receipts, berry_repo: berry_receipts}
+    return bundle, receipts, 60
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audit", required=True, type=Path, help="new private JSON audit file")
+    parser.add_argument("--max-age", type=int, default=20, help="receipt freshness limit in seconds")
+    args = parser.parse_args(argv)
+    try:
+        bundle, receipts, minute = demo_scenario()
+        refill_input, _planned, audit = reconcile(bundle, receipts, minute, max_age=args.max_age)
+        fd = os.open(args.audit, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            print(json.dumps(audit, sort_keys=True, indent=2), file=out)
+    except (ValueError, RecursionError):
+        parser.error("invalid reconciliation input or max-age")
+    except OSError:
+        parser.error("cannot create new audit file")
+    print(json.dumps(refill_input, sort_keys=True, indent=2))
+
+
+if __name__ == "__main__":
+    main()

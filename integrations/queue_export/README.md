@@ -90,3 +90,117 @@ Snapshots can race with renewals and new changes. Silent omissions, aliases
 and incorrectly declared scopes or timestamps cannot be detected. This
 local format adds no shared fields and supplies no start history, so there
 is no rate forecast. A refill estimate grants no authority to dispatch.
+
+## Reconciling #162 assignment receipts and launches
+
+A claimed issue may not have an open PR yet, and a spec can be created even
+when the launcher never starts a child. Use [reconcile.py](reconcile.py) to
+join private receipts from
+[delivery_receipts](../exograph/delivery_receipts/) (#162) with queue
+snapshots by `(repository, issue, attempt, launch_id)`, preserve holds until
+an authoritative release and report ready counts through unchanged
+[scheduling.refill](../../scheduling/refill/).
+
+Run the offline synthetic replay from the repository root with an isolated
+home:
+
+```sh
+(set -eu
+work=$(mktemp -d)
+export HOME="$work"
+trap 'rm -rf "$work"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s integrations/queue_export -v
+python3 -m unittest discover -s scheduling/refill
+python3 -m integrations.queue_export.reconcile --audit "$work/audit.json" > "$work/refill.json"
+python3 -m scheduling.refill "$work/refill.json" --minute 60
+)
+```
+
+In the synthetic scenario at minute 60, `demo/apple` has **30 open, 6
+claimed and 24 ready** (deficit 6) with zero open PRs: `work-00` is
+`confirmed_entry` before its first PR, `work-01` is `awaiting_entry`,
+`work-02` is `failed_launch` (explicit failed start, hold preserved),
+`work-03` is `insufficient_evidence` (unavailable worker receipt, hold
+preserved), `work-04` has `attempt-4a` as `replaced_attempt` and
+`attempt-4b` as `confirmed_entry` (counted once), `work-05` is
+`failed_launch` with an expired lease and an authoritative release (counted
+as ready) and `work-06` is `failed_launch` with an unlaunched spec, an
+expired lease and no authoritative release (hold preserved). `demo/berry`
+reuses `work-00` and `attempt-0` independently as `failed_launch` (1
+claimed, 29 ready).
+
+### Calling from an existing planning pass
+
+Keep #162 `Spec` and `Entry` objects in memory inside the trusted planning
+boundary; do not write raw digests or vault names to shared files. Wrap
+each repository's four receipt feeds with `source(observed, data,
+complete=...)` on the same minute clock as the queue bundle:
+
+```python
+from integrations.queue_export.reconcile import (
+    EntryRecord, LaunchRecord, ReleaseRecord, SpecRecord, reconcile, source,
+)
+
+refill_input, refill_report, audit = reconcile(
+    bundle,
+    {
+        "demo/apple": {
+            "specs": source(60, [SpecRecord("demo/apple", vault, "work-00", "attempt-0", spec)]),
+            "launches": source(60, [LaunchRecord("demo/apple", "work-00", "attempt-0", "started", "launch-0")]),
+            "entries": source(60, [EntryRecord("demo/apple", vault, "work-00", "attempt-0", "launch-0", entry)]),
+            "releases": source(60, []),
+        },
+    },
+    now=60,
+    max_age=20,
+)
+```
+
+`reconcile` never mutates inputs, changes ownership, releases leases or
+starts workers. It folds every preserved hold into `refill_input` once per
+issue (taking the union of active and preserved scopes) and calls
+`scheduling.refill.report.preview(refill_input, now)` unchanged.
+
+### Attempt classifications
+
+| Classification | Meaning | Hold behavior |
+| --- | --- | --- |
+| `confirmed_entry` | Valid #162 `Spec` and `Entry` confirm within `max_age` and review expiry, and `launch_id` matches a `started` launch. Works before any PR exists. | Preserved until authoritative release. |
+| `awaiting_entry` | Valid #162 `Spec` and `started` launch with `launch_id`, and a complete, fresh `entries` feed observed at or after `launches` reports no worker entry yet. | Preserved until authoritative release. |
+| `replaced_attempt` | Superseded by a retry on the same `(repository, issue)` via explicit `replaces` or a newer active/spec attempt. | Hands off to the retry unless this replaced attempt started a child or recorded an entry without authoritative release. |
+| `failed_launch` | Launcher reported `status="failed"` with no entry record, or a valid `Spec` has verified absence in complete, fresh `launches` and `entries` feeds observed at or after `specs`. | Preserved until authoritative release. |
+| `insufficient_evidence` | Missing, partial, stale, future, contradictory or mismatched records (including unavailable worker receipt, missing/colliding `launch_id`, invalid scope, or #162 `stale`/`changed`/`missing`). | Preserved until authoritative release. |
+
+### Missing data vs negative results and access boundaries
+
+- **Missing data vs negative result:** An empty list with `complete: true`
+  and a fresh `observed` minute at or after the upstream feed (`entries >=
+  launches` for `awaiting_entry`; `launches >= specs` and `entries >= specs`
+  for unlaunched `failed_launch`) is a verified negative result. An omitted
+  feed, `data: null`, `complete: false`, a stale/future minute, an older
+  observation minute or an explicit `EntryRecord(..., entry=None)` is
+  missing data and yields `insufficient_evidence` with the exact missing
+  items listed in `missing_records`.
+- **Inventory gating:** Missing, partial, stale or future `specs` marks
+  that repository `unknown` in `scheduling.refill` because an unobserved
+  spec could hold otherwise-ready work. Unavailable `entries`, `launches` or
+  `releases` keep all observed holds intact and still let `scheduling.refill`
+  compute ready counts while listing source gaps in `problems`. An
+  unscoped receipt hold fails closed with `missing_scope`; a hold on a
+  completed issue fails closed with `claimed_and_completed`.
+- **Authoritative release:** Only a non-future `ReleaseRecord` from a
+  complete, fresh `releases` feed releases a receipt-only hold for that
+  specific `(repository, issue, attempt)`. It never cancels an active
+  `assignments` lease, a `dispatcher` claim or an open PR.
+- **Access boundaries and privacy:** Every record is validated against its
+  repository key, and #162 `Spec`/`Entry` scopes are verified via
+  `delivery_receipts.worker_entry` and `delivery_receipts.report`. No vault
+  names, SHA-256 digests, snapshot checksums, prompt text or cross-repo
+  details are emitted in `refill_input`, `refill_report` or `audit`. The
+  CLI writes audits with mode `0600` and refuses to overwrite existing files.
+- **Limitations:** Reconciliation is passive and offline. It trusts the
+  caller's authorization, feed completeness, launcher status, launch IDs
+  and authoritative release records. Silent omissions, unrecorded external
+  claims, clock skew between minute snapshots and Unix-second receipts, and
+  live worker execution are not detected or verified here.
