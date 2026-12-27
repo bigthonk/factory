@@ -18,7 +18,7 @@ ISO_UTC_RE = re.compile(r"2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|\+00:00)")
 OPAQUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/#:-]{0,79}")
 SHA_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 DISPOSITIONS = ("in_progress", "abandoned")
-MANIFEST_FIELDS = {"cohort_id", "origin", "as_of", "issues", "inputs"}
+MANIFEST_FIELDS = {"cohort_id", "origin", "as_of", "issues"}
 ISSUE_FIELDS = {
     "issue",
     "repository",

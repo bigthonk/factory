@@ -169,13 +169,18 @@ lack complete timing metadata. Confirm their windows at export time.
   timestamps are reported together. Untimed candidates do not establish an
   order. Check `may_be_earlier_unobserved` and `untimed_blockers` in JSON.
 - **Coverage**: `observed_*` subtotals retain incomplete observations.
+  A stage marked missing has a null gross total even if some spans were
+  placed. The naive stage sum, overlap excess and partition use only placed
+  spans. The per-stage time attributed to recorded intervals can be zero.
   A present review stream with no matching round records zero rounds for
   that revision. A missing stream leaves the count unknown. Unmapped spans
   can leave multi-PR or revision overlap unknown with an observed minimum.
   An unverified issue that outlasts its timeline reports the remaining gap
   under `post_timeline_to_censor_ms`, outside the measured window.
 - **Reset attribution**: An explicit trigger must match an earlier finding
-  and round, plus the review event when specified. Without an explicit
+  and round, plus the review event when specified. A link to an earlier
+  finding outside the late-blocker definition is flagged as
+  `trigger_not_late_blocker`. Without an explicit
   trigger, a following revision on the same PR with CI is labeled
   `inferred_sequence`. Sequence alone cannot prove that a finding caused a
   restart. Job seconds measure resource use separately from elapsed time.

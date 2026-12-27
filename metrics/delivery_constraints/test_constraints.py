@@ -1,11 +1,13 @@
 """Unit tests for joining CI wait, repeated review, timeline, and verified delivery."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from metrics.check_pressure import pressure
 from metrics.delivery_constraints import (
@@ -27,6 +29,14 @@ from metrics.verified import report as verified
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).with_name("fixtures")
 M = 60_000
+
+
+def setUpModule():
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    isolation = patch.dict(os.environ, {"HOME": home.name})
+    isolation.start()
+    unittest.addModuleCleanup(isolation.stop)
 
 
 def load_fixture_inputs():
@@ -481,6 +491,10 @@ class EdgeCasesAndBoundariesTests(unittest.TestCase):
         self.assertEqual(unmapped["timeline_issues"], ["pending-5"])
         self.assertEqual(unmapped["verified_issues"], [{"repository": "example/demo", "issue": 5}])
         self.assertEqual(len(unmapped["check_pressure_revisions"]), 1)
+        markdown = to_markdown(report)
+        self.assertIn("Unmapped upstream records", markdown)
+        self.assertIn("pending-5", markdown)
+        self.assertNotIn("pending-5", to_markdown(aggregate(report)))
 
         # Drop revision r3 from late-reset-2 -> unmapped_review_revisions discrepancy surfaces.
         mod_issues = []
@@ -491,6 +505,7 @@ class EdgeCasesAndBoundariesTests(unittest.TestCase):
         report2 = build_from_inputs(**dict(inputs, manifest_data=dict(inputs["manifest_data"], issues=mod_issues)))
         l2 = next(r for r in report2["issues"] if r["issue"] == "late-reset-2")
         self.assertIn("unmapped_review_revisions", l2["coverage"]["discrepancies"])
+        self.assertIn("unmapped_review_revisions", to_markdown(report2))
 
 
 class JoinRegressionTests(unittest.TestCase):
@@ -512,6 +527,33 @@ class JoinRegressionTests(unittest.TestCase):
                          wc["ambiguous_ms"] + wc["unrecorded_ms"], 50 * M)
         self.assertIsNone(report["reconciliation"]["accepted_counts_reconciled"])
         self.assertIn("Critical wait", to_markdown(report))
+
+    def test_missing_stage_duration_and_incomplete_reset_counts(self):
+        for report in (build_from_inputs(**self.inputs), join_outputs(self.manifest, timeline_report=self.tl)):
+            self.assertIsNone(report["issues"][-1]["wall_clock"]["gross_by_stage"]["ci_execution"])
+            self.assertIsNone(report["summary"]["cohort_wall_clock"]["gross_by_stage"]["ci_execution"])
+            md = to_markdown(report)
+            self.assertIn("Cohort total unknown", md)
+            self.assertNotIn("Censored durations are lower bounds", md)
+            self.assertTrue(md.endswith("\n"))
+            self.assertFalse(md.endswith("\n\n"))
+
+    def test_unmapped_delivered_pull_prevents_acceptance_reconciliation(self):
+        ver = verified.build(self.inputs["ver_outcomes"], self.inputs["ver_log"], as_of=self.manifest["as_of"])
+        ver["issues"][0]["pulls"].append(107)
+        report = join_outputs(self.manifest, timeline_report=self.tl, verified_report=ver)
+        self.assertFalse(report["reconciliation"]["accepted_counts_reconciled"])
+        self.assertIn("delivered_pr_missing_from_cohort_revisions", to_markdown(report))
+
+    def test_nonlate_trigger_and_unused_manifest_field(self):
+        self.manifest["issues"][1]["revisions"][-1]["triggered_by_review"] = dict(
+            finding_id="f-fmt", round=1, event="ry05"
+        )
+        report = build_from_inputs(**self.inputs)
+        self.assertIn("trigger_not_late_blocker", report["issues"][1]["coverage"]["discrepancies"])
+        self.assertFalse(report["late_blocker_resets"])
+        with self.assertRaises(ConstraintError):
+            join_outputs(dict(self.manifest, inputs={}))
 
     def test_invalid_or_mismatched_cutoffs_fail_even_when_inferred(self):
         with self.assertRaises(ConstraintError):

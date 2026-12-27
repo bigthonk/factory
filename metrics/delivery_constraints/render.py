@@ -82,7 +82,7 @@ def to_markdown(report):
     lines = [
         "# Delivery constraints cohort report",
         "",
-        "Cohort `%s` (origin %s, as of %s). All durations are in minutes."
+        "Cohort `%s` (origin %s, as of %s). Durations are in minutes unless labeled otherwise."
         % (report["cohort_id"], report["origin"], report["as_of"]),
         "",
     ]
@@ -128,7 +128,7 @@ def to_markdown(report):
         "",
         "## Wall-clock attribution (non-overlapping) and parallel activity",
         "",
-        "Accepted and censored issues are shown separately. Censored durations are lower bounds.",
+        "Open issues show elapsed time so far. Dated abandonments end at the recorded abandonment time.",
         "",
     ]
     lines += table(
@@ -267,16 +267,15 @@ def to_markdown(report):
                 for r in report["late_blocker_resets"]
             ],
         )
-    else:
-        resets_summary = summary["late_blocker_ci_resets"]
-        if resets_summary["complete_coverage"]:
-            lines += ["None observed.", ""]
-        else:
-            lines += [
-                "None observed (%d cohort issues lack complete review or check coverage)."
-                % resets_summary["missing_coverage_issues"],
-                "",
-            ]
+    resets = summary["late_blocker_ci_resets"]
+    if not resets["complete_coverage"]:
+        lines += [
+            "Observed resets: %d. Cohort total unknown because %d issue(s) lack complete review or check coverage."
+            % (resets["observed_count"], resets["missing_coverage_issues"]),
+            "",
+        ]
+    elif not report["late_blocker_resets"]:
+        lines += ["None observed.", ""]
 
     lines += [
         "## Coverage and reconciliation",
@@ -310,7 +309,23 @@ def to_markdown(report):
             for src, counts in summary["coverage"]["sources"].items()
         ],
     )
-    return "\n".join(lines)
+    if rec["discrepancies"]:
+        lines += ["### Join discrepancies", ""]
+        lines += table(
+            ["Issue", "Reason"],
+            [["`%s`" % item["issue"], item["reason"]] for item in rec["discrepancies"]],
+        )
+    unmapped = report["unmapped_upstream_records"]
+    if any(unmapped.values()):
+        lines += ["### Unmapped upstream records", ""]
+        rows = []
+        for source, records in unmapped.items():
+            for record in records:
+                if isinstance(record, dict):
+                    record = ", ".join("%s=%s" % (key, value) for key, value in record.items())
+                rows.append([source, "`%s`" % record])
+        lines += table(["Source", "Unmapped key"], rows)
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def _aggregate_markdown(report):
@@ -339,4 +354,4 @@ def _aggregate_markdown(report):
         % (rec["wall_clock_reconciled"], rec["accepted_counts_reconciled"], rec["discrepancy_count"]),
         "",
     ]
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip("\n") + "\n"

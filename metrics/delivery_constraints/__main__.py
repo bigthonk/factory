@@ -95,7 +95,7 @@ def main(argv=None):
     except ConstraintError as error:
         parser.error(str(error))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
-        parser.error("invalid metric input")
+        parser.error("invalid metric input: check field types and required keys in the supplied reports")
     print(output, end="")
 
 

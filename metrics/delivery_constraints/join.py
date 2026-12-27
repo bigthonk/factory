@@ -65,6 +65,7 @@ ALLOWED_BLOCKER_KEYS = frozenset((
 
 ACCEPTANCE_DISCREPANCIES = frozenset((
     "timeline_accepted_without_verified_record",
+    "delivered_pr_missing_from_cohort_revisions",
     "manifest_abandoned_but_verified_accepted",
     "verified_accepted_not_accepted_in_timeline",
     "verified_and_timeline_acceptance_times_differ",
@@ -537,6 +538,7 @@ def detect_late_blocker_resets(revisions_joined, issue_intervals):
                 continue
             rev, rnd, finding = matches[0]
             if not finding["late_blocker"]:
+                trigger_discrepancies.append("trigger_not_late_blocker")
                 continue
             attribution = "explicit"
             entries = [(rnd, finding)]
@@ -1015,7 +1017,11 @@ def aggregate_wall_clock(issue_rows):
             naive_sum += wc["naive_stage_sum_ms"]
             overlap_excess += wc["stage_overlap_excess_ms"]
             for stage in STAGES:
-                gross_by_stage[stage] += wc["gross_by_stage"][stage]
+                value = wc["gross_by_stage"][stage]
+                if value is None:
+                    gross_by_stage[stage] = None
+                elif gross_by_stage[stage] is not None:
+                    gross_by_stage[stage] += value
 
     if exact_all:
         assert sole_wait + sole_work + parallel + unrecorded == elapsed
@@ -1325,6 +1331,12 @@ def join_outputs(
                         break
             else:
                 partition = summarize_from_timeline_only(tl_row, (claim_ms, effective_close_ms))
+
+            # The partition accounts for observed spans only. Preserve its observed
+            # sum, but never publish incomplete stage totals as measured zeros.
+            if partition["gross_by_stage"] is not None:
+                for stage in missing_implied_stages:
+                    partition["gross_by_stage"][stage] = None
 
         # Check CI coverage consistency between check_pressure and timeline.
         if (
