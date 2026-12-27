@@ -74,6 +74,10 @@ revision and times with measured values.
   mismatched run leaves check evidence unknown. A linked status poll never
   advances progress. Use the original classifier for review results or
   independently confirmed exits.
+- For the [batch command](batch.md#prepare-the-roster), optionally include
+  `ci.job` with an opaque `repository` ID and positive integer `run_attempt`
+  and `job_id` bound to the exact job. Omit it for run-only status.
+  The single-worker command validates this field without reporting it.
 - List only authorized, relevant regular files under `artifacts`, including
   untracked work. Use slash-separated components of up to 128 ASCII letters,
   digits, dots, underscores or hyphens, with no leading dot. No discovery

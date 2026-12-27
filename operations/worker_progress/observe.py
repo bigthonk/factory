@@ -1,6 +1,7 @@
 """Diagnose one authorized worktree from a current private owner export."""
 import argparse
 from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import re
@@ -13,10 +14,13 @@ from .progress import diagnose, identifier, validate
 
 MINUTE = 60_000_000_000
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+# The batch reader can bound each observation without sharing counters.
+before_access = ContextVar("before_access", default=lambda: None)
 
 
 @contextmanager
 def directory(path, parent=None):
+    before_access.get()()
     fd = os.open(path, READ | os.O_DIRECTORY, dir_fd=parent)
     try:
         yield fd
@@ -37,6 +41,7 @@ def parent_of(root, path):
     fd = os.dup(root)
     try:
         for name in parents:
+            before_access.get()()
             child = os.open(name, READ | os.O_DIRECTORY, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -45,7 +50,8 @@ def parent_of(root, path):
         os.close(fd)
 
 
-def read(path, parent=None, private=False):
+def read(path, parent=None, private=False, *, binary=False):
+    before_access.get()()
     fd = os.open(path, READ, dir_fd=parent)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(fd)
@@ -56,7 +62,7 @@ def read(path, parent=None, private=False):
         data = source.read(65537)
         if len(data) > 65536 or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
             raise ValueError("oversized or unstable input")
-        return data.decode("utf-8"), info
+        return (data if binary else data.decode("utf-8")), info
 
 
 def revision(oid):
@@ -94,6 +100,7 @@ def git_head(root, workspace, common):
 
 def artifact_time(root, path):
     with parent_of(root, path) as (parent, leaf):
+        before_access.get()()
         info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unsupported artifact")
@@ -153,7 +160,13 @@ def projection(export, now):
         identifier(run)
     if ci is not None:
         fields(ci, "check", ("attempt_id", "generation", "run_id", "head", "observed",
-                             "running", "completed"))
+                             "running", "completed"), ("job",))
+        if "job" in ci:
+            job = ci["job"]
+            fields(job, "job", ("repository", "run_attempt", "job_id"))
+            identifier(job["repository"])
+            integer(job["run_attempt"], "run attempt", 1)
+            integer(job["job_id"], "job ID", 1)
         identifier(ci["attempt_id"])
         integer(ci["generation"], "generation")
         identifier(ci["run_id"])
@@ -201,7 +214,7 @@ def collect(root, workspace, common, export, row):
     row["evidence"] = evidence
 
 
-def observe(workspace, owner, attempt, generation, now, common=None):
+def observe(workspace, owner, attempt, generation, now, common=None, *, batch_keys=False):
     identifier(attempt)
     integer(generation, "generation")
     integer(now, "minute")
@@ -234,7 +247,17 @@ def observe(workspace, owner, attempt, generation, now, common=None):
                 return unknown
     except (OSError, ValueError):
         return unknown
-    return diagnose(row, now)
+    report = diagnose(row, now)
+    # Only after both owner fences and the existing run, HEAD and freshness
+    # checks. Keep private grouping keys out of the single-worker CLI.
+    if batch_keys:
+        report["_workspace"] = (export["workspace"]["device"], export["workspace"]["inode"])
+    if batch_keys and report["ci"] == "running" and "job" in export["ci"]:
+        ci = export["ci"]
+        job = ci["job"]
+        report["_job"] = (job["repository"], ci["head"], ci["run_id"],
+                          job["run_attempt"], job["job_id"])
+    return report
 
 
 def main():

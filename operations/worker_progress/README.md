@@ -8,6 +8,8 @@ contacts CI, signals a process or changes a claim.
 For an active attempt without a prepared evidence projection, use the
 [local worktree adapter](observe.md). It collects Git and artifact metadata
 under explicit authorization and passes the result to the same classifier.
+Before considering more starts, use the [batch command](batch.md) to
+inspect an authorized roster and identify shared CI waits.
 
 ## Replay
 
