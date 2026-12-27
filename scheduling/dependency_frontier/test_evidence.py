@@ -150,7 +150,8 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.report()
         self.request["mandatory"] = [CONDITION]
-        for row in (self.history[-1], dict(title="passed"), dict(revision="", results={}),
+        duplicate = dict(revision="r3", results={CONDITION: "passed"})
+        for row in (duplicate, dict(title="passed"), dict(revision="", results={}),
                     dict(revision="r4", results={CONDITION: True}),
                     dict(revision="r4", results={CONDITION: "merged"})):
             self.history.append(row)
@@ -179,5 +180,6 @@ class EvidenceTests(unittest.TestCase):
                 result = run("--repo", REPOS[0])
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
+                self.assertIn("snapshot or evidence", result.stderr)
                 self.assertNotIn("library", result.stderr)
                 self.assertNotIn(home, result.stderr)

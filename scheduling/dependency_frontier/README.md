@@ -20,7 +20,9 @@ python3 -m scheduling.dependency_frontier scheduling/dependency_frontier/branche
 
 [The fixture](decision_review.json) models the public #1075–#1080 scenario
 with invented names, intermediate roles, constraints and observations.
-[The tests](test_frontier.py) advance it one verified landing at a time.
+[The original tests](test_frontier.py) advance it one landing at a time.
+In this table, verified means the dispatcher lists the issue in `completed`.
+The optional acceptance check below applies an additional requirement.
 
 | Observed progress | Roots | Distinct downstream | Ready immediately after finishing a root |
 | --- | --- | ---: | --- |

@@ -32,7 +32,8 @@ def main():
         else:
             result = frontier(data, args.repo or ["demo/product"])
     except (ValueError, OSError, RecursionError):
-        parser.error("unreadable, invalid or out-of-scope snapshot")
+        source = "snapshot or evidence" if args.evidence else "snapshot"
+        parser.error(f"unreadable, invalid or out-of-scope {source}")
     print(json.dumps(result, sort_keys=True, indent=2))
 
 
