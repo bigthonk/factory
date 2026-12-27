@@ -1,0 +1,19 @@
+{
+  "repository": "example/site",
+  "claims": [
+    {
+      "issue": 1, "pull": 31, "complete": true,
+      "required": [
+        {"workflow_id": 7, "run_id": 101, "kind": "browser", "name": "browser"}
+      ]
+    }
+  ],
+  "validations": [
+    {
+      "id": "review-1", "repository": "example/site", "kind": "accepted",
+      "issue": 1, "pulls": [31], "evidence": "validation/back",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-01-03T00:08:00Z", "recorded_at": "2026-01-03T00:09:00Z"
+    }
+  ]
+}

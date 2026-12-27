@@ -18,6 +18,110 @@ python3 -m unittest discover -s examples/replay
 
 The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Both test suites should print `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
 
+## Check a proposed acceptance after landing
+
+Before recording an acceptance in the log, run `post_merge` on a saved
+[GitHub reader](../../integrations/github/README.md) checkpoint. The historical
+report above trusts the log. This separate command checks whether the
+required default-branch jobs and later validation support the claim.
+It only reads local files and prints JSON. It cannot merge, waive checks,
+rerun jobs, update the log or close an issue.
+
+Run the synthetic example from the repository root in an isolated home.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+trap 'if test -f "$HOME/state.json"; then unlink "$HOME/state.json"; fi; rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s metrics/verified
+python3 -m unittest discover -s integrations/github
+python3 -m unittest discover -s integrations/github/failure_ownership
+d=metrics/verified/fixtures
+python3 integrations/github/run.py --fixture "$d/landing.json" --state "$HOME/state.json"
+python3 -m metrics.verified.post_merge "$HOME/state.json" "$d/claims.json" "$d/post_merge.json"
+)
+```
+
+The example was checked with 4 replay, 60 verification, 56 GitHub and 30
+ownership tests. Each suite should print `OK`.
+
+The branch check passed. Pull 31 landed at midnight. The replay test
+follows issue 1 through these observations.
+
+| Evidence so far | State | Verified issues |
+| --- | --- | ---: |
+| Landing only | `landed` | 0 |
+| Required browser job queued | `awaiting_verification` | 0 |
+| Job 11 failed at 00:04 UTC, with the same owner as job 12 | `failed` | 0 |
+| Validation recorded at 00:09 and job 22 passed on a descendant at 00:10 | `failed` | 0 |
+| Job 20 passed on the landed commit at 00:12:15 | `verified` | 1 |
+
+The last command shows the final state. Confirmation took **735 seconds**.
+Job 11 remains in `checks[].attempts`. Compare its workflow, run, attempt,
+job and revision with the [shared failure example](../../integrations/github/failure_ownership/README.md).
+Routing to issue 1072 has no effect on acceptance.
+
+### Supply evidence
+
+1. Use the completed checkpoint saved with `--state`. The printed outcomes
+   omit the merge SHA. The adapter reconstructs the association and follows
+   `landing.via` to the carrier's `merge_commit` on the recorded default branch.
+   It ignores pull-head verdicts. Use one repository and one access boundary
+   per invocation. Keep authorized exports and results outside the checkout
+   under their original permissions. Identifiers and name digests can be sensitive.
+2. Prepare a local [selection](fixtures/claims.json) with one claim per
+   issue and one selected pull per claim. From trusted requirements and run
+   metadata, bind every required job by workflow ID, run ID, kind and exact
+   case-sensitive name including shard. Mark `complete` true only for an
+   exhaustive set. Never choose runs by their results.
+3. In `validations`, supply proposed `accepted` log records with the extra
+   field `revision` for the exact commit validated. Each must name the same
+   repository, issue, single pull and evidence, with `at` strictly after
+   landing. Use UTC timestamps to the second. Omit unavailable records.
+   Keep proposals separate from the historical log. For a verified result,
+   use `verified_at` as the earliest supported acceptance time when preparing
+   the ordinary log record and retain the actual recording time.
+4. Supply one [workflow inventory](fixtures/post_merge.json) per workflow,
+   using the attempts format described below. Include all attempts. Add
+   the triggering `event`, `branch` and finished jobs' `completed_at` from
+   trusted metadata. Only `push` jobs on the default branch with the exact
+   landed `revision` qualify. A browser job must also show that exact
+   `tested_revision`. Use full lowercase 40-hex IDs. Omit inaccessible
+   inventories or set `complete` false for partial ones. No logs are needed.
+   For unfinished jobs, omit `completed_at`, leave `conclusion` absent or
+   null and include `status` (`queued`, `in_progress`, `pending`, `waiting`
+   or `requested`). Without that status the outcome is unknown. These
+   additions are local to this command.
+
+### Read the result
+
+An uncertain link, absent landing or subsequent reopen leaves the claim
+`unknown`. A confirmed landing without a usable commit, time or selection
+stays `landed`. After selection, missing validation, absent jobs and
+inconclusive attempts leave it `awaiting_verification`. Check each job's
+state, gaps and attempt reasons to distinguish missing data from observed
+work in progress. An unresolved exact failure takes priority. Pending,
+skipped, cancelled or mismatched jobs cannot clear it.
+
+Verification requires success in the latest numeric attempt of **each**
+selected run, complete inventories and matching validation. Missing run
+attempts, conflicting metadata or a selective retry omitting the required
+job in the latest attempt prevent verification. For each required job,
+take the completion time of the first success in its current sequence
+of successes. Include the earliest `recorded_at` among matching validations
+regardless of file order. Confirmation runs from landing until the latest
+of these times.
+Another success in that sequence adds no time or issue. A later failure
+can change the current result. Archive earlier reports separately.
+
+The exporter vouches for freshness, scope, check selection, checkout,
+clock accuracy and completeness. The command cannot detect silent omissions,
+prove that an assertion ran, infer policy, identify reverts or assess
+multi-pull claims. A report exits 0 even with gaps. Unreadable files,
+duplicate JSON keys, conflicting validation IDs, repeated selections for
+an issue or ambiguous workflow inventories for the same scope exit 2.
+
 ## Recheck a delivery after a rerun
 
 Keep the original JSON report. The supplemental command reads it alongside
@@ -38,7 +142,7 @@ python3 -m metrics.verified.revalidate "$HOME/history.json" "$d/proofs.json" "$d
 )
 ```
 
-Expect 4 replay, 47 verification and 30 ownership tests to pass.
+Expect 4 replay, 60 verification and 30 ownership tests to pass.
 All **9** historical acceptances remain. Four have recorded jobs. Before
 the reruns all four pass. The current counts are as follows.
 

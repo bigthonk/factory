@@ -47,7 +47,7 @@ def proof_index(proofs):
     return index
 
 
-def inventories(exports):
+def workflow_index(exports):
     """Use the attempts importer's identity and duplicate checks, without reading logs."""
     index = {}
     for export in exports:
@@ -59,8 +59,17 @@ def inventories(exports):
         for job in attempts.inventory(export, gaps):
             runs[job["run_id"]][job["run_attempt"]][job["name"]] = job
         # Rejected metadata may lack a trustworthy run or job identity.
-        index[scope] = runs if export.get("complete") is True and not gaps else None
+        index[scope] = runs, export.get("complete") is True and not gaps
     return index
+
+
+def inventories(exports):
+    return {scope: runs if complete else None
+            for scope, (runs, complete) in workflow_index(exports).items()}
+
+
+def name_digest(name):
+    return hashlib.sha256(json.dumps(name).encode()).hexdigest()[:24]
 
 
 def outcome(job):
@@ -75,7 +84,7 @@ def outcome(job):
 def check_result(repository, check, workflows):
     ref = dict(workflow_id=check["workflow_id"], run_id=check["run_id"],
                revision=check["revision"], kind=check["kind"],
-               name_digest=hashlib.sha256(json.dumps(check["name"]).encode()).hexdigest()[:24],
+               name_digest=name_digest(check["name"]),
                original=dict(job_id=check["job_id"], run_attempt=check["run_attempt"],
                              outcome="success"), current=None)
     if check["kind"] == "browser":

@@ -1,0 +1,35 @@
+{
+  "repository": "example/site",
+  "workflow_id": 7,
+  "complete": true,
+  "jobs": [
+    {
+      "run_id": 101, "run_attempt": 1, "job_id": 11,
+      "event": "push", "branch": "main", "name": "browser", "kind": "browser",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conclusion": "failure", "completed_at": "2026-01-03T00:04:00Z"
+    },
+    {
+      "run_id": 102, "run_attempt": 1, "job_id": 12,
+      "event": "push", "branch": "main", "name": "browser", "kind": "browser",
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": "failure", "completed_at": "2026-01-03T00:05:00Z"
+    },
+    {
+      "run_id": 102, "run_attempt": 2, "job_id": 22,
+      "event": "push", "branch": "main", "name": "browser", "kind": "browser",
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": "success", "completed_at": "2026-01-03T00:10:00Z"
+    },
+    {
+      "run_id": 101, "run_attempt": 2, "job_id": 20,
+      "event": "push", "branch": "main", "name": "browser", "kind": "browser",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conclusion": "success", "completed_at": "2026-01-03T00:12:15Z"
+    }
+  ]
+}
