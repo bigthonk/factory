@@ -125,6 +125,10 @@ def validate_repo(repo):
     return repo
 
 
+def is_valid_sha(value):
+    return isinstance(value, str) and bool(SHA_PATTERN.fullmatch(value)) and value != "0" * 40
+
+
 def parse_ts(value):
     try:
         return ci_usage.timestamp(value)
@@ -226,7 +230,7 @@ def classify_revision(run):
                     fallback_trigger=fallback_trigger,
                     holdout="mismatched_revision_head")
 
-    # Bind all available PR identifiers against each other.
+    # Bind all available PR identifiers against each other and require explicit revision.pr.
     if event == "pull_request":
         rev_pr = revision.get("pr")
         if run_pr is None:
@@ -238,7 +242,7 @@ def classify_revision(run):
             return dict(status="mismatched", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="mismatched_revision_pr")
-        if rev_pr is not None and rev_pr != run_pr:
+        if rev_pr != run_pr:
             return dict(status="mismatched", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="mismatched_revision_pr")
@@ -264,10 +268,7 @@ def classify_revision(run):
                     holdout="stale_pr_head")
 
     base_sha = revision.get("base_sha")
-    if base_sha is not None:
-        if not isinstance(base_sha, str) or not SHA_PATTERN.fullmatch(base_sha) or base_sha == "0" * 40:
-            fallback_trigger = fallback_trigger or "invalid_base_sha"
-    if isinstance(head_sha, str) and (not SHA_PATTERN.fullmatch(head_sha) or head_sha == "0" * 40):
+    if not is_valid_sha(head_sha):
         fallback_trigger = fallback_trigger or "invalid_head_sha"
 
     if event == "pull_request":
@@ -276,12 +277,22 @@ def classify_revision(run):
             return dict(status="partial", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="unverified_pr_merge_snapshot")
-        if not isinstance(merge_parents, list) or len(merge_parents) != 2 or merge_parents[1] != head_sha:
+        if not is_valid_sha(base_sha):
+            return dict(status="partial", path_route=None,
+                        fallback_trigger=fallback_trigger,
+                        holdout="missing_or_invalid_pr_base")
+        if (not isinstance(merge_parents, list)
+                or len(merge_parents) != 2
+                or not is_valid_sha(merge_parents[0])
+                or not is_valid_sha(merge_parents[1])
+                or merge_parents[1] != head_sha):
             return dict(status="mismatched", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="mismatched_merge_parent")
         if merge_parents[0] != base_sha:
             fallback_trigger = fallback_trigger or "stale_pr_base"
+    elif base_sha is not None and not is_valid_sha(base_sha):
+        fallback_trigger = fallback_trigger or "invalid_base_sha"
 
     if revision.get("files_complete") is not True:
         return dict(status="partial", path_route=None,
@@ -434,12 +445,16 @@ def unpack_pages(pages, requested_dt, expected_run_id, expected_run_attempt, exp
 
     by_name = {}
     duplicate_names = set()
+    predates_request = False
     for job in jobs_by_id.values():
         name = job["name"]
         if name in by_name:
             duplicate_names.add(name)
         else:
             by_name[name] = job
+        start_dt = parse_ts(job.get("started_at"))
+        if start_dt is not None and requested_dt is not None and start_dt < requested_dt:
+            predates_request = True
 
     return dict(
         jobs_by_id=jobs_by_id,
@@ -450,10 +465,12 @@ def unpack_pages(pages, requested_dt, expected_run_id, expected_run_attempt, exp
         missing_jobs=missing,
         inconsistent=inconsistent,
         complete=complete,
+        predates_request=predates_request,
     )
 
 
-def detect_run_regime(job_names):
+def detect_run_regime(job_names, run_attempt=1, first_attempt_regime=None):
+    """Detect regime from strong workflow evidence without mislabeling partial retries."""
     if not job_names:
         return "unknown"
     has_routed = bool(job_names & ROUTED_ONLY_JOBS) or any(
@@ -464,7 +481,17 @@ def detect_run_regime(job_names):
         return "mixed"
     if has_routed:
         return "routed"
-    if job_names & BASELINE_CI_JOBS:
+    if has_baseline_web:
+        return "baseline"
+    # On retries, shared jobs (COMMON_JOBS / FULL_ONLY_JOBS) can be rerun individually
+    # in either workflow; inherit attempt 1's verified regime if available, else unknown.
+    if run_attempt > 1:
+        if first_attempt_regime in ("routed", "baseline"):
+            return first_attempt_regime
+        return "unknown"
+    # In exograph#924, FULL_ONLY_JOBS depend on CI scope, so seeing them on attempt 1
+    # without CI scope is genuine baseline evidence; seeing only COMMON_JOBS is ambiguous.
+    if job_names & FULL_ONLY_JOBS:
         return "baseline"
     return "unknown"
 
@@ -646,6 +673,54 @@ def baseline_pair_key(run, head_sha):
     return None
 
 
+def deduplicate_raw_runs(runs, default_workflow_id, label_kind):
+    """Globally validate run/attempt identity and deduplicate replays before pairing."""
+    run_identities = {}
+    attempts = {}
+    order = []
+    for run in runs:
+        if not isinstance(run, dict):
+            raise CollectionError(f"invalid {label_kind} run record")
+        rid = ci_usage.number(run["run_id"])
+        ratt = ci_usage.number(run["run_attempt"])
+        sha = ci_usage.label(run["head_sha"])
+        req_dt = ci_usage.timestamp(run["requested_at"])
+        wf_id = run.get("workflow_id")
+        workflow = str(ci_usage.number(wf_id)) if wf_id is not None else default_workflow_id
+        if workflow is None:
+            workflow = ci_usage.label(run.get("workflow", label_kind))
+        pr_val = run.get("pr")
+        if pr_val is not None:
+            ci_usage.number(pr_val)
+        run_identity = (workflow, sha, run.get("event"), run.get("head_branch"), pr_val)
+        if run_identities.setdefault(rid, run_identity) != run_identity:
+            raise CollectionError(f"conflicting {label_kind} run metadata")
+
+        attempt_meta = (
+            run_identity, req_dt, run.get("status"), run.get("conclusion"),
+            run.get("ref"), run.get("revision"),
+        )
+        key = (rid, ratt)
+        pages = run.get("pages", [])
+        if not isinstance(pages, list):
+            raise CollectionError("expected list of job pages")
+        if key not in attempts:
+            attempts[key] = (run, workflow, rid, ratt, sha, req_dt, attempt_meta, list(pages))
+            order.append(key)
+        else:
+            prev_run, prev_wf, _, _, _, _, prev_meta, prev_pages = attempts[key]
+            if prev_meta != attempt_meta:
+                raise CollectionError(f"conflicting {label_kind} attempt")
+            prev_pages.extend(pages)
+
+    result = []
+    for key in order:
+        run, workflow, rid, ratt, sha, req_dt, _, combined_pages = attempts[key]
+        unpacked = unpack_pages(combined_pages, req_dt, rid, ratt, sha)
+        result.append((run, workflow, rid, ratt, sha, req_dt, unpacked))
+    return result
+
+
 def annotate_export(raw, expected_regime=None):
     """Transform a raw exograph#924 export into the merged #180 comparison format."""
     if not isinstance(raw, dict):
@@ -675,22 +750,32 @@ def annotate_export(raw, expected_regime=None):
     if isinstance(web_wf, dict) and web_wf.get("id") is not None:
         default_web_workflow_id = str(ci_usage.number(web_wf["id"]))
 
-    # Index in-window CI runs and determine per-run regime.
+    # Globally validate & deduplicate CI and Web attempts BEFORE pairing indexes.
+    parsed_ci_runs = deduplicate_raw_runs(ci_runs, default_workflow_id, "CI")
+    parsed_web_runs = deduplicate_raw_runs(web_runs, default_web_workflow_id, "Web")
+    if {rec[2] for rec in parsed_ci_runs} & {rec[2] for rec in parsed_web_runs}:
+        raise CollectionError("conflicting run_id across CI and Web runs")
+
+    # Determine first-attempt regimes first so partial retries can inherit them cleanly.
+    first_attempt_regimes = {}
+    for _, _, rid, ratt, _, _, unpacked in parsed_ci_runs:
+        if ratt == 1:
+            first_attempt_regimes[rid] = detect_run_regime(set(unpacked["by_name"]), run_attempt=1)
+
     in_window = []
     detected_regimes = set()
     ci_pair_counts = {}
-    for run in ci_runs:
-        requested = ci_usage.timestamp(run["requested_at"])
+    for run, workflow, rid, ratt, sha, requested, unpacked in parsed_ci_runs:
         if not start <= requested < end:
             continue
-        rid = ci_usage.number(run["run_id"])
-        ratt = ci_usage.number(run["run_attempt"])
-        sha = ci_usage.label(run["head_sha"])
-        unpacked = unpack_pages(run.get("pages", []), requested, rid, ratt, sha)
-        run_regime = detect_run_regime(set(unpacked["by_name"]))
+        run_regime = detect_run_regime(
+            set(unpacked["by_name"]),
+            run_attempt=ratt,
+            first_attempt_regime=first_attempt_regimes.get(rid),
+        )
         if run_regime != "unknown":
             detected_regimes.add(run_regime)
-        in_window.append((run, requested, unpacked, run_regime))
+        in_window.append((run, workflow, rid, ratt, sha, requested, unpacked, run_regime))
         if ratt == 1:
             pkey = baseline_pair_key(run, sha)
             if pkey is not None:
@@ -710,18 +795,11 @@ def annotate_export(raw, expected_regime=None):
     else:
         effective_regime = regime_arg
 
-    # Validate and index companion Web runs by co-triggered pairing key.
-    parsed_web_runs = []
+    # Index deduplicated companion Web runs by co-triggered pairing key.
     web_first_by_key = {}
     web_any_by_key = {}
-    for wrun in web_runs:
-        wid = ci_usage.number(wrun["run_id"])
-        watt = ci_usage.number(wrun["run_attempt"])
-        wsha = ci_usage.label(wrun["head_sha"])
-        wreq = ci_usage.timestamp(wrun["requested_at"])
-        wunpacked = unpack_pages(wrun.get("pages", []), wreq, wid, watt, wsha)
-        record = (wrun, wid, watt, wsha, wreq, wunpacked)
-        parsed_web_runs.append(record)
+    for record in parsed_web_runs:
+        wrun, _, _, watt, wsha, _, _ = record
         pkey = baseline_pair_key(wrun, wsha)
         if pkey is not None:
             web_any_by_key.setdefault(pkey, []).append(record)
@@ -732,15 +810,7 @@ def annotate_export(raw, expected_regime=None):
     audit_runs = []
     merged_web_attempts = set()
 
-    for run, requested, unpacked, run_regime in in_window:
-        run_id = ci_usage.number(run["run_id"])
-        run_attempt = ci_usage.number(run["run_attempt"])
-        head_sha = ci_usage.label(run["head_sha"])
-        wf_id = run.get("workflow_id")
-        workflow = str(ci_usage.number(wf_id)) if wf_id is not None else default_workflow_id
-        if workflow is None:
-            workflow = ci_usage.label(run.get("workflow"))
-
+    for run, workflow, run_id, run_attempt, head_sha, requested, unpacked, run_regime in in_window:
         holdouts = []
         if mixed_window:
             holdouts.append("mixed_regime_window")
@@ -780,10 +850,8 @@ def annotate_export(raw, expected_regime=None):
         emit_change_class = None
         emit_version = WORKFLOW_VERSION
         emit_required = []
-        emit_classifiers = None
+        emit_classifiers = [CLASSIFIER_JOB] if CLASSIFIER_JOB in unpacked["by_name"] else None
 
-        # Always analyze identifiable runs by their detected regime so classifier_s,
-        # observed_route, and skip_reasons stay preserved even under window holdouts.
         if run_regime == "routed":
             emit_classifiers = [CLASSIFIER_JOB]
             analysis = analyze_routed_jobs(unpacked)
@@ -829,7 +897,7 @@ def annotate_export(raw, expected_regime=None):
                     holdouts.append("ambiguous_ci_run_pairing")
                 else:
                     candidates = web_first_by_key.get(pkey, [])
-                    distinct_web_ids = {rec[1] for rec in candidates}
+                    distinct_web_ids = {rec[2] for rec in candidates}
                     if not candidates:
                         if web_any_by_key.get(pkey):
                             holdouts.append("retried_or_missing_first_attempt_web_run")
@@ -838,55 +906,59 @@ def annotate_export(raw, expected_regime=None):
                     elif len(distinct_web_ids) > 1 or len(candidates) > 1:
                         holdouts.append("ambiguous_companion_web_run")
                     else:
-                        web_run, web_id, web_att, _, web_requested, web_unpacked = candidates[0]
-                        audit["paired_web_run_id"] = web_id
-                        # Enforce both window boundaries and shared-trigger proximity BEFORE merging.
-                        if not (start <= web_requested < end):
-                            holdouts.append("window_boundary_pair")
-                        elif abs((requested - web_requested).total_seconds()) > PAIR_TRIGGER_WINDOW_S:
-                            holdouts.append("unrelated_trigger_time")
+                        web_run, _, web_id, web_att, _, web_requested, web_unpacked = candidates[0]
+                        if (web_id, web_att) in merged_web_attempts:
+                            holdouts.append("ambiguous_companion_web_run")
                         else:
-                            merged_web_attempts.add((web_id, web_att))
-                            if not web_unpacked["complete"]:
-                                holdouts.append("incomplete_companion_web_jobs")
-                            if web_unpacked["duplicate_names"] or unpacked["duplicate_names"]:
-                                holdouts.append("duplicate_job_names")
-                            ci_names = set(unpacked["by_name"])
-                            web_names = set(web_unpacked["by_name"])
-                            if ci_names & web_names:
-                                holdouts.append("duplicate_job_names")
-                            ci_unexpected = ci_names - BASELINE_CI_JOBS
-                            web_unexpected = web_names - BASELINE_WEB_JOBS
-                            ci_missing = BASELINE_CI_JOBS - ci_names
-                            web_missing = BASELINE_WEB_JOBS - web_names
-                            unexpected = sorted(ci_unexpected | web_unexpected)
-                            missing = sorted(ci_missing | web_missing)
-                            audit["unexpected_jobs"] = unexpected
-                            audit["missing_jobs"] = missing
-                            if unexpected:
-                                holdouts.append("renamed_or_unknown_jobs")
-                            if missing:
-                                holdouts.append("missing_expected_jobs")
+                            audit["paired_web_run_id"] = web_id
+                            if not (start <= web_requested < end):
+                                holdouts.append("window_boundary_pair")
+                            elif abs((requested - web_requested).total_seconds()) > PAIR_TRIGGER_WINDOW_S:
+                                holdouts.append("unrelated_trigger_time")
+                            else:
+                                merged_web_attempts.add((web_id, web_att))
+                                if unpacked["predates_request"] or web_unpacked["predates_request"]:
+                                    holdouts.append("job_predates_source_request")
+                                if not web_unpacked["complete"]:
+                                    holdouts.append("incomplete_companion_web_jobs")
+                                if web_unpacked["duplicate_names"] or unpacked["duplicate_names"]:
+                                    holdouts.append("duplicate_job_names")
+                                ci_names = set(unpacked["by_name"])
+                                web_names = set(web_unpacked["by_name"])
+                                if ci_names & web_names:
+                                    holdouts.append("duplicate_job_names")
+                                ci_unexpected = ci_names - BASELINE_CI_JOBS
+                                web_unexpected = web_names - BASELINE_WEB_JOBS
+                                ci_missing = BASELINE_CI_JOBS - ci_names
+                                web_missing = BASELINE_WEB_JOBS - web_names
+                                unexpected = sorted(ci_unexpected | web_unexpected)
+                                missing = sorted(ci_missing | web_missing)
+                                audit["unexpected_jobs"] = unexpected
+                                audit["missing_jobs"] = missing
+                                if unexpected:
+                                    holdouts.append("renamed_or_unknown_jobs")
+                                if missing:
+                                    holdouts.append("missing_expected_jobs")
 
-                            emit_pages = combine_baseline_pages(unpacked, web_unpacked)
-                            emit_status, emit_conclusion = pair_status(run, web_run)
-                            if web_requested < requested:
-                                emit_requested_at = web_run["requested_at"]
-                            emit_required = sorted(BASELINE_ALL_JOBS)
-                            if revision["status"] == "complete":
-                                path_route = revision["path_route"]
-                                trigger = revision["fallback_trigger"]
-                                if trigger is not None:
+                                emit_pages = combine_baseline_pages(unpacked, web_unpacked)
+                                emit_status, emit_conclusion = pair_status(run, web_run)
+                                if web_requested < requested:
+                                    emit_requested_at = web_run["requested_at"]
+                                emit_required = sorted(BASELINE_ALL_JOBS)
+                                if revision["status"] == "complete":
+                                    path_route = revision["path_route"]
+                                    trigger = revision["fallback_trigger"]
+                                    if trigger is not None:
+                                        audit["classifier_fallback"] = True
+                                        audit["fallback_reason"] = trigger
+                                        emit_route = "full"
+                                        emit_change_class = f"{path_route}_fallback"
+                                    else:
+                                        emit_route = path_route
+                                        emit_change_class = path_route
+                                elif revision["fallback_trigger"] is not None:
                                     audit["classifier_fallback"] = True
-                                    audit["fallback_reason"] = trigger
-                                    emit_route = "full"
-                                    emit_change_class = f"{path_route}_fallback"
-                                else:
-                                    emit_route = path_route
-                                    emit_change_class = path_route
-                            elif revision["fallback_trigger"] is not None:
-                                audit["classifier_fallback"] = True
-                                audit["fallback_reason"] = revision["fallback_trigger"]
+                                    audit["fallback_reason"] = revision["fallback_trigger"]
             elif run_attempt != 1:
                 holdouts.append("retry")
                 emit_required = sorted(BASELINE_ALL_JOBS)
@@ -894,11 +966,13 @@ def annotate_export(raw, expected_regime=None):
             if run_regime == "unknown" and unpacked["jobs_by_id"]:
                 unexpected = sorted(set(unpacked["by_name"]) - (ROUTED_KNOWN_JOBS | BASELINE_ALL_JOBS))
                 audit["unexpected_jobs"] = unexpected
-                holdouts.append("renamed_or_unknown_jobs")
-            if effective_regime == "routed":
-                emit_classifiers = [CLASSIFIER_JOB]
-            elif effective_regime == "baseline":
-                emit_classifiers = []
+                if unexpected:
+                    holdouts.append("renamed_or_unknown_jobs")
+            if emit_classifiers is None:
+                if effective_regime == "routed":
+                    emit_classifiers = [CLASSIFIER_JOB]
+                elif effective_regime == "baseline":
+                    emit_classifiers = []
 
         holdouts = sorted(set(holdouts))
         audit["holdouts"] = holdouts
@@ -927,21 +1001,21 @@ def annotate_export(raw, expected_regime=None):
         attempts.append(attempt)
         audit_runs.append(audit)
 
-    # Emit every unmerged in-window Web attempt (unpaired, ambiguous, routed standalone,
-    # or retry) exactly once as an ineligible observation; reject conflicting duplicates.
+    # Emit every unmerged in-window Web attempt exactly once outside means.
     unpaired_web_runs = set()
     standalone_web_attempts = []
-    emitted_standalone = {}
-    for wrun, wid, watt, wsha, wreq, wunpacked in parsed_web_runs:
+    for wrun, w_workflow, wid, watt, wsha, wreq, wunpacked in parsed_web_runs:
         if not (start <= wreq < end):
             continue
         if (wid, watt) in merged_web_attempts:
             continue
-        wf_id = wrun.get("workflow_id")
-        w_workflow = str(ci_usage.number(wf_id)) if wf_id is not None else default_web_workflow_id
-        if w_workflow is None:
-            w_workflow = ci_usage.label(wrun.get("workflow", "web"))
-        standalone_attempt = {
+        reason = "web_retry" if watt > 1 else (
+            "standalone_routed_web_run" if effective_regime == "routed" else "unpaired_web_run"
+        )
+        if watt == 1:
+            unpaired_web_runs.add(wid)
+        standalone_web_attempts.append({"run_id": wid, "run_attempt": watt, "reason": reason})
+        attempts.append({
             "repository": repository,
             "workflow": w_workflow,
             "name": wrun.get("name", "Web"),
@@ -958,39 +1032,30 @@ def annotate_export(raw, expected_regime=None):
             "required_checks": [],
             "classifier_jobs": [],
             "pages": wunpacked["pages"],
-        }
-        previous = emitted_standalone.get((wid, watt))
-        if previous is not None:
-            if previous != standalone_attempt:
-                raise CollectionError("conflicting standalone Web attempt")
-            continue
-        emitted_standalone[(wid, watt)] = standalone_attempt
-        reason = "web_retry" if watt > 1 else (
-            "standalone_routed_web_run" if effective_regime == "routed" else "unpaired_web_run"
-        )
-        if watt == 1:
-            unpaired_web_runs.add(wid)
-        standalone_web_attempts.append({"run_id": wid, "run_attempt": watt, "reason": reason})
-        attempts.append(standalone_attempt)
+        })
 
-    annotated = {
+    collector_info = {
+        "format": RAW_FORMAT,
+        "workflow_version": WORKFLOW_VERSION,
+        "requested_regime": regime_arg,
+        "effective_regime": effective_regime,
+        "synthetic": bool(raw.get("synthetic", False)),
+        "unpaired_web_runs": sorted(unpaired_web_runs),
+        "standalone_web_attempts": standalone_web_attempts,
+        "runs": audit_runs,
+    }
+    for key in ("inventory_scope", "retry_lookback_hours", "web_inventory_status"):
+        if key in raw:
+            collector_info[key] = raw[key]
+
+    return {
         "start": raw["start"],
         "end": raw["end"],
         "complete": raw.get("complete") is True,
         "pull_requests": pull_requests,
         "attempts": attempts,
-        "collector": {
-            "format": RAW_FORMAT,
-            "workflow_version": WORKFLOW_VERSION,
-            "requested_regime": regime_arg,
-            "effective_regime": effective_regime,
-            "synthetic": bool(raw.get("synthetic", False)),
-            "unpaired_web_runs": sorted(unpaired_web_runs),
-            "standalone_web_attempts": standalone_web_attempts,
-            "runs": audit_runs,
-        },
+        "collector": collector_info,
     }
-    return annotated
 
 
 def gh_api_get(endpoint, runner=subprocess.run):
@@ -1115,41 +1180,73 @@ def strip_file_entry(entry):
     }
 
 
-def resolve_attempt_requested_at(attempt_num, att_meta, first_created_dt, pages):
-    """Determine defensible attempt-specific request time; flag uncertain retry attribution."""
+def attempt_max_job_dt(pages):
+    latest = None
+    for page in pages:
+        for job in page.get("jobs", []):
+            for field in ("created_at", "started_at", "completed_at"):
+                dt = parse_ts(job.get(field))
+                if dt is not None and (latest is None or dt > latest):
+                    latest = dt
+    return latest
+
+
+def resolve_attempt_requested_at(attempt_num, att_meta, prev_state, pages):
+    """Resolve defensible retry request timestamp against prior-attempt evidence."""
     created_str = att_meta.get("created_at")
     created_dt = parse_ts(created_str)
-    if attempt_num == 1 or first_created_dt is None or created_dt is None:
-        return created_str, False
-    if created_dt > first_created_dt:
-        return created_str, False
-
-    # GitHub kept the original attempt-1 created_at on this retry response.
-    # Look for retry-specific timestamps strictly after attempt 1.
-    candidates = []
     run_started_str = att_meta.get("run_started_at")
     run_started_dt = parse_ts(run_started_str)
-    if run_started_dt is not None and run_started_dt > first_created_dt:
-        candidates.append((run_started_dt, run_started_str))
+
+    if attempt_num == 1 or prev_state is None or created_dt is None:
+        return created_str, False
+
+    prev_created_dt, prev_started_dt, prev_max_dt = prev_state
+    job_starts = []
     for page in pages:
         for job in page.get("jobs", []):
             for field in ("created_at", "started_at"):
                 ts_str = job.get(field)
                 ts_dt = parse_ts(ts_str)
-                if ts_dt is not None and ts_dt > first_created_dt:
-                    candidates.append((ts_dt, ts_str))
-    if candidates:
-        candidates.sort(key=lambda pair: pair[0])
-        return candidates[0][1], False
+                if ts_dt is not None:
+                    job_starts.append((ts_dt, ts_str))
+    job_starts.sort(key=lambda pair: pair[0])
+    min_job_dt, min_job_str = job_starts[0] if job_starts else (None, None)
+
+    def after_prev(dt):
+        if dt is None or dt <= prev_created_dt:
+            return False
+        if prev_started_dt is not None and dt <= prev_started_dt:
+            return False
+        if prev_max_dt is not None and dt < prev_max_dt:
+            return False
+        return True
+
+    # Case 1: attempt-specific created_at advanced past previous attempt.
+    if after_prev(created_dt):
+        if min_job_dt is not None and min_job_dt < created_dt:
+            return created_str, True
+        return created_str, False
+
+    # Case 2: created_at stayed on the prior attempt; require retry-specific
+    # run_started_at or job timestamp strictly after prior attempt start/finish.
+    if after_prev(run_started_dt):
+        if min_job_dt is not None and min_job_dt < run_started_dt:
+            return run_started_str, True
+        return run_started_str, False
+
+    if after_prev(min_job_dt):
+        return min_job_str, False
+
     return created_str, True
 
 
 def fetch_push_events_gh(repo, runner=subprocess.run):
     """Fetch recent public PushEvents on refs/heads/main for direct before/head evidence."""
     events, _, _, _ = paginate_list(f"repos/{repo}/events", None, runner=runner, max_pages=3)
-    by_head = {}
+    records = []
     seen_event_ids = set()
-    for item in events:
+    for idx, item in enumerate(events):
         if not isinstance(item, dict) or item.get("type") != "PushEvent":
             continue
         ev_id = item.get("id")
@@ -1157,6 +1254,8 @@ def fetch_push_events_gh(repo, runner=subprocess.run):
             if ev_id in seen_event_ids:
                 continue
             seen_event_ids.add(ev_id)
+        else:
+            ev_id = f"idx-{idx}"
         payload = item.get("payload")
         if not isinstance(payload, dict) or payload.get("ref") != "refs/heads/main":
             continue
@@ -1166,37 +1265,51 @@ def fetch_push_events_gh(repo, runner=subprocess.run):
         if (isinstance(head, str) and isinstance(before, str)
                 and SHA_PATTERN.fullmatch(head) and SHA_PATTERN.fullmatch(before)
                 and created_dt is not None):
-            by_head.setdefault(head, []).append((before, created_dt))
-    return by_head
+            records.append((ev_id, head, before, created_dt))
+    return records
 
 
-def fetch_revision_gh(repo, run, push_events_by_head, pr_cache, runner=subprocess.run):
+def match_push_events_bidirectional(main_push_runs, push_events):
+    """Establish 1:1 uniqueness in both directions between main push runs and PushEvents."""
+    run_to_events = {}
+    event_to_runs = {}
+    for rid, head_sha, created_dt in main_push_runs:
+        matched = []
+        for ev_id, ev_head, ev_before, ev_dt in push_events:
+            if ev_head == head_sha and abs((created_dt - ev_dt).total_seconds()) <= PUSH_EVENT_MATCH_WINDOW_S:
+                matched.append((ev_id, ev_before))
+                event_to_runs.setdefault(ev_id, set()).add(rid)
+        run_to_events[rid] = matched
+
+    unique_before_by_run = {}
+    for rid, matched in run_to_events.items():
+        if len(matched) == 1:
+            ev_id, ev_before = matched[0]
+            if len(event_to_runs.get(ev_id, set())) == 1:
+                unique_before_by_run[rid] = ev_before
+    return unique_before_by_run
+
+
+def fetch_revision_gh(repo, run, unique_push_befores, pr_cache, runner=subprocess.run):
     """Fetch revision evidence without fabricating unverified push ranges or PR snapshots."""
     event = run.get("event")
     head_sha = run.get("head_sha")
     head_branch = run.get("head_branch")
-    run_created_dt = parse_ts(run.get("created_at"))
+    run_id = run.get("id")
 
     if event == "push":
-        if head_branch != "main" or run_created_dt is None:
+        if head_branch != "main":
             return {
                 "source": "push_event", "head_sha": head_sha,
                 "files": [], "files_complete": False, "push_range_verified": False,
             }
-        # Require direct PushEvent evidence establishing the actual preceding tip
-        # for this specific push invocation (guards against branch resets/rewinds).
-        candidates = [
-            before for before, ev_dt in push_events_by_head.get(head_sha, [])
-            if abs((run_created_dt - ev_dt).total_seconds()) <= PUSH_EVENT_MATCH_WINDOW_S
-        ]
-        unique_befores = set(candidates)
-        if len(candidates) != 1 or len(unique_befores) != 1:
+        before_sha = unique_push_befores.get(run_id)
+        if before_sha is None:
             return {
                 "source": "push_event", "head_sha": head_sha,
                 "files": [], "files_complete": False,
                 "push_range_verified": False, "push_range_ambiguous": True,
             }
-        before_sha = candidates[0]
         if before_sha == "0" * 40:
             return {
                 "source": "push_event", "base_sha": before_sha, "head_sha": head_sha,
@@ -1244,9 +1357,6 @@ def fetch_revision_gh(repo, run, push_events_by_head, pr_cache, runner=subproces
                     pr_cache[pr_num] = None
                 else:
                     raise
-        # GitHub's Actions runs REST API does not expose the historical refs/pull/<n>/merge
-        # commit or base SHA tested at invocation time; hold live PR snapshots out of
-        # modeled means rather than guessing from mutable current PR files.
         pr_meta = pr_cache.get(pr_num) if pr_num is not None else None
         out = {
             "source": "pull_request",
@@ -1262,7 +1372,6 @@ def fetch_revision_gh(repo, run, push_events_by_head, pr_cache, runner=subproces
                 out["pr_head_sha"] = pr_head
         return out
 
-    # Non-push/non-PR events (e.g. workflow_dispatch): do not fabricate an empty diff.
     return {
         "source": f"event:{event}",
         "head_sha": head_sha,
@@ -1284,14 +1393,44 @@ def is_confirmed_public_repo(repo_meta):
     return private is False or vis_lower == "public"
 
 
+def resolve_web_workflow_gh(repo, web_workflow, runner):
+    """Resolve companion/standalone Web workflow, including renamed/historical lookup."""
+    if not web_workflow or not str(web_workflow).strip():
+        return None, "unavailable"
+    try:
+        wf = gh_api_get(f"repos/{repo}/actions/workflows/{quote(web_workflow, safe='')}", runner=runner)
+        return wf, "resolved"
+    except CollectionError as error:
+        if error.code != 404:
+            raise
+    # Fallback: inspect repository workflow inventory for a historical/renamed Web workflow.
+    workflows, _, _, truncated = paginate_list(
+        f"repos/{repo}/actions/workflows", "workflows", runner=runner, max_pages=5
+    )
+    if truncated:
+        return None, "unavailable"
+    matches = [
+        wf for wf in workflows
+        if isinstance(wf, dict) and (
+            wf.get("path") == f".github/workflows/{web_workflow}"
+            or wf.get("name") == "Web"
+        )
+    ]
+    if len(matches) == 1:
+        return matches[0], "resolved"
+    return None, "unavailable"
+
+
 def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                web_workflow="web.yml", event=None, branch=None,
-               allow_private=False, runner=subprocess.run):
+               retry_lookback_hours=0, allow_private=False, runner=subprocess.run):
     """Opt-in read-only GitHub Actions collector for one bounded UTC window."""
     validate_repo(repo)
     start_dt, end_dt = ci_usage.window({"start": start_str, "end": end_str})
     if regime not in ("auto", "baseline", "routed"):
         raise CollectionError("expected regime to be auto, baseline, or routed")
+    if type(retry_lookback_hours) is not int or retry_lookback_hours < 0:
+        raise CollectionError("retry lookback hours must be a non-negative integer")
 
     repo_meta = gh_api_get(f"repos/{repo}", runner=runner)
     if not is_confirmed_public_repo(repo_meta) and not allow_private:
@@ -1312,12 +1451,38 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
         "workflow_runs", runner=runner, max_pages=10,
     )
 
-    has_main_push = any(
-        run.get("event") == "push" and run.get("head_branch") == "main"
-        and start_dt <= ci_usage.timestamp(run["created_at"]) < end_dt
-        for run in ci_list
-    )
-    push_events_by_head = fetch_push_events_gh(repo, runner=runner) if has_main_push else {}
+    # Optional lookback query to discover in-window retries of recently created prior runs.
+    lookback_runs = []
+    lookback_truncated = False
+    if retry_lookback_hours > 0:
+        lb_start = format_utc(start_dt - timedelta(hours=retry_lookback_hours))
+        lb_query = f"created={quote(f'{lb_start}..{start_str}', safe=':.-')}"
+        if event:
+            lb_query += f"&event={quote(event, safe='')}"
+        if branch:
+            lb_query += f"&branch={quote(branch, safe='')}"
+        lb_list, _, _, lookback_truncated = paginate_list(
+            f"repos/{repo}/actions/workflows/{ci_wf_meta['id']}/runs?{lb_query}",
+            "workflow_runs", runner=runner, max_pages=10,
+        )
+        seen_ids = {r.get("id") for r in ci_list}
+        for r in lb_list:
+            if r.get("id") in seen_ids:
+                continue
+            created = parse_ts(r.get("created_at"))
+            updated = parse_ts(r.get("updated_at"))
+            if (created is not None and created < start_dt
+                    and ci_usage.number(r.get("run_attempt", 1)) > 1
+                    and (updated is None or updated >= start_dt)):
+                lookback_runs.append(r)
+
+    main_push_runs = []
+    for run in ci_list:
+        created = ci_usage.timestamp(run["created_at"])
+        if start_dt <= created < end_dt and run.get("event") == "push" and run.get("head_branch") == "main":
+            main_push_runs.append((ci_usage.number(run["id"]), run["head_sha"], created))
+    push_events = fetch_push_events_gh(repo, runner=runner) if main_push_runs else []
+    unique_push_befores = match_push_events_bidirectional(main_push_runs, push_events)
 
     pr_cache = {}
     raw_ci_runs = []
@@ -1325,17 +1490,20 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
     needed_keys = set()
     uncertain_retry = False
 
-    for run in ci_list:
+    for run in [*ci_list, *lookback_runs]:
         created = ci_usage.timestamp(run["created_at"])
-        if not start_dt <= created < end_dt:
+        is_lookback = created < start_dt
+        if not is_lookback and not (start_dt <= created < end_dt):
             continue
         rid = ci_usage.number(run["id"])
         max_attempt = ci_usage.number(run.get("run_attempt", 1))
         prs = [p["number"] for p in run.get("pull_requests", [])
                if isinstance(p, dict) and isinstance(p.get("number"), int)]
         pr_num = prs[0] if len(prs) == 1 else None
-        revision = fetch_revision_gh(repo, run, push_events_by_head, pr_cache, runner=runner)
-        if pr_num is not None and isinstance(pr_cache.get(pr_num), dict):
+        revision = None if is_lookback else fetch_revision_gh(
+            repo, run, unique_push_befores, pr_cache, runner=runner
+        )
+        if not is_lookback and pr_num is not None and isinstance(pr_cache.get(pr_num), dict):
             pr_meta = pr_cache[pr_num]
             seen_prs[pr_num] = {
                 "repository": repo,
@@ -1343,14 +1511,15 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                 "state": pr_meta.get("state"),
                 "merged_at": pr_meta.get("merged_at"),
             }
-        pkey = baseline_pair_key(
-            {"event": run.get("event"), "head_branch": run.get("head_branch"), "pr": pr_num},
-            run["head_sha"],
-        )
-        if pkey is not None:
-            needed_keys.add(pkey)
+        if not is_lookback:
+            pkey = baseline_pair_key(
+                {"event": run.get("event"), "head_branch": run.get("head_branch"), "pr": pr_num},
+                run["head_sha"],
+            )
+            if pkey is not None:
+                needed_keys.add(pkey)
 
-        first_created_dt = None
+        prev_state = None
         for attempt_num in range(1, max_attempt + 1):
             att_meta = gh_api_get(
                 f"repos/{repo}/actions/runs/{rid}/attempts/{attempt_num}", runner=runner
@@ -1365,13 +1534,18 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
             ]
             if jobs_truncated and pages:
                 pages[-1]["total_count"] = None
-            if attempt_num == 1:
-                first_created_dt = parse_ts(att_meta.get("created_at"))
             att_req, retry_uncertain = resolve_attempt_requested_at(
-                attempt_num, att_meta, first_created_dt, pages
+                attempt_num, att_meta, prev_state, pages
             )
             if retry_uncertain:
                 uncertain_retry = True
+            prev_state = (
+                parse_ts(att_req) or parse_ts(att_meta.get("created_at")),
+                parse_ts(att_meta.get("run_started_at")),
+                attempt_max_job_dt(pages),
+            )
+            if is_lookback and attempt_num == 1:
+                continue
             raw_ci_runs.append({
                 "run_id": rid,
                 "run_attempt": attempt_num,
@@ -1388,28 +1562,21 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                 "revision": revision,
             })
 
-    # Always discover standalone Web runs across auto, baseline, and routed regimes
-    # so manually dispatched or pre-routing Web execution is never silently dropped.
-    web_wf_meta = None
+    web_wf_meta, web_inventory_status = resolve_web_workflow_gh(repo, web_workflow, runner=runner)
     raw_web_runs = []
     web_truncated = False
-    if web_workflow:
-        try:
-            web_wf_meta = gh_api_get(
-                f"repos/{repo}/actions/workflows/{quote(web_workflow, safe='')}", runner=runner
-            )
-        except CollectionError as error:
-            if regime in ("auto", "routed") and error.code == 404:
-                web_wf_meta = None
-            else:
-                raise
 
     if web_wf_meta is not None:
-        if regime in ("auto", "baseline"):
-            w_start = format_utc(start_dt - timedelta(seconds=WEB_PAIR_MARGIN_S))
-            w_end = format_utc(end_dt + timedelta(seconds=WEB_PAIR_MARGIN_S))
-        else:
-            w_start, w_end = start_str, end_str
+        lookback_s = max(
+            WEB_PAIR_MARGIN_S if regime in ("auto", "baseline") else 0,
+            retry_lookback_hours * 3600,
+        )
+        w_start = format_utc(start_dt - timedelta(seconds=lookback_s)) if lookback_s else start_str
+        w_end = (
+            format_utc(end_dt + timedelta(seconds=WEB_PAIR_MARGIN_S))
+            if regime in ("auto", "baseline")
+            else end_str
+        )
         w_query = f"created={quote(f'{w_start}..{w_end}', safe=':.-')}"
         if event:
             w_query += f"&event={quote(event, safe='')}"
@@ -1420,7 +1587,6 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
             "workflow_runs", runner=runner, max_pages=10,
         )
         for wrun in web_list:
-            # Skip reusable workflow_call runs if ever returned; their jobs live inside CI.
             if wrun.get("event") == "workflow_call":
                 continue
             w_prs = [p["number"] for p in wrun.get("pull_requests", [])
@@ -1431,11 +1597,18 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                 wrun["head_sha"],
             )
             created = ci_usage.timestamp(wrun["created_at"])
-            if wkey not in needed_keys and not (start_dt <= created < end_dt):
+            updated = parse_ts(wrun.get("updated_at"))
+            w_max_attempt = ci_usage.number(wrun.get("run_attempt", 1))
+            is_web_lookback = (
+                retry_lookback_hours > 0
+                and created < start_dt
+                and w_max_attempt > 1
+                and (updated is None or updated >= start_dt)
+            )
+            if wkey not in needed_keys and not (start_dt <= created < end_dt) and not is_web_lookback:
                 continue
             wid = ci_usage.number(wrun["id"])
-            w_max_attempt = ci_usage.number(wrun.get("run_attempt", 1))
-            w_first_created_dt = None
+            w_prev_state = None
             for attempt_num in range(1, w_max_attempt + 1):
                 att_meta = gh_api_get(
                     f"repos/{repo}/actions/runs/{wid}/attempts/{attempt_num}", runner=runner
@@ -1450,13 +1623,18 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                 ]
                 if jobs_truncated and pages:
                     pages[-1]["total_count"] = None
-                if attempt_num == 1:
-                    w_first_created_dt = parse_ts(att_meta.get("created_at"))
                 att_req, retry_uncertain = resolve_attempt_requested_at(
-                    attempt_num, att_meta, w_first_created_dt, pages
+                    attempt_num, att_meta, w_prev_state, pages
                 )
                 if retry_uncertain:
                     uncertain_retry = True
+                w_prev_state = (
+                    parse_ts(att_req) or parse_ts(att_meta.get("created_at")),
+                    parse_ts(att_meta.get("run_started_at")),
+                    attempt_max_job_dt(pages),
+                )
+                if is_web_lookback and attempt_num == 1 and wkey not in needed_keys:
+                    continue
                 raw_web_runs.append({
                     "run_id": wid,
                     "run_attempt": attempt_num,
@@ -1472,13 +1650,29 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                     "pages": pages,
                 })
 
+    inventory_scope = (
+        f"created_in_window_plus_{retry_lookback_hours}h_retry_lookback"
+        if retry_lookback_hours > 0
+        else "created_in_window_only"
+    )
+    complete = not (
+        ci_truncated
+        or lookback_truncated
+        or web_truncated
+        or uncertain_retry
+        or web_inventory_status != "resolved"
+    )
+
     return {
         "format": RAW_FORMAT,
         "repository": repo,
         "start": start_str,
         "end": end_str,
         "regime": regime,
-        "complete": not (ci_truncated or web_truncated or uncertain_retry),
+        "complete": complete,
+        "inventory_scope": inventory_scope,
+        "retry_lookback_hours": retry_lookback_hours,
+        "web_inventory_status": web_inventory_status,
         "synthetic": False,
         "ci_workflow": {
             "id": ci_wf_meta["id"],
@@ -1501,6 +1695,10 @@ def print_collector_summary(label_name, annotated):
     source = "SYNTHETIC FIXTURE (not observed savings)" if info["synthetic"] else "collected window"
     print(f"{label_name} collector [{info['effective_regime']}, {source}]: "
           f"{len(info['runs'])} CI attempts in [{annotated['start']}, {annotated['end']})")
+    if info.get("inventory_scope"):
+        print(f"  Inventory scope: {info['inventory_scope']} "
+              f"(web_inventory={info.get('web_inventory_status', 'unknown')}; "
+              "retries of runs created before the lookback boundary are outside GitHub's created= filter)")
     for run in info["runs"]:
         parts = [f"run {run['run_id']}/{run['run_attempt']}",
                  f"regime={run['detected_regime']}"]
@@ -1552,6 +1750,8 @@ def main():
                         help="CI workflow filename for --gh (default: ci.yml)")
     parser.add_argument("--web-workflow", default="web.yml",
                         help="companion/standalone Web workflow filename for --gh (default: web.yml)")
+    parser.add_argument("--retry-lookback-hours", type=int, default=0,
+                        help="hours before --start to scan for in-window retries of older runs (default: 0)")
     parser.add_argument("--allow-private", action="store_true",
                         help="allow reading a non-public repo (keep local exports out of git)")
     parser.add_argument("--save-raw", type=Path,
@@ -1567,6 +1767,8 @@ def main():
 
     if args.min_samples < 1:
         parser.error("minimum samples must be at least 1")
+    if args.retry_lookback_hours < 0:
+        parser.error("retry lookback hours must be at least 0")
 
     def load_json(path):
         return json.loads(path.read_text(encoding="utf-8"))
@@ -1620,6 +1822,7 @@ def main():
             web_workflow=args.web_workflow,
             event=args.event,
             branch=args.branch,
+            retry_lookback_hours=args.retry_lookback_hours,
             allow_private=args.allow_private,
         )
         if args.save_raw:

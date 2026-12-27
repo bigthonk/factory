@@ -245,6 +245,35 @@ class CollectTests(unittest.TestCase):
         self.assertIn("unverified_pr_merge_snapshot", self.audit_for(ann, 3005)["holdouts"])
         self.assertIsNone(ann["attempts"][0]["workflow_version"])
 
+        # 7. B2: Null/missing base_sha + [null, head_sha] merge_parents and absent revision.pr held out.
+        raw = copy.deepcopy(self.after_raw)
+        ui_pr = copy.deepcopy(raw["ci_runs"][1])  # successful UI run 3002
+        ui_pr.update(event="pull_request", pr=88, ref="refs/pull/88/merge")
+        ui_pr["revision"].update(
+            source="pull_request", pr=88, base_sha=None,
+            merge_parents=[None, ui_pr["head_sha"]],
+        )
+        raw["ci_runs"] = [ui_pr]
+        ann = collect.annotate_export(raw)
+        self.assertIn("missing_or_invalid_pr_base", self.audit_for(ann, 3002)["holdouts"])
+        self.assertIsNone(ann["attempts"][0]["workflow_version"])
+
+        ui_pr2 = copy.deepcopy(raw["ci_runs"][0])
+        ui_pr2["revision"]["base_sha"] = "a" * 40
+        ui_pr2["revision"]["merge_parents"] = [None, ui_pr2["head_sha"]]
+        raw["ci_runs"] = [ui_pr2]
+        ann2 = collect.annotate_export(raw)
+        self.assertIn("mismatched_merge_parent", self.audit_for(ann2, 3002)["holdouts"])
+        self.assertIsNone(ann2["attempts"][0]["workflow_version"])
+
+        ui_pr3 = copy.deepcopy(ui_pr2)
+        ui_pr3["revision"]["merge_parents"] = ["a" * 40, ui_pr3["head_sha"]]
+        del ui_pr3["revision"]["pr"]
+        raw["ci_runs"] = [ui_pr3]
+        ann3 = collect.annotate_export(raw)
+        self.assertIn("mismatched_revision_pr", self.audit_for(ann3, 3002)["holdouts"])
+        self.assertIsNone(ann3["attempts"][0]["workflow_version"])
+
     def test_job_ownership_validation_rejects_foreign_and_null_fields(self):
         # Routed CI job with mismatched OR explicitly null run_id, run_attempt, or head_sha (B4, S2).
         for field, bad_value in (
@@ -294,8 +323,22 @@ class CollectTests(unittest.TestCase):
 
         conflict_raw = copy.deepcopy(dup_raw)
         conflict_raw["web_runs"][-1]["conclusion"] = "failure"
-        with self.assertRaisesRegex(collect.CollectionError, "conflicting standalone Web"):
+        with self.assertRaisesRegex(collect.CollectionError, "conflicting Web attempt"):
             collect.annotate_export(conflict_raw)
+
+        # B3: Conflicting paired Web run_id across different SHAs rejected BEFORE pairing.
+        paired_conflict = copy.deepcopy(self.before_raw)
+        paired_conflict["web_runs"][1]["run_id"] = 2001  # same run_id as web_runs[0], different SHA
+        with self.assertRaisesRegex(collect.CollectionError, "conflicting Web run metadata"):
+            collect.annotate_export(paired_conflict)
+
+        # B3: Identical CI replay deduplicates cleanly; conflicting CI replay is rejected.
+        ci_dup = copy.deepcopy(self.before_raw)
+        ci_dup["ci_runs"].append(copy.deepcopy(ci_dup["ci_runs"][0]))
+        self.assertEqual(len(collect.annotate_export(ci_dup)["attempts"]), 4)
+        ci_dup["ci_runs"][-1]["conclusion"] = "failure"
+        with self.assertRaisesRegex(collect.CollectionError, "conflicting CI attempt"):
+            collect.annotate_export(ci_dup)
 
         # 3. Add Web retry (run 2001 attempt 2) with a cancelled 90s job.
         raw = copy.deepcopy(self.before_raw)
@@ -371,6 +414,17 @@ class CollectTests(unittest.TestCase):
         self.assertIn("unrelated_trigger_time", self.audit_for(ann, 1001)["holdouts"])
         self.assertIsNone(ann["attempts"][0]["workflow_version"])
         self.assertEqual(ci_usage.report(ann)["total"]["runner_s"], 1840 + 1600)
+
+        # 4. S1: Web jobs predating Web's own request (00:10:50 vs 00:10:10) held out
+        # even when CI request (00:10:00) is earlier and within 60s proximity.
+        raw = copy.deepcopy(self.before_raw)
+        raw["ci_runs"] = [copy.deepcopy(raw["ci_runs"][0])]
+        raw["web_runs"] = [copy.deepcopy(raw["web_runs"][0])]
+        raw["web_runs"][0]["requested_at"] = "2025-02-01T00:10:50Z"
+        ann = collect.annotate_export(raw)
+        self.assertIn("job_predates_source_request", self.audit_for(ann, 1001)["holdouts"])
+        self.assertIsNone(ann["attempts"][0]["workflow_version"])
+        self.assertEqual(ci_usage.report(ann)["total"]["runner_s"], 3440)
 
     def test_baseline_window_boundary_checked_before_merging_web(self):
         raw = copy.deepcopy(self.before_raw)
@@ -480,6 +534,58 @@ class CollectTests(unittest.TestCase):
         )
         self.assertEqual(group_3001["after"]["eligible"], 0)
         self.assertEqual(group_3001["after"]["attempts"][0]["classifier_s"], 15)
+
+    def test_partial_routed_retry_and_individually_mixed_run_classifier(self):
+        # S5: Partial routed retry with only install scripts in auto window must NOT
+        # turn an otherwise routed window mixed.
+        raw = copy.deepcopy(self.after_raw)
+        raw["regime"] = "auto"
+        raw["ci_runs"] = [copy.deepcopy(raw["ci_runs"][0])]  # editorial 3001/1
+        retry = copy.deepcopy(raw["ci_runs"][0])
+        retry["run_attempt"] = 2
+        retry["requested_at"] = "2025-02-02T00:30:00Z"
+        retry["pages"] = [{
+            "total_count": 1,
+            "jobs": [{
+                "id": 300199,
+                "name": "install scripts (shellcheck)",
+                "status": "completed",
+                "conclusion": "success",
+                "created_at": "2025-02-02T00:30:00Z",
+                "started_at": "2025-02-02T00:30:05Z",
+                "completed_at": "2025-02-02T00:30:15Z",
+            }],
+        }]
+        raw["ci_runs"].append(retry)
+        ann = collect.annotate_export(raw)
+        self.assertEqual(ann["collector"]["effective_regime"], "routed")
+        self.assertEqual(ann["attempts"][0]["workflow_version"], collect.WORKFLOW_VERSION)
+        self.assertEqual(ann["collector"]["runs"][0]["holdouts"], [])
+        self.assertEqual(ann["collector"]["runs"][1]["detected_regime"], "routed")
+
+        # S6: Individually mixed run (routed 3001 + baseline web (checks)) is excluded
+        # from means while preserving its observed 15s CI scope classifier execution.
+        mixed = copy.deepcopy(self.after_raw)
+        mixed["regime"] = "auto"
+        run = copy.deepcopy(mixed["ci_runs"][0])
+        run["pages"][0]["jobs"].append({
+            "id": 300198,
+            "name": "web (checks)",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": "2025-02-02T00:10:20Z",
+            "started_at": "2025-02-02T00:10:20Z",
+            "completed_at": "2025-02-02T00:11:20Z",
+        })
+        run["pages"][0]["total_count"] += 1
+        mixed["ci_runs"] = [run]
+        ann_m = collect.annotate_export(mixed)
+        self.assertEqual(ann_m["collector"]["runs"][0]["detected_regime"], "mixed")
+        self.assertEqual(ann_m["attempts"][0]["classifier_jobs"], [collect.CLASSIFIER_JOB])
+        comp_m = ci_usage.compare(collect.annotate_export(self.before_raw), ann_m)
+        mixed_group = next(g for g in comp_m["groups"] if g["after"]["attempts"])
+        self.assertEqual(mixed_group["after"]["eligible"], 0)
+        self.assertEqual(mixed_group["after"]["attempts"][0]["classifier_s"], 15)
 
     def test_missing_or_truncated_or_stale_revision_held_out(self):
         sha = self.after_raw["ci_runs"][0]["head_sha"]
@@ -722,6 +828,53 @@ class CollectTests(unittest.TestCase):
         self.assertFalse(ann["collector"]["runs"][0]["classifier_fallback"])
         self.assertEqual(ann["collector"]["runs"][0]["holdouts"], [])
 
+        # B1 inverse: ONE PushEvent matching TWO distinct main push runs (10:00 and 10:01)
+        # on same head SHA -> BOTH runs held out as unverified_push_range.
+        responses["repos/sample/public/actions/workflows/457391709/runs"
+                  "?created=2025-02-02T00:00:00Z..2025-02-02T04:00:00Z&per_page=100&page=1"] = {
+            "total_count": 2,
+            "workflow_runs": [
+                {"id": 3003, "run_attempt": 1, "event": "push", "head_branch": "main",
+                 "head_sha": sha_c, "created_at": "2025-02-02T00:50:00Z", "pull_requests": []},
+                {"id": 3008, "run_attempt": 1, "event": "push", "head_branch": "main",
+                 "head_sha": sha_c, "created_at": "2025-02-02T00:51:00Z", "pull_requests": []},
+            ],
+        }
+        responses["repos/sample/public/actions/runs/3008/attempts/1"] = {
+            "id": 3008, "name": "CI", "created_at": "2025-02-02T00:51:00Z",
+            "status": "completed", "conclusion": "success",
+        }
+        raw_jobs_2 = copy.deepcopy(raw_jobs)
+        for j in raw_jobs_2:
+            j["id"] += 1000
+        responses["repos/sample/public/actions/runs/3008/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": len(raw_jobs_2), "jobs": raw_jobs_2,
+        }
+        responses["repos/sample/public/events?per_page=100&page=1"] = [
+            {"id": "ev2", "type": "PushEvent", "created_at": "2025-02-02T00:50:00Z",
+             "payload": {"ref": "refs/heads/main", "before": sha_a, "head": sha_c}},
+        ]
+        raw_one_ev = collect.collect_gh(
+            "sample/public", "2025-02-02T00:00:00Z", "2025-02-02T04:00:00Z",
+            regime="routed", runner=mock_runner,
+        )
+        ann_one_ev = collect.annotate_export(raw_one_ev)
+        self.assertEqual(len(ann_one_ev["attempts"]), 2)
+        for idx in (0, 1):
+            self.assertIn("unverified_push_range", ann_one_ev["collector"]["runs"][idx]["holdouts"])
+            self.assertIsNone(ann_one_ev["attempts"][idx]["workflow_version"])
+
+        # Restore single-run response for remaining subtests.
+        responses["repos/sample/public/actions/workflows/457391709/runs"
+                  "?created=2025-02-02T00:00:00Z..2025-02-02T04:00:00Z&per_page=100&page=1"] = {
+            "total_count": 1,
+            "workflow_runs": [{
+                "id": 3003, "run_attempt": 1, "event": "push", "head_branch": "main",
+                "head_sha": sha_c, "created_at": run_obj["requested_at"],
+                "pull_requests": [],
+            }],
+        }
+
         # Repeated PushEvents for same head SHA within matching window -> ambiguous -> held out (B1).
         responses["repos/sample/public/events?per_page=100&page=1"] = [
             {"id": "ev2", "type": "PushEvent", "created_at": "2025-02-02T00:49:55Z",
@@ -848,16 +1001,17 @@ class CollectTests(unittest.TestCase):
             },
             "repos/sample/public/actions/runs/3001/attempts/1": {
                 "id": 3001, "name": "CI", "created_at": run_obj["requested_at"],
-                "run_started_at": run_obj["requested_at"],
+                "run_started_at": "2025-02-02T00:10:05Z",
                 "status": "completed", "conclusion": "success",
             },
             "repos/sample/public/actions/runs/3001/attempts/1/jobs?per_page=100&page=1": {
                 "total_count": len(raw_jobs), "jobs": raw_jobs,
             },
-            # Attempt 2 keeps original created_at=00:10, but run_started_at & job are at 05:00 (after end=04:00).
+            # S2: Attempt 2 retains BOTH attempt-1 created_at (00:10:00) AND run_started_at (00:10:05),
+            # while its actual jobs are created at 05:00:00 (after window end 04:00:00).
             "repos/sample/public/actions/runs/3001/attempts/2": {
                 "id": 3001, "name": "CI", "created_at": run_obj["requested_at"],
-                "run_started_at": "2025-02-02T05:00:00Z",
+                "run_started_at": "2025-02-02T00:10:05Z",
                 "status": "completed", "conclusion": "success",
             },
             "repos/sample/public/actions/runs/3001/attempts/2/jobs?per_page=100&page=1": {
@@ -916,6 +1070,117 @@ class CollectTests(unittest.TestCase):
             regime="routed", runner=mock_runner,
         )
         self.assertFalse(raw_unc["complete"])
+        self.assertEqual(raw_unc["inventory_scope"], "created_in_window_only")
+
+    def test_gh_retry_lookback_and_web_workflow_404_fallback_or_incomplete(self):
+        # S3: Pre-window run created at 23:55 and retried at 00:15 is discovered when
+        # retry_lookback_hours=1, and S4: renamed Web workflow resolved via /actions/workflows
+        # OR missing/empty Web workflow forces complete=False & web_inventory_status="unavailable".
+        web_jobs = copy.deepcopy(self.before_raw["web_runs"][0]["pages"][0]["jobs"])
+        responses = {
+            "repos/sample/public": {"private": False, "visibility": "public"},
+            "repos/sample/public/actions/workflows/ci.yml": {"id": 457391709, "name": "CI"},
+            "repos/sample/public/actions/workflows/457391709/runs"
+            "?created=2025-02-02T00:00:00Z..2025-02-02T04:00:00Z&per_page=100&page=1": {
+                "total_count": 0, "workflow_runs": [],
+            },
+            "repos/sample/public/actions/workflows/457391709/runs"
+            "?created=2025-02-01T23:00:00Z..2025-02-02T00:00:00Z&per_page=100&page=1": {
+                "total_count": 1,
+                "workflow_runs": [{
+                    "id": 2995, "run_attempt": 2, "event": "push", "head_branch": "main",
+                    "head_sha": "a" * 40, "created_at": "2025-02-01T23:55:00Z",
+                    "updated_at": "2025-02-02T00:20:00Z", "pull_requests": [],
+                }],
+            },
+            "repos/sample/public/actions/runs/2995/attempts/1": {
+                "id": 2995, "name": "CI", "created_at": "2025-02-01T23:55:00Z",
+                "run_started_at": "2025-02-01T23:55:05Z",
+                "status": "completed", "conclusion": "failure",
+            },
+            "repos/sample/public/actions/runs/2995/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 1,
+                "jobs": [{
+                    "id": 29951, "name": "CI scope", "status": "completed", "conclusion": "failure",
+                    "created_at": "2025-02-01T23:55:00Z", "started_at": "2025-02-01T23:55:05Z",
+                    "completed_at": "2025-02-01T23:56:00Z",
+                }],
+            },
+            "repos/sample/public/actions/runs/2995/attempts/2": {
+                "id": 2995, "name": "CI", "created_at": "2025-02-02T00:15:00Z",
+                "run_started_at": "2025-02-02T00:15:05Z",
+                "status": "completed", "conclusion": "success",
+            },
+            "repos/sample/public/actions/runs/2995/attempts/2/jobs?per_page=100&page=1": {
+                "total_count": 1,
+                "jobs": [{
+                    "id": 29952, "name": "CI scope", "status": "completed", "conclusion": "success",
+                    "created_at": "2025-02-02T00:15:00Z", "started_at": "2025-02-02T00:15:05Z",
+                    "completed_at": "2025-02-02T00:15:25Z",
+                }],
+            },
+            # web.yml returns 404, so collector lists /actions/workflows and resolves historical "Web".
+            "repos/sample/public/actions/workflows?per_page=100&page=1": {
+                "total_count": 2,
+                "workflows": [
+                    {"id": 457391709, "name": "CI", "path": ".github/workflows/ci.yml"},
+                    {"id": 466324692, "name": "Web", "path": ".github/workflows/legacy-web.yml"},
+                ],
+            },
+            "repos/sample/public/actions/workflows/466324692/runs"
+            "?created=2025-02-01T23:00:00Z..2025-02-02T04:00:00Z&per_page=100&page=1": {
+                "total_count": 1,
+                "workflow_runs": [{
+                    "id": 4002, "run_attempt": 1, "event": "workflow_dispatch",
+                    "head_branch": "main", "head_sha": "a" * 40,
+                    "created_at": "2025-02-02T01:00:00Z", "pull_requests": [],
+                }],
+            },
+            "repos/sample/public/actions/runs/4002/attempts/1": {
+                "id": 4002, "name": "Web", "created_at": "2025-02-02T01:00:00Z",
+                "status": "completed", "conclusion": "success",
+            },
+            "repos/sample/public/actions/runs/4002/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 5, "jobs": web_jobs,
+            },
+        }
+
+        def mock_runner(cmd, **kwargs):
+            ep = cmd[4]
+            if ep not in responses:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gh: Not Found (HTTP 404)")
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(responses[ep]), stderr="")
+
+        raw = collect.collect_gh(
+            "sample/public", "2025-02-02T00:00:00Z", "2025-02-02T04:00:00Z",
+            regime="routed", retry_lookback_hours=1, runner=mock_runner,
+        )
+        self.assertTrue(raw["complete"])
+        self.assertEqual(raw["inventory_scope"], "created_in_window_plus_1h_retry_lookback")
+        self.assertEqual(raw["web_inventory_status"], "resolved")
+        ann = collect.annotate_export(raw)
+        # Retry 2995/2 (20s) + historical standalone Web run 4002 (1600s) both preserved!
+        self.assertEqual(ci_usage.report(ann)["total"]["runner_s"], 20 + 1600)
+
+        # S4: When Web workflow cannot be resolved (404 and absent from /actions/workflows)
+        # OR --web-workflow "" is passed, complete MUST be False.
+        responses["repos/sample/public/actions/workflows?per_page=100&page=1"] = {
+            "total_count": 1,
+            "workflows": [{"id": 457391709, "name": "CI", "path": ".github/workflows/ci.yml"}],
+        }
+        raw_missing_web = collect.collect_gh(
+            "sample/public", "2025-02-02T00:00:00Z", "2025-02-02T04:00:00Z",
+            regime="routed", runner=mock_runner,
+        )
+        self.assertFalse(raw_missing_web["complete"])
+        self.assertEqual(raw_missing_web["web_inventory_status"], "unavailable")
+
+        raw_empty_web = collect.collect_gh(
+            "sample/public", "2025-02-02T00:00:00Z", "2025-02-02T04:00:00Z",
+            regime="routed", web_workflow="", runner=mock_runner,
+        )
+        self.assertFalse(raw_empty_web["complete"])
+        self.assertEqual(raw_empty_web["web_inventory_status"], "unavailable")
 
     def test_gh_workflow_dispatch_and_absent_runner_id_and_web_retries(self):
         run_obj = copy.deepcopy(self.after_raw["ci_runs"][3])  # workflow_dispatch
@@ -943,6 +1208,11 @@ class CollectTests(unittest.TestCase):
             },
             "repos/sample/public/actions/runs/3004/attempts/1/jobs?per_page=100&page=1": {
                 "total_count": len(raw_jobs), "jobs": raw_jobs,
+            },
+            "repos/sample/public/actions/workflows/web.yml": {"id": 466324692, "name": "Web"},
+            "repos/sample/public/actions/workflows/466324692/runs"
+            "?created=2025-02-02T00:00:00Z..2025-02-02T04:00:00Z&per_page=100&page=1": {
+                "total_count": 0, "workflow_runs": [],
             },
         }
 
@@ -1084,6 +1354,11 @@ class CollectTests(unittest.TestCase):
             },
             "repos/sample/public/actions/runs/3001/attempts/1/jobs?per_page=100&page=1": {
                 "total_count": len(raw_jobs), "jobs": raw_jobs,
+            },
+            "repos/sample/public/actions/workflows/web.yml": {"id": 466324692, "name": "Web"},
+            "repos/sample/public/actions/workflows/466324692/runs"
+            "?created=2025-02-02T00:00:00Z..2025-02-02T04:00:00Z&per_page=100&page=1": {
+                "total_count": 0, "workflow_runs": [],
             },
         }
 
