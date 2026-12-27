@@ -134,7 +134,7 @@ python3 -m metrics.verified.revalidate "$HOME/history.json" "$d/proofs.json" "$d
 )
 ```
 
-Expect the replay, verification and ownership tests to pass.
+Expect 4 replay, 59 verification and 30 ownership tests to pass.
 All **9** historical acceptances remain. Four have recorded jobs. Before
 the reruns all four pass. The current counts are as follows.
 

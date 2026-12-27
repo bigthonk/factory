@@ -77,7 +77,7 @@ def check_result(check, workflows, repo, branch, revision, landed):
     for item in history:
         end = item.get("completed_at")
         if end:
-            if last_end and end < last_end:
+            if last_end and end < last_end and "inconsistent_completion_order" not in gaps:
                 gaps.append("inconsistent_completion_order")
             last_end = end
         if item["outcome"] == "failure":

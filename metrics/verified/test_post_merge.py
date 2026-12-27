@@ -95,7 +95,7 @@ class PostMergeTests(unittest.TestCase):
         del self.validation["evidence"]
         self.assertEqual(self.row()["reason"], "missing_validation")
 
-    def test_first_recorded_validation_or_last_required_pass_whichever_is_later(self):
+    def test_late_validation_sets_confirmation_and_repeat_success_preserves_it(self):
         self.validation["recorded_at"] = "2026-01-04T00:01:00Z"
         self.plan["validations"].insert(0, dict(self.validation, id="later", recorded_at="2026-01-05T00:00:00Z"))
         self.assertEqual(self.row()["confirmation_seconds"], 86460)
@@ -140,9 +140,11 @@ class PostMergeTests(unittest.TestCase):
         self.claim["complete"] = False
         self.assertEqual(self.row()["state"], "landed")
 
-    def test_missing_attempt_and_backdated_rerun_are_gaps(self):
+    def test_missing_attempt_and_repeated_clock_reversals_report_each_gap_once(self):
         self.jobs[-1]["run_attempt"] = 10**10
         self.jobs[-1]["completed_at"] = "2026-01-03T00:03:00Z"
+        self.jobs.append(dict(self.jobs[-1], run_attempt=10**10 + 1, job_id=23,
+                              completed_at="2026-01-03T00:02:00Z"))
         row = self.row()
         self.assertEqual(row["state"], "awaiting_verification")
         self.assertEqual(row["checks"][0]["gaps"], ["missing_attempt", "inconsistent_completion_order"])
