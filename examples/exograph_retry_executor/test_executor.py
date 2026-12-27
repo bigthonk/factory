@@ -2,8 +2,10 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -261,6 +263,54 @@ class DeadlineTests(unittest.TestCase):
         self.assert_timeout(result, "attempt_charged", False)
         self.assertEqual(recover(**self.args), {"status": "incomplete"})
         self.command.assert_not_called()
+
+    def test_cli_omits_private_diagnostics(self):
+        with patch.object(sys, "argv", ["compare", "--binary", sys.executable]), \
+                patch.object(sys, "stdout", new_callable=StringIO) as output, \
+                patch.object(executor, "monotonic", side_effect=[0, 60, 0, 60]), \
+                self.assertRaises(SystemExit) as stopped:
+            runpy.run_module("examples.exograph_retry_executor", run_name="__main__")
+        self.assertEqual(stopped.exception.code, 1)
+        report = json.loads(output.getvalue())
+        for name in ("retry", "read_first"):
+            self.assertEqual(report[name]["status"], "outage")
+            self.assertNotIn("diagnostic", report[name])
+        self.command.assert_not_called()
+
+    def test_last_confirmation_before_interrupted_command_or_snapshot(self):
+        snapshot = executor.snapshot
+        for stop, expected, possible in (
+                ("init", "version_checked", False),
+                ("append_1", "initialized", False),
+                ("snapshot_2", "append_returned", True),
+                ("append_3", "refresh_verified", True),
+                ("snapshot_3", "retry_returned", True),
+                ("sync", "pre_rebuild_verified", True)):
+            with self.subTest(stop=stop):
+                fixture = Fixture()
+
+                def command(argv, **kwargs):
+                    step = argv[1]
+                    if argv[-2] == "note_append":
+                        step = f"append_{len(fixture.appends) + 1}"
+                    if step == stop:
+                        raise subprocess.TimeoutExpired(argv, 1)
+                    return fixture.command(argv, **kwargs)
+
+                def observe(home, identity):
+                    if stop == f"snapshot_{len(fixture.appends)}":
+                        raise TimeoutError
+                    return snapshot(home, identity)
+
+                self.command.side_effect = command
+                with patch.object(executor, "snapshot", observe):
+                    result = run(OFFER, binary=sys.executable, current=SOURCES,
+                                 approval=Approval(POLICY, RETRY), history=[])
+                self.assertEqual(result["reason"], "timeout")
+                self.assertEqual(result["diagnostic"], dict(last_confirmed=expected,
+                                                            may_have_executed=possible))
+                if stop == "append_3":
+                    self.assertNotIn("retry", result["evidence"])
 
     def test_deadline_before_decision_launch(self):
         result = self.expire_at_snapshot(1)

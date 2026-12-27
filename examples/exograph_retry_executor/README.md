@@ -90,8 +90,14 @@ if process creation fails. It proves neither a save nor a duplicate.
 | Last confirmed stage | May have executed | What is known |
 | --- | --- | --- |
 | `attempt_charged` | false | No command has been confirmed |
+| `version_checked` | false | The executable reported the expected version |
+| `initialized` | false | Initialization returned successfully. Setup is still unverified |
 | `seed_verified` | false or true | Only setup is verified. A timeout during the first decision append gives true |
+| `append_returned` | true | The first decision command succeeded. Its reply was discarded |
 | `append_verified` | true | The first decision was present in the note and journal |
+| `refresh_verified` | true | The fresh read matched the first save. The retry may still be uncertain |
+| `retry_returned` | true | The retry returned a response. Its receipt and storage still need checking |
+| `pre_rebuild_verified` | true | The retry or suppression was checked against storage before rebuilding |
 | `sync_verified` | true | A clean sync alone cannot establish the final count |
 | `rebuild_verified` | true | The complete read and matching physical evidence passed within budget. The reply can still time out |
 
@@ -103,15 +109,19 @@ the directory until the authorized reader finishes.
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from examples.exograph_retry_executor.executor import recover
+from examples.exograph_retry_executor.executor import Approval, RETRY, recover, run
+from experiments.proposal_intake.__main__ import OFFER, POLICY, SOURCES
 
-with TemporaryDirectory() as directory:
-    fixture = Path(directory).absolute() / "attempt"
-    approval = Approval(POLICY, RETRY)
-    result = run(OFFER, current=SOURCES, approval=approval, history=history,
-                 binary=binary, fixture=fixture)
-    if result["status"] == "outage":
-        recovered = recover(OFFER, current=SOURCES, approval=approval, fixture=fixture)
+def trial_with_recovery(binary, history):
+    with TemporaryDirectory() as directory:
+        fixture = Path(directory).absolute() / "attempt"
+        approval = Approval(POLICY, RETRY)
+        result = run(OFFER, current=SOURCES, approval=approval, history=history,
+                     binary=binary, fixture=fixture)
+        recovered = None
+        if result["status"] == "outage":
+            recovered = recover(OFFER, current=SOURCES, approval=approval, fixture=fixture)
+        return result, recovered
 ```
 
 By default there is no retained file. With this option, `run` exclusively
@@ -157,6 +167,8 @@ Only `measured` has a copy count. A timeout, unexpected version, incomplete
 read, inconsistent evidence or failed command gives `outage` without a
 conclusion. Previously checked evidence may remain. A withheld offer returns
 only a status. The comparison exits nonzero if any fixture is unmeasured.
+For a retained fixture, [recover](#inspect-an-outage-without-repeating-the-attempt)
+can report a separate measurement while the original history stays at `outage`.
 
 This proof depends on the local 0.2.0 file layout and command output. It
 trusts the executable and caller. Temporary directories do not sandbox
