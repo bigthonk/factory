@@ -14,12 +14,15 @@ python3 -m unittest discover -s scheduling/unlock
 python3 -m unittest discover -s scheduling/dependency_frontier
 python3 -m scheduling.dependency_frontier
 python3 -m scheduling.dependency_frontier scheduling/dependency_frontier/decision_review.json --repo demo/product
+python3 -m scheduling.dependency_frontier scheduling/dependency_frontier/branches.json --repo demo/product --evidence scheduling/dependency_frontier/acceptance.json
 )
 ```
 
 [The fixture](decision_review.json) models the public #1075–#1080 scenario
 with invented names, intermediate roles, constraints and observations.
-[The tests](test_frontier.py) advance it one verified landing at a time.
+[The original tests](test_frontier.py) advance it one landing at a time.
+In this table, verified means the dispatcher lists the issue in `completed`.
+The optional acceptance check below applies an additional requirement.
 
 | Observed progress | Roots | Distinct downstream | Ready immediately after finishing a root |
 | --- | --- | ---: | --- |
@@ -68,6 +71,60 @@ incomplete declaration leaves the affected branch out of the counts.
 `unknown: true` means the report is partial. An empty root map then means
 no *confirmed* roots. Invalid structures, duplicate JSON keys and duplicate
 queue IDs exit 2. Valid reports including partial ones exit 0.
+
+## Check a landed prerequisite against the requested outcome
+
+Add `--evidence` to each pass or call
+[`reconcile(snapshot, evidence, repositories)`](evidence.py). Without it the
+frontier still trusts the original dispatcher completions. With it, a
+landed issue only counts as complete if the dispatcher also lists it and
+every mandatory condition passes at the requested revision. A missing
+declaration blocks that landing, even for a predecessor outside the queue.
+Reopened issues with conflicting completions still require reconciliation.
+
+The last command above combines [two branches](branches.json) with a
+[synthetic acceptance history](acceptance.json). Both branches require
+the verdict service. Its landing and dispatcher entry remain in place
+throughout. [The replay test](test_evidence.py) advances the target revision
+and the visible history together.
+
+| Revision | Evidence for the service | Eligible branches |
+| --- | --- | --- |
+| r1 | Recording passed, replay result missing | None, report partial |
+| r2 | Recording and replay both passed | UI and replay |
+| r3 | Recording passed, replay reverted | None, known reversal |
+
+Prepare two local maps keyed by authorized issue ID. Use the same access
+boundary and observation time as the queue. An out-of-scope entry in
+either map invalidates the file, even if the issue is absent from the queue.
+
+- In `requirements`, pin `revision` to the intended integrated product
+  revision and list distinct `mandatory` condition IDs from the agreed
+  acceptance criteria. At least one is required. Use lowercase letters,
+  digits, dots, underscores and hyphens for revision and condition IDs,
+  starting with a letter or digit.
+- In `history`, supply one row per observed revision, oldest first.
+  Combine results for the same revision before export. The last row must
+  match the pin. Its `results` map records `passed`, `failed`, `reverted`
+  or `superseded` per condition. Only mandatory IDs count. After a partial
+  replacement, explicitly reverify every required condition on the new
+  revision. Earlier passes never fill gaps.
+- Use `null` for an unavailable map or issue entry. An empty history,
+  omitted result or null result leaves the corresponding evidence unknown.
+  A failure, reversal or supersession is a known reason to withhold credit.
+
+Inspect `acceptance` by issue. Compare `revision` with `latest_revision`
+and read each condition's latest `result` alongside its most recent
+non-null `previous` observation. A revision mismatch leaves verification
+unknown even when the observed results all passed. `verified` describes
+the acceptance evidence alone. `completed` indicates credit in this pass
+and is null when the completion source is unavailable. Check `unknowns`
+and the report's `missing_sources` before interpreting a withheld completion.
+
+This adapter cannot authenticate a result, infer revision order or ancestry,
+detect an omitted revert, or decide which criteria are mandatory. The caller
+must check those facts and refresh the evidence after changes. It reads no
+titles, writes no tickets and changes no shared exports.
 
 ## Reading the results
 

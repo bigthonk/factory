@@ -1,0 +1,15 @@
+{
+  "requirements": {
+    "demo/product#1077": {
+      "revision": "r3",
+      "mandatory": ["record-verdict", "replay-verdict"]
+    }
+  },
+  "history": {
+    "demo/product#1077": [
+      {"revision": "r1", "results": {"record-verdict": "passed"}},
+      {"revision": "r2", "results": {"record-verdict": "passed", "replay-verdict": "passed"}},
+      {"revision": "r3", "results": {"record-verdict": "passed", "replay-verdict": "reverted"}}
+    ]
+  }
+}

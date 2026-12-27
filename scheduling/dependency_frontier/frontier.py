@@ -96,7 +96,10 @@ def _constraints(task, status, held, completed):
 
 def frontier(snapshot, repositories):
     """Return known roots and blockers, without changing or ordering the queue."""
-    allowed, held, completed, outcomes, tasks = _load(snapshot, repositories)
+    return _report(snapshot, *_load(snapshot, repositories))
+
+
+def _report(snapshot, allowed, held, completed, outcomes, tasks):
     missing = sorted(name for name, value in snapshot.items() if value is None)
     if snapshot["queue"] is None:
         return dict(unknown=True, missing_sources=missing, roots=None, issues=None,
