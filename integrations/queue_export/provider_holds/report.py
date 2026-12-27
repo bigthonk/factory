@@ -118,7 +118,8 @@ def _issue(claims, candidate, evidence, ready, exclusion, current, scope_conflic
         ownership = "unclaimed"
     return dict(outcome=outcome, ownership=ownership, sources=sorted(sources),
                 attempts=sorted(resumes | leases), decisions=sorted(reasons),
-                conflicts=sorted(conflicts), structural=exclusion and exclusion["reasons"])
+                conflicts=sorted(conflicts),
+                structural=exclusion["reasons"] if exclusion and not ready else None)
 
 
 def report(snapshot, scan, minute):
@@ -174,5 +175,5 @@ def report(snapshot, scan, minute):
         results[repo] = dict(totals=totals, issues=rows, outside_queue=external,
                              inventory_gaps=records["unknown"], problems=records["problems"])
     return dict(minute=minute, observed=snapshot.observed, gaps=gaps,
-                scan_has_gaps=scan and bool(scan["gaps"]),
+                scan_has_gaps=scan is None or bool(scan["gaps"]),
                 scan=None if scan is None else scan["stop"], current=current, projects=results)

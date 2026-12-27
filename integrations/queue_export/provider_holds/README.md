@@ -78,6 +78,10 @@ two breakdowns. **Do not add the breakdowns together.**
   `unclaimed_quota_hold`. Only a matching `eligible` new build selected by
   that pass is `executable_now`. This is a preview under the supplied
   slot and budget limits. Recheck before starting anything.
+  The structural preview can mark individually ready alternatives
+  `incompatible` in its hypothetical batch. Refill can still select the
+  second alternative when the first is held. Only the actual pass
+  establishes `does_not_fit` for that combination.
 - An active assignment or resume witness stays `reserved_for_resume`
   even if the lease and candidate disagree, the scan stopped early or
   capacity returned. This protects an attempt without certifying that
@@ -96,7 +100,8 @@ Use `None` for a missing scan or unavailable source, and empty collections
 only for verified absence. Missing, partial, future or stale queue data
 gives null totals. Available rows still show evidence. Inventory uses
 refill's three-minute freshness limit. The controls must match the report
-minute. Check `problems`, `inventory_gaps`, `gaps` and `scan_has_gaps`.
+minute. Check `problems`, `inventory_gaps` and `gaps`. A missing scan
+or a pass reporting input gaps sets `scan_has_gaps` to true.
 Refill stops across the shared pass on coverage gaps. `current` indicates
 usable pass coverage, even if some decisions are unknown or unscanned.
 Malformed inputs and duplicate candidate identities fail validation.

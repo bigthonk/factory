@@ -4,8 +4,10 @@ from dataclasses import replace
 import json
 import unittest
 
+from integrations.queue_export.export import export
 from scheduling.refill.intake import refill
 from scheduling.refill.quota_replay import fixture
+from scheduling.refill.report import preview
 from scheduling.resume_gate.gate import Reading
 
 from integrations.queue_export.provider_holds.example import example
@@ -115,10 +117,32 @@ class ProviderHolds(unittest.TestCase):
 
     def test_missing_scan_and_truncated_pass(self):
         for scan in (None, refill(self.snapshot, 60, {}.get, limit=0)):
-            projects = report(self.snapshot, scan, 60)["projects"]
+            result = report(self.snapshot, scan, 60)
+            self.assertIs(result["scan_has_gaps"], scan is None)
+            projects = result["projects"]
             self.assertEqual(projects[APPLE]["issues"]["1"]["attempts"], ["workspace"])
             self.assertEqual(projects[BERRY]["totals"]["outcomes"]["unknown"], 4)
             self.assertEqual(projects[BERRY]["issues"]["2"]["decisions"], [])
+
+    def test_batch_overlap_depends_on_actual_refill_selections(self):
+        self.berry["dispatcher"]["data"]["tasks"][2]["writes"] = ["parts/0"]
+        data, _ = export(self.snapshot.bundle, 60)
+        stock = preview(data, 60)["projects"][BERRY]["inventory"]
+        self.assertIn("3", stock["ready_issues"])
+        self.assertEqual(stock["excluded"]["3"]["category"], "incompatible")
+        for state, decision, outcome in (("available", "does_not_fit", "blocked"),
+                                         ("quota_exhausted", "eligible", "executable_now")):
+            def check(scope):
+                status = state if scope == self.snapshot.backlog[0].scope else "available"
+                return Reading(scope, 60, status, True)
+
+            self.scan = refill(self.snapshot, 60, check)
+            row = self.projects()[BERRY]["issues"]["3"]
+            self.assertEqual(row["decisions"], [decision])
+            self.assertEqual(row["outcome"], outcome)
+            self.assertIsNone(row["structural"])
+            self.scan = refill(self.snapshot, 60, check, limit=3)
+            self.assertEqual(self.projects()[BERRY]["issues"]["3"]["outcome"], "unknown")
 
     def test_stale_future_and_missing_control_data(self):
         for changes in (dict(observed=59), dict(observed=61), dict(resumes=None),
