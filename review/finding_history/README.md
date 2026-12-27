@@ -94,3 +94,89 @@ cannot prove command equivalence or infer aliases from wording or paths.
 It never executes evidence, reads other repositories or contacts a service.
 Malformed input, conflicting IDs and ambiguous aliases exit 2 without a
 partial report. An incomplete review must still be a valid JSON record.
+
+## Export a held review
+
+At the five-review limit, use the original JSON Lines history from step 1
+above. The brief alone lacks the actors, check events and evidence. The
+exporter reuses the ledger's validated events, including canonical IDs,
+filtered negative repeats and supported fixes. It calls the existing
+[held router](../README.md#finish-a-held-change) in memory. No service,
+approval, command execution or additional review is involved.
+
+1. From the same authorized source, supply a separate JSON record like
+   [the metadata sample](fixtures/pr118_metadata.json). Pin one issue,
+   its latest head and each revision and author in order. For each review
+   in order, confirm its event ID, one-based round, reviewer, revision
+   and boolean `verdict_complete`. Use the same opaque actor labels in
+   both files. Include partial reviews and failed checks. Exact
+   redeliveries count once.
+2. For a real review, work locally in a private directory outside the
+   repository. De-identify IDs and actors consistently before use. Set
+   `"access_boundary":{"source":"local","target":"local","redacted":true}`.
+   This replaces actors, claims, paths, reasons, commands and observations
+   with per-export labels, preserving identity and equality checks. IDs,
+   minutes, relationships and outcomes remain visible. Keep all files and
+   output inside the original access boundary. Only public synthetic
+   fixtures may use the sample's unmasked boundary. The tool checks
+   declarations but cannot authenticate sources, detect mislabeled data,
+   recover omissions or verify the actual diff.
+3. Run `python3 -m review.finding_history.export HISTORY METADATA`.
+   The first JSON line lists held facts, missing or conflicting fields and
+   next inputs before routing. Obtain any missing fifth verdict and explicit
+   findings list from the original reviewer record. Only a ledger verdict
+   with a list and matching completion pin maps to the router's `complete`.
+   An empty list records zero findings. A missing verdict leaves fixes
+   unconfirmed. Never infer one from a PR, checks or the pin alone.
+4. If routed, the second line gives the recommendation and current open
+   IDs. To save the exact input for `python3 review/route.py --held HEAD FILE`,
+   add `--output FILE` with a new local filename. Redacted commands and paths
+   are comparison labels only. Consult the authorized originals for repairs.
+   Exit 0 reports a recommendation, 1 holds for gaps or escalation, and 2
+   means invalid or inaccessible inputs or output. Keep the hold on errors.
+5. Add actual subsequent events with `--follow-up FILE`. Supply one
+   independent disposition tied to the fifth event and held revision,
+   with a reason and evidence per open blocking ID. Include paths and
+   command per upheld repair. Use canonical IDs throughout the repair
+   and verification. Update the revision pins and head after a repair.
+   The router checks the repair, verification and head checks. Missing
+   checks and failed checks remain distinct.
+
+### Replay the journal hold
+
+[PR #118](https://github.com/bigthonk/factory/pull/118) describes B1,
+a final journal write that can report success with zero updated rows,
+and S1–S4. The fixtures simulate those failures. All events, identities,
+evidence, verdicts and follow-ups are fictional. The earlier rounds are
+abbreviated. The public description cannot establish an authenticated
+fifth verdict or supply an independent disposition.
+
+From the repository root, try the missing verdict first, then the
+separate complete simulation. Each follow-up file includes the preceding
+follow-up events.
+
+```sh
+(
+  set -eu
+  d=review/finding_history/fixtures
+  case_dir="$(mktemp -d)"
+  trap 'unlink "$case_dir/partial.jsonl"; unlink "$case_dir/held.jsonl"; rmdir "$case_dir"' EXIT
+  sed '$s/,"verdict":"changes-requested"//' "$d/pr118_journal.jsonl" > "$case_dir/partial.jsonl"
+  python3 -m review.finding_history.export "$case_dir/partial.jsonl" "$d/pr118_metadata.json" || test "$?" = 1
+  python3 -m review.finding_history.export "$d/pr118_journal.jsonl" "$d/pr118_metadata.json" --output "$case_dir/held.jsonl"
+  python3 review/route.py --held rev-5 "$case_dir/held.jsonl"
+  python3 -m review.finding_history.export "$d/pr118_journal.jsonl" "$d/pr118_metadata.json" --follow-up "$d/pr118_disposition.jsonl"
+  python3 -m review.finding_history.export "$d/pr118_journal.jsonl" "$d/pr118_repair_metadata.json" --follow-up "$d/pr118_repair.jsonl"
+  python3 -m review.finding_history.export "$d/pr118_journal.jsonl" "$d/pr118_repair_metadata.json" --follow-up "$d/pr118_verified.jsonl"
+)
+```
+
+| Simulation | Result | Still needed |
+| --- | --- | --- |
+| Missing fifth verdict | Stops before routing, six open IDs including the unconfirmed `raw-json-strict` fix | `r5.verdict` and consistent `reviewers[4].verdict_complete` |
+| Complete fifth review | `adjudicate`, B1 and S1–S4 open, N1 a nit | Independent decisions on those five IDs for `r5` at `rev-5` |
+| Synthetic disposition | `repair`, four upheld and S4 dismissed | One scoped revision tied to `adj-1` |
+| Repaired head | `verify`, four still open | Independent scope, regression list, targeted results and `rev-6` checks |
+| Verified and passing | `operator decision`, zero open | Separate operator policy |
+
+All five cases have zero review rounds remaining.

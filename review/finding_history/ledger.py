@@ -30,8 +30,7 @@ class Ledger:
         event = canonical(event, self.aliases)
         kind = event["kind"]
         if kind in ("review", "adjudication"):
-            self.assess(event)
-            return
+            return self.assess(event)
         self.change.apply(event)
         if kind == "revised":
             seen = set()
@@ -44,6 +43,7 @@ class Ledger:
                 self.history[key].append(dict(
                     kind="claimed", event=event["id"], revision=event["revision"],
                     reported_as=raw))
+        return event
 
     def assess(self, event):
         ref = dict(event=event["id"], revision=event["revision"])
@@ -70,7 +70,8 @@ class Ledger:
                     route.text(item, "claim")
                 else:
                     reports.append(item)
-            event["findings"] = reports
+            if "findings" in event:
+                event["findings"] = reports
             field = "fixed"
         else:
             if "decisions" not in event:
@@ -103,7 +104,8 @@ class Ledger:
             forwarded.append(item)
 
         rejected = len(self.change.rejected)
-        self.change.apply(dict(event, **{field: forwarded}))
+        event[field] = forwarded
+        self.change.apply(event)
         for key, attempt in attempts.items():
             attempt["closed"] = attempt["supported"] and self.change.findings[key]["status"] == "fixed"
         if not review:
@@ -117,6 +119,7 @@ class Ledger:
                         reported_as=item["reported_as"]))
         for item in findings:
             self.report(item, ref, before[item["id"]], independent)
+        return event
 
     def report(self, item, ref, previous, independent):
         key = item["id"]
@@ -180,7 +183,8 @@ class Ledger:
         return result
 
 
-def ledger(events, brief=False):
+def validated(events):
+    """Yield the running ledger and the exact event accepted by its tracker."""
     issues = {}
     for event in unique_events(events):
         issue = label(event, "issue")
@@ -192,11 +196,16 @@ def ledger(events, brief=False):
         if kind == "started" and issue not in issues:
             issues[issue] = Ledger(event)
         elif issue in issues:
-            issues[issue].apply(event)
+            event = issues[issue].apply(event)
         else:
             raise ValueError("missing issue start")
+        yield issues[issue], event
     if not issues:
         raise ValueError("empty export")
+
+
+def ledger(events, brief=False):
+    issues = {event["issue"]: state for state, event in validated(events)}
     return {"issues": {issue: value.summary(brief) for issue, value in issues.items()}}
 
 
