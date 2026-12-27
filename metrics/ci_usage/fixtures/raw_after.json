@@ -201,6 +201,10 @@
         "base_sha": "dddddddddddddddddddddddddddddddddddddddd",
         "head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "pr_head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "merge_parents": [
+          "dddddddddddddddddddddddddddddddddddddddd",
+          "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        ],
         "changed_files": 1,
         "files": [
           {"filename": "ui/src/panel.tsx", "status": "modified"}
@@ -291,6 +295,10 @@
         "base_sha": "1000000000000000000000000000000000000000",
         "head_sha": "5555555555555555555555555555555555555555",
         "pr_head_sha": "5555555555555555555555555555555555555555",
+        "merge_parents": [
+          "1000000000000000000000000000000000000000",
+          "5555555555555555555555555555555555555555"
+        ],
         "changed_files": 1,
         "files": [
           {"filename": "site/about.html", "status": "modified"}
