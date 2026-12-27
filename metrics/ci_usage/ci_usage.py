@@ -435,11 +435,21 @@ def compare(before, after, min_samples=1):
               "after": [after["start"], after["end"]], "groups": groups}
     if min_samples != 1:
         result["min_samples"] = min_samples
+    synthetic = bool(
+        before.get("synthetic")
+        or after.get("synthetic")
+        or (isinstance(before.get("collector"), dict) and before["collector"].get("synthetic"))
+        or (isinstance(after.get("collector"), dict) and after["collector"].get("synthetic"))
+    )
+    if synthetic:
+        result["synthetic"] = True
     return result
 
 
 def print_comparison(result):
     min_samples = result.get("min_samples", 1)
+    if result.get("synthetic"):
+        print("NOTE: Synthetic fixture data — do NOT present these numbers as observed savings.")
     for side in ("before", "after"):
         start, end = result[side]
         print(f"{side} requests in [{start}, {end})")

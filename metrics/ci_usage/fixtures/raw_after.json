@@ -31,7 +31,8 @@
           {"filename": "site/index.html", "status": "modified"},
           {"filename": "README.md", "status": "modified"}
         ],
-        "files_complete": true
+        "files_complete": true,
+        "push_range_verified": true
       },
       "pages": [{
         "total_count": 12,
@@ -70,7 +71,8 @@
         "files": [
           {"filename": "ui/src/status/View.tsx", "status": "modified"}
         ],
-        "files_complete": true
+        "files_complete": true,
+        "push_range_verified": true
       },
       "pages": [{
         "total_count": 16,
@@ -113,7 +115,8 @@
         "files": [
           {"filename": "src/lib.rs", "status": "modified"}
         ],
-        "files_complete": true
+        "files_complete": true,
+        "push_range_verified": true
       },
       "pages": [{
         "total_count": 16,
@@ -245,7 +248,8 @@
         "files": [
           {"filename": "src/main.rs", "status": "modified"}
         ],
-        "files_complete": true
+        "files_complete": true,
+        "push_range_verified": true
       },
       "pages": [{
         "total_count": 16,
