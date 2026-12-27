@@ -4,46 +4,20 @@ import copy
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
-import sys
 import tempfile
 from typing import Any, Dict, Optional, Tuple
 
-try:
-    from contract import (
-        OPERATOR_CAUSES,
-        PROVIDERS,
-        STATUSES,
-        Budget,
-        Outcome,
-        Request,
-        is_count,
-        strict_json,
-        valid_output,
-    )
-    from clients import client_type, fake_clients
-    from config import Config, Policy, parse_config
-    from selection import OBSERVED, Result, eligible_routes, run as run_selection
-except ImportError:
-    _PROVIDERS_DIR = str(Path(__file__).resolve().parent)
-    if _PROVIDERS_DIR not in sys.path:
-        sys.path.insert(0, _PROVIDERS_DIR)
-    from contract import (
-        OPERATOR_CAUSES,
-        PROVIDERS,
-        STATUSES,
-        Budget,
-        Outcome,
-        Request,
-        is_count,
-        strict_json,
-        valid_output,
-    )
-    from clients import client_type, fake_clients
-    from config import Config, Policy, parse_config
-    from selection import OBSERVED, Result, eligible_routes, run as run_selection
+from contract import (
+    OPERATOR_CAUSES, PROVIDERS, STATUSES, Budget, Outcome, Request,
+    is_count, strict_json, valid_output,
+)
+from clients import client_type, fake_clients
+from config import Config, Policy, parse_config
+from selection import OBSERVED, Result, eligible_routes, run as run_selection
 
 INSTRUCTIONS = (
     "Review the change against the acceptance criteria. Do not modify files. "
@@ -55,6 +29,10 @@ SEVERITIES = ("blocker", "should-fix", "nit")
 SEVERITY_RANK = {name: index for index, name in enumerate(SEVERITIES)}
 FINDING_SOURCES = ("prior", "partial", "completed")
 CHECKPOINT_VERSION = 1
+ALLOWED_CHANGE_KEYS = frozenset(
+    {"id", "issue", "author_provider", "revision", "criteria", "diff", "author_identity"}
+)
+REQUIRED_CHANGE_KEYS = ("id", "issue", "author_provider", "revision", "criteria", "diff")
 DEFAULT_PLAN_BUDGET = Budget(
     attempt_seconds=60,
     total_seconds=180,
@@ -78,6 +56,7 @@ _RESERVE_FALLBACK_MAP = {
     "timeout": "timeout",
     "malformed": "malformed",
     "failed": "failed",
+    "disconnected": "failed",
 }
 
 
@@ -96,13 +75,30 @@ def _normalize_identity(value, name="identity"):
     return _nonempty_str(value, name).strip().casefold()
 
 
+def _is_nonneg_number(value):
+    return (
+        isinstance(value, (int, float))
+        and type(value) is not bool
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def _usage_tokens(usage):
+    """Return (count, exact), matching providers/selection.py accounting."""
+    usage = usage or {}
+    parts = (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+    total = usage.get("total_tokens")
+    return max(parts, total or 0), total is not None
+
+
 def _validate_change(change):
     if not isinstance(change, dict):
         raise ValueError("change must be an object")
-    required = ("id", "issue", "author_provider", "revision", "criteria", "diff")
-    missing = [key for key in required if key not in change]
-    if missing:
-        raise ValueError("change missing fields: %s" % sorted(missing))
+    missing = [key for key in REQUIRED_CHANGE_KEYS if key not in change]
+    extra = sorted(set(change) - ALLOWED_CHANGE_KEYS)
+    if missing or extra:
+        raise ValueError("change fields invalid: missing %s, unknown %s" % (sorted(missing), extra))
     for key in ("id", "issue", "revision", "criteria", "diff"):
         _nonempty_str(change[key], "change." + key)
     if change["author_provider"] not in PROVIDERS:
@@ -149,10 +145,20 @@ def _finding_fingerprint(finding):
     return "%s:%d:%s" % (finding["path"], finding["line"], digest)
 
 
+def _same_defect(first, second):
+    return (
+        first["path"] == second["path"]
+        and first["line"] == second["line"]
+        and first["claim"] == second["claim"]
+    )
+
+
 def _make_tracked_finding(raw, *, revision, source, route=None, confirmed=True):
     item = _validate_finding_payload(raw)
     if source not in FINDING_SOURCES:
         raise ValueError("invalid finding source")
+    if type(confirmed) is not bool:
+        raise ValueError("finding.confirmed must be true or false")
     finding_id = item["id"] or _finding_fingerprint(item)
     return {
         "id": finding_id,
@@ -163,7 +169,7 @@ def _make_tracked_finding(raw, *, revision, source, route=None, confirmed=True):
         "revision": revision,
         "source": source,
         "route": route,
-        "confirmed": bool(confirmed),
+        "confirmed": confirmed,
     }
 
 
@@ -245,6 +251,8 @@ class AttemptAssessment:
     is_clean: bool
     missing_data: bool
     operator_stop: bool
+    model_verified: bool = False
+    replayed: bool = False
     findings: Tuple[Dict[str, Any], ...] = ()
     route: Optional[str] = None
     provider: Optional[str] = None
@@ -305,7 +313,7 @@ def _extract_partial_findings(outcome, partial_findings):
             raise ValueError("partial_findings must be a list or tuple")
         for row in partial_findings:
             captured.append(_validate_finding_payload(row))
-    if not captured and outcome is not None and valid_output("findings", outcome.output):
+    if outcome is not None and valid_output("findings", outcome.output):
         for row in outcome.output["findings"]:
             captured.append(_validate_finding_payload(row))
     return tuple(captured)
@@ -325,8 +333,9 @@ def classify_attempt(
 ):
     """Classify one review attempt as no_verdict, partial_findings or completed_review.
 
-    Never treats timeout, quota stop, disconnect, missing status, paid access,
-    model mismatch or non-independent authorship as a completed or clean review.
+    Never treats timeout, quota stop, disconnect, missing outcome, paid access,
+    model mismatch, capability gap or non-independent authorship as a completed
+    or clean review.
     """
     excluded_providers = frozenset(author_providers)
     excluded_identities = frozenset(
@@ -337,455 +346,159 @@ def classify_attempt(
         if reviewer_identity is not None
         else None
     )
-    captured_partial = _extract_partial_findings(outcome, partial_findings)
-
+    if outcome is not None and not isinstance(outcome, Outcome):
+        raise ValueError("outcome must be an Outcome or None")
+    captured = _extract_partial_findings(outcome, partial_findings)
     if outcome is None:
-        state = "partial_findings" if captured_partial else "no_verdict"
         return AttemptAssessment(
-            verdict_state=state,
-            provider_status=None,
-            reason="missing_outcome",
-            is_complete=False,
-            is_clean=False,
-            missing_data=True,
-            operator_stop=False,
-            findings=captured_partial,
+            "partial_findings" if captured else "no_verdict", None,
+            "missing_outcome", False, False, True, False, findings=captured,
         )
 
-    if not isinstance(outcome, Outcome):
-        raise ValueError("outcome must be an Outcome or None")
-
-    base = dict(
-        route=outcome.route,
-        provider=outcome.provider,
-        model=outcome.model,
-        request_id=outcome.request,
-    )
     status = outcome.status
-    if status is None:
-        state = "partial_findings" if captured_partial else "no_verdict"
+    base = dict(
+        provider_status=status, route=outcome.route, provider=outcome.provider,
+        model=outcome.model, request_id=outcome.request,
+        model_verified=outcome.reported_model is not None and outcome.reported_model == outcome.model,
+    )
+
+    def incomplete(reason, *, stop=False, missing=False, retain=False):
+        rows = captured if retain else ()
         return AttemptAssessment(
-            verdict_state=state,
-            provider_status=None,
-            reason="missing_status",
-            is_complete=False,
-            is_clean=False,
-            missing_data=True,
-            operator_stop=False,
-            findings=captured_partial,
-            **base,
+            verdict_state="partial_findings" if rows else "no_verdict",
+            reason=reason, is_complete=False, is_clean=False, missing_data=missing,
+            operator_stop=stop, findings=rows, **base,
         )
 
     if expected_request_id is not None and outcome.request != expected_request_id:
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="stale_revision",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=False,
-            findings=(),
-            **base,
-        )
-
-    # Policy, billing, model and independence guards always outrank success.
-    # Output from unauthorized, paid, mismatched or non-independent runs is never
-    # ingested as review findings; pre-existing unresolved findings stay preserved.
+        return incomplete("stale_revision")
     if outcome.access != "subscription":
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="paid_calls_not_permitted",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=(),
-            **base,
-        )
+        return incomplete("paid_calls_not_permitted", stop=True)
     if outcome.cost_cents is not None and (
-        not is_count(outcome.cost_cents, 0) or outcome.cost_cents > 0
+        not is_count(outcome.cost_cents) or outcome.cost_cents > 0
     ):
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="unexpected_billing",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=(),
-            **base,
-        )
-    if outcome.reported_model is not None and outcome.reported_model != outcome.model:
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="model_mismatch",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=(),
-            **base,
-        )
+        return incomplete("unexpected_billing", stop=True)
+    if outcome.reported_model is not None and not base["model_verified"]:
+        return incomplete("model_mismatch", stop=True)
     if expected_route is not None and outcome.route != expected_route:
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="route_mismatch",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=(),
-            **base,
-        )
+        return incomplete("route_mismatch", stop=True)
     if route_config is not None:
         if outcome.model != route_config.model:
-            return AttemptAssessment(
-                verdict_state="no_verdict",
-                provider_status=status,
-                reason="model_mismatch",
-                is_complete=False,
-                is_clean=False,
-                missing_data=False,
-                operator_stop=True,
-                findings=(),
-                **base,
-            )
-        if outcome.provider != route_config.provider or outcome.access != route_config.access:
-            return AttemptAssessment(
-                verdict_state="no_verdict",
-                provider_status=status,
-                reason="route_mismatch",
-                is_complete=False,
-                is_clean=False,
-                missing_data=False,
-                operator_stop=True,
-                findings=(),
-                **base,
-            )
+            base["model_verified"] = False
+            return incomplete("model_mismatch", stop=True)
+        if (outcome.route, outcome.provider, outcome.access) != (
+            route_config.name, route_config.provider, route_config.access
+        ):
+            return incomplete("route_mismatch", stop=True)
+        if not {"text", "structured_output"} <= client_type(route_config).capabilities:
+            return incomplete("capability_missing", stop=True)
     if outcome.provider in excluded_providers:
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="provider_excluded",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=(),
-            **base,
-        )
-    if normalized_reviewer is not None and normalized_reviewer in excluded_identities:
-        return AttemptAssessment(
-            verdict_state="no_verdict",
-            provider_status=status,
-            reason="author_identity_excluded",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=(),
-            **base,
-        )
-
+        return incomplete("provider_excluded", stop=True)
+    if normalized_reviewer in excluded_identities:
+        return incomplete("author_identity_excluded", stop=True)
+    if excluded_identities and normalized_reviewer is None:
+        return incomplete("reviewer_identity_missing", stop=True, missing=True)
     if status in OPERATOR_CAUSES or status == "cancelled":
-        state = "partial_findings" if captured_partial else "no_verdict"
-        return AttemptAssessment(
-            verdict_state=state,
-            provider_status=status,
-            reason=status,
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=True,
-            findings=captured_partial,
-            **base,
-        )
-
+        return incomplete(status, stop=True, retain=status not in ("model_mismatch", "unexpected_billing"))
     if status != "succeeded":
-        state = "partial_findings" if captured_partial else "no_verdict"
-        return AttemptAssessment(
-            verdict_state=state,
-            provider_status=status,
-            reason=status,
-            is_complete=False,
-            is_clean=False,
-            missing_data=(status == "quota_unavailable"),
-            operator_stop=False,
-            findings=captured_partial,
-            **base,
-        )
-
-    # status == "succeeded"
+        return incomplete(status, retain=True, missing=status == "quota_unavailable")
     if disconnected:
-        state = "partial_findings" if captured_partial else "no_verdict"
-        return AttemptAssessment(
-            verdict_state=state,
-            provider_status=status,
-            reason="disconnected",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=False,
-            findings=captured_partial,
-            **base,
-        )
-
+        return incomplete("disconnected", retain=True)
     if not valid_output("findings", outcome.output):
-        state = "partial_findings" if captured_partial else "no_verdict"
-        return AttemptAssessment(
-            verdict_state=state,
-            provider_status=status,
-            reason="malformed",
-            is_complete=False,
-            is_clean=False,
-            missing_data=False,
-            operator_stop=False,
-            findings=captured_partial,
-            **base,
-        )
+        return incomplete("malformed", retain=True)
 
-    complete_findings = tuple(
-        _validate_finding_payload(row) for row in outcome.output["findings"]
-    )
     return AttemptAssessment(
-        verdict_state="completed_review",
-        provider_status=status,
-        reason="completed",
-        is_complete=True,
-        is_clean=(len(complete_findings) == 0),
-        missing_data=False,
-        operator_stop=False,
-        findings=complete_findings,
-        **base,
+        verdict_state="completed_review", reason="completed", is_complete=True,
+        is_clean=not captured, missing_data=not base["model_verified"],
+        operator_stop=False, findings=tuple(
+            _validate_finding_payload(row) for row in outcome.output["findings"]
+        ), **base,
     )
 
 
 def _inspect_observation(route, observations, *, now, max_observation_age, reserve, required_units, route_block):
     """Evaluate one route's observable capacity, freshness, overage proof and reserve.
 
-    Distinguishes missing/stale data from confirmed negative capacity results.
+    Distinguishes missing/stale data from confirmed negative capacity results,
+    and retains recorded reset timing when newer observations omit it.
     """
     if not isinstance(observations, dict):
         raise ValueError("observations must be a mapping")
     raw = observations.get(route.name)
-    if raw is None:
-        return {
-            "effective_state": "quota_unavailable",
-            "effective_overages_off": False,
-            "status": "quota_unavailable",
-            "detail": "observation_missing",
-            "missing_data": True,
-            "reset_at": None,
-            "blocked_static": None,
-            "fallback_cause": "quota_unavailable",
-        }
-    if not isinstance(raw, dict):
+    if raw is not None and not isinstance(raw, dict):
         raise ValueError("observation for %s must be an object" % route.name)
-
-    state = raw.get("state")
-    if state is None:
-        return {
-            "effective_state": "quota_unavailable",
-            "effective_overages_off": False,
-            "status": "quota_unavailable",
-            "detail": "status_missing",
-            "missing_data": True,
-            "reset_at": None,
-            "blocked_static": None,
-            "fallback_cause": "quota_unavailable",
-        }
-    if state not in OBSERVED:
+    row = raw or {}
+    state = row.get("state")
+    if state is not None and state not in OBSERVED:
         raise ValueError("unknown observation for " + route.name)
+    for key in ("observed_at", "reset_at", "remaining", "reserve"):
+        if row.get(key) is not None and not is_count(row[key]):
+            raise ValueError("%s must be a nonnegative integer" % key)
+    observed_at = row.get("observed_at")
+    reset = row.get("reset_at")
+    overages = row.get("overages_off")
+    block = route_block or {}
+    recorded_reset = block.get("reset_at")
+    prior = block.get("status")
+    watermark = max(
+        (t for t in (block.get("recorded_at"), block.get("blocked_observed_at")) if t is not None),
+        default=None,
+    )
 
-    observed_at = raw.get("observed_at")
-    if observed_at is not None and not is_count(observed_at, 0):
-        raise ValueError("observed_at for %s must be a nonnegative integer" % route.name)
-
-    reset_at = raw.get("reset_at")
-    if reset_at is not None and not is_count(reset_at, 0):
-        raise ValueError("reset_at for %s must be a nonnegative integer" % route.name)
-
-    remaining = raw.get("remaining")
-    if remaining is not None and not is_count(remaining, 0):
-        raise ValueError("remaining for %s must be a nonnegative integer" % route.name)
-
-    obs_reserve = raw.get("reserve", 0)
-    if obs_reserve is None:
-        obs_reserve = 0
-    if not is_count(obs_reserve, 0):
-        raise ValueError("reserve for %s must be a nonnegative integer" % route.name)
-    effective_reserve = max(reserve, obs_reserve)
-
-    refreshed = raw.get("refreshed", False)
-    if type(refreshed) is not bool:
-        raise ValueError("refreshed for %s must be true or false" % route.name)
-
-    overages_raw = raw.get("overages_off")
-    overages_off = overages_raw is True
-
-    if state == "unexpected_billing" or (
-        route_block and route_block.get("status") == "unexpected_billing"
-    ):
+    def decision(status, detail=None, *, missing=False, at=None, blocked=False):
+        cause = _RESERVE_FALLBACK_MAP.get(status, "failed")
+        effective = status if status in OBSERVED else (
+            cause if cause in OBSERVED else "quota_unavailable"
+        )
         return {
-            "effective_state": "unexpected_billing",
-            "effective_overages_off": False,
-            "status": "unexpected_billing",
-            "detail": "unexpected_billing",
-            "missing_data": False,
-            "reset_at": None,
-            "blocked_static": "unexpected_billing",
-            "fallback_cause": None,
+            "effective_state": effective, "effective_overages_off": overages is True,
+            "status": status, "detail": detail or status, "missing_data": missing,
+            "reset_at": at, "blocked_static": status if blocked else None,
+            "fallback_cause": None if blocked or status == "available" else cause,
         }
 
+    def unknown(detail):
+        # Losing a reading cannot turn a known timeout into permission to
+        # switch under a policy that only allows quota_unavailable.
+        return decision(prior or "quota_unavailable", detail, missing=True, at=recorded_reset)
+
+    if state == "unexpected_billing" or prior == "unexpected_billing":
+        return decision("unexpected_billing", blocked=True)
+    if overages is False:
+        return decision("overages_not_ruled_out", "overages_enabled", blocked=True)
+    if state is None:
+        return unknown("observation_missing" if raw is None else "status_missing")
     if now is not None and observed_at is not None and observed_at > now:
-        return {
-            "effective_state": "quota_unavailable",
-            "effective_overages_off": overages_off,
-            "status": "quota_unavailable",
-            "detail": "observation_in_future",
-            "missing_data": True,
-            "reset_at": None,
-            "blocked_static": None,
-            "fallback_cause": "quota_unavailable",
-        }
-
-    if max_observation_age is not None and now is not None:
+        return unknown("observation_in_future")
+    if max_observation_age is not None:
         if observed_at is None:
-            return {
-                "effective_state": "quota_unavailable",
-                "effective_overages_off": overages_off,
-                "status": "quota_unavailable",
-                "detail": "observation_timestamp_missing",
-                "missing_data": True,
-                "reset_at": None,
-                "blocked_static": None,
-                "fallback_cause": "quota_unavailable",
-            }
+            return unknown("observation_timestamp_missing")
         if now - observed_at > max_observation_age:
-            return {
-                "effective_state": "quota_unavailable",
-                "effective_overages_off": overages_off,
-                "status": "quota_unavailable",
-                "detail": "observation_stale",
-                "missing_data": True,
-                "reset_at": None,
-                "blocked_static": None,
-                "fallback_cause": "quota_unavailable",
-            }
+            return unknown("observation_stale")
 
-    # Prevent restarting a route that already failed/exhausted without a fresh observation.
-    if state == "available" and route_block is not None:
-        block_at = route_block.get("recorded_at")
-        is_fresh = False
-        if block_at is not None:
-            is_fresh = observed_at is not None and observed_at > block_at
-        else:
-            is_fresh = refreshed or (observed_at is not None)
-        if not is_fresh:
-            block_status = route_block.get("status", "quota_exhausted")
-            eff = block_status if block_status in OBSERVED else "quota_unavailable"
-            fallback_cause = _RESERVE_FALLBACK_MAP.get(block_status, "failed")
-            return {
-                "effective_state": eff,
-                "effective_overages_off": overages_off,
-                "status": block_status,
-                "detail": "stale_post_failure_observation",
-                "missing_data": (block_status == "quota_unavailable"),
-                "reset_at": reset_at if reset_at is not None else route_block.get("reset_at"),
-                "blocked_static": None,
-                "fallback_cause": fallback_cause,
-            }
+    if prior and (watermark is None or observed_at is None or observed_at <= watermark):
+        # With no time reference, only explicit operator clearance can unblock.
+        return decision(
+            prior, "stale_post_failure_observation", missing=prior == "quota_unavailable",
+            at=recorded_reset if recorded_reset is not None else reset,
+        )
+    if reset is None:
+        reset = recorded_reset
+    if state != "available":
+        return decision(state, at=reset, missing=state == "quota_unavailable" or overages is not True)
+    if overages is not True:
+        return decision("overages_not_ruled_out", "overages_status_unknown", missing=True, blocked=True)
 
-    if state == "available":
-        if route.access == "subscription" and not overages_off:
-            detail = (
-                "overages_enabled"
-                if overages_raw is False
-                else "overages_status_unknown"
-            )
-            return {
-                "effective_state": "available",
-                "effective_overages_off": False,
-                "status": "overages_not_ruled_out",
-                "detail": detail,
-                "missing_data": (overages_raw is not False),
-                "reset_at": None,
-                "blocked_static": "overages_not_ruled_out",
-                "fallback_cause": None,
-            }
-        if effective_reserve > 0 and remaining is None:
-            return {
-                "effective_state": "quota_unavailable",
-                "effective_overages_off": overages_off,
-                "status": "quota_balance_unknown",
-                "detail": "quota_balance_unknown",
-                "missing_data": True,
-                "reset_at": reset_at,
-                "blocked_static": None,
-                "fallback_cause": "quota_unavailable",
-            }
-        if remaining is not None:
-            if remaining < required_units:
-                return {
-                    "effective_state": "quota_exhausted",
-                    "effective_overages_off": overages_off,
-                    "status": "quota_exhausted",
-                    "detail": "remaining_below_required",
-                    "missing_data": False,
-                    "reset_at": reset_at,
-                    "blocked_static": None,
-                    "fallback_cause": "quota_exhausted",
-                }
-            if remaining - required_units < effective_reserve:
-                return {
-                    "effective_state": "quota_exhausted",
-                    "effective_overages_off": overages_off,
-                    "status": "quota_reserve_protected",
-                    "detail": "quota_reserve_protected",
-                    "missing_data": False,
-                    "reset_at": reset_at,
-                    "blocked_static": None,
-                    "fallback_cause": "quota_exhausted",
-                }
-        return {
-            "effective_state": "available",
-            "effective_overages_off": True,
-            "status": "available",
-            "detail": "available",
-            "missing_data": False,
-            "reset_at": reset_at,
-            "blocked_static": None,
-            "fallback_cause": None,
-        }
-
-    # auth_required, quota_exhausted, quota_unavailable
-    if route.access == "subscription" and overages_raw is False:
-        return {
-            "effective_state": state,
-            "effective_overages_off": False,
-            "status": "overages_not_ruled_out",
-            "detail": "overages_enabled",
-            "missing_data": False,
-            "reset_at": None,
-            "blocked_static": "overages_not_ruled_out",
-            "fallback_cause": None,
-        }
-    missing_overages = route.access == "subscription" and not overages_off
-    return {
-        "effective_state": state,
-        "effective_overages_off": overages_off,
-        "status": state,
-        "detail": state,
-        "missing_data": (state == "quota_unavailable") or missing_overages,
-        "reset_at": reset_at if state == "quota_exhausted" else None,
-        "blocked_static": None,
-        "fallback_cause": _RESERVE_FALLBACK_MAP.get(state, state),
-    }
+    remaining = row.get("remaining")
+    reserve = max(reserve, row.get("reserve") or 0)
+    if remaining is None and (reserve or required_units > 1):
+        return decision("quota_balance_unknown", missing=True, at=reset)
+    if remaining is not None:
+        if remaining < required_units:
+            return decision("quota_exhausted", "remaining_below_required", at=reset)
+        if remaining - required_units < reserve:
+            return decision("quota_reserve_protected", at=reset)
+    return decision("available")
 
 
 def _static_block(config, request, route):
@@ -799,6 +512,46 @@ def _static_block(config, request, route):
     if route.access == "metered_api":
         return "metered_not_authorized" if not config.allow_metered_api else "paid_calls_not_permitted"
     return None
+
+
+def _attempt_fingerprint(result, disconnected, partial, intermediate, reviewer):
+    payload = [
+        asdict(result) if result is not None else None, bool(disconnected), partial,
+        sorted((str(key), value) for key, value in (intermediate or {}).items()), reviewer,
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _validate_usage(outcome):
+    if not _is_nonneg_number(outcome.seconds):
+        raise ValueError("invalid elapsed time")
+    if outcome.usage is not None and (
+        not isinstance(outcome.usage, dict) or any(
+            value is not None and not is_count(value) for value in outcome.usage.values()
+        )
+    ):
+        raise ValueError("invalid usage")
+
+
+class _RecordingClient:
+    """Keep each outcome because selection.Result only exposes the final one."""
+
+    def __init__(self, client, captured):
+        self.client = client
+        self.captured = captured
+
+    def invoke(self, route, request, attempt, cancel_after):
+        outcome = self.client.invoke(route, request, attempt, cancel_after)
+        _validate_usage(outcome)
+        # Block a switch on a misleading fallback status from a nonconforming adapter.
+        checked = classify_attempt(outcome, expected_request_id=request.id, route_config=route)
+        if checked.operator_stop or checked.reason == "stale_revision":
+            stop = checked.reason if checked.reason in OPERATOR_CAUSES + ("cancelled",) else "model_mismatch"
+            outcome = replace(outcome, status=stop)
+        self.captured[attempt] = outcome
+        return outcome
 
 
 class ReviewRecovery:
@@ -815,38 +568,51 @@ class ReviewRecovery:
         author_identities=(),
         completed_reviews=0,
     ):
-        self._change = _validate_change(change)
+        validated_change = _validate_change(change)
         _nonempty_str(policy, "policy")
-        self._policy = policy
         if not is_count(completed_reviews, 0):
             raise ValueError("completed_reviews must be a nonnegative integer")
 
         extra_providers = frozenset(prior_author_providers)
         if not extra_providers <= set(PROVIDERS):
             raise ValueError("unknown prior author provider")
-        self._author_providers = frozenset({self._change["author_provider"]}) | extra_providers
+        author_providers = frozenset({validated_change["author_provider"]}) | extra_providers
 
         identities = {_normalize_identity(item, "author_identity") for item in author_identities}
-        if self._change.get("author_identity"):
-            identities.add(_normalize_identity(self._change["author_identity"], "change.author_identity"))
-        self._author_identities = frozenset(identities)
+        if validated_change.get("author_identity"):
+            identities.add(_normalize_identity(validated_change["author_identity"], "change.author_identity"))
+        author_id_set = frozenset(identities)
 
-        self._prior_conclusions = copy.deepcopy(prior_conclusions) if prior_conclusions is not None else None
-        if self._prior_conclusions is not None:
-            _check_blind_quotes(self._change, self._prior_conclusions)
+        prior_copy = copy.deepcopy(prior_conclusions) if prior_conclusions is not None else None
+        if prior_copy is not None:
+            if not isinstance(prior_copy, (list, tuple)):
+                raise ValueError("prior_conclusions must be a list of findings")
+            for finding in prior_copy:
+                _validate_finding_payload(finding)
+            _check_blind_quotes(validated_change, prior_copy)
+
+        tracked_initial = [
+            _make_tracked_finding(
+                row,
+                revision=validated_change["revision"],
+                source="prior",
+                route=None,
+                confirmed=True,
+            )
+            for row in unresolved_findings
+        ]
+
+        self._change = validated_change
+        self._policy = policy
+        self._author_providers = author_providers
+        self._author_identities = author_id_set
+        self._prior_conclusions = prior_copy
 
         self._seen_revisions = [self._change["revision"]]
         self._superseded_revisions = []
         self._unresolved = {}
         self._resolved = {}
-        for row in unresolved_findings:
-            tracked = _make_tracked_finding(
-                row,
-                revision=self._change["revision"],
-                source="prior",
-                route=None,
-                confirmed=True,
-            )
+        for tracked in tracked_initial:
             self._merge_finding(tracked)
 
         self._completed_reviews = completed_reviews
@@ -861,6 +627,11 @@ class ReviewRecovery:
         self._last_completed_findings = None
         self._route_blocks = {}
         self._operator_stop = None
+        self._recorded_attempts = {}
+        self._head_unknown_durations = 0
+        self._head_seconds_used = 0.0
+        self._head_tokens_used = 0
+        self._head_inexact_token_floors = []
         self._history = []
 
     @property
@@ -968,88 +739,326 @@ class ReviewRecovery:
             exclude_providers=self._author_providers,
         )
 
-    def _merge_finding(self, tracked):
-        key = tracked["id"]
-        if key not in self._unresolved:
-            # Also match by (path, line, claim) so a completed review confirms an identical partial finding.
-            for existing_id, existing in self._unresolved.items():
-                if (
-                    existing["path"] == tracked["path"]
-                    and existing["line"] == tracked["line"]
-                    and existing["claim"] == tracked["claim"]
-                ):
-                    key = existing_id
-                    break
-        if key not in self._unresolved:
-            self._unresolved[key] = tracked
-            return
-        existing = self._unresolved[key]
-        # Never downgrade severity or confirmation status.
-        if SEVERITY_RANK[tracked["severity"]] < SEVERITY_RANK[existing["severity"]]:
-            existing["severity"] = tracked["severity"]
-        if tracked["confirmed"] and not existing["confirmed"]:
-            existing["confirmed"] = True
-            existing["source"] = tracked["source"]
-            if tracked["route"] is not None:
-                existing["route"] = tracked["route"]
+    def _remaining_budget(self, budget):
+        """Compute remaining Budget for the current head after prior attempts, or None if exhausted."""
+        if not isinstance(budget, Budget):
+            raise ValueError("budget must be a Budget")
+        if budget.spend_cents != 0:
+            raise ValueError("independent review cannot authorize paid spend")
+        rem_seconds = budget.total_seconds - self._head_seconds_used - self._head_unknown_durations * budget.attempt_seconds
+        tokens_spent = self._head_tokens_used + sum(
+            max(floor, budget.attempt_tokens) for floor in self._head_inexact_token_floors
+        )
+        rem_tokens = budget.total_tokens - tokens_spent
+        if rem_seconds < budget.attempt_seconds or rem_tokens < budget.attempt_tokens:
+            return None
+        return Budget(
+            attempt_seconds=budget.attempt_seconds,
+            total_seconds=int(rem_seconds),
+            attempt_tokens=budget.attempt_tokens,
+            total_tokens=rem_tokens,
+            spend_cents=0,
+        )
 
-    def _record_route_block(self, route_name, status, recorded_at, reset_at=None):
+    def _charge_usage(self, seconds, usage):
+        self._head_seconds_used += float(seconds)
+        used, exact = _usage_tokens(usage)
+        if exact:
+            self._head_tokens_used += used
+        else:
+            self._head_inexact_token_floors.append(used)
+
+    def _disambiguated_id(self, tracked):
+        base = "%s#%s" % (tracked["id"], _finding_fingerprint(tracked))
+        candidate = base
+        suffix = 2
+        while candidate in self._unresolved or candidate in self._resolved:
+            existing = self._unresolved.get(candidate) or self._resolved.get(candidate)
+            if existing is not None and _same_defect(existing, tracked):
+                return candidate
+            candidate = "%s#%d" % (base, suffix)
+            suffix += 1
+        return candidate
+
+    def _merge_finding(self, tracked):
+        """Merge a finding without losing distinct colliding IDs or breaking reopen invariants."""
+        tracked = copy.deepcopy(tracked)
+        key = tracked["id"]
+
+        # 1. Exact ID match in unresolved
+        if key in self._unresolved:
+            existing = self._unresolved[key]
+            if _same_defect(existing, tracked):
+                if SEVERITY_RANK[tracked["severity"]] < SEVERITY_RANK[existing["severity"]]:
+                    existing["severity"] = tracked["severity"]
+                if tracked["confirmed"] and not existing["confirmed"]:
+                    existing["confirmed"] = True
+                    existing["source"] = tracked["source"]
+                    if tracked["route"] is not None:
+                        existing["route"] = tracked["route"]
+                return
+            # Distinct defect sharing the same ID -> preserve BOTH under distinct stable IDs.
+            key = self._disambiguated_id(tracked)
+            tracked["id"] = key
+            if key in self._unresolved:
+                self._merge_finding(tracked)
+                return
+
+        # 2. Same defect already open under another ID (e.g. completed finding confirming partial finding)
+        for existing_id, existing in self._unresolved.items():
+            if _same_defect(existing, tracked):
+                if SEVERITY_RANK[tracked["severity"]] < SEVERITY_RANK[existing["severity"]]:
+                    existing["severity"] = tracked["severity"]
+                if tracked["confirmed"] and not existing["confirmed"]:
+                    existing["confirmed"] = True
+                    existing["source"] = tracked["source"]
+                    if tracked["route"] is not None:
+                        existing["route"] = tracked["route"]
+                return
+
+        # 3. Check resolved findings for reopening or ID collision
+        if key in self._resolved:
+            prev = self._resolved[key]
+            if _same_defect(prev, tracked):
+                # Reopen cleanly: remove from _resolved so _resolved and _unresolved remain disjoint.
+                self._resolved.pop(key)
+                if SEVERITY_RANK[prev["severity"]] < SEVERITY_RANK[tracked["severity"]]:
+                    tracked["severity"] = prev["severity"]
+                self._unresolved[key] = tracked
+                return
+            # Different defect colliding with a resolved finding's ID -> disambiguate.
+            key = self._disambiguated_id(tracked)
+            tracked["id"] = key
+
+        for res_id, prev in list(self._resolved.items()):
+            if _same_defect(prev, tracked):
+                self._resolved.pop(res_id)
+                tracked["id"] = res_id
+                if SEVERITY_RANK[prev["severity"]] < SEVERITY_RANK[tracked["severity"]]:
+                    tracked["severity"] = prev["severity"]
+                self._unresolved[res_id] = tracked
+                return
+
+        self._unresolved[key] = tracked
+
+    def _record_route_block(
+        self,
+        route_name,
+        status,
+        recorded_at,
+        reset_at=None,
+        blocked_observed_at=None,
+    ):
         if not route_name:
             return
         existing = self._route_blocks.get(route_name)
         if existing and existing.get("status") == "unexpected_billing":
             return
+        prev_reset = existing.get("reset_at") if existing else None
         self._route_blocks[route_name] = {
             "status": status,
             "recorded_at": recorded_at,
+            "blocked_observed_at": blocked_observed_at,
             "revision": self.revision,
-            "reset_at": reset_at,
+            "reset_at": reset_at if reset_at is not None else prev_reset,
         }
 
-    def _record_intermediate_attempts(self, result, observed_at):
+    def _is_reassignment_authorized(self, route_name, pol, *, plan, selection_result):
+        """Trust the dispatcher plan or selection log, never alternative membership alone."""
+        chain = (pol.primary,) + pol.alternatives
+        start = pol.primary
+        if plan is not None:
+            if (
+                plan.revision != self.revision or plan.action not in ("resume", "reassign")
+                or plan.route not in chain or not plan.handoff
+                or plan.handoff.get("request") != self.request_id()
+                or not plan.route_decisions
+                or plan.route_decisions[-1]["route"] != plan.route
+                or plan.route_decisions[-1]["status"] != "selected"
+            ):
+                return False
+            start = plan.route
+            if tuple(d["route"] for d in plan.route_decisions) != chain[:chain.index(start) + 1]:
+                return False
+            for i, decision in enumerate(plan.route_decisions[:-1]):
+                if i and decision["status"] == "passed_over":
+                    continue
+                if decision["status"] != "unavailable" or decision["fallback_cause"] not in pol.fallback_on:
+                    return False
+        if selection_result is None:
+            return route_name == start
+        attempts = [e for e in selection_result.log if e["event"] == "attempted"]
+        if attempts and attempts[-1]["route"] != route_name:
+            return False
+        if selection_result.state == "succeeded" and selection_result.route != route_name:
+            return False
+        current = start
+        for event in selection_result.log:
+            if event["event"] == "attempted" and event["route"] == route_name:
+                # Selection can inspect more unavailable routes after its last invocation.
+                break
+            if event["event"] in ("attempted", "unavailable"):
+                if event["route"] not in chain or chain.index(event["route"]) < chain.index(current):
+                    return False
+                current = event["route"]
+                if current != route_name and (event.get("status") or event.get("reason")) not in pol.fallback_on:
+                    return False
+            elif event["event"] == "switched":
+                if (
+                    event["reason"] not in pol.fallback_on or event["source"] != current
+                    or event["route"] not in chain or chain.index(event["route"]) <= chain.index(current)
+                ):
+                    return False
+                current = event["route"]
+        return current == route_name and (
+            route_name == start or any(
+                e["event"] == "switched" and e["route"] == route_name for e in selection_result.log
+            )
+        )
+
+    def _record_intermediate_attempts(
+        self,
+        result,
+        observed_at,
+        *,
+        captured_outcomes,
+        partial_findings_for_last_interrupted=(),
+        intermediate_findings=None,
+        observations=None,
+    ):
         """Account for earlier failed attempts inside a multi-attempt selection.Result."""
         attempted = [entry for entry in result.log if entry.get("event") == "attempted"]
         if len(attempted) <= 1:
             return
-        for entry in attempted[:-1]:
+        earlier = attempted[:-1]
+        for idx, entry in enumerate(earlier):
             route_name = entry.get("route")
+            attempt_num = entry.get("attempt", idx + 1)
             status = entry.get("status", "failed")
+            previous = captured_outcomes.get(attempt_num)
+            captured = list(_extract_partial_findings(previous, None))
+            if intermediate_findings:
+                if attempt_num in intermediate_findings:
+                    captured.extend(intermediate_findings[attempt_num])
+                elif route_name in intermediate_findings:
+                    captured.extend(intermediate_findings[route_name])
+            if idx == len(earlier) - 1 and partial_findings_for_last_interrupted:
+                captured.extend(partial_findings_for_last_interrupted)
+
+            validated_partial = [_validate_finding_payload(row) for row in captured]
+            verdict_state = "partial_findings" if validated_partial else "no_verdict"
+
             self._interrupted_attempts += 1
             self._head_interrupted_attempts += 1
-            self._no_verdict_attempts += 1
+            if verdict_state == "partial_findings":
+                self._partial_findings_attempts += 1
+                if self._head_verdict_state != "completed_review":
+                    self._head_verdict_state = "partial_findings"
+                for item in validated_partial:
+                    self._merge_finding(
+                        _make_tracked_finding(
+                            item,
+                            revision=self.revision,
+                            source="partial",
+                            route=route_name,
+                            confirmed=False,
+                        )
+                    )
+            else:
+                self._no_verdict_attempts += 1
+                if self._head_verdict_state is None:
+                    self._head_verdict_state = "no_verdict"
+
+            if previous is None:
+                # External selection logs omit usage and elapsed time.
+                self._head_unknown_durations += 1
+                self._head_inexact_token_floors.append(0)
+            else:
+                self._charge_usage(previous.seconds, previous.usage)
             self._last_route = route_name
-            self._record_route_block(route_name, status, observed_at)
+            obs_row = observations.get(route_name) if isinstance(observations, dict) else None
+            obs_at = obs_row.get("observed_at") if isinstance(obs_row, dict) else None
+            obs_reset = obs_row.get("reset_at") if isinstance(obs_row, dict) else None
+            self._record_route_block(
+                route_name,
+                status,
+                observed_at,
+                reset_at=obs_reset,
+                blocked_observed_at=obs_at,
+            )
             self._history.append(
                 {
                     "revision": self.revision,
                     "route": route_name,
-                    "verdict_state": "no_verdict",
+                    "verdict_state": verdict_state,
                     "provider_status": status,
                     "reason": status,
                     "observed_at": observed_at,
-                    "findings_added": 0,
+                    "findings_added": len(validated_partial),
                 }
             )
+
+    def _validate_resolutions(self, resolved_ids):
+        ids = list(resolved_ids)
+        for fid in ids:
+            _nonempty_str(fid, "resolved_id")
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate finding id in resolved_ids")
+        if not set(ids) <= self._unresolved.keys():
+            raise ValueError("unknown unresolved finding id")
+        return ids
 
     def record_attempt(
         self,
         result_or_outcome,
+        config,
         *,
-        config=None,
         policy=None,
+        plan=None,
         observed_at=None,
+        blocked_observed_at=None,
         reset_at=None,
         partial_findings=None,
+        intermediate_findings=None,
         disconnected=False,
         reviewer_identity=None,
         resolved_ids=(),
+        attempt_id=None,
+        observations=None,
+        _captured_outcomes=None,
     ):
-        """Record an observed provider outcome or selection.Result and preserve all blockers."""
+        """Record an observed provider outcome or selection.Result under trusted config."""
+        if not isinstance(config, Config):
+            raise ValueError("config must be a trusted Config")
+        chosen_policy = self._policy if policy is None else _nonempty_str(policy, "policy")
+        if chosen_policy not in config.policies:
+            raise ValueError("unknown policy")
         if observed_at is not None and not is_count(observed_at, 0):
             raise ValueError("observed_at must be a nonnegative integer")
+        if blocked_observed_at is not None and not is_count(blocked_observed_at, 0):
+            raise ValueError("blocked_observed_at must be a nonnegative integer")
         if reset_at is not None and not is_count(reset_at, 0):
             raise ValueError("reset_at must be a nonnegative integer")
-        chosen_policy = self._policy if policy is None else _nonempty_str(policy, "policy")
+        if plan is not None and not isinstance(plan, RecoveryPlan):
+            raise ValueError("plan must be a RecoveryPlan or None")
+        if reviewer_identity is not None:
+            _normalize_identity(reviewer_identity, "reviewer_identity")
+        if attempt_id is not None:
+            _nonempty_str(attempt_id, "attempt_id")
+
+        validated_partial_arg = ()
+        if partial_findings is not None:
+            if not isinstance(partial_findings, (list, tuple)):
+                raise ValueError("partial_findings must be a list or tuple")
+            validated_partial_arg = tuple(_validate_finding_payload(row) for row in partial_findings)
+        if intermediate_findings is not None:
+            if not isinstance(intermediate_findings, dict):
+                raise ValueError("intermediate_findings must be a mapping")
+            for rows in intermediate_findings.values():
+                if not isinstance(rows, (list, tuple)):
+                    raise ValueError("intermediate_findings values must be lists or tuples")
+                for row in rows:
+                    _validate_finding_payload(row)
 
         outcome = None
         selection_result = None
@@ -1095,29 +1104,48 @@ class ReviewRecovery:
                 request_id=outcome.request,
             )
 
+        if outcome is not None:
+            _validate_usage(outcome)
+        if not isinstance(disconnected, bool):
+            raise ValueError("disconnected must be a boolean")
+        # Idempotent replay detection before mutating counts or state.
+        digest = _attempt_fingerprint(
+            result_or_outcome, disconnected, validated_partial_arg, intermediate_findings, reviewer_identity
+        )
+        prefix = json.dumps(self.request_id()) + ":"
+        fingerprint = prefix + ("id:" + attempt_id if attempt_id else "fp:" + digest)
+        cached = self._recorded_attempts.get(fingerprint)
+        if cached is not None:
+            if cached["digest"] != digest:
+                raise ValueError("attempt_id conflicts with recorded evidence")
+            fields = copy.deepcopy(cached["assessment"])
+            fields["replayed"] = True
+            fields["findings"] = tuple(fields["findings"])
+            return AttemptAssessment(**fields)
+
+        if self._head_completed_reviews:
+            raise ValueError("review already completed for this revision")
         if self._operator_stop is not None:
             raise PermissionError(
                 "operator stop (%s) must be cleared before recording new attempts"
                 % self._operator_stop["reason"]
             )
 
-        if selection_result is not None:
-            self._record_intermediate_attempts(selection_result, observed_at)
-
         # Pre-invocation pause from selection.run (no client was called).
         if selection_result is not None and outcome is None:
             reason = selection_result.reason or "missing_outcome"
-            captured_partial = _extract_partial_findings(None, partial_findings)
-            verdict_state = "partial_findings" if captured_partial else "no_verdict"
+            verdict_state = "partial_findings" if validated_partial_arg else "no_verdict"
+            is_missing = reason in ("quota_unavailable", "missing_outcome")
             assessment = AttemptAssessment(
                 verdict_state=verdict_state,
                 provider_status=reason if reason in STATUSES else None,
                 reason=reason,
                 is_complete=False,
                 is_clean=False,
-                missing_data=(reason in ("quota_unavailable", "missing_outcome")),
+                missing_data=is_missing,
                 operator_stop=(reason in OPERATOR_CAUSES or selection_result.state == "cancelled"),
-                findings=captured_partial,
+                model_verified=False,
+                findings=validated_partial_arg,
                 route=selection_result.route,
                 request_id=selection_result.request,
             )
@@ -1152,19 +1180,20 @@ class ReviewRecovery:
                     "pre_invocation": True,
                 }
             )
+            self._recorded_attempts[fingerprint] = dict(digest=digest, assessment=assessment.to_dict())
             return assessment
 
-        route_cfg = None
-        allowed_policy_routes = None
-        if config is not None:
-            if not isinstance(config, Config):
-                raise ValueError("config must be a Config")
-            if chosen_policy not in config.policies:
-                raise ValueError("unknown policy")
-            pol = config.policies[chosen_policy]
-            allowed_policy_routes = {pol.primary, *pol.alternatives}
-            if outcome is not None and outcome.route in config.routes:
-                route_cfg = config.routes[outcome.route]
+        pol = config.policies[chosen_policy]
+        allowed_policy_routes = {pol.primary, *pol.alternatives}
+        route_cfg = config.routes.get(outcome.route) if outcome is not None else None
+
+        # Check multi-attempt intermediate entries before finalizing.
+        has_intermediate = (
+            selection_result is not None
+            and len([e for e in selection_result.log if e.get("event") == "attempted"]) > 1
+        )
+        # A successful fallback can still have partial findings from its predecessor.
+        final_partial_arg = None if (has_intermediate and outcome is not None and outcome.status == "succeeded") else partial_findings
 
         assessment = classify_attempt(
             outcome,
@@ -1173,42 +1202,79 @@ class ReviewRecovery:
             author_providers=self._author_providers,
             author_identities=self._author_identities,
             reviewer_identity=reviewer_identity,
-            partial_findings=partial_findings,
+            partial_findings=final_partial_arg,
             disconnected=disconnected,
         )
 
-        # Reject routes not present in the trusted operator config or not authorized by this review policy.
-        if (
-            config is not None
-            and outcome is not None
-            and (
-                outcome.route not in config.routes
-                or (allowed_policy_routes is not None and outcome.route not in allowed_policy_routes)
+        if outcome is None and plan is not None:
+            if plan.revision != self.revision or plan.action not in ("resume", "reassign"):
+                raise ValueError("missing outcome requires a current dispatch plan")
+            assessment = replace(
+                assessment, route=plan.route, provider=plan.provider, model=plan.model,
+                request_id=self.request_id(),
             )
+        if outcome is not None:
+            rejection = None
+            if outcome.route not in config.routes or outcome.route not in allowed_policy_routes:
+                rejection = "unapproved_route"
+            elif not assessment.operator_stop and not self._is_reassignment_authorized(
+                outcome.route, pol, plan=plan, selection_result=selection_result
+            ):
+                rejection = "reassignment_not_authorized"
+            if rejection:
+                assessment = replace(
+                    assessment, verdict_state="no_verdict", reason=rejection,
+                    is_complete=False, is_clean=False, operator_stop=True, findings=(),
+                )
+
+        # A cancelled selection can retain a quota failure or a late result.
+        cancelled_override = selection_result is not None and selection_result.state == "cancelled"
+        if cancelled_override or (
+            selection_result is not None and selection_result.state != "succeeded" and assessment.is_complete
         ):
-            assessment = AttemptAssessment(
-                verdict_state="no_verdict",
-                provider_status=outcome.status,
-                reason="unapproved_route",
-                is_complete=False,
-                is_clean=False,
-                missing_data=False,
-                operator_stop=True,
-                findings=(),
-                route=outcome.route,
-                provider=outcome.provider,
-                model=outcome.model,
-                request_id=outcome.request,
+            reason = "cancelled" if cancelled_override else selection_result.reason or "failed"
+            preserved = assessment.findings
+            assessment = replace(
+                assessment, verdict_state="partial_findings" if preserved else "no_verdict",
+                provider_status=reason, reason=reason, is_complete=False, is_clean=False,
+                operator_stop=True, findings=preserved,
             )
+
+        # Validate all resolutions before applying any of the attempts.
+        resolved_list = self._validate_resolutions(resolved_ids) if assessment.is_complete else []
+
+        # Apply intermediate attempts after all validation has passed.
+        if has_intermediate and assessment.reason not in ("unapproved_route", "reassignment_not_authorized"):
+            self._record_intermediate_attempts(
+                selection_result,
+                observed_at,
+                captured_outcomes=_captured_outcomes or {},
+                partial_findings_for_last_interrupted=validated_partial_arg if outcome.status == "succeeded" else (),
+                intermediate_findings=intermediate_findings,
+                observations=observations,
+            )
+
+        if outcome is not None:
+            self._charge_usage(outcome.seconds, outcome.usage)
+        else:
+            self._head_unknown_durations += 1
+            self._head_inexact_token_floors.append(0)
 
         self._last_route = assessment.route or self._last_route
 
         if assessment.verdict_state == "completed_review":
-            # Validate resolved_ids before mutating state.
-            resolved_list = list(resolved_ids)
-            unknown_resolved = [fid for fid in resolved_list if fid not in self._unresolved]
-            if unknown_resolved:
-                raise ValueError("unknown unresolved finding id(s): %s" % sorted(unknown_resolved))
+            # Also preserve any separately supplied partial_findings on a single-attempt completed call.
+            extra_partials = [] if has_intermediate else list(validated_partial_arg)
+            for item in extra_partials:
+                self._merge_finding(
+                    _make_tracked_finding(
+                        item,
+                        revision=self.revision,
+                        source="partial",
+                        route=assessment.route,
+                        confirmed=False,
+                    )
+                )
 
             self._completed_reviews += 1
             self._head_completed_reviews += 1
@@ -1237,7 +1303,7 @@ class ReviewRecovery:
                 if self._route_blocks[assessment.route].get("status") != "unexpected_billing":
                     del self._route_blocks[assessment.route]
 
-            # Never report is_clean=True while prior or new unresolved findings remain open.
+            # Never report is_clean=True while prior, partial or new unresolved findings remain open.
             if assessment.is_clean and len(self._unresolved) > 0:
                 assessment = replace(assessment, is_clean=False)
         else:
@@ -1269,16 +1335,20 @@ class ReviewRecovery:
                     "revision": self.revision,
                 }
             if assessment.route is not None:
-                block_status = (
-                    "unexpected_billing"
-                    if assessment.reason == "unexpected_billing"
-                    else (assessment.provider_status or assessment.reason)
-                )
+                if assessment.reason == "missing_outcome":
+                    block_status = "quota_unavailable"
+                elif cancelled_override and outcome is not None and outcome.status in OBSERVED:
+                    block_status = outcome.status
+                elif assessment.reason == "unexpected_billing":
+                    block_status = "unexpected_billing"
+                else:
+                    block_status = assessment.reason
                 self._record_route_block(
                     assessment.route,
                     block_status,
                     observed_at,
                     reset_at=reset_at,
+                    blocked_observed_at=blocked_observed_at,
                 )
 
         self._history.append(
@@ -1294,24 +1364,36 @@ class ReviewRecovery:
                 "findings_added": len(assessment.findings),
             }
         )
+        self._recorded_attempts[fingerprint] = dict(digest=digest, assessment=assessment.to_dict())
         return assessment
 
     def clear_operator_stop(self, route=None):
         """Explicit operator clearance after investigating a stop or billing flag."""
+        stop = self._operator_stop
+        if stop and route is None:
+            stopped_route = stop.get("route")
+            if self._route_blocks.get(stopped_route, {}).get("status") == stop["reason"]:
+                route = stopped_route
         self._operator_stop = None
-        if route is not None and route in self._route_blocks:
-            del self._route_blocks[route]
+        if route is not None:
+            self._route_blocks.pop(route, None)
 
     def update_head(self, new_change, *, author_identity=None):
-        """Move review target to a new head revision while preserving all blockers and author history."""
+        """Move review target to a new head revision atomically, preserving blockers and author history."""
         validated = _validate_change(new_change)
         if validated["id"] != self._change["id"] or validated["issue"] != self._change["issue"]:
             raise ValueError("new head must belong to the same change and issue")
         if validated["revision"] in self._seen_revisions:
             raise ValueError("new head revision must be unseen")
+        new_identities = set(self._author_identities)
+        if validated.get("author_identity"):
+            new_identities.add(_normalize_identity(validated["author_identity"], "change.author_identity"))
+        if author_identity is not None:
+            new_identities.add(_normalize_identity(author_identity, "author_identity"))
         if self._prior_conclusions is not None:
             _check_blind_quotes(validated, self._prior_conclusions)
 
+        # All validations passed; apply state transition atomically.
         self._superseded_revisions.append(
             {
                 "revision": self.revision,
@@ -1323,18 +1405,15 @@ class ReviewRecovery:
         self._change = validated
         self._seen_revisions.append(validated["revision"])
         self._author_providers = self._author_providers | frozenset({validated["author_provider"]})
-        identities = set(self._author_identities)
-        if validated.get("author_identity"):
-            identities.add(_normalize_identity(validated["author_identity"], "change.author_identity"))
-        if author_identity is not None:
-            identities.add(_normalize_identity(author_identity, "author_identity"))
-        self._author_identities = frozenset(identities)
-
+        self._author_identities = frozenset(new_identities)
         self._head_completed_reviews = 0
         self._head_interrupted_attempts = 0
         self._head_verdict_state = None
         self._last_completed_findings = None
-        # Operator stops (billing, model mismatch, approval, policy violations) require explicit operator clearance.
+        self._head_unknown_durations = 0
+        self._head_seconds_used = 0.0
+        self._head_tokens_used = 0
+        self._head_inexact_token_floors = []
 
     def prior_conclusions(self):
         if self._prior_conclusions is None:
@@ -1377,6 +1456,8 @@ class ReviewRecovery:
             raise ValueError("required_units must be a positive integer")
         if max_observation_age is not None and not is_count(max_observation_age, 0):
             raise ValueError("max_observation_age must be a nonnegative integer")
+        if max_observation_age is not None and now is None:
+            raise ValueError("now is required when max_observation_age is set")
         reserves = {}
         if quota_reserves is not None:
             if not isinstance(quota_reserves, dict):
@@ -1387,14 +1468,15 @@ class ReviewRecovery:
                     raise ValueError("quota reserve for %s must be a nonnegative integer" % key)
                 reserves[key] = amount
 
-        plan_budget = DEFAULT_PLAN_BUDGET if budget is None else budget
-        req = self.request(plan_budget, policy=policy_name)
+        base_budget = DEFAULT_PLAN_BUDGET if budget is None else budget
+        remaining_budget = self._remaining_budget(base_budget)
+        req = self.request(remaining_budget if remaining_budget is not None else base_budget, policy=policy_name)
         safe_config = replace(config, allow_metered_api=False)
-        policy = config.policies[policy_name]
+        pol = config.policies[policy_name]
 
         inspected = {}
         effective_obs = {}
-        for name in (policy.primary,) + policy.alternatives:
+        for name in (pol.primary,) + pol.alternatives:
             route = config.routes[name]
             reserve_amt = max(reserves.get(name, 0), reserves.get(route.provider, 0))
             info = _inspect_observation(
@@ -1411,7 +1493,41 @@ class ReviewRecovery:
                 "state": info["effective_state"],
                 "overages_off": info["effective_overages_off"],
             }
-        return safe_config, req, policy, inspected, effective_obs
+        return safe_config, req, pol, inspected, effective_obs, remaining_budget
+
+    def _build_step_config(self, safe_config, config, req, pol, inspected, start_index, policy_name):
+        """Build execution config starting at chain[start_index] without circumventing fallback_on."""
+        chain = (pol.primary,) + pol.alternatives
+        step_alternatives = []
+        for alt_name in chain[start_index + 1 :]:
+            alt_route = config.routes[alt_name]
+            alt_info = inspected[alt_name]
+            alt_static = _static_block(config, req, alt_route) or alt_info["blocked_static"]
+            if alt_static is not None:
+                continue
+            if alt_info["effective_state"] == "available":
+                step_alternatives.append(alt_name)
+                continue
+            alt_cause = alt_info["fallback_cause"]
+            if alt_cause not in pol.fallback_on:
+                # Never allow selection.run to advance past an alternative whose true cause is unauthorized.
+                if alt_info["status"] in OBSERVED and alt_info["effective_state"] == alt_info["status"]:
+                    step_alternatives.append(alt_name)
+                break
+            if alt_info["effective_state"] in pol.fallback_on:
+                step_alternatives.append(alt_name)
+            # Otherwise the alternative's true cause IS in fallback_on (e.g. prior timeout/failed),
+            # so omitting it advances cleanly to later authorized alternatives without mislabeling it.
+
+        step_policy = Policy(
+            primary=chain[start_index],
+            alternatives=tuple(step_alternatives),
+            fallback_on=pol.fallback_on,
+        )
+        return replace(
+            safe_config,
+            policies=dict(safe_config.policies, **{policy_name: step_policy}),
+        )
 
     def plan_recovery(
         self,
@@ -1424,10 +1540,16 @@ class ReviewRecovery:
         max_observation_age=None,
         budget=None,
         policy=None,
+        reviewer_identity=None,
     ):
         """Produce the earliest permitted resume or an eligible independent reassignment."""
         chosen_policy = self._policy if policy is None else _nonempty_str(policy, "policy")
-        safe_config, req, pol, inspected, effective_obs = self._effective_plan_inputs(
+        normalized_reviewer = (
+            _normalize_identity(reviewer_identity, "reviewer_identity")
+            if reviewer_identity is not None
+            else None
+        )
+        safe_config, req, pol, inspected, effective_obs, remaining_budget = self._effective_plan_inputs(
             config,
             observations,
             now=now,
@@ -1455,6 +1577,27 @@ class ReviewRecovery:
                 revision=self.revision,
                 reason=self._operator_stop["reason"],
                 route=self._operator_stop.get("route"),
+                counts=counts_tuple,
+                unresolved_blockers=open_blockers,
+            )
+
+        if normalized_reviewer is not None and normalized_reviewer in self._author_identities:
+            return RecoveryPlan(
+                action="pause_for_operator",
+                revision=self.revision,
+                reason="author_identity_excluded",
+                route=None,
+                counts=counts_tuple,
+                unresolved_blockers=open_blockers,
+            )
+
+        if remaining_budget is None:
+            return RecoveryPlan(
+                action="pause",
+                revision=self.revision,
+                reason="budget_exhausted",
+                route=None,
+                missing_data=False,
                 counts=counts_tuple,
                 unresolved_blockers=open_blockers,
             )
@@ -1494,7 +1637,7 @@ class ReviewRecovery:
                         reason=static_reason,
                         route=None,
                         missing_data=entry["missing_data"],
-                        handoff=eligible_routes(safe_config, req, effective_obs),
+                        handoff=None,
                         route_decisions=tuple(route_decisions),
                         counts=counts_tuple,
                         unresolved_blockers=open_blockers,
@@ -1502,22 +1645,18 @@ class ReviewRecovery:
                 continue
 
             if info["effective_state"] == "available":
+                if self._author_identities and normalized_reviewer is None:
+                    return RecoveryPlan(
+                        action="pause_for_operator", revision=self.revision,
+                        reason="reviewer_identity_missing", missing_data=True,
+                        counts=counts_tuple, unresolved_blockers=open_blockers,
+                    )
                 is_alternative = index > 0
-                if is_alternative:
-                    step_policy = Policy(
-                        primary=name,
-                        alternatives=chain[index + 1 :],
-                        fallback_on=pol.fallback_on,
-                    )
-                    step_config = replace(
-                        safe_config,
-                        policies=dict(safe_config.policies, **{chosen_policy: step_policy}),
-                    )
-                else:
-                    step_config = safe_config
+                step_config = self._build_step_config(
+                    safe_config, config, req, pol, inspected, index, chosen_policy
+                )
                 handoff = eligible_routes(step_config, req, effective_obs)
                 if not handoff["eligible"] or handoff["eligible"][0]["route"] != name:
-                    # Honor any budget or selection refusal surfaced by selection.py.
                     pause_reason = handoff["pause_reasons"][0] if handoff["pause_reasons"] else "selection_refused"
                     route_decisions.append(
                         {
@@ -1591,6 +1730,7 @@ class ReviewRecovery:
                     "model": route.model,
                     "status": "unavailable",
                     "reason": info["status"],
+                    "fallback_cause": fallback_cause,
                     "detail": info["detail"],
                     "missing_data": info["missing_data"],
                     "reset_at": info["reset_at"],
@@ -1618,7 +1758,10 @@ class ReviewRecovery:
                 break
             last_why = "alternatives_used_up"
 
+        # selection has no observation vocabulary for prior timeout/failed.
+        # A non-actionable plan must never advertise an eligible alternative.
         handoff = eligible_routes(safe_config, req, effective_obs)
+        handoff.update(eligible=[], pause_reasons=[last_reason or "quota_unavailable"])
         if resume_candidates:
             resume_candidates.sort(key=lambda item: (item["reset_at"], item["policy_order"]))
             best = resume_candidates[0]
@@ -1658,9 +1801,7 @@ class ReviewRecovery:
                 unresolved_blockers=open_blockers,
             )
 
-        # No route available now and no known reset time among permitted routes.
         pause_reason = last_reason or last_why or "quota_unavailable"
-        # Missing reset time on a quota_exhausted route is missing timing data.
         missing_timing = pause_reason in ("quota_exhausted", "quota_reserve_protected")
         return RecoveryPlan(
             action="pause",
@@ -1693,8 +1834,9 @@ class ReviewRecovery:
         policy=None,
         reviewer_identity=None,
         resolved_ids=(),
+        attempt_id=None,
     ):
-        """Plan recovery and invoke a client only when a route is explicitly permitted now."""
+        """Plan recovery and invoke a client only when a route and reviewer identity are permitted now."""
         chosen_policy = self._policy if policy is None else _nonempty_str(policy, "policy")
         plan = self.plan_recovery(
             config,
@@ -1705,11 +1847,12 @@ class ReviewRecovery:
             max_observation_age=max_observation_age,
             budget=budget,
             policy=chosen_policy,
+            reviewer_identity=reviewer_identity,
         )
         if plan.action not in ("resume", "reassign"):
             return plan, None, None
 
-        safe_config, req, pol, _, effective_obs = self._effective_plan_inputs(
+        safe_config, req, pol, inspected, effective_obs, _ = self._effective_plan_inputs(
             config,
             observations,
             now=now,
@@ -1721,29 +1864,37 @@ class ReviewRecovery:
         )
         chain = (pol.primary,) + pol.alternatives
         start_index = chain.index(plan.route)
-        if start_index > 0:
-            step_policy = Policy(
-                primary=plan.route,
-                alternatives=chain[start_index + 1 :],
-                fallback_on=pol.fallback_on,
-            )
-            run_config = replace(
-                safe_config,
-                policies=dict(safe_config.policies, **{chosen_policy: step_policy}),
-            )
-        else:
-            run_config = safe_config
-        result = run_selection(run_config, req, effective_obs, clients, cancel_at=cancel_at)
-        selected_obs = observations.get(result.outcome.route if result.outcome else plan.route, {})
+        run_config = self._build_step_config(
+            safe_config, config, req, pol, inspected, start_index, chosen_policy
+        )
+        if attempt_id is None:
+            attempt_id = "run-%d" % len(self._history)
+        key = json.dumps(self.request_id()) + ":id:" + _nonempty_str(attempt_id, "attempt_id")
+        if key in self._recorded_attempts:
+            raise ValueError("attempt_id already recorded")
+        resolved_ids = self._validate_resolutions(resolved_ids)
+        captured = {}
+        guarded = {
+            name: _RecordingClient(client, captured) for name, client in clients.items()
+        }
+        result = run_selection(run_config, req, effective_obs, guarded, cancel_at=cancel_at)
+        selected_route = result.outcome.route if result.outcome is not None else plan.route
+        selected_obs = observations.get(selected_route, {})
         reset_at = selected_obs.get("reset_at") if isinstance(selected_obs, dict) else None
+        obs_at = selected_obs.get("observed_at") if isinstance(selected_obs, dict) else None
         assessment = self.record_attempt(
             result,
             config=safe_config,
             policy=chosen_policy,
+            plan=plan,
             observed_at=now,
+            blocked_observed_at=obs_at,
             reset_at=reset_at,
             reviewer_identity=reviewer_identity,
             resolved_ids=resolved_ids,
+            attempt_id=attempt_id,
+            observations=observations,
+            _captured_outcomes=captured,
         )
         return plan, result, assessment
 
@@ -1773,6 +1924,13 @@ class ReviewRecovery:
             "last_completed_findings": copy.deepcopy(self._last_completed_findings),
             "route_blocks": copy.deepcopy(self._route_blocks),
             "operator_stop": copy.deepcopy(self._operator_stop),
+            "recorded_attempts": copy.deepcopy(self._recorded_attempts),
+            "budget_usage": {
+                "head_seconds_used": self._head_seconds_used,
+                "head_unknown_durations": self._head_unknown_durations,
+                "head_tokens_used": self._head_tokens_used,
+                "head_inexact_token_floors": list(self._head_inexact_token_floors),
+            },
             "history": copy.deepcopy(self._history),
         }
 
@@ -1797,6 +1955,8 @@ class ReviewRecovery:
             "last_completed_findings",
             "route_blocks",
             "operator_stop",
+            "recorded_attempts",
+            "budget_usage",
             "history",
         }
         if set(data) != expected_keys:
@@ -1851,8 +2011,28 @@ class ReviewRecovery:
         if len(set(data["seen_revisions"])) != len(data["seen_revisions"]):
             raise ValueError("seen_revisions must not contain duplicates")
         obj._seen_revisions = list(data["seen_revisions"])
+
         if not isinstance(data["superseded_revisions"], list):
             raise ValueError("superseded_revisions must be a list")
+        if len(data["superseded_revisions"]) != len(obj._seen_revisions) - 1:
+            raise ValueError("superseded_revisions must match earlier seen_revisions")
+        superseded_completed = 0
+        superseded_interrupted = 0
+        for expected_rev, sup in zip(obj._seen_revisions[:-1], data["superseded_revisions"]):
+            if not isinstance(sup, dict):
+                raise ValueError("superseded_revisions item must be an object")
+            if sup.get("revision") != expected_rev:
+                raise ValueError("superseded_revisions order does not match seen_revisions")
+            if sup.get("verdict_state") not in VERDICT_STATES:
+                raise ValueError("superseded_revisions item has invalid verdict_state")
+            if not is_count(sup.get("completed_reviews"), 0) or not is_count(sup.get("interrupted_attempts"), 0):
+                raise ValueError("superseded_revisions counts must be nonnegative integers")
+            superseded_completed += sup["completed_reviews"]
+            superseded_interrupted += sup["interrupted_attempts"]
+        if superseded_completed + counts["head_completed_reviews"] > counts["completed_reviews"]:
+            raise ValueError("completed_reviews smaller than recorded revision completions")
+        if superseded_interrupted + counts["head_interrupted_attempts"] != counts["interrupted_attempts"]:
+            raise ValueError("interrupted_attempts does not match revision interruption totals")
         obj._superseded_revisions = copy.deepcopy(data["superseded_revisions"])
 
         if not isinstance(data["unresolved_findings"], list) or not isinstance(data["resolved_findings"], list):
@@ -1900,17 +2080,66 @@ class ReviewRecovery:
                 raise ValueError("duplicate or conflicting finding id: " + tracked["id"])
             obj._resolved[tracked["id"]] = tracked
 
+        if not isinstance(data["history"], list):
+            raise ValueError("history must be a list")
+        head_hist_completed = 0
+        head_hist_interrupted = 0
+        head_hist_pre_invoc = 0
+        for entry in data["history"]:
+            if not isinstance(entry, dict):
+                raise ValueError("history entry must be an object")
+            if entry.get("revision") not in obj._seen_revisions:
+                raise ValueError("history entry has unknown revision")
+            if entry.get("verdict_state") not in VERDICT_STATES:
+                raise ValueError("history entry has invalid verdict_state")
+            _nonempty_str(entry.get("reason"), "history.reason")
+            if entry["verdict_state"] == "completed_review" and (
+                entry.get("provider_status") != "succeeded" or entry["reason"] != "completed"
+                or entry.get("pre_invocation")
+            ):
+                raise ValueError("completion requires a successful attempt")
+            if entry["revision"] == obj.revision:
+                if entry.get("pre_invocation") is True:
+                    head_hist_pre_invoc += 1
+                elif entry["verdict_state"] == "completed_review":
+                    head_hist_completed += 1
+                else:
+                    head_hist_interrupted += 1
+        obj._history = copy.deepcopy(data["history"])
+
+        # Reconcile counts against verdict state, completion evidence and history.
+        head_state = data["head_verdict_state"]
+        if head_state is not None and head_state not in VERDICT_STATES:
+            raise ValueError("invalid head_verdict_state")
+        if counts["head_completed_reviews"] != head_hist_completed:
+            raise ValueError("head_completed_reviews does not match head history")
+        if counts["head_interrupted_attempts"] != head_hist_interrupted:
+            raise ValueError("head_interrupted_attempts does not match head history")
+        if counts["head_completed_reviews"] > 0:
+            if head_state != "completed_review":
+                raise ValueError("head_completed_reviews > 0 requires completed_review verdict state")
+            if data["last_completed_findings"] is None:
+                raise ValueError("head_completed_reviews > 0 requires last_completed_findings")
+        else:
+            if head_state == "completed_review":
+                raise ValueError("completed_review verdict state requires head_completed_reviews > 0")
+            if data["last_completed_findings"] is not None:
+                raise ValueError("last_completed_findings cannot exist without a completed head review")
+            if (
+                head_state is not None
+                and counts["head_interrupted_attempts"] == 0
+                and head_hist_pre_invoc == 0
+            ):
+                raise ValueError("head_verdict_state set without any head attempt in history")
+
         obj._head_completed_reviews = counts["head_completed_reviews"]
         obj._interrupted_attempts = counts["interrupted_attempts"]
         obj._head_interrupted_attempts = counts["head_interrupted_attempts"]
         obj._no_verdict_attempts = counts["no_verdict_attempts"]
         obj._partial_findings_attempts = counts["partial_findings_attempts"]
         obj._stale_attempts_rejected = counts["stale_attempts_rejected"]
-
-        head_state = data["head_verdict_state"]
-        if head_state is not None and head_state not in VERDICT_STATES:
-            raise ValueError("invalid head_verdict_state")
         obj._head_verdict_state = head_state
+
         if data["last_route"] is not None:
             _nonempty_str(data["last_route"], "last_route")
         obj._last_route = data["last_route"]
@@ -1920,6 +2149,7 @@ class ReviewRecovery:
             for item in data["last_completed_findings"]:
                 _validate_finding_payload(item)
         obj._last_completed_findings = copy.deepcopy(data["last_completed_findings"])
+
         if not isinstance(data["route_blocks"], dict):
             raise ValueError("route_blocks must be an object")
         for rname, block in data["route_blocks"].items():
@@ -1929,17 +2159,59 @@ class ReviewRecovery:
             _nonempty_str(block.get("status"), "route_blocks.status")
             if block.get("recorded_at") is not None and not is_count(block["recorded_at"], 0):
                 raise ValueError("route_blocks.recorded_at must be a nonnegative integer")
+            if block.get("blocked_observed_at") is not None and not is_count(block["blocked_observed_at"], 0):
+                raise ValueError("route_blocks.blocked_observed_at must be a nonnegative integer")
             if block.get("reset_at") is not None and not is_count(block["reset_at"], 0):
                 raise ValueError("route_blocks.reset_at must be a nonnegative integer")
         obj._route_blocks = copy.deepcopy(data["route_blocks"])
+
         if data["operator_stop"] is not None:
             if not isinstance(data["operator_stop"], dict):
                 raise ValueError("operator_stop must be an object or null")
             _nonempty_str(data["operator_stop"].get("reason"), "operator_stop.reason")
         obj._operator_stop = copy.deepcopy(data["operator_stop"])
-        if not isinstance(data["history"], list):
-            raise ValueError("history must be a list")
-        obj._history = copy.deepcopy(data["history"])
+
+        if not isinstance(data["recorded_attempts"], dict):
+            raise ValueError("recorded_attempts must be an object")
+        for fp, record in data["recorded_attempts"].items():
+            _nonempty_str(fp, "recorded_attempts key")
+            if not isinstance(record, dict) or set(record) != {"digest", "assessment"}:
+                raise ValueError("invalid replay record")
+            _nonempty_str(record["digest"], "digest")
+            item = record["assessment"]
+            if (
+                not isinstance(item, dict) or set(item) != set(AttemptAssessment.__dataclass_fields__)
+                or item.get("verdict_state") not in VERDICT_STATES
+                or item["is_complete"] is not (item["verdict_state"] == "completed_review")
+                or type(item["is_clean"]) is not bool
+                or (item["is_clean"] and (not item["is_complete"] or item["findings"]))
+            ):
+                raise ValueError("recorded_attempts entry must be a valid assessment dict")
+            for finding in item["findings"]:
+                _validate_finding_payload(finding)
+        obj._recorded_attempts = copy.deepcopy(data["recorded_attempts"])
+
+        budget_usage = data["budget_usage"]
+        if not isinstance(budget_usage, dict) or set(budget_usage) != {
+            "head_seconds_used",
+            "head_unknown_durations",
+            "head_tokens_used",
+            "head_inexact_token_floors",
+        }:
+            raise ValueError("budget_usage has missing or unknown fields")
+        if not _is_nonneg_number(budget_usage["head_seconds_used"]):
+            raise ValueError("budget_usage.head_seconds_used must be a nonnegative number")
+        if not is_count(budget_usage["head_tokens_used"], 0):
+            raise ValueError("budget_usage.head_tokens_used must be a nonnegative integer")
+        floors = budget_usage["head_inexact_token_floors"]
+        if not isinstance(floors, list) or not all(is_count(v, 0) for v in floors):
+            raise ValueError("budget_usage.head_inexact_token_floors must be a list of nonnegative integers")
+        if not is_count(budget_usage["head_unknown_durations"]):
+            raise ValueError("invalid count of attempts with unknown duration")
+        obj._head_unknown_durations = budget_usage["head_unknown_durations"]
+        obj._head_seconds_used = float(budget_usage["head_seconds_used"])
+        obj._head_tokens_used = budget_usage["head_tokens_used"]
+        obj._head_inexact_token_floors = list(floors)
         return obj
 
     def save(self, path):
@@ -2143,13 +2415,11 @@ def run_demo_scenarios():
         budget=budget,
         now=100,
     )
-    # At reset boundary without fresh observation -> must refresh, not start
     at_reset = s5.plan_recovery(
         no_alt_cfg,
         {"gemini-plan": {"state": "quota_exhausted", "overages_off": True, "observed_at": 105, "reset_at": 300}},
         now=300,
     )
-    # Fresh observation after reset -> resumes same head and confirms B-1 fixed
     resume_plan, _, resume_assess = s5.run_recovery(
         no_alt_cfg,
         {"gemini-plan": {"state": "available", "overages_off": True, "observed_at": 305, "remaining": 4}},

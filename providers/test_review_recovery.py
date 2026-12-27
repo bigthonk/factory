@@ -247,7 +247,7 @@ class PartialOutputDisconnectTests(unittest.TestCase):
             seconds=12,
             output={"findings": [{"severity": "blocker", "path": "token.py", "line": 2, "claim": "Partial blocker."}]},
         )
-        assess = recovery.record_attempt(outcome, disconnected=True, observed_at=50)
+        assess = recovery.record_attempt(outcome, make_config(), disconnected=True, observed_at=50)
         self.assertEqual(assess.verdict_state, "partial_findings")
         self.assertEqual(assess.reason, "disconnected")
         self.assertFalse(assess.is_complete)
@@ -427,6 +427,7 @@ class ChangedHeadTests(unittest.TestCase):
             partial_r2,
             config=config,
             observed_at=100,
+            reviewer_identity="worker-c",
             partial_findings=[blocker("B-2", line=5, claim="Partial blocker on r2.")],
         )
 
@@ -739,7 +740,7 @@ class PolicyGuardAndMissingDataTests(unittest.TestCase):
 
         # Operator stop blocks new attempts until explicitly cleared.
         with self.assertRaises(PermissionError):
-            recovery.record_attempt(None, observed_at=106)
+            recovery.record_attempt(None, config, observed_at=106)
         recovery.clear_operator_stop()
 
         # Route in config.routes but NOT in review policy -> unapproved_route.
@@ -859,6 +860,202 @@ class PolicyGuardAndMissingDataTests(unittest.TestCase):
         self.assertEqual(recovery.counts["unresolved_blockers"], 0)
 
 
+class RecoveryRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.config = make_config({"alternatives": ["claude-plan"], "fallback_on": ["quota_exhausted"]})
+        self.review = ReviewRecovery(make_change(), [blocker()])
+        self.available = {"state": "available", "overages_off": True, "observed_at": 100}
+        self.obs = {"gemini-plan": self.available, "claude-plan": self.available}
+
+    def outcome(self, status="succeeded", provider="gemini", **kw):
+        return Outcome(
+            request=self.review.request_id(), attempt=1, route=provider + "-plan",
+            provider=provider, access="subscription", model=provider + "-example",
+            status=status, seconds=10, output=kw.pop("output", {"findings": []}), **kw,
+        )
+
+    def test_external_alternative_needs_authorized_fallback_evidence(self):
+        plan = self.review.plan_recovery(self.config, {
+            **self.obs, "gemini-plan": {"state": "quota_exhausted"},
+        })
+        self.assertEqual(plan.action, "reassign")
+        for causes, supplied in [([], None), (["quota_exhausted"], None), (["timeout"], plan)]:
+            with self.subTest(causes=causes):
+                review = ReviewRecovery(make_change(), [blocker()])
+                config = make_config({"alternatives": ["claude-plan"], "fallback_on": causes})
+                result = review.record_attempt(
+                    self.outcome(provider="claude"), config, plan=supplied, resolved_ids=["B-1"],
+                )
+                self.assertEqual(result.reason, "reassignment_not_authorized")
+                self.assertEqual(review.counts["unresolved_blockers"], 1)
+        done = self.review.record_attempt(self.outcome(provider="claude"), self.config, plan=plan)
+        self.assertTrue(done.is_complete)
+        gap = ReviewRecovery(make_change()).record_attempt(
+            self.outcome(provider="grok"), make_config({"primary": "grok-plan"})
+        )
+        self.assertEqual(gap.reason, "capability_missing")
+
+    def test_reviewer_checked_before_dispatch(self):
+        review = ReviewRecovery(make_change(author_identity="worker-a"))
+        clients = fake_clients(self.config, {})
+        for identity in (" Worker-A ", None):
+            plan, result, _ = review.run_recovery(
+                self.config, self.obs, clients, budget=BUDGET, reviewer_identity=identity,
+            )
+            self.assertEqual(plan.action, "pause_for_operator")
+            self.assertEqual(plan.missing_data, identity is None)
+            self.assertIsNone(result)
+        self.assertFalse(any(c.invocations for c in clients.values()))
+
+    def test_fallback_keeps_intermediate_blockers_and_usage(self):
+        clients = fake_clients(self.config, {"claude-plan": [claude_findings([])]})
+        row = blocker("B-2", line=8, claim="Whitespace only.")
+        del row["id"]
+        clients["gemini-plan"].invoke = mock.Mock(return_value=self.outcome(
+            "quota_exhausted", output={"findings": [row]}, usage={"total_tokens": 7},
+        ))
+        _, selection, done = self.review.run_recovery(
+            self.config, self.obs, clients, budget=BUDGET, resolved_ids=["B-1"],
+        )
+        self.assertTrue(done.is_complete)
+        self.assertFalse(done.is_clean)
+        self.assertEqual(self.review.counts["partial_findings_attempts"], 1)
+        self.assertEqual(self.review.counts["completed_reviews"], 1)
+        self.assertEqual([f["line"] for f in self.review.open_blockers], [8])
+        usage = self.review.to_dict()["budget_usage"]
+        self.assertEqual((usage["head_seconds_used"], usage["head_tokens_used"]), (35, 527))
+        external = ReviewRecovery(make_change())
+        assessment = external.record_attempt(selection, self.config, partial_findings=[row])
+        self.assertFalse(assessment.is_clean)
+        self.assertEqual(external.counts["partial_findings_attempts"], 1)
+        self.assertEqual(external.counts["unresolved_blockers"], 1)
+
+    def test_failed_route_needs_new_evidence_even_without_now(self):
+        clients = fake_clients(self.config, {"gemini-plan": [RESPONSES["gemini_quota_exhausted"]]})
+        for _ in range(2):
+            self.review.run_recovery(make_config(), self.obs, clients, budget=BUDGET)
+        self.assertEqual(len(clients["gemini-plan"].invocations), 1)
+        with self.assertRaises(ValueError):
+            self.review.plan_recovery(self.config, self.obs, max_observation_age=30)
+
+    def test_invalid_updates_leave_state_unchanged(self):
+        before = self.review.to_dict()
+        with self.assertRaises(ValueError):
+            self.review.record_attempt(self.outcome(), self.config, resolved_ids=["B-1", "B-1"])
+        self.assertEqual(before, self.review.to_dict())
+        self.review.record_attempt(self.outcome(), self.config, resolved_ids=["B-1"])
+        before = self.review.to_dict()
+        with self.assertRaises(ValueError):
+            self.review.update_head(make_change("r3"), author_identity=" ")
+        self.assertEqual(before, self.review.to_dict())
+
+    def test_stale_timeout_cannot_authorize_another_switch(self):
+        review = ReviewRecovery(make_change(author_provider="grok"))
+        config = make_config({
+            "alternatives": ["claude-plan", "codex-plan"],
+            "fallback_on": ["quota_exhausted", "quota_unavailable"],
+        })
+        unavailable = dict(self.obs, **{"gemini-plan": {"state": "quota_exhausted"},
+                                      "codex-plan": self.available})
+        plan = review.plan_recovery(config, unavailable)
+        review.record_attempt(self.outcome("timeout", "claude"), config, plan=plan, observed_at=101)
+        for row in (self.available, None):
+            paused = review.plan_recovery(config, {**unavailable, "claude-plan": row})
+            self.assertEqual(paused.action, "pause")
+            self.assertEqual(paused.handoff["eligible"], [])
+        clients = fake_clients(config, {"gemini-plan": [RESPONSES["gemini_quota_exhausted"]]})
+        _, result, assessment = review.run_recovery(
+            config, {**unavailable, **self.obs}, clients, budget=BUDGET, now=102,
+        )
+        self.assertEqual(result.state, "paused")
+        self.assertEqual(assessment.reason, "quota_exhausted")
+        self.assertEqual(clients["codex-plan"].invocations, [])
+
+    def test_cancellation_after_quota_stop_and_before_invocation(self):
+        for cancel_at in (0, 1):
+            review = ReviewRecovery(make_change())
+            clients = fake_clients(self.config, {"gemini-plan": [RESPONSES["gemini_quota_exhausted"]]})
+            _, result, assessment = review.run_recovery(
+                self.config, self.obs, clients, budget=BUDGET, cancel_at=cancel_at,
+            )
+            self.assertEqual((result.state, assessment.reason), ("cancelled", "cancelled"))
+            self.assertEqual(review.counts["interrupted_attempts"], cancel_at)
+            self.assertEqual(review.plan_recovery(self.config, self.obs).action, "pause_for_operator")
+            self.assertFalse(clients["claude-plan"].invocations)
+
+    def test_finding_id_conflicts_reopen_and_round_trip(self):
+        other = blocker("B-1", path="other.py", line=17)
+        self.review.record_attempt(self.outcome("failed"), self.config, partial_findings=[other])
+        ids = {f["id"] for f in self.review.open_blockers}
+        self.assertEqual(len(ids), 2)
+        self.review.record_attempt(self.outcome(), self.config, resolved_ids=ids)
+        self.review.update_head(make_change("r3"))
+        del other["id"]
+        self.review.record_attempt(self.outcome(output={"findings": [other]}), self.config)
+        restored = ReviewRecovery.from_dict(self.review.to_dict())
+        self.assertEqual(restored.counts["resolved_findings"], 1)
+        self.assertEqual(restored.counts["unresolved_blockers"], 1)
+        self.assertEqual(restored.open_blockers[0]["path"], "other.py")
+
+    def test_prior_count_cannot_manufacture_head_completion(self):
+        data = ReviewRecovery(make_change(), completed_reviews=1).to_dict()
+        data["counts"]["head_completed_reviews"] = 1
+        with self.assertRaises(ValueError):
+            ReviewRecovery.from_dict(data)
+
+    def test_reset_and_replay_survive_restore(self):
+        failed = self.outcome("quota_exhausted")
+        self.review.record_attempt(failed, self.config, observed_at=100, reset_at=400)
+        review = ReviewRecovery.from_dict(self.review.to_dict())
+        self.assertTrue(review.record_attempt(failed, self.config, observed_at=105).replayed)
+        for obs in ({}, {"gemini-plan": {"state": "quota_exhausted"}}):
+            self.assertEqual(review.plan_recovery(make_config(), obs, now=110).earliest_resume_at, 400)
+        done = self.outcome()
+        review.record_attempt(done, self.config, attempt_id="second")
+        review = ReviewRecovery.from_dict(review.to_dict())
+        self.assertTrue(review.record_attempt(done, self.config, attempt_id="second").replayed)
+        with self.assertRaises(ValueError):
+            review.record_attempt(failed, self.config, attempt_id="second")
+        self.assertEqual(review.counts["total_attempts"], 2)
+
+    def test_time_and_token_budgets_do_not_restart(self):
+        for budget in (Budget(60, 60, 2000, 6000), Budget(60, 180, 2000, 2000)):
+            config = make_config()
+            clients = fake_clients(config, {"gemini-plan": [dict(gemini_success([]), seconds=61)]})
+            review = ReviewRecovery(make_change())
+            review.run_recovery(config, self.obs, clients, budget=budget, now=100)
+            review = ReviewRecovery.from_dict(review.to_dict())
+            fresh = {"gemini-plan": dict(self.available, observed_at=300)}
+            plan, _, _ = review.run_recovery(config, fresh, clients, budget=budget, now=300)
+            self.assertEqual(plan.reason, "budget_exhausted")
+            self.assertEqual(len(clients["gemini-plan"].invocations), 1)
+
+    def test_missing_model_and_strict_change_fields(self):
+        with self.assertRaises(ValueError):
+            ReviewRecovery(dict(make_change(), extra="unexpected"))
+        with self.assertRaises(ValueError):
+            self.outcome(None)
+        assessment = self.review.record_attempt(self.outcome(), self.config)
+        self.assertTrue(assessment.is_complete)
+        self.assertTrue(assessment.missing_data)
+        self.assertFalse(assessment.model_verified)
+
+    def test_every_severity_survives_reassignment_and_head_change(self):
+        rows = [dict(blocker("S", line=8), severity="should-fix"), dict(blocker("N", line=9), severity="nit")]
+        self.review.record_attempt(
+            self.outcome("quota_exhausted"), self.config, partial_findings=rows, observed_at=101,
+        )
+        review = ReviewRecovery.from_dict(self.review.to_dict())
+        plan = review.plan_recovery(self.config, self.obs, now=102)
+        self.assertEqual(plan.action, "reassign")
+        review.record_attempt(self.outcome(provider="claude"), self.config, plan=plan, resolved_ids=["S"])
+        review.update_head(make_change("r3"))
+        self.assertEqual([f["id"] for f in review.unresolved_findings], ["B-1", "N"])
+        self.assertEqual([f["id"] for f in review.resolved_findings], ["S"])
+        self.assertEqual(review.counts["completed_reviews"], 1)
+        self.assertEqual(review.counts["head_completed_reviews"], 0)
+
+
 class AccessBoundaryAndCheckpointTests(unittest.TestCase):
     def test_checkpoint_round_trip_in_isolated_home_and_blind_withholding(self):
         config = make_config()
@@ -885,7 +1082,7 @@ class AccessBoundaryAndCheckpointTests(unittest.TestCase):
             config,
             {"gemini-plan": {"state": "available", "overages_off": True, "observed_at": 100}},
             clients,
-            budget=BUDGET,
+            reviewer_identity="reader", budget=BUDGET,
             now=100,
         )
         with self.assertRaises(PermissionError):
@@ -919,7 +1116,7 @@ class AccessBoundaryAndCheckpointTests(unittest.TestCase):
                 config,
                 {"gemini-plan": {"state": "available", "overages_off": True, "observed_at": 300}},
                 clients,
-                budget=BUDGET,
+                reviewer_identity="reader", budget=BUDGET,
                 now=300,
                 resolved_ids=("B-1",),
             )
