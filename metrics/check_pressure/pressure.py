@@ -30,15 +30,19 @@ def labels(values):
     return tuple(sorted(set(map(label, values))))
 
 
+def required_checks(required):
+    if required is None:
+        return None
+    if not isinstance(required, list):
+        raise ExportError("expected a required check array")
+    return {(label(c["workflow"]), label(c["name"])) for c in required}
+
+
 def mapping(data):
     heads = {}
     for item in data["heads"]:
         key = label(item["repository"]), number(item["pr"])
-        required = item.get("required")
-        if required is not None:
-            if not isinstance(required, list):
-                raise ExportError("expected a required check array")
-            required = {(label(c["workflow"]), label(c["name"])) for c in required}
+        required = required_checks(item.get("required"))
         if key in heads:
             raise ExportError("multiple current heads for one PR")
         heads[key] = label(item["head_sha"]), required
