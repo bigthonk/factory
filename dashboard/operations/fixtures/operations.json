@@ -1,0 +1,23 @@
+{
+  "minute_zero": "2026-02-03T11:30:00Z",
+  "as_of": 30,
+  "quota": "../../../metrics/usage/fixtures/quota.jsonl",
+  "projects": {
+    "Sample store": {
+      "dispatcher": "../../../dispatcher/queue.json",
+      "reviews": "../../../review/events.jsonl",
+      "observed": {"dispatcher": 29},
+      "since": {
+        "Runnable": {"search": 23, "icons": 26, "changelog": 29},
+        "Claimed": {"payments-api": 27},
+        "Blocked": {"checkout": 3, "load-test": 9, "refunds": 9, "api-guide": 10, "export": 12,
+                    "import": 12, "mobile": 12, "web-theme": 19, "typos": 22},
+        "Awaiting review": {"late-blocker": 26, "repeated-nits": 25, "changed-revision": 12, "passing-test": 3}
+      }
+    },
+    "Sample catalog": {
+      "dispatcher": "full.json",
+      "observed": {"dispatcher": 12}
+    }
+  }
+}

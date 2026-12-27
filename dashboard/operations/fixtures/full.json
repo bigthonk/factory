@@ -1,0 +1,9 @@
+{
+  "capacity": 1,
+  "budget_remaining": null,
+  "completed": [],
+  "claims": [{"issue": "images", "reads": [], "writes": ["images"]}],
+  "tasks": [
+    {"issue": "search", "priority": 1, "requires": [], "reads": [], "writes": ["search"], "estimate": 1}
+  ]
+}
