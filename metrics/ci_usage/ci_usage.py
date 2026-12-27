@@ -411,7 +411,8 @@ def observed(rows):
                 runner_s=sum(row["runner_s"] for row in rows))
 
 
-def compare(before, after):
+def compare(before, after, min_samples=1):
+    min_samples = number(min_samples)
     first, second = window(before), window(after)
     if first[1] > second[0]:
         raise ExportError("expected ordered, non-overlapping windows")
@@ -422,7 +423,7 @@ def compare(before, after):
     for key in dict.fromkeys([*left, *right]):
         old, new = observed(left[key]), observed(right[key])
         model = None
-        if old["eligible"] and new["eligible"]:
+        if old["eligible"] >= min_samples and new["eligible"] >= min_samples:
             a, b = old["means"], new["means"]
             net = a["runner_s"] - b["runner_s"]
             overhead = b["classifier_s"] - a["classifier_s"]
@@ -430,16 +431,20 @@ def compare(before, after):
                          net_per_run_s=net, net_total_s=net * new["eligible"],
                          required_saved_per_run_s=a["required_s"] - b["required_s"])
         groups.append(dict(zip(MATCH, key), before=old, after=new, modeled=model))
-    return {"before": [before["start"], before["end"]],
-            "after": [after["start"], after["end"]], "groups": groups}
+    result = {"before": [before["start"], before["end"]],
+              "after": [after["start"], after["end"]], "groups": groups}
+    if min_samples != 1:
+        result["min_samples"] = min_samples
+    return result
 
 
 def print_comparison(result):
+    min_samples = result.get("min_samples", 1)
     for side in ("before", "after"):
         start, end = result[side]
         print(f"{side} requests in [{start}, {end})")
     if not result["groups"]:
-        print("No attempts in either window. Savings unavailable.")
+        print("No attempts in either window. Savings unavailable (missing data).")
     for row in result["groups"]:
         print(" / ".join(row[key] or "?" for key in MATCH))
         for side in ("before", "after"):
@@ -449,17 +454,26 @@ def print_comparison(result):
                   f"({data['cancelled_jobs']} cancelled jobs, {data['cancelled_s']} s)")
             if data["eligible"]:
                 print("    Eligible means (s): runner {runner_s:.2f}, classifier "
-                      "{classifier_s:.2f}, required {required_s:.2f}".format(**data["means"]))
+                      "{classifier_s:.2f}, end-to-end wait to required checks "
+                      "{required_s:.2f}".format(**data["means"]))
             for attempt in data["attempts"]:
                 if attempt["excluded"]:
                     print(f"    Excluded {attempt['run_id']}/{attempt['run_attempt']}: "
                           + ", ".join(attempt["excluded"]))
         if row["modeled"] is None:
-            print("  Savings unavailable: no comparable completed runs.")
+            before_n = row["before"]["eligible"]
+            after_n = row["after"]["eligible"]
+            if before_n and after_n:
+                print(f"  Savings unavailable: insufficient comparable samples "
+                      f"(before {before_n}, after {after_n}, minimum {min_samples}).")
+            else:
+                print("  Savings unavailable: no comparable completed runs.")
         else:
-            print("  Modeled savings per run (s): gross {gross_per_run_s:.2f}, "
-                  "classifier delta {classifier_delta_s:.2f}, net {net_per_run_s:.2f}, "
-                  "required {required_saved_per_run_s:.2f}".format(**row["modeled"]))
+            print("  Modeled runner savings per run (s): gross runner "
+                  "{gross_per_run_s:.2f}, classifier delta {classifier_delta_s:.2f}, "
+                  "net {net_per_run_s:.2f}".format(**row["modeled"]))
+            print("  Modeled end-to-end wait savings to required checks per run (s): "
+                  "{required_saved_per_run_s:.2f}".format(**row["modeled"]))
             print("  Modeled net total (s): {net_total_s:.2f}".format(**row["modeled"]))
 
 
@@ -493,17 +507,21 @@ def main():
     parser.add_argument("export", type=Path, nargs="?")
     parser.add_argument("--compare", type=Path, nargs=2, metavar=("BEFORE", "AFTER"),
                         help="compare two annotated Actions exports")
+    parser.add_argument("--min-samples", type=int, default=1,
+                        help="minimum eligible runs per side for modeled savings (default: 1)")
     parser.add_argument("--json", action="store_true", help="include all breakdowns")
     args = parser.parse_args()
     if args.compare and args.export:
         parser.error("use a single export or --compare")
+    if args.min_samples < 1:
+        parser.error("minimum samples must be at least 1")
 
     def load(path):
         return json.loads(path.read_text(encoding="utf-8"))
 
     try:
         if args.compare:
-            result = compare(*map(load, args.compare))
+            result = compare(*map(load, args.compare), min_samples=args.min_samples)
         else:
             result = report(load(args.export or Path(__file__).with_name("sample.json")))
     except ExportError as error:

@@ -1,0 +1,311 @@
+{
+  "format": "exograph-924-raw-v1",
+  "repository": "sample/exograph-fixture",
+  "start": "2025-02-02T00:00:00Z",
+  "end": "2025-02-02T04:00:00Z",
+  "regime": "routed",
+  "complete": true,
+  "synthetic": true,
+  "ci_workflow": {"id": 457391709, "name": "CI (routed)", "path": ".github/workflows/ci.yml"},
+  "web_workflow": null,
+  "pull_requests": [],
+  "ci_runs": [
+    {
+      "run_id": 3001,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI (routed)",
+      "title": "feat: rewrite compiler (ignored by collector)",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pr": null,
+      "requested_at": "2025-02-02T00:10:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "9999999999999999999999999999999999999999",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "files": [
+          {"filename": "site/index.html", "status": "modified"},
+          {"filename": "README.md", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 12,
+        "jobs": [
+          {"id": 300101, "name": "CI scope", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:10:00Z", "started_at": "2025-02-02T00:10:05Z", "completed_at": "2025-02-02T00:10:20Z"},
+          {"id": 300102, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:10:00Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:11:20Z"},
+          {"id": 300103, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:10:00Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:10:30Z"},
+          {"id": 300104, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:10:00Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:11:10Z"},
+          {"id": 300105, "name": "site and README contracts", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:10:20Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:12:00Z"},
+          {"id": 300106, "name": "web (editorial checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:10:20Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:17:20Z"},
+          {"id": 300107, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:10:21Z", "started_at": "2025-02-02T00:10:21Z", "completed_at": "2025-02-02T00:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300108, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:10:20Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300109, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:10:20Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300110, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:10:20Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300111, "name": "web", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:10:20Z", "started_at": "2025-02-02T00:10:20Z", "completed_at": "2025-02-02T00:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300112, "name": "Required checks", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:17:20Z", "started_at": "2025-02-02T00:25:00Z", "completed_at": "2025-02-02T00:25:10Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 3002,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI (routed)",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pr": null,
+      "requested_at": "2025-02-02T00:30:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "files": [
+          {"filename": "ui/src/status/View.tsx", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 16,
+        "jobs": [
+          {"id": 300201, "name": "CI scope", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:00Z", "started_at": "2025-02-02T00:30:05Z", "completed_at": "2025-02-02T00:30:20Z"},
+          {"id": 300202, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:00Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:31:20Z"},
+          {"id": 300203, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:00Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:30:30Z"},
+          {"id": 300204, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:00Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:31:10Z"},
+          {"id": 300205, "name": "site and README contracts", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:32:00Z"},
+          {"id": 300206, "name": "web / web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:37:00Z"},
+          {"id": 300207, "name": "web / web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:35:20Z"},
+          {"id": 300208, "name": "web / web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:35:20Z"},
+          {"id": 300209, "name": "web / web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:35:20Z"},
+          {"id": 300210, "name": "web / web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:35:20Z"},
+          {"id": 300211, "name": "web (editorial checks)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:30:20Z", "runner_id": null, "steps": []},
+          {"id": 300212, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:30:20Z", "runner_id": null, "steps": []},
+          {"id": 300213, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:30:20Z", "runner_id": null, "steps": []},
+          {"id": 300214, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:30:20Z", "runner_id": null, "steps": []},
+          {"id": 300215, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:30:20Z", "started_at": "2025-02-02T00:30:20Z", "completed_at": "2025-02-02T00:30:20Z", "runner_id": null, "steps": []},
+          {"id": 300216, "name": "Required checks", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:37:00Z", "started_at": "2025-02-02T00:37:05Z", "completed_at": "2025-02-02T00:37:15Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 3003,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI (routed)",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "pr": null,
+      "requested_at": "2025-02-02T00:50:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "head_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "files": [
+          {"filename": "src/lib.rs", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 16,
+        "jobs": [
+          {"id": 300301, "name": "CI scope", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:00Z", "started_at": "2025-02-02T00:50:05Z", "completed_at": "2025-02-02T00:50:20Z"},
+          {"id": 300302, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:00Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:51:20Z"},
+          {"id": 300303, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:00Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:50:30Z"},
+          {"id": 300304, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:00Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:51:10Z"},
+          {"id": 300305, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T01:00:20Z"},
+          {"id": 300306, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T01:02:00Z"},
+          {"id": 300307, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:53:20Z"},
+          {"id": 300308, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:00:20Z", "started_at": "2025-02-02T01:00:20Z", "completed_at": "2025-02-02T01:04:20Z"},
+          {"id": 300309, "name": "web / web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:57:00Z"},
+          {"id": 300310, "name": "web / web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:55:20Z"},
+          {"id": 300311, "name": "web / web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:55:20Z"},
+          {"id": 300312, "name": "web / web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:55:20Z"},
+          {"id": 300313, "name": "web / web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:55:20Z"},
+          {"id": 300314, "name": "site and README contracts", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300315, "name": "web (editorial checks)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T00:50:20Z", "started_at": "2025-02-02T00:50:20Z", "completed_at": "2025-02-02T00:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300316, "name": "Required checks", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:04:20Z", "started_at": "2025-02-02T01:04:25Z", "completed_at": "2025-02-02T01:04:35Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 3004,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI (routed)",
+      "event": "workflow_dispatch",
+      "head_branch": "main",
+      "head_sha": "dddddddddddddddddddddddddddddddddddddddd",
+      "pr": null,
+      "requested_at": "2025-02-02T01:20:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "head_sha": "dddddddddddddddddddddddddddddddddddddddd",
+        "files": [
+          {"filename": "README.md", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 16,
+        "jobs": [
+          {"id": 300401, "name": "CI scope", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:00Z", "started_at": "2025-02-02T01:20:05Z", "completed_at": "2025-02-02T01:20:20Z"},
+          {"id": 300402, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:00Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:21:20Z"},
+          {"id": 300403, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:00Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:20:30Z"},
+          {"id": 300404, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:00Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:21:10Z"},
+          {"id": 300405, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:30:20Z"},
+          {"id": 300406, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:32:00Z"},
+          {"id": 300407, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:23:20Z"},
+          {"id": 300408, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:30:20Z", "started_at": "2025-02-02T01:30:20Z", "completed_at": "2025-02-02T01:34:20Z"},
+          {"id": 300409, "name": "web / web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:27:00Z"},
+          {"id": 300410, "name": "web / web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:25:20Z"},
+          {"id": 300411, "name": "web / web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:25:20Z"},
+          {"id": 300412, "name": "web / web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:25:20Z"},
+          {"id": 300413, "name": "web / web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:25:20Z"},
+          {"id": 300414, "name": "site and README contracts", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:20:20Z", "runner_id": null, "steps": []},
+          {"id": 300415, "name": "web (editorial checks)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:20:20Z", "started_at": "2025-02-02T01:20:20Z", "completed_at": "2025-02-02T01:20:20Z", "runner_id": null, "steps": []},
+          {"id": 300416, "name": "Required checks", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:34:20Z", "started_at": "2025-02-02T01:34:25Z", "completed_at": "2025-02-02T01:34:35Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 3005,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI (routed)",
+      "event": "pull_request",
+      "head_branch": "feature/ui-cancel",
+      "head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "pr": 55,
+      "requested_at": "2025-02-02T01:50:00Z",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "revision": {
+        "source": "pull_request",
+        "pr": 55,
+        "base_sha": "dddddddddddddddddddddddddddddddddddddddd",
+        "head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "pr_head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "changed_files": 1,
+        "files": [
+          {"filename": "ui/src/panel.tsx", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 16,
+        "jobs": [
+          {"id": 300501, "name": "CI scope", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:00Z", "started_at": "2025-02-02T01:50:05Z", "completed_at": "2025-02-02T01:50:20Z"},
+          {"id": 300502, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:00Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:51:20Z"},
+          {"id": 300503, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:00Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:50:30Z"},
+          {"id": 300504, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:00Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:51:10Z"},
+          {"id": 300505, "name": "site and README contracts", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:52:00Z"},
+          {"id": 300506, "name": "web / web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:53:20Z"},
+          {"id": 300507, "name": "web / web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:52:20Z"},
+          {"id": 300508, "name": "web / web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "cancelled", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:51:50Z"},
+          {"id": 300509, "name": "web / web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "cancelled", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:51:20Z"},
+          {"id": 300510, "name": "web / web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "cancelled", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:51:51Z", "completed_at": "2025-02-02T01:51:50Z", "runner_id": null, "steps": []},
+          {"id": 300511, "name": "web (editorial checks)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300512, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300513, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300514, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300515, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T01:50:20Z", "started_at": "2025-02-02T01:50:20Z", "completed_at": "2025-02-02T01:50:20Z", "runner_id": null, "steps": []},
+          {"id": 300516, "name": "Required checks", "status": "completed", "conclusion": "failure", "created_at": "2025-02-02T01:53:20Z", "started_at": "2025-02-02T01:53:25Z", "completed_at": "2025-02-02T01:53:35Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 3006,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI (routed)",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "ffffffffffffffffffffffffffffffffffffffff",
+      "pr": null,
+      "requested_at": "2025-02-02T02:10:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "head_sha": "ffffffffffffffffffffffffffffffffffffffff",
+        "files": [
+          {"filename": "src/main.rs", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 16,
+        "jobs": [
+          {"id": 300601, "name": "CI scope", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:00Z", "started_at": "2025-02-02T02:10:05Z", "completed_at": "2025-02-02T02:10:20Z"},
+          {"id": 300602, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:00Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:11:20Z"},
+          {"id": 300603, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:00Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:10:30Z"},
+          {"id": 300604, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:00Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:11:10Z"},
+          {"id": 300605, "name": "rust workspace checks", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:20:20Z"},
+          {"id": 300606, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:22:00Z"},
+          {"id": 300607, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:13:20Z"},
+          {"id": 300608, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:20:20Z", "started_at": "2025-02-02T02:20:20Z", "completed_at": "2025-02-02T02:24:20Z"},
+          {"id": 300609, "name": "web / web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:17:00Z"},
+          {"id": 300610, "name": "web / web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:15:20Z"},
+          {"id": 300611, "name": "web / web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:15:20Z"},
+          {"id": 300612, "name": "web / web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:15:20Z"},
+          {"id": 300613, "name": "web / web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:15:20Z"},
+          {"id": 300614, "name": "site and README contracts", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300615, "name": "web (editorial checks)", "status": "completed", "conclusion": "skipped", "created_at": "2025-02-02T02:10:20Z", "started_at": "2025-02-02T02:10:20Z", "completed_at": "2025-02-02T02:10:20Z", "runner_id": null, "steps": []},
+          {"id": 300616, "name": "Required checks", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:24:20Z", "started_at": "2025-02-02T02:24:25Z", "completed_at": "2025-02-02T02:24:35Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 3007,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI",
+      "event": "pull_request",
+      "head_branch": "feature/unrebased-pre-924",
+      "head_sha": "5555555555555555555555555555555555555555",
+      "pr": 56,
+      "requested_at": "2025-02-02T02:40:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "pull_request",
+        "pr": 56,
+        "base_sha": "1000000000000000000000000000000000000000",
+        "head_sha": "5555555555555555555555555555555555555555",
+        "pr_head_sha": "5555555555555555555555555555555555555555",
+        "changed_files": 1,
+        "files": [
+          {"filename": "site/about.html", "status": "modified"}
+        ],
+        "files_complete": true
+      },
+      "pages": [{
+        "total_count": 7,
+        "jobs": [
+          {"id": 300701, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:40:00Z", "started_at": "2025-02-02T02:40:10Z", "completed_at": "2025-02-02T02:41:10Z"},
+          {"id": 300702, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:40:00Z", "started_at": "2025-02-02T02:40:10Z", "completed_at": "2025-02-02T02:40:20Z"},
+          {"id": 300703, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:40:00Z", "started_at": "2025-02-02T02:40:10Z", "completed_at": "2025-02-02T02:41:00Z"},
+          {"id": 300704, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:40:00Z", "started_at": "2025-02-02T02:40:10Z", "completed_at": "2025-02-02T02:50:10Z"},
+          {"id": 300705, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:40:00Z", "started_at": "2025-02-02T02:40:10Z", "completed_at": "2025-02-02T02:51:50Z"},
+          {"id": 300706, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:40:00Z", "started_at": "2025-02-02T02:40:10Z", "completed_at": "2025-02-02T02:43:10Z"},
+          {"id": 300707, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-02T02:50:10Z", "started_at": "2025-02-02T02:50:10Z", "completed_at": "2025-02-02T02:54:10Z"}
+        ]
+      }]
+    }
+  ],
+  "web_runs": []
+}

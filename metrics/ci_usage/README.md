@@ -50,9 +50,85 @@ Set `repository` to the repository label and `workflow` to the string form of `w
 ### Interpret the comparison
 
 * Observed totals sum known execution from **all** in-window attempts, including cancellations and retries. A partial sum of zero can mean no timing evidence. JSON includes each attempt, its classifier and cancellation contributions, and exclusion reasons. An explicit skipped job without a start contributes zero. A cancelled job without a start needs the existing `never_started` evidence.
-* Means use successful, completed **first attempts** with complete inventories and job pages, known execution, matching labels and successful required checks and classifiers. Partial retries could otherwise resemble cheaper full runs. Pending, cancelled and failed runs remain visible outside the means. `required_s` measures request to last required completion, including waits. Unrelated work finishing later only adds runner time.
-* Within each group, model the baseline mean as the cost each eligible after run would have incurred. Gross savings equal the before minus after means of non-classifier execution. Subtract the increase in mean classifier cost once to get net savings, equivalently before minus after total runner means. `net_total_s` scales net by the eligible after count only. Required time saved is the difference of required means. Negative values indicate regressions. Without eligible observations on **both** sides, `modeled` is null.
+* Means use successful, completed **first attempts** with complete inventories and job pages, known execution, matching labels and successful required checks and classifiers. Partial retries could otherwise resemble cheaper full runs. Pending, cancelled and failed runs remain visible outside the means. `required_s` measures request to last required completion (**end-to-end wait to required checks**, including queue waits). Unrelated work finishing later only adds runner time.
+* Within each group, model the baseline mean as the cost each eligible after run would have incurred. Gross runner savings equal the before minus after means of non-classifier execution. Subtract the increase in mean classifier cost once to get net runner savings, equivalently before minus after total runner means. `net_total_s` scales net runner savings by the eligible after count only. End-to-end wait savings (`required_saved_per_run_s`) is the difference of required-check wait means and is labeled separately from gross runner savings—queue contention can worsen end-to-end wait even when gross runner savings are large.
+* Distinguish **missing data** from a **negative result**: negative modeled values indicate measured regressions (for example, added classifier overhead on a full run), whereas missing, incomplete, held-out, or insufficient comparable runs (`--min-samples N`, default `1`) leave `modeled` null and print `Savings unavailable`.
 * These are observational comparisons. Small samples, different queue conditions, cache state, changes within a class and excluding failed or pending work can bias them. They do not establish causality, total rollout savings or billed spend.
+
+## Collect `bigthonk/exograph#924` route annotations
+
+[collect.py](collect.py) derives route annotations for the selective-routing workflow shipped in `bigthonk/exograph#924` (`workflow_version: "exograph-924-v1"`) from observed jobs, skip reasons and revision diffs—never from PR titles—and emits the merged `#180` comparison format consumed directly by `ci_usage.py --compare`.
+
+### Offline synthetic walkthrough
+
+Run from the repository root with Python 3.9 or newer. The [synthetic raw fixtures](fixtures/raw_before.json) (`fixtures/raw_before.json` and `fixtures/raw_after.json`) run completely offline with no accounts or network calls.
+
+```sh
+python3 metrics/ci_usage/collect.py --saved-compare \
+  metrics/ci_usage/fixtures/raw_before.json \
+  metrics/ci_usage/fixtures/raw_after.json
+python3 metrics/ci_usage/collect.py --saved-compare \
+  metrics/ci_usage/fixtures/raw_before.json \
+  metrics/ci_usage/fixtures/raw_after.json --min-samples 2
+```
+
+To emit standalone `#180` annotated files and feed them into `ci_usage.py --compare`:
+
+```sh
+python3 metrics/ci_usage/collect.py --saved metrics/ci_usage/fixtures/raw_before.json -o /tmp/before.json
+python3 metrics/ci_usage/collect.py --saved metrics/ci_usage/fixtures/raw_after.json -o /tmp/after.json
+python3 metrics/ci_usage/ci_usage.py --compare /tmp/before.json /tmp/after.json
+```
+
+**Synthetic fixture output only — never present these fixture numbers as observed production savings.** Each modeled row below has 1 synthetic eligible run per side (in seconds):
+
+| Route / change class | Gross runner savings | Added classifier | Net runner savings | End-to-end wait savings to required checks | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `editorial / editorial` | +2790 | +15 | +2775 | −60 | 5 scoped skips; queued `Required checks` worsens end-to-end wait despite runner savings |
+| `ui / ui` | +1610 | +15 | +1595 | +415 | 5 scoped skips; cancelled matrix run (3/5 shards cancelled, 150 s) stays visible outside means |
+| `full / full` | −10 | +15 | −25 | −25 | Measured negative result (added `CI scope` + `Required checks` overhead); baseline rename `src/old.rs -> site/moved.html` stays `full` |
+| `full / editorial_fallback` | unavailable | unavailable | unavailable | unavailable | `workflow_dispatch` classifier fallback on `README.md`; isolated with 0 baseline matches |
+
+Held-out synthetic runs remain visible in observed runner totals while excluded from modeled means: an unpaired baseline CI run (`missing_companion_web_run`), a cancelled Web matrix (`3/5` shards cancelled, including a never-started shard backed by `runner_id: null, steps: []`), a renamed job (`rust workspace checks` -> `renamed_or_unknown_jobs`), and an un-rebased pre-`#924` run inside the routed window (`mixed_regime_in_window`). Passing `--min-samples 2` withholds the 1-vs-1 rows as insufficient comparable samples.
+
+### How route derivation and holdouts work
+
+* **Baseline (`before`)**: Before `#924`, `ci.yml` (7 jobs) and `web.yml` (5 jobs) ran as separate workflows. The collector pairs each first-attempt `CI` run uniquely with its companion first-attempt `Web` run on `(event, head_branch, head_sha)`, validates the frozen 12-job baseline set, and applies the frozen `exograph#924` path rules (including both `filename` and `previous_filename` on renames) to derive the equivalent route and change class. Missing, ambiguous, failed, retried, or incomplete companion Web runs are held out.
+* **Routed (`after`)**: After `#924`, `ci.yml` runs `CI scope`, calls `web.yml` as a reusable workflow (`web / web (...)` when selected, or a single skipped `web` job on `editorial`), and finishes with `Required checks`. The collector derives the observed route from the exact job and skip signature, classifies each skipped job (`scoped_skip`, `dependency_failed_or_cancelled`, `classifier_not_successful`, or `unexpected_skip`), and cross-checks against the revision diff.
+* **Classifier fallbacks**: When `CI scope` runs the `full` route for a non-`full` change or fallback trigger (such as `workflow_dispatch`, non-`main` push, stale PR merge base, or empty diff), the collector records `route: "full"` and `change_class: "<path_route>_fallback"` so fallback overhead stays visible without distorting `editorial`, `ui`, or `full` means. If observed jobs claim `editorial` or `ui` while the revision requires `full`, the run is held out (`observed_route_contradicts_revision`).
+* **Skipped and never-started job normalization**: GitHub Actions often emits `started_at = completed_at + 1s` on unstarted skipped jobs (`runner_id: null, steps: []`). The collector clears `started_at` only when both `runner_id` is null and `steps` is empty so `ci_usage.py` counts zero execution without masking real execution. Cancelled jobs with `runner_id: null` and explicit `steps: []` receive `never_started: true` only when `started_at` is absent or `>= completed_at`.
+* **Mixed, missing and partially observed runs**: Mixed-regime windows (`--regime auto` seeing both pre- and post-`#924` runs), opposite-regime runs inside an explicit `--regime` window, renamed or unknown jobs, partial Web matrices, incomplete job pages, truncated run inventories, and missing, stale (`pr_head_sha != head_sha`), or truncated revision diffs all clear `workflow_version` so `ci_usage.py` holds them out of the estimator while preserving observed runner and cancellation totals.
+
+### Reproduce a public window (opt-in read-only `gh`)
+
+Network access is strictly opt-in via `--gh`. Keep raw and annotated exports **outside the repository** (for example, in a temporary directory). Use ordered, non-overlapping UTC windows before and after `bigthonk/exograph#924` merged (`2026-12-26T10:07:14Z`):
+
+```sh
+OUT="$(mktemp -d)"
+python3 metrics/ci_usage/collect.py --gh \
+  --repo bigthonk/exograph \
+  --start 2026-12-26T04:00:00Z --end 2026-12-26T10:07:00Z \
+  --regime baseline --event push --branch main \
+  --save-raw "$OUT/before_raw.json" -o "$OUT/before.json"
+
+python3 metrics/ci_usage/collect.py --gh \
+  --repo bigthonk/exograph \
+  --start 2026-12-26T10:08:00Z --end 2026-12-26T16:00:00Z \
+  --regime routed --event push --branch main \
+  --save-raw "$OUT/after_raw.json" -o "$OUT/after.json"
+
+python3 metrics/ci_usage/collect.py --saved-compare "$OUT/before_raw.json" "$OUT/after_raw.json"
+python3 metrics/ci_usage/ci_usage.py --compare "$OUT/before.json" "$OUT/after.json" --min-samples 2
+```
+
+### Access boundaries and limitations
+
+* **Read-only access boundaries**: `--gh` invokes only `gh api -X GET` under `repos/<owner>/<name>/...`, validates `<owner>/<name>` against path traversal or query injection, refuses non-public repositories unless `--allow-private` is explicitly passed, never fetches workflow logs, PR titles, commit messages, or actor identities, and never echoes tokens, auth errors, or local file paths in diagnostics. API failures (`gh` missing, 401/403/404, rate limits, network errors) fail closed with a missing-data diagnostic rather than reporting zero runs or zero savings.
+* **Push range limitation**: GitHub's workflow runs API does not expose `github.event.before`. For `push` runs on `main`, `--gh` reads `commits/<head_sha>` (the first-parent diff, exact for single-commit and merge-commit pushes). Multi-commit batch pushes to `main` require a saved export with explicit `files` and `files_complete` (or `push_range_ambiguous: true` to hold them out).
+* **PR snapshot limitation**: For `pull_request` runs, `--gh` verifies that the PR's current `head.sha` matches `run.head_sha` and that all `changed_files` were returned. Older PR runs superseded by later commits, or runs where GitHub omits `pull_requests`, are held out as stale/missing revision data unless a saved export supplies the tested diff. Because GitHub's PR files endpoint reflects the PR's diff against its base branch rather than the historical `refs/pull/<n>/merge` commit, supply `merge_parents` in a saved export when exact merge-parent verification is required.
+* **API pagination caps**: GitHub caps `/commits/<sha>` at 300 files and `/actions/workflows/<id>/runs` queries at 1,000 runs. Truncated responses mark the revision or window incomplete so `ci_usage.py` holds affected runs out of the estimator. Split wide time windows into smaller non-overlapping windows if a window approaches 1,000 runs.
+* **Retry window boundary**: GitHub's `created=START..END` filter selects runs by first-attempt creation time; a rerun attempted inside the window for a run originally created before `START` is not returned by that filter.
+* **Workflow evolution**: Job renames or new matrix shards outside `exograph-924-v1` are detected and held out rather than guessed; comparing across a workflow schema change requires a new frozen version profile.
 
 ## Read the sample
 
