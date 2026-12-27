@@ -14,8 +14,85 @@ synthetic data, Factory modules from this checkout and the standard library.
   python3 -m unittest discover -s experiments/proposal_intake -v
   python3 -m unittest discover -s examples/proposal_roundtrip
   python3 -m experiments.proposal_intake
+  python3 -m experiments.proposal_intake.gap_demo
 )
 ```
+
+## Check a direct replay before assignment
+
+[south.json](south.json) reproduces the public
+[#1308 export](https://github.com/bigthonk/exograph/tree/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority#export-a-reviewed-inspection)
+from the synthetic South depth example. [The offline tests](test_gap.py) check
+the local file's 1,568-byte length and a pinned copy of the
+[producer's published digest](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/test_export.py).
+The [demo](gap_demo.py) checks the same request against five synthetic
+executor snapshots. Each response retains its ID and reports
+`clearance="human_required"`.
+
+| Case | Compatibility | Fields |
+| --- | --- | --- |
+| Retry only | unsupported | test_id |
+| Cannot repeat the tank control | unsupported | controls |
+| Charges minutes | unsupported | cost_unit |
+| Decision revised | incomplete | references |
+| Exact survey | compatible | none |
+
+Use [check_export](gap.py) **before** any assignment, inside the original
+reader's audience. Supply the bare export as UTF-8 text. Keep this path
+separate from the wrapped retry proposal below. Never send the export to
+the retry scheduler or treat the report as a candidate.
+
+```python
+from experiments.proposal_intake.gap import check_export
+
+report = check_export(export_text, executor=profile, cost_unit=reviewed_unit,
+                      premise=retained, granted_projects=grants, current=readable)
+```
+
+* Retain an independent `Premise` containing the reviewed export text and
+  exactly its decision, question and receipt `Source` records. Split each
+  pin at the last `@` into the opaque ref and `sha256:…` revision. Get
+  project bindings from trusted records. Supply a fresh tuple of sources
+  readable by this executor and a frozenset of granted projects. Never
+  populate either from the incoming offer. Missing access, ambiguous or
+  stale sources all give the same `incomplete` reference diagnostic.
+* Declare one local protocol per check. See `SURVEY` in the demo for the
+  Python dictionary shape. It describes one attempt, replacing exactly
+  the named inputs in the failed runs and repeating the controls unchanged.
+  Match the plan name, both causes, replacements, failed and control sets
+  and both full predictions exactly. The executor may be able to observe
+  additional runs, but it must observe every required run. Only a complete
+  prediction with passing controls could support or refute the first
+  hypothesis. Missing or mixed readings leave it open.
+* The export carries a positive cost and maximum in the reviewer's units
+  without a unit label. Bind the unit independently to the retained review
+  (`survey points` is synthetic). Require the same explicit unit on the
+  executor's whole-attempt upper bound. Both the proposed cost and this
+  independent bound must fit `max_cost`. There is no unit conversion.
+* A known capability mismatch gives `unsupported` with field names.
+  Missing information or an invalid export gives `incomplete`. Keep the
+  report private, including the supplied ID even on a failed check.
+  `compatible` describes declared feasibility only. The check emits no
+  approval or measurement and never reserves, launches or clears a sailing.
+
+This local reader recognizes the #1308 procedure and pinned line formats.
+The [proposal selector](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/proposal.py#L40-L42)
+leaves questions without the literal `measurable: ` prefix to a human.
+Here the measurement can span lines before the final two lines of fixed
+instructions and JSON. Require distinct pins, one receipt per run,
+[two or more failures and at least one control](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/common-assumptions/discover.py#L106-L110).
+Both the input and the canonical export including its terminating newline
+must fit 64 KiB.
+Like the [exporter](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/export_request.py#L76-L78),
+it limits each complete encoded prediction to 100 characters. Only
+[fixture labels](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/common-assumptions/discover.py#L32-L40)
+interpret `output:` as a producer link. Test and assumption names are literal.
+The digest detects changes without authenticating the submitter. A trusted
+reviewer must verify the question, receipt-to-run mapping, directness and
+actual implementation of the declared protocol. Recheck access, revisions,
+human clearance and resources independently before any future use.
+
+## Check the wrapped retry proposal
 
 [retry.json](retry.json) is the first candidate from the public
 [#958 sample](https://github.com/bigthonk/exograph/tree/bb23cc2d64be553d3de9e6d73ce42ca9bd7706ab/examples/exploration).
