@@ -136,11 +136,15 @@ text cannot establish that link.
 | Observation | What the reviewer still needs |
 | --- | --- |
 | Two new writes with the same markers (`ambiguous_writes`) | Independent evidence binding the attempt to a unique write. Picking either CLI match leaves the hold in place. |
+| `scope_changed` or `prefix_changed` | Confirmation of the original scope or an intact sequence of prior writes, respectively. |
+| `read_unavailable` at capture or recovery | A complete authorized read for the original caller. |
+| `cli_unavailable` or `invalid_cli_answer` | A usable CLI check. The command failed to return, or it returned invalid output or an unexpected exit status, respectively. |
+| `cli_unresolved` or `condition_disagreement` | A conclusive check or observations of the same condition, respectively. |
 | `incomplete_match` or `occurrence_mismatch` | A complete CLI occurrence or agreement on the same new line and write, respectively. |
 | `capability_unavailable` | Confirmation that the CLI supports both capture and check. |
 | `access_unconfirmed` | Usable status for the original caller. This applies during capture and recovery alike. |
 | `access_denied` at capture or `access_lost` on recheck | The original caller's grants. A grant list explicitly excludes the required vault. Stop without an alternate reader. |
-| `read_unavailable` or `markers_already_present` at capture | A complete authorized read or evidence explaining the prior use of these markers, respectively. |
+| `markers_already_present` at capture | Evidence explaining the prior use of these markers. |
 | `cli_capture_unconfirmed` | A successful CLI capture result. A file left behind by a failed command is insufficient. |
 | `baseline_unavailable` or `stale_baseline` | The original private file. It was missing or unusable, or it differed from the captured baseline. |
 
@@ -150,7 +154,9 @@ its outcome. Do not recapture after sending, as this invalidates the trial.
 
 `unknown` means the check lacks usable evidence. Only a complete authorized
 read can show `none_new` or `unchanged`. A failed scope recheck discards the
-read details. `needed` names the first evidence gap, which may be impossible
+read details. When the CLI cannot confirm an unmarked write, `reason` describes
+the CLI gap and `attribution` still records `unmarked`. Both gaps matter.
+`needed` names one missing observation, which may be impossible
 to fill in this trial. It grants no permission to retry or override a hold.
 On agreement it is `None`, even when a retry would still require approval.
 

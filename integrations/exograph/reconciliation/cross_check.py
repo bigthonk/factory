@@ -68,10 +68,8 @@ class Explanation:
         """Describe the joint decision after it has been made."""
         if result.decision != HOLD:
             return replace(self, reason="agreement", needed=None)
-        if self.occurrence == "multiple_new":
-            return replace(self, reason="ambiguous_writes", needed="unique_attempt_to_write_binding")
-        if self.attribution == "unmarked":
-            return replace(self, reason="missing_markers", needed="attempt_and_evidence_for_write")
+        # Keep attribution and multiplicity visible even when the CLI cannot
+        # confirm an occurrence. A matching occurrence alone cannot prove authorship.
         if result.cli == "unresolved":
             return replace(self, reason="cli_unresolved", needed="conclusive_cli_check")
         if result.cli == "matched" and not Evidence.complete(answer):
@@ -79,8 +77,12 @@ class Explanation:
         if ((result.cli == "matched" and self.occurrence == "none_new")
                 or (result.cli == "unchanged" and self.condition == "changed")):
             return replace(self, reason="condition_disagreement", needed="same_condition_observation")
+        if self.occurrence == "multiple_new":
+            return replace(self, reason="ambiguous_writes", needed="unique_attempt_to_write_binding")
         if result.cli == "matched" and not result.exact_match:
             return replace(self, reason="occurrence_mismatch", needed="same_new_line_and_write")
+        if self.attribution == "unmarked":
+            return replace(self, reason="missing_markers", needed="attempt_and_evidence_for_write")
         if result.worker == "hold":
             return replace(self, reason="worker_hold", needed="worker_confirmation")
         # A marked write cannot confirm an originally unmarked request.
@@ -154,13 +156,21 @@ def supported(local):
         return False
 
 
+class _InvalidAnswer(ValueError):
+    """The command returned, but its output or exit status was unusable."""
+
+
 def _reconcile(local, action, request):
     result = _command(local, action, "before", "--root", "store", "--as", WRITER,
                       request=request)
-    answer = strict_json(result.stdout.decode())
+    try:
+        answer = strict_json(result.stdout.decode())
+    except ValueError:
+        raise _InvalidAnswer from None
     if result.returncode == 1 and answer == {"status": "unresolved"}:
         return answer
-    require(result.returncode == 0 and type(answer) is dict)
+    if result.returncode != 0 or type(answer) is not dict:
+        raise _InvalidAnswer
     return answer
 
 
@@ -344,12 +354,16 @@ class CrossCheck:
                          and self.fresh[-1].matches(answer))
                 agree = (exact and decision == Decision("already_recorded")
                          and self.trial.case != "prior_identical")
-            else:
-                require(answer == {"status": "unresolved"})
+            elif answer == {"status": "unresolved"}:
                 agree = False
+            else:
+                raise _InvalidAnswer
             result = Result(worker, answer["status"], decision if agree else HOLD, exact)
             self._detail = self._detail.compared(result, answer)
             return result
+        except _InvalidAnswer:
+            self._detail = replace(self._detail, reason="invalid_cli_answer", needed="valid_cli_check")
+            return Result(worker)
         except Exception:
             return Result(worker)
 

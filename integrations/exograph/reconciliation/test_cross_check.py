@@ -268,6 +268,21 @@ class CrossCheckTests(unittest.TestCase):
                                 "matched", "unmarked", "repeated_line_id", "changed"))
         self.assertEqual(self.cli.values, [adapter.PLAIN, adapter.PLAIN])
 
+    def test_unmarked_write_preserves_cli_evidence_gaps(self):
+        self.interrupt("prior_identical")
+        for answer, reason, needed in [
+                (dict(status="unresolved"), "cli_unresolved", "conclusive_cli_check"),
+                (dict(status="unchanged"), "condition_disagreement", "same_condition_observation"),
+                (dict(self.cli.match(), line=6.0), "incomplete_match", "complete_cli_occurrence"),
+                (self.cli.match(0), "occurrence_mismatch", "same_new_line_and_write")]:
+            with self.subTest(reason=reason):
+                code = 1 if answer["status"] == "unresolved" else 0
+                self.cli.check = (code, json.dumps(answer).encode())
+                self.check_recovery(
+                    adapter.Result("hold", answer["status"]),
+                    adapter.Explanation(reason, needed, "matched", "unmarked",
+                                        "repeated_line_id", "changed"))
+
     def test_two_new_matching_writes_cannot_be_resolved_by_picking_either(self):
         self.interrupt()
         self.cli.values.append(adapter.MARKED)  # Independent write with the same markers.
@@ -331,6 +346,13 @@ class CrossCheckTests(unittest.TestCase):
             adapter.Result("already_recorded", "unresolved"),
             adapter.Explanation("cli_unresolved", "conclusive_cli_check",
                                 "matched", "one_marked", "one_new", "changed"))
+        for reply in [(0, b'{"status":"nope"}'), (1, b'{"status":"unresolved","extra":1}'),
+                      (0, b"[]"), (0, adapter.PLAIN.encode())]:
+            self.cli.check = reply
+            self.check_recovery(
+                adapter.Result("already_recorded"),
+                adapter.Explanation("invalid_cli_answer", "valid_cli_check",
+                                    "matched", "one_marked", "one_new", "changed"))
 
     def test_dropped_request_only_agreement_retains_original_condition(self):
         self.interrupt("dropped")
@@ -338,12 +360,21 @@ class CrossCheckTests(unittest.TestCase):
             adapter.Result("retry_original", "unchanged",
                            Decision("retry_original", self.client.attempt.before.checksum)),
             adapter.Explanation("agreement", None, "matched", "none_new", "none_new", "unchanged"))
-        for result in [(0, json.dumps(self.cli.match()).encode()), (1, b'{"status":"unresolved"}'),
-                       (2, b'{"status":"unchanged"}'), (0, b'{"status":"unchanged","status":"unchanged"}'),
-                       (0, b""), FileNotFoundError(), subprocess.TimeoutExpired("check", 1)]:
-            with self.subTest(result=result):
-                self.cli.check = result
-                self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        for reply, status, reason, needed in [
+                ((0, json.dumps(self.cli.match()).encode()), "matched",
+                 "condition_disagreement", "same_condition_observation"),
+                ((1, b'{"status":"unresolved"}'), "unresolved", "cli_unresolved", "conclusive_cli_check"),
+                ((2, b'{"status":"unchanged"}'), "unavailable", "invalid_cli_answer", "valid_cli_check"),
+                ((0, b'{"status":"unchanged","status":"unchanged"}'),
+                 "unavailable", "invalid_cli_answer", "valid_cli_check"),
+                ((0, b""), "unavailable", "invalid_cli_answer", "valid_cli_check"),
+                (FileNotFoundError(), "unavailable", "cli_unavailable", "valid_cli_check"),
+                (subprocess.TimeoutExpired("check", 1), "unavailable", "cli_unavailable", "valid_cli_check")]:
+            with self.subTest(reply=reply):
+                self.cli.check = reply
+                self.check_recovery(
+                    adapter.Result("retry_original", status),
+                    adapter.Explanation(reason, needed, "matched", "none_new", "none_new", "unchanged"))
         self.assertEqual(self.cli.sent, [])
 
     def test_disagreement_or_wrong_line_number_line_id_or_write_id(self):
