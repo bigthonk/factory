@@ -97,7 +97,11 @@ Supply a stable unique `attempt_id` per dispatch and reuse it on redelivery.
 Redelivery can fill in a missing reset timestamp on the current failure.
 The original observation time stays fixed. A conflicting reset, changed plan
 or different resolutions raise an error. Include all confirmed resolutions
-in the first recording of a completed review. Without an ID, identical
+in the first recording of a completed review. This can include explicit
+IDs introduced by partial findings in the same dispatch. Recovery stages
+those findings before checking resolutions. Unknown or duplicate IDs raise
+an error without changing the checkpoint. A defect reported again in final
+output stays open. Omitted IDs stay open until a later revision. Without an ID, identical
 external payloads are treated as replays. Use distinct IDs for identical
 retries. `run_recovery` supplies IDs for its own calls. Use the same total
 budget and attempt shares on each retry. Unknown usage consumes at least
@@ -138,7 +142,10 @@ get separate IDs. Use the IDs from `unresolved_findings` for resolutions.
   when known. After failure the timestamp must exceed both the recorded time
   and the observation used for the call. With neither timestamp, the operator
   must explicitly clear that route with `clear_operator_stop(route)` after
-  checking it. Age checks require `now`.
+  checking it. Supply `now` to request a refresh at or after a reset.
+  The offline planner never reads the system clock. Without `now` it returns
+  the scheduled time and leaves the comparison to the caller. Age checks
+  require `now`.
 - Missing, stale or future data differs from a known exhausted balance.
   A missing balance with a positive reserve or multi-unit request yields
   `quota_balance_unknown`. A known shortfall yields `quota_exhausted` or

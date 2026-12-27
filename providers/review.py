@@ -1010,14 +1010,13 @@ class ReviewRecovery:
                 }
             )
 
-    def _validate_resolutions(self, resolved_ids):
+    @staticmethod
+    def _resolution_ids(resolved_ids):
         ids = list(resolved_ids)
         for fid in ids:
             _nonempty_str(fid, "resolved_id")
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate finding id in resolved_ids")
-        if not set(ids) <= self._unresolved.keys():
-            raise ValueError("unknown unresolved finding id")
         return ids
 
     def record_attempt(
@@ -1127,7 +1126,7 @@ class ReviewRecovery:
         # A dispatch ID identifies one immutable verdict. A redelivery may
         # supply a missing reset, but cannot silently change its authorization
         # or close additional findings after the review has been recorded.
-        resolved_ids = tuple(resolved_ids)
+        resolved_ids = self._resolution_ids(resolved_ids)
         evidence = _attempt_fingerprint(
             None, False, (), None, None,
             context=[chosen_policy, plan.to_dict() if plan else None, sorted(resolved_ids)],
@@ -1278,12 +1277,13 @@ class ReviewRecovery:
                 operator_stop=True, findings=preserved,
             )
 
-        # Validate all resolutions before applying any of the attempts.
-        resolved_list = self._validate_resolutions(resolved_ids) if assessment.is_complete else []
-
-        # A rejected final route cannot erase earlier, independently observed attempts.
+        # Stage the whole dispatch when resolving findings. Earlier attempts
+        # can introduce new IDs, deduplicate findings or disambiguate collisions.
+        # A bad resolution must leave the original checkpoint untouched.
+        resolved_list = resolved_ids if assessment.is_complete else []
+        staged = copy.deepcopy(self) if resolved_list else self
         if has_intermediate:
-            self._record_intermediate_attempts(
+            staged._record_intermediate_attempts(
                 selection_result,
                 observed_at,
                 captured_outcomes=_captured_outcomes or {},
@@ -1291,6 +1291,19 @@ class ReviewRecovery:
                 intermediate_findings=intermediate_findings,
                 observations=observations,
             )
+        elif assessment.is_complete:
+            for item in validated_partial_arg:
+                staged._merge_finding(
+                    _make_tracked_finding(
+                        item, revision=self.revision, source="partial",
+                        route=assessment.route, confirmed=False,
+                    )
+                )
+
+        if resolved_list:
+            if not set(resolved_list) <= staged._unresolved.keys():
+                raise ValueError("unknown unresolved finding id")
+            self.__dict__.update(staged.__dict__)
 
         if outcome is not None:
             self._charge_usage(outcome.seconds, outcome.usage)
@@ -1301,19 +1314,6 @@ class ReviewRecovery:
         self._last_route = assessment.route or self._last_route
 
         if assessment.verdict_state == "completed_review":
-            # Also preserve any separately supplied partial_findings on a single-attempt completed call.
-            extra_partials = [] if has_intermediate else list(validated_partial_arg)
-            for item in extra_partials:
-                self._merge_finding(
-                    _make_tracked_finding(
-                        item,
-                        revision=self.revision,
-                        source="partial",
-                        route=assessment.route,
-                        confirmed=False,
-                    )
-                )
-
             self._completed_reviews += 1
             self._head_completed_reviews += 1
             self._head_verdict_state = "completed_review"
@@ -1341,9 +1341,9 @@ class ReviewRecovery:
                 if self._route_blocks[assessment.route].get("status") != "unexpected_billing":
                     del self._route_blocks[assessment.route]
 
-            # Never report is_clean=True while prior, partial or new unresolved findings remain open.
-            if assessment.is_clean and len(self._unresolved) > 0:
-                assessment = replace(assessment, is_clean=False)
+            # Findings repeated by the final reviewer reopen even if their
+            # earlier partial IDs appeared in resolved_ids.
+            assessment = replace(assessment, is_clean=not self._unresolved)
         else:
             self._interrupted_attempts += 1
             self._head_interrupted_attempts += 1
@@ -1920,7 +1920,7 @@ class ReviewRecovery:
         key = json.dumps(self.request_id()) + ":id:" + _nonempty_str(attempt_id, "attempt_id")
         if key in self._recorded_attempts:
             raise ValueError("attempt_id already recorded")
-        resolved_ids = self._validate_resolutions(resolved_ids)
+        resolved_ids = self._resolution_ids(resolved_ids)
         captured, stops = {}, {}
         guarded = {
             name: _RecordingClient(client, captured, stops) for name, client in clients.items()
@@ -2143,6 +2143,7 @@ class ReviewRecovery:
         head_hist_completed = 0
         head_hist_interrupted = 0
         head_hist_pre_invoc = 0
+        interruptions = {"no_verdict": 0, "partial_findings": 0}
         for entry in data["history"]:
             if not isinstance(entry, dict):
                 raise ValueError("history entry must be an object")
@@ -2156,6 +2157,8 @@ class ReviewRecovery:
                 or entry.get("pre_invocation")
             ):
                 raise ValueError("completion requires a successful attempt")
+            if entry["verdict_state"] in interruptions and not entry.get("pre_invocation"):
+                interruptions[entry["verdict_state"]] += 1
             if entry["revision"] == obj.revision:
                 if entry.get("pre_invocation") is True:
                     head_hist_pre_invoc += 1
@@ -2163,6 +2166,9 @@ class ReviewRecovery:
                     head_hist_completed += 1
                 else:
                     head_hist_interrupted += 1
+        for kind, total in interruptions.items():
+            if total != counts[kind + "_attempts"]:
+                raise ValueError("interruption type does not match history")
         obj._history = copy.deepcopy(data["history"])
 
         # Reconcile counts against verdict state, completion evidence and history.

@@ -1205,6 +1205,65 @@ class RecoveryRegressionTests(unittest.TestCase):
         self.assertEqual(self.review.counts["unresolved_blockers"], 2)
 
 
+    def test_resolve_new_partial_on_completing_fallback(self):
+        clients = fake_clients(self.config, {"claude-plan": [claude_findings([])]})
+        clients["gemini-plan"].invoke = mock.Mock(return_value=self.outcome(
+            "quota_exhausted", output={"findings": [blocker("B-2", line=8)]},
+        ))
+        _, result, done = self.review.run_recovery(
+            self.config, self.obs, clients, budget=BUDGET, now=100, resolved_ids=["B-1", "B-2"],
+        )
+        self.assertEqual(result.state, "succeeded")
+        self.assertTrue(done.is_clean)
+        restored = ReviewRecovery.from_dict(self.review.to_dict())
+        self.assertTrue(restored.is_target_clear)
+        self.assertEqual(restored.counts["completed_reviews"], 1)
+        self.assertEqual(restored.counts["partial_findings_attempts"], 1)
+        self.assertEqual(restored.counts["unresolved_blockers"], 0)
+        self.assertEqual([f["id"] for f in restored.resolved_findings], ["B-1", "B-2"])
+
+    def test_external_same_dispatch_resolutions_are_atomic(self):
+        partial = blocker("B-2", line=8)
+        before = self.review.to_dict()
+        with self.assertRaisesRegex(ValueError, "unknown unresolved"):
+            self.review.record_attempt(
+                self.outcome(), self.config, partial_findings=[partial], resolved_ids=["B-2", "unknown"],
+            )
+        self.assertEqual(self.review.to_dict(), before)
+        done = self.review.record_attempt(
+            self.outcome(), self.config, partial_findings=[partial], resolved_ids=["B-1", "B-2"],
+        )
+        self.assertTrue(done.is_clean)
+        self.assertTrue(self.review.is_target_clear)
+        self.assertEqual(self.review.counts["resolved_findings"], 2)
+
+    def test_completed_finding_overrides_same_dispatch_resolution(self):
+        row = blocker("B-2", line=8)
+        final = {key: value for key, value in row.items() if key != "id"}
+        done = self.review.record_attempt(
+            self.outcome(output={"findings": [final]}), self.config,
+            partial_findings=[row], resolved_ids=["B-1", "B-2"],
+        )
+        self.assertFalse(done.is_clean)
+        self.assertEqual([f["id"] for f in self.review.open_blockers], ["B-2"])
+        self.assertTrue(self.review.open_blockers[0]["confirmed"])
+
+    def test_checkpoint_interruption_kinds_match_history(self):
+        self.review.record_attempt(self.outcome("quota_exhausted"), self.config)
+        self.review.update_head(make_change("r3"))
+        data = self.review.to_dict()
+        data["counts"].update(no_verdict_attempts=0, partial_findings_attempts=1)
+        with self.assertRaisesRegex(ValueError, "interruption type"):
+            ReviewRecovery.from_dict(data)
+
+    def test_reset_refresh_uses_only_injected_clock(self):
+        obs = {"gemini-plan": dict(self.available, state="quota_exhausted", reset_at=300)}
+        scheduled = self.review.plan_recovery(make_config(), obs)
+        self.assertEqual((scheduled.action, scheduled.earliest_resume_at), ("wait_for_resume", 300))
+        refresh = self.review.plan_recovery(make_config(), obs, now=400)
+        self.assertEqual(refresh.action, "refresh_observation")
+
+
 class AccessBoundaryAndCheckpointTests(unittest.TestCase):
     def test_checkpoint_round_trip_in_isolated_home_and_blind_withholding(self):
         config = make_config()
