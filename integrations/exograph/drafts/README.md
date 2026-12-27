@@ -194,3 +194,80 @@ This local adapter inherits the observer and range limits, including one
 claim and up to 32 commits. Use opaque, draft-safe identifiers. It cannot
 authenticate the caller, establish intent, detect changes inside gaps or
 update saved knowledge. It makes no change to the worker read or write hooks.
+
+## Recheck a correction before local export
+
+The [release demo](release_demo.py) uses the same merge, revert and repair.
+It then repeats the failure on a branch without a replacement decision.
+Each approval is simulated. Run from the repository root with the prerequisites
+above.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s integrations/exograph/drafts
+python3 -m integrations.exograph.drafts.release_demo
+)
+```
+
+```text
+tip=2 reversal=2 approval_required export=False
+tip=2 reversal=2 exported export=True
+tip=3 reversal=None restoration export=False
+tip=4 reversal=4 approval_mismatch export=False
+tip=4 reversal=4 exported export=True
+```
+
+After selecting the current review request, use `check_release` for both
+preview and export. Supply the same trusted pins as for `propose`. The
+launcher must independently resolve the current default-branch tip to its
+full commit ID and collect a frozen inventory ending there for each call.
+Bind each access check to the reader, inventory, comparisons and intended
+use. Confirm access before collection too.
+
+```python
+from integrations.exograph.drafts.correction import check_release
+
+pending = check_release(root, plan, snapshots, writer=approved_writer,
+                        original=approved_rule, tip=observed_tip, authorized=can_review)
+# Keep pending and its inventory privately as the original reversal record.
+# After independent review, retrieve the explicitly approved ID from the
+# trusted decision source. Refresh the tip, inventory and access check.
+latest = check_release(root, current_plan, current_snapshots, writer=approved_writer,
+                       original=approved_rule, tip=current_tip, authorized=can_export,
+                       approved=reviewed_id)
+```
+
+Show the reviewer `tip`, `reason`, `preview` and the comparisons in the
+authorized inventory. The preview cites the first failure of that reversal.
+Keep both results so a newer observation never overwrites the original.
+Only `latest.export` carries the approved local JSON string. It is `None`
+on every refusal. The adapter writes no file or vault, contacts no service
+and grants no publication permissions. The v1 draft stays unchanged.
+
+* `approval_required` offers a private preview. Its `approval_id` binds
+  the exact draft, observed tip, plan (including writer and typed predicate)
+  and snapshots. The digest identifies content. The launcher authenticates
+  the reviewer and decision. Never take an approval from worker output or
+  automatically approve the latest ID.
+* `approval_mismatch` shows a fresh candidate requiring separate review.
+  Even identical text at a newer tip needs a new decision. Only `exported`
+  means a fresh replay matched an explicit approval.
+* `retained`, `restoration` and `replacement` identify verified evidence
+  at the supplied tip. Discard the pending approval. A second reversal
+  gets its own citation.
+* `unknown` means evidence was unavailable. A verified failure with gaps
+  yields `incomplete_history` because a repair could be hidden. Neither
+  proves continuity. Recover evidence and review again. A mismatch at
+  landing (`reverted_at_landing`) never establishes a retained original.
+* Wrong pins, a tip outside the plan, invalid evidence (including unrelated
+  first parents) and unconfirmed access withhold the preview and export.
+  Access must be literally true before Git and again at return.
+
+The same range and observer limits apply. Git reads use immutable objects,
+ignoring the worktree and refs. The caller ensures branch membership,
+inventory stability and tip freshness through use. There is no ref lock,
+decision store, expiry or replay protection. Discard invalidated approvals
+in the launcher and repeat the check if the tip or access changes.
