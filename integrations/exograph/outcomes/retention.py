@@ -1,4 +1,6 @@
 """Trace one explicitly attributed artifact per handoff in a frozen issue export."""
+import re
+
 from integrations.exograph import delivery_receipts as receipts
 from integrations.exograph.audit_export import check_project
 from integrations.exograph.audit_export.export import anonymize
@@ -8,14 +10,17 @@ from metrics.handoff_audit.inputs import fields, require
 from metrics.memory import report as memory
 from metrics.scorecard import scorecard
 
-from . import _pulls
+from . import _number, _pulls
 
 
 def project_landing(github, *, repository, issue, attempt, pull, event):
     """Project a firm direct landing from a completed GitHub sync, including squashes."""
     if github is None:
         return None
-    require(repository == github.repository)
+    require(scorecard.is_name(repository) and repository == github.repository)
+    require(scorecard.is_name(attempt) and scorecard.is_name(event))
+    require(isinstance(issue, str) and re.fullmatch("[1-9][0-9]{0,9}", issue))
+    _number(pull)
     report = reconstruct(github.snapshot)
     _, chain = _pulls(dict(issue=issue, pull=pull), github.snapshot, report)
     if not chain:
@@ -27,17 +32,26 @@ def project_landing(github, *, repository, issue, attempt, pull, event):
                 change=f"pull-{pull}", revision=first["merge"])
 
 
+def _spec(raw):
+    if raw is None:
+        return None
+    fields(raw, ("scope", "evidence", "assignment", "cached_at", "rendered_at", "expires_at"))
+    spec = receipts.Spec(**raw)
+    require(receipts._valid_spec(spec))
+    return spec
+
+
 def _delivery(data, trial):
     """Compare actual receiver input, checking its scope against the trusted inventory."""
-    selected = trial.get("selected")
+    for key in ("assignment", "snapshot"):
+        require(trial.get(key) is None or receipts._is_digest(trial[key]))
+    selected = _spec(trial.get("selected"))
     entry = trial.get("entry")
-    if selected is not None:
-        selected = receipts.Spec(**selected)
     if entry is not None:
-        origin = entry["origin"]
-        if origin is not None:
-            origin = receipts.Spec(**origin)
-        entry = receipts.Entry(**dict(entry, origin=origin))
+        fields(entry, ("scope", "assignment", "entered_at", "origin"))
+        require(receipts._is_digest(entry["scope"]) and receipts._is_digest(entry["assignment"])
+                and memory.is_count(entry["entered_at"]))
+        entry = receipts.Entry(**dict(entry, origin=_spec(entry["origin"])))
     result = receipts.report(selected, entry, max_age=data["max_age"])
     if result["matches"] is not True:
         # Different request bytes need not mean the finding was absent.
@@ -54,6 +68,8 @@ def _delivery(data, trial):
 def _references(row, names, optional=()):
     fields(row, names, optional)
     for key, value in row.items():
+        if key in optional and value is None:
+            continue
         if key == "independent":
             require(type(value) is bool)
         elif key == "minute":
@@ -99,7 +115,7 @@ def _actions(trial, start, end, completion, landing, authors, cutoff):
         _references(check, ("attempt", "evidence", "artifact", "revision", "by",
                             "independent", "minute"), ("observed",))
         require(check["minute"] <= cutoff)
-    if "actions" not in trial:
+    if trial.get("actions") is None:
         return None, None
     actions = trial["actions"]
     require(isinstance(actions, list) and len(actions) <= 1)
@@ -110,7 +126,7 @@ def _actions(trial, start, end, completion, landing, authors, cutoff):
     require(edit["evidence"] == trial["evidence"] and start <= edit["minute"] <= end)
     action = {k: edit[k] for k in ("id", "minute", "change")}
     retained = None
-    if (landing and check and _independent(check, authors) and "observed" in check
+    if (landing and check and _independent(check, authors) and check.get("observed") is not None
             and check["attempt"] == landing["attempt"] == trial["attempt"]
             and check["evidence"] == trial["evidence"] and check["artifact"] == edit["id"]
             and check["revision"] == landing["revision"] and edit["change"] == landing["change"]
@@ -137,7 +153,11 @@ def assess(data, project):
         require(all(e["issue"] == data["issue"] for _, e in records))
     require(all(e["kind"] in ("assigned", "read", "cited") for _, e in mem))
     spans = scorecard.collect([e for _, e in events])[0][data["issue"]]["attempts"]
-    workers = {e["attempt"]: e["worker"] for _, e in mem if e["kind"] == "assigned"}
+    workers = {}
+    for _, row in mem:
+        if row["kind"] == "assigned":
+            require(row["attempt"] not in workers)
+            workers[row["attempt"]] = row["worker"]
     authors = {w.lower() for w in workers.values()}
     trials = data["trials"]
     require(isinstance(trials, list) and trials)

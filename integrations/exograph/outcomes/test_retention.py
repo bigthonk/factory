@@ -60,6 +60,9 @@ class RetentionTests(unittest.TestCase):
         self.assertIsNone(project_landing(None, **args))
         for issue, pull in (("3", 13), ("4", 14), ("5", 15), ("6", 16), ("9", 21)):
             self.assertIsNone(project_landing(github, **dict(args, issue=issue, pull=pull)))
+        for fields in (dict(issue="01"), dict(pull=True), dict(attempt=""), dict(event=[])):
+            with self.assertRaises(ValueError):
+                project_landing(github, **dict(args, **fields))
 
     def test_cited_edit_removed_before_landing(self):
         self.trial["check"]["observed"] = "absent"
@@ -158,6 +161,33 @@ class RetentionTests(unittest.TestCase):
         self.trial.update(launch("b"))
         self.assertIsNone(self.result()["delivered"])
 
+    def test_invalid_receipt_is_not_a_missing_observation(self):
+        entry = self.trial["entry"]
+        for row, key, value in (
+                (self.trial, "snapshot", "malformed"), (self.trial, "assignment", {}),
+                (entry, "entered_at", "105"), (entry, "entered_at", True),
+                (entry, "scope", 0), (entry["origin"], "assignment", "A" * 64),
+                (self.trial["selected"], "cached_at", 110)):
+            original = row[key]
+            row[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                assess(self.data, "p0")
+            row[key] = original
+
+    def test_null_optional_observations_are_unknown(self):
+        self.trial["check"]["observed"] = None
+        self.assertIsNone(self.result()["retained"])
+        self.trial.update(actions=None, check=None, entry=None, selected=None, snapshot=None)
+        self.assertEqual(self.result(), dict(trial=1, delivered=None, cited=True,
+                                             applied=None, retained=None, reverted=None))
+
+    def test_conflicting_assignments_cannot_hide_an_author(self):
+        assignment = self.data["memory"][0]
+        self.data["memory"].extend([dict(assignment, id=name, attempt="u", worker=name)
+                                    for name in ("reviewer", "other")])
+        with self.assertRaises(ValueError):
+            assess(self.data, "p0")
+
     def test_cli_private_round_trip_and_fixed_errors(self):
         with tempfile.TemporaryDirectory() as home:
             target = Path(home) / "bundle"
@@ -182,6 +212,8 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(raw, target.read_text())
             target.unlink()
             for case in (dict(self.data, project="p1"), dict(self.data, extra="untrusted"),
+                         dict(self.data, trials=[dict(self.trial, assignment=float("nan"))]),
+                         dict(self.data, trials=[dict(self.trial, snapshot="malformed")]),
                          dict(self.data, trials=[self.trial, self.trial])):
                 source.write_text(json.dumps(case))
                 result = run()

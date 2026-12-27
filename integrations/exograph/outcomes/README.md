@@ -95,7 +95,7 @@ from the repository root. Only the optional export creates a file.
 (
   set -e
   export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-  trap 'unlink "$HOME/audit.json"; rmdir "$HOME"' EXIT
+  trap 'if test -f "$HOME/audit.json"; then unlink "$HOME/audit.json"; fi; rmdir "$HOME"' EXIT
   python3 -m integrations.exograph.outcomes --project p0 --input integrations/exograph/outcomes/sample.json --export "$HOME/audit.json"
   python3 -m metrics.handoff_audit --project p0 --export "$HOME/audit.json" --start 0 --end 10 --aggregate
 )
@@ -132,7 +132,10 @@ and a fresh attempt name for each dispatch.
    `snapshot=selected.evidence` in the trusted inventory. Store
    `dataclasses.asdict(selected)` and the actual receiver's
    `dataclasses.asdict(entry)` as `selected` and `entry`. Omit missing
-   observations. Keep receipt times and `max_age` in seconds. An exact match
+   observations. Optional observations, including actions and observed values,
+   can also be null. Present receipts must use the original field types and
+   lowercase 64-digit hexadecimal digests. Keep receipt times and `max_age`
+   in seconds. An exact match
    establishes delivery even if stale. Changed bytes could still contain the
    finding, so changed and missing receipts both leave delivery unknown.
    Continue enforcing freshness separately at launch.

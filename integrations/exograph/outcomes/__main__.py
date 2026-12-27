@@ -12,6 +12,10 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, "Invalid arguments, evidence or output path. See --help.\n")
 
 
+def reject_constant(value):
+    raise ValueError("invalid JSON number")
+
+
 def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--project", required=True, help="authorized project label")
@@ -20,7 +24,8 @@ def main():
     args = parser.parse_args()
     try:
         with open(args.input, encoding="utf-8") as stream:
-            results, bundle = assess(json.load(stream, object_pairs_hook=unique_fields), args.project)
+            data = json.load(stream, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+        results, bundle = assess(data, args.project)
         if args.export:
             with open(args.export, "x", encoding="ascii", opener=private_file) as out:
                 json.dump(bundle, out, allow_nan=False)
