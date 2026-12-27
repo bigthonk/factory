@@ -1,5 +1,6 @@
 """Preview held reviewer slots from an authorized review and test snapshot."""
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from review.disposition_state import state
 from review.test_receipts.receipt import identifier
 
 from . import held
+from .explain import explain_batch
 from .snapshot import fields, rows
 
 
@@ -60,14 +62,16 @@ def _project(item, observed, humans):
     events = list(unique_events(rows(item["events"])))
     if events and events[0]["id"] != item["case"]:
         raise ValueError("wrong case history")
-    owners = set(item["excluded"] or [])
+    roles = defaultdict(set)
+    for actor in item["excluded"] or []:
+        roles[actor.casefold()].add("excluded")
     for event in events:
         if event["issue"] != issue or (is_count(observed) and event["minute"] > observed):
             raise ValueError("history outside snapshot")
         role = ROLES.get(event["kind"])
         if role:
             identifier(event[role])
-            owners.add(event[role])
+            roles[event[role].casefold()].add(role)
 
     # The held handoff retains all pending IDs on a refused disposition,
     # even when its nested assessment would accept an ordinary decision.
@@ -101,12 +105,13 @@ def _project(item, observed, humans):
         return dict(record, reason="failed_checks"), None
 
     hold = dict(issue=item["issue"], revision=head, ready=reviews[-1]["minute"],
-                owners=None if item["excluded"] is None else sorted(owners),
+                owners=None if item["excluded"] is None else sorted(roles),
                 human_only=policy, eligible=item["eligible"], verified=True)
+    record["roles"] = roles
     return record, hold
 
 
-def preview(data):
+def preview(data, *, explain=False):
     """Run one planner batch. Never dispatch, modify inputs or execute evidence."""
     state.check_access(data)
     fields(data, "snapshot minute observed limit windows review_reserve roster cases")
@@ -133,9 +138,12 @@ def preview(data):
             else:
                 deferred.append(record)
 
-    plan = held.select(dict(minute=data["minute"], observed=data["observed"],
-                            limit=data["limit"], windows=data["windows"],
-                            review_reserve=data["review_reserve"], roster=roster, holds=holds))
+    batch = dict(minute=data["minute"], observed=data["observed"], limit=data["limit"],
+                 windows=data["windows"], review_reserve=data["review_reserve"],
+                 roster=reviewers, holds=holds)
+    plan = held.select(batch)
+    if explain:
+        plan["capacity"] = explain_batch(batch, plan, selected)
     if plan["cases"] is None:
         return dict(plan, snapshot=snapshot, deferred=None, closed=None)
     for row in plan["cases"]:
@@ -147,9 +155,12 @@ def preview(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--explain", action="store_true",
+                        help="explain waits and replay single capacity changes")
     args = parser.parse_args()
     try:
-        report = preview(strict_json(args.snapshot.read_text(encoding="utf-8")))
+        report = preview(strict_json(args.snapshot.read_text(encoding="utf-8")),
+                         explain=args.explain)
     except state.AccessDenied:
         parser.error("access unavailable")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):

@@ -1,9 +1,30 @@
 """Fixed synthetic demand. A start occupies one worker for one minute."""
+from copy import deepcopy
+import json
+from pathlib import Path
+
 from .planner import plan
 
 
 SCENARIOS = ("scarce", "plentiful", "quota-reset", "mixed-repository")
 START, END = 10, 14
+
+
+def contention_fixture():
+    """A flexible case and a human-only case need the same person."""
+    data = json.loads(Path(__file__).with_name("outstanding.json").read_text(encoding="utf-8"))
+    first, = data["cases"]
+    second = deepcopy(first)
+    second.update(case="start-width", issue="orchard#width")
+    second["events"][0]["id"] = second["case"]
+    for event in second["events"]:
+        event["issue"] = "width"
+    for record in [second["inventory"], *second["receipts"], *second["events"][-1]["test_refs"]]:
+        record["run_id"] = "run-width"
+    data["cases"].append(second)
+    first["human_only"] = False
+    data["windows"]["codex"]["remaining"] = 1
+    return data
 
 
 def job(repo, key, ready, providers, **metadata):
