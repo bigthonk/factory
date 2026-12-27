@@ -79,6 +79,36 @@ class ReplayVerificationTests(unittest.TestCase):
 
 
 class AccessBoundaryAndRedactionTests(unittest.TestCase):
+    def test_nested_boundary_precedes_diagnostics_even_for_later_entries(self) -> None:
+        for key in ("comments", "reviews", "review_comments"):
+            with self.subTest(key=key):
+                pulls = [_base_pr(1, state="invalid"), _base_pr(2, **{key: [{"access_boundary": "other"}]})]
+                with self.assertRaises(AccessBoundaryError):
+                    scan_export(_base_export(pulls))
+
+    def test_explicit_authorization_cannot_bypass_association_filter(self) -> None:
+        report = scan_export(_base_export([_base_pr(
+            comments=[{"authorized": True, "author_association": "NONE", "body": "Do not merge."}],
+            reviews=[{"authorized": None, "author_association": "OWNER", "state": "CHANGES_REQUESTED"}],
+        )]), allowed_associations=["OWNER"])
+        self.assertFalse(report["current_holds"])
+        self.assertEqual(report["incomplete"][0]["unauthorized_sources_excluded"], 1)
+        self.assertEqual(report["incomplete"][0]["unverified_auth_sources"], 1)
+
+    def test_no_heading_or_arbitrary_url_or_id_in_redacted_evidence(self) -> None:
+        pr = _base_pr(body="## Review status HIDDEN\n\nDo not merge.", comments=[
+            {"id": "HIDDEN", "body": "Blocker: HIDDEN", "url": url} for url in (
+                "https://github.com/example/HIDDEN/pull/10",
+                "https://github.com/example/synthetic-repo/pull/10#HIDDEN",
+                "https://github.com/example/synthetic-repo/pull/10?HIDDEN",
+            )
+        ])
+        report = scan_export(_base_export([pr]))
+        self.assertNotIn("hidden", json.dumps(report).lower())
+        links = report["current_holds"][0]["evidence_links"]
+        self.assertEqual(len(links), 4)
+        self.assertTrue(all(link["url"] == pr["url"] for link in links))
+
     def test_boundary_mismatch_fails_before_pr_diagnostics(self) -> None:
         # Malformed PR containing restricted marker must NOT leak in error message when boundary fails.
         payload = _base_export(
@@ -161,11 +191,12 @@ class AccessBoundaryAndRedactionTests(unittest.TestCase):
         self.assertNotIn("LEAK_MISSING_ASSOC", serialized)
 
     def test_include_quotes_opt_in_scrubs_secrets(self) -> None:
+        marker = "ghp_" + "x" * 20
         payload = _base_export(
             pulls=[
                 _base_pr(
                     15,
-                    body="> **Not ready to merge.** Left 1 blocker open with ghp_1234567890abcdef1234567890.",
+                    body="> **Not ready to merge.** Left 1 blocker open with " + marker,
                 )
             ]
         )
@@ -178,11 +209,63 @@ class AccessBoundaryAndRedactionTests(unittest.TestCase):
         self.assertFalse(quoted_report["quoted_material_redacted"])
         excerpt = quoted_report["current_holds"][0]["evidence_links"][0]["quoted_excerpt"]
         self.assertIsNotNone(excerpt)
-        self.assertNotIn("ghp_1234567890abcdef1234567890", excerpt)
+        self.assertNotIn(marker, excerpt)
         self.assertIn("[REDACTED_SECRET]", excerpt)
 
 
 class ParserAndQueueSemanticsTests(unittest.TestCase):
+    def test_missing_fields_prevent_negative_observation(self) -> None:
+        for fields, expected in [
+            ({"state": None}, "state"),
+            ({"comments": [{}]}, "issue_comment_item_body"),
+            ({"reviews": [{"body": ""}]}, "review_item_state"),
+            ({"review_comments": [{"body": None}]}, "review_comment_item_body"),
+        ]:
+            with self.subTest(expected=expected):
+                report = scan_export(_base_export([_base_pr(**fields)]))
+                self.assertEqual(report["status"], "incomplete")
+                self.assertIn(expected, report["incomplete"][0]["missing_sources"])
+                self.assertIsNone(report["incomplete"][0]["has_explicit_hold"])
+
+    def test_mixed_zero_and_positive_severities(self) -> None:
+        report = scan_export(_base_export([
+            _base_pr(1, body="Round 5 left zero blockers and 0 should-fix findings open."),
+            _base_pr(2, body="Round 5 left 0 blockers and 2 should-fix findings open."),
+        ]))
+        self.assertEqual(report["no_explicit_hold"][0]["number"], 1)
+        self.assertEqual(report["current_holds"][0]["unresolved_counts"],
+                         {"blocker": 0, "should_fix": 2, "nit": None})
+
+    def test_multiple_tables_and_negated_resolutions(self) -> None:
+        table = "| Finding | Status |\n| --- | --- |\n"
+        for heading in ("Review", "Grok review"):
+            body = ("## " + heading + "\n\n" + table + "| B1 | Not fixed |\n| B2 | Fixed |\n\n"
+                    + table + "| B3 | Not resolved |\n| S1 | Not addressed |\n")
+            pr = scan_export(_base_export([_base_pr(body=body)]))["current_holds"][0]
+            self.assertEqual(pr["open_finding_ids"], ["B1", "B3", "S1"])
+            self.assertEqual(pr["unresolved_counts"], {"blocker": 2, "should_fix": 1, "nit": 0})
+
+    def test_oversized_table_cell_yields_incomplete_observation(self) -> None:
+        body = "## Review\n\n| Round | Blockers |\n| --- | --- |\n| 5 | " + "9" * 5000 + " |"
+        report = scan_export(_base_export([_base_pr(body=body)]))
+        self.assertIn("malformed_numeric_cell", report["incomplete"][0]["missing_sources"])
+
+    def test_different_revisions_in_one_body_stay_separate(self) -> None:
+        body = ("## Review\n\nRound 4 left 4 blockers open at 123abcd.\n\n"
+                "Round 5 left 1 blocker open at a1b2c3d.")
+        pr = scan_export(_base_export([_base_pr(body=body)]))["current_holds"][0]
+        self.assertEqual(pr["unresolved_counts"]["blocker"], 1)
+        self.assertEqual(pr["outdated_holds"][0]["unresolved_counts"]["blocker"], 4)
+
+    def test_changes_requested_commit_preserved_against_conflicting_prose(self) -> None:
+        review = {"state": "CHANGES_REQUESTED", "commit_id": "a1b2c3d",
+                  "body": "Review attempt on 123abcd ended before returning a verdict."}
+        pr = scan_export(_base_export([_base_pr(reviews=[review])]))["current_holds"][0]
+        self.assertEqual(pr["hold_kinds"], ["changes_requested_review"])
+        self.assertTrue(pr["current_holds"][0]["prose_citation_conflict"])
+        self.assertTrue(pr["outdated_holds"][0]["missing_verdict"])
+        self.assertEqual(pr["outdated_holds"][0]["cited_head"], "123abcd")
+
     def test_distinguishes_empty_queue_from_missing_pulls(self) -> None:
         empty = scan_export(_base_export(pulls=[]))
         self.assertEqual(empty["status"], "ok")
@@ -372,6 +455,23 @@ class ParserAndQueueSemanticsTests(unittest.TestCase):
 
 
 class OutcomesIntegrationTests(unittest.TestCase):
+    def test_supplemental_data_requires_matching_provenance(self) -> None:
+        payload = _base_export([_base_pr()])
+        for invalid in [
+            {"pulls": {}},
+            _base_export({}, authorized=False),
+            _base_export({}, repository="example/other"),
+            _base_export({}, access_boundary="other"),
+            _base_export({"10": {"access_boundary": "other"}}),
+            _base_export(outcomes={"pulls": {}, "authorized": False}),
+        ]:
+            with self.assertRaises(AccessBoundaryError):
+                scan_export(payload, outcomes_data=invalid)
+        checkpoint = {"repository": payload["repository"], "version": 1, "snapshot": None}
+        report = scan_export(payload, outcomes_data=checkpoint)
+        self.assertIsNone(report["incomplete"][0]["has_explicit_hold"])
+        self.assertEqual(report["status"], "incomplete")
+
     def _synthetic_snapshot(self, pr_head: str) -> Dict[str, Any]:
         return {
             "": {"items": {"default_branch": "main"}, "complete": True},
@@ -472,6 +572,25 @@ class OutcomesIntegrationTests(unittest.TestCase):
 
 
 class GhReaderTests(unittest.TestCase):
+    def test_live_head_movement_cannot_be_masked_by_outcomes(self) -> None:
+        def runner(cmd: Sequence[str], timeout: int) -> Tuple[int, str, str]:
+            if "state=open" in cmd[-1]:
+                return 0, json.dumps([{"number": 10, "state": "open", "head": {"sha": "1111111"},
+                                       "body": "Do not merge at 2222222."}]), ""
+            if cmd[-1].endswith("/pulls/10"):
+                return 0, json.dumps({"head": {"sha": "2222222"}}), ""
+            return 0, "[]", ""
+
+        export = fetch_live_queue("example/synthetic-repo", access_boundary="public-synthetic", runner=runner)
+        outcomes = _base_export({"10": {"checks": {"revision": "1111111", "verdict": "passed"}}})
+        report = scan_export(export, outcomes_data=outcomes)
+        pr = report["current_holds"][0]
+        self.assertTrue(pr["head_moved_during_read"])
+        self.assertEqual(pr["head_match"], "unknown_current_head")
+        self.assertEqual(pr["cited_head"], "2222222")
+        self.assertIsNone(pr["checks_verdict"])
+        self.assertEqual(report["status"], "incomplete")
+
     def test_read_only_gh_calls_and_partial_failure_as_missing_data(self) -> None:
         recorded_cmds: List[List[str]] = []
 
@@ -578,8 +697,10 @@ class CliIsolatedHomeTests(unittest.TestCase):
                 ],
                 env_home=home,
             )
-            self.assertEqual(res_scan.returncode, 0, msg=res_scan.stderr)
+            # PR 206 deliberately omits two sources. Replay succeeds, scan reports incomplete.
+            self.assertEqual(res_scan.returncode, 1, msg=res_scan.stderr)
             parsed = load_json_file(out_file)
+            self.assertEqual(parsed["status"], "incomplete")
             self.assertEqual(parsed["summary"]["current_hold_prs"], 4)
             self.assertEqual(parsed["summary"]["outdated_hold_prs"], 1)
 
@@ -589,8 +710,24 @@ class CliIsolatedHomeTests(unittest.TestCase):
                 env_home=home,
                 stdin_text=QUEUE_FIXTURE.read_text(encoding="utf-8"),
             )
-            self.assertEqual(res_stdin.returncode, 0, msg=res_stdin.stderr)
+            self.assertEqual(res_stdin.returncode, 1, msg=res_stdin.stderr)
             self.assertIn("Outdated holds — head replaced, NOT cleared (1):", res_stdin.stdout)
+            complete = self._run_cli(["scan", "-"], env_home=home, stdin_text=json.dumps(_base_export()))
+            self.assertEqual(complete.returncode, 0)
+
+    def test_cli_refuses_regular_stdin_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            source = Path(home) / "export.json"
+            content = json.dumps(_base_export())
+            source.write_text(content, encoding="utf-8")
+            with source.open() as stdin:
+                result = subprocess.run(
+                    [sys.executable, "-m", "integrations.github.review_holds", "scan", "-", "--out", str(source)],
+                    cwd=REPO_ROOT, env=dict(os.environ, HOME=home, PYTHONNOUSERSITE="1"),
+                    stdin=stdin, capture_output=True, text=True,
+                )
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(source.read_text(encoding="utf-8"), content)
 
     def test_cli_refuses_symlink_fifo_and_input_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as home:

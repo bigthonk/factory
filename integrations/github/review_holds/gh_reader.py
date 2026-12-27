@@ -8,12 +8,11 @@ refusals as explicit missing data (`None`) rather than empty lists (`[]`).
 
 from __future__ import annotations
 
-import json
 import subprocess
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .scanner import AccessBoundaryError, SchemaError, _validate_repository, load_json_strict
+from .scanner import AccessBoundaryError, SchemaError, _is_clean_label, _validate_repository, load_json_strict
 
 DEFAULT_MAX_PRS = 200
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -101,7 +100,7 @@ def fetch_live_queue(
     become `None` (missing data) rather than `[]` (negative result).
     """
     repo = _validate_repository(repository)
-    if not isinstance(access_boundary, str) or not access_boundary.strip():
+    if not _is_clean_label(access_boundary):
         raise AccessBoundaryError("access_boundary must be a non-empty string for gh reads")
     if not isinstance(max_prs, int) or isinstance(max_prs, bool) or max_prs <= 0:
         raise SchemaError("max_prs must be a positive integer")
@@ -139,6 +138,7 @@ def fetch_live_queue(
         base_obj = raw.get("base") if isinstance(raw.get("base"), dict) else {}
 
         head_sha = head_obj.get("sha")
+        head_moved_during_read = False
         # Fetch optional detail for mergeable status if missing on list response.
         mergeable = raw.get("mergeable")
         if mergeable is None:
@@ -162,8 +162,9 @@ def fetch_live_queue(
                         and isinstance(detail_head, str)
                         and head_sha.lower() != detail_head.lower()
                     ):
-                        # Head moved mid-read; fail closed by withholding head_sha so holds stay unverified.
+                        # Head moved mid-read; fail closed and mark movement explicitly so checkpoints cannot mask it.
                         head_sha = None
+                        head_moved_during_read = True
             except GhFetchError:
                 mergeable = None
 
@@ -241,6 +242,7 @@ def fetch_live_queue(
                 "state": state,
                 "url": raw.get("html_url"),
                 "head_sha": head_sha,
+                "head_moved_during_read": head_moved_during_read,
                 "base_ref": base_obj.get("ref"),
                 "mergeable": mergeable,
                 "author_association": raw.get("author_association"),
@@ -253,7 +255,7 @@ def fetch_live_queue(
 
     return {
         "authorized": True,
-        "access_boundary": access_boundary.strip(),
+        "access_boundary": access_boundary,
         "repository": repo,
         "captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "queue_truncated": queue_truncated,

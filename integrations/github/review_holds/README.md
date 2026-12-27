@@ -45,7 +45,11 @@ python3 -m integrations.github.review_holds scan \
   --format text
 ```
 
+This example writes the queue and exits 1 because synthetic PR #206 omits review sources. Both `scan` and `gh` exit 0 for a complete observation, 1 for incomplete observations (including partial PRs), 2 for invalid inputs or output errors, and 3 for a failed top-level live query. The `replay` command instead exits 0 when the output matches the labels, including expected gaps. No exit code grants merge permission.
+
 Pipe JSON on stdin (`scan -`) or write atomically to a regular file with `--out <path>` (symlinks, FIFOs/special files, and input overwrites are refused).
+
+Use the fixture as the export format. Supply `authorized: true`, `access_boundary`, `repository` and `pulls`. Each PR needs a positive `number`, `state`, `head_sha`, `body` and arrays of `comments`, `reviews` and `review_comments` for a complete observation. Supply each item's body, review state for reviews and, when known, its numeric ID, GitHub URL and commit ID. Use `body_authorized: false` to withhold just the PR description. Omitted authorization flags inherit export permission. An explicit denial always takes precedence over an allowed association.
 
 To cross-check head revisions and check verdicts against an existing `integrations/github/outcomes.py` report or `integrations/github/reader.py` checkpoint:
 
@@ -56,7 +60,9 @@ python3 -m integrations.github.review_holds scan export.json \
   --format json
 ```
 
-If the export's `head_sha` disagrees with `outcomes.pulls[n].checks.revision`, the PR is flagged with `revision_metadata_conflict: true` and its holds are kept in `current_holds` (`head_match: "unknown_current_head"`) rather than downgraded to `outdated_holds`.
+The raw output of `outcomes.reconstruct(snapshot)` lacks provenance. Wrap it in a JSON object with `authorized: true`, the export's `repository` and `access_boundary`, and the result under `outcomes`. Direct reports with those repository and boundary fields alongside `pulls` also work. Alternatively, use `--checkpoint checkpoint.json` with an existing reader checkpoint. The reader records the repository but has no boundary field, so only use a checkpoint from the same authorized context. A missing snapshot makes the observation incomplete.
+
+If the export's `head_sha` disagrees with `outcomes.pulls[n].checks.revision`, the PR is flagged with `revision_metadata_conflict: true` and its holds stay in `current_holds` with `head_match: "unknown_current_head"`. A checkpoint cannot override a head movement detected during a live read.
 
 ### 2. Optional read-only live query via `gh`
 
@@ -91,7 +97,8 @@ The `gh` subcommand invokes **only** `gh api --method GET` endpoints (`/pulls`, 
 
 ## Limitations
 
-- **Prose is untrusted evidence only.** The scanner uses deterministic Markdown and phrasing rules, not semantic verification. Non-standard wording can miss an implicit hold, and a PR cannot be cleared by prose saying `CLEAN`, green checks, or empty comments.
+- **Prose is untrusted evidence only.** The scanner uses deterministic Markdown and phrasing rules. Non-standard wording, examples in ordinary prose and historical discussions can cause misses or false positives. Review tables belong under headings such as `## Review` or `## Grok review`. The scanner compares abbreviated SHA prefixes locally and cannot prove uniqueness. It groups evidence from the same body around a single cited revision when present. Multiple citations inside one observation can be ambiguous. Check individual evidence links and conflict flags before acting.
+- **Redaction covers quoted prose.** The report retains structured metadata including repository, access boundary, base branch and check verdict. Keep reports within the same access boundary. Opt-in quote scrubbing recognizes only selected patterns and cannot guarantee removal of sensitive content.
 - **No authentication of local exports.** The caller/exporter is responsible for authenticating local JSON files, enforcing repository/boundary scope, and supplying consistent revision snapshots.
 - **No command execution or URL fetching.** Finding descriptions and reproduction steps are never executed, and external links inside prose are never followed; only validated `https://github.com/...` PR/comment URLs appear in `evidence_links`.
 - **Multi-source count ambiguity.** When multiple independent comments on the same head omit structured finding IDs (`B1`, `S1`, ...), counts across sources are summed and marked via `current_holds` per-source entries so reviewers can inspect potential overlap.

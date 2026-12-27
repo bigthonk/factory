@@ -35,7 +35,20 @@ from .scanner import (
 )
 
 
-def _write_output_safely(path: Path, content: str, input_paths: Sequence[Path]) -> None:
+def _regular_stdin_stat() -> Optional[os.stat_result]:
+    try:
+        st = os.fstat(sys.stdin.fileno())
+    except (OSError, ValueError, AttributeError):
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _write_output_safely(
+    path: Path,
+    content: str,
+    input_paths: Sequence[Path],
+    stdin_stat: Optional[os.stat_result] = None,
+) -> None:
     """Atomically write output while refusing symlinks, special files, and input overwrites."""
     if os.path.islink(path):
         raise SchemaError("refusing to write output to a symbolic link")
@@ -46,6 +59,8 @@ def _write_output_safely(path: Path, content: str, input_paths: Sequence[Path]) 
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode):
             raise SchemaError("refusing to write output to a non-regular file")
+        if stdin_stat is not None and os.path.samestat(st, stdin_stat):
+            raise SchemaError("refusing to overwrite standard input file")
         for inp in input_paths:
             try:
                 if inp.exists() and os.path.samefile(path, inp):
@@ -84,6 +99,7 @@ def _emit_report(
     fmt: str,
     out_path: Optional[Path],
     input_paths: Sequence[Path],
+    stdin_stat: Optional[os.stat_result] = None,
 ) -> None:
     rendered = (
         json.dumps(report, indent=2, sort_keys=False) + "\n"
@@ -91,7 +107,7 @@ def _emit_report(
         else format_text_report(report) + "\n"
     )
     if out_path is not None:
-        _write_output_safely(out_path, rendered, input_paths)
+        _write_output_safely(out_path, rendered, input_paths, stdin_stat=stdin_stat)
     else:
         sys.stdout.write(rendered)
 
@@ -133,7 +149,7 @@ def _add_common_scan_flags(parser: argparse.ArgumentParser, default_assoc: Optio
     parser.add_argument(
         "--outcomes",
         type=Path,
-        help="optional JSON output from integrations/github/outcomes.py to cross-check head revisions and checks",
+        help="optional outcomes report with repository and access boundary provenance",
     )
     parser.add_argument(
         "--checkpoint",
@@ -199,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gh.add_argument(
         "--outcomes",
         type=Path,
-        help="optional JSON output from integrations/github/outcomes.py",
+        help="optional outcomes report with repository and access boundary provenance",
     )
     p_gh.add_argument(
         "--checkpoint",
@@ -233,7 +249,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if args.command == "scan":
             input_paths: List[Path] = []
+            stdin_stat: Optional[os.stat_result] = None
             if args.source == "-":
+                stdin_stat = _regular_stdin_stat()
                 payload = load_json_strict(sys.stdin.read())
             else:
                 src_path = Path(args.source)
@@ -252,7 +270,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 include_closed=args.include_closed,
                 outcomes_data=outcomes_data,
             )
-            _emit_report(report, fmt=args.format, out_path=args.out, input_paths=input_paths)
+            _emit_report(
+                report,
+                fmt=args.format,
+                out_path=args.out,
+                input_paths=input_paths,
+                stdin_stat=stdin_stat,
+            )
             return 0 if report["status"] == "ok" else 1
 
         if args.command == "gh":
@@ -288,6 +312,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except GhFetchError as exc:
         print("gh read error: %s" % exc, file=sys.stderr)
         return 3
+    except (OSError, UnicodeError):
+        print("unable to read input or write report", file=sys.stderr)
+        return 2
 
     return 2
 
