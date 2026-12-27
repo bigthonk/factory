@@ -82,7 +82,9 @@ flakiness.
 
 Only interpret an empty candidate list as no shared match in the supported
 export when `coverage` is `complete`. Missing inventory, missing evidence or
-unrecognized numbered blocks make coverage partial. Intact blocks can still
+unsupported failure blocks make coverage partial. Numbered titles beginning
+with a project bracket or containing a source position followed by `›`
+start blocks. Numbered HTML diagnostics are ignored. Intact blocks can still
 contribute alongside a gap. Only the exporter can attest completeness.
 The parser cannot reliably detect silent truncation, interleaved output,
 unmarked failures, flaky summaries or custom reporters. Helper frames and

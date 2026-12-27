@@ -106,12 +106,26 @@ class ClusterTests(unittest.TestCase):
 
     def test_locator_diagnostics_belong_to_the_assertion(self):
         for detail in ("Error: element(s) not found",
-                       "Error: strict mode violation: locator resolved to 2 elements"):
+                       "Error: strict mode violation: locator resolved to 2 elements:\n"
+                       "        1) <button>Back</button> aka locator.first()\n"
+                       "        2) <button>Back</button> aka locator.nth(1)"):
             with self.subTest(detail=detail):
                 log = self.first["log"].replace("    at ", f"    {detail}\n    at ")
                 result = self.report(dict(self.first, log=log), self.jobs[1])
                 self.assertEqual(result["coverage"], "complete")
                 self.assertEqual(len(result["candidates"]), 1)
+
+    def test_numbered_setup_output_does_not_start_a_failure(self):
+        log = "1) Starting dev server\n" + self.first["log"]
+        result = self.report(dict(self.first, log=log))
+        self.assertEqual(result["coverage"], "complete")
+
+    def test_unsupported_projectless_failure_still_starts_a_block(self):
+        log = self.first["log"] + self.jobs[3]["log"].replace("1) [chromium] ", "2) ")
+        result = self.report(dict(self.first, log=log))
+        self.assertEqual(result["coverage"], "partial")
+        group, = result["single_revision"]
+        self.assertEqual(group["signature"]["line"], 24)
 
     def test_other_errors_cannot_supply_the_missing_frame(self):
         log = self.jobs[4]["log"] + "Error: page closed\nat tests/home.spec.ts:24:9"

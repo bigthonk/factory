@@ -33,6 +33,9 @@ class Signature:
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s+")
+# Include partial or projectless titles as boundaries, but not numbered
+# setup messages or the HTML elements listed by strict-mode diagnostics.
+BLOCK_START = re.compile(r"\d+\)\s+(?:\[|[^\s<].*:\d+:\d+\s+›)")
 HEADER = re.compile(r"\d+\)\s+\[([^]]+)\] › (.+?):\d+:\d+ › (.+)")
 EXPECT = re.compile(
     r"Error: (?:Timed out [\d.]+m?s waiting for )?"
@@ -86,7 +89,7 @@ def failure_blocks(log):
     in_error = in_locator = False
     for raw in log.splitlines():
         line = TIMESTAMP.sub("", ANSI.sub("", raw)).strip()
-        if re.match(r"^\d+\)", line):
+        if BLOCK_START.match(line):
             if block:
                 yield block
             block = [line]
