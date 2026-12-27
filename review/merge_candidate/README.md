@@ -54,6 +54,68 @@ All locations share this search area. Run separate reports for different
 access boundaries. Omit a missing pin to record unavailable evidence.
 Never invent a review reference from the author's head.
 
+## Check which test results still have matching inputs
+
+At test time, retain the [receipt](../test_receipts/README.md) and a trusted
+record of the actual inputs used by each check. Before comparing the merge,
+add that record as an optional `test_inputs` member of the local plan. For
+example, the following fragment supplies one check. Replace the synthetic
+IDs with the full lowercase Git commit and blob IDs recorded by the runner.
+
+```json
+{
+  "test_inputs": {
+    "journal-zero": {
+      "revision": "1111111111111111111111111111111111111111",
+      "result": "passed",
+      "inputs": {
+        "journal.py": "2222222222222222222222222222222222222222",
+        "suite.py": "3333333333333333333333333333333333333333"
+      },
+      "lockfiles": {"client.lock": "4444444444444444444444444444444444444444"}
+    }
+  }
+}
+```
+
+Use one ID per distinct check across both inventories. Bind each result to
+the reviewed or repaired commit (the checker requires identical trees).
+Copy `passed` or `failed` only for observed results on the intended run and
+platform. Omit an unavailable result. Include all source, test, configuration
+and other build inputs, plus every dependency lock. Keep the two maps
+disjoint and nonempty. Use null for an unknown blob. Do not backfill a
+receipt from a later checkout. Authenticate the mapping, input completeness
+and actual execution independently. The checker cannot discover omitted
+dependencies, detect an unreported cache or toolchain change, resolve
+packages, or establish freshness for a build with no recorded lockfile.
+
+Run the same command with `--input-path suite.py --input-path client.lock`
+before `plan.json`. These additional literal paths authorize input comparison
+only. They do not expand the repair search. Paths already in `--path` need
+no extra flag. Unlisted paths, unknown check IDs and malformed records are
+invalid. Keep records and output inside the same access boundary as the
+receipt. The output includes file identities and result labels.
+
+Read `freshness.checks` by check ID. Each row keeps the original `result`.
+
+- `changed` cites each observed difference in blob ID or committed mode,
+  with the recorded ID and the reviewed and candidate entries. An earlier
+  lock in the receipt also counts when both commits agree.
+- `unknown` means no difference was established and evidence is incomplete.
+  Inspect `gaps` and `missing` even on changed rows. Missing declarations
+  (including the original plan above), absent files, unsupported entries
+  and unavailable objects cannot establish a match. Null is never a failure.
+- `matching` means all declared identities agree on a bound result. Inspect
+  `matched` for the paths, IDs and modes that agreed, including nested files.
+  A failed result remains failed. Only matching passes appear in `matching_passes`.
+
+`freshness.rerun` lists each planned check lacking such a pass once. For
+example, changing only `client.lock` invalidates only checks that use it
+if all others have complete matching passes. Supply missing evidence or
+rerun affected checks against the candidate outside this tool. This list
+isolates input and result gaps within the broader `renew` requirement.
+Even a matching reviewed pass cannot count as a candidate execution.
+
 ## Hand off the result
 
 - Check `bindings` for parent and tree comparisons from commit headers.
@@ -81,6 +143,9 @@ Never invent a review reference from the author's head.
   inspection, as do the deletion sides of renames. Inspect `differs_from_both`
   for files whose content or mode differs from each parent, even when a
   repair line survived. This can include legitimate combined edits.
+- Inspect `freshness.rerun` and the corresponding `freshness.checks` entries.
+  Resolve missing inputs and flag obsolete test results even for preserved
+  repair locations.
 - Obtain fresh evidence for every ID in `renew` against the candidate commit
   and `candidate_tree`, including independent scope and regression inspection.
   The candidate is a separate test target even if every location survived.
@@ -114,6 +179,8 @@ python3 -m unittest discover -s review/merge_candidate -v
 ```
 
 On Python 3.12.3 and Git 2.43.0 the example run passed 4 replay tests and
-12 candidate tests. The unrelated base edit and unique move preserved the
+24 candidate tests. A lock change excluded one of three passing checks.
+An unrelated documentation change excluded none. A missing declaration
+withheld the result. The unrelated base edit and unique move preserved the
 targeted line. Silent loss and a changed resolution were altered. A competing
 copy was unlocatable. Every candidate report withheld approval.

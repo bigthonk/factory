@@ -21,7 +21,9 @@ PLAN = dict(locations=[ROW], repair_checks={"lost": ["journal-zero", "journal-on
             candidate_checks=["integration"])
 
 
-class CandidateTests(unittest.TestCase):
+class CandidateFixture(unittest.TestCase):
+    inputs = {}
+
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
@@ -33,6 +35,9 @@ class CandidateTests(unittest.TestCase):
         self.repo = self.home / "fixture"
         self.repo.mkdir()
         self.git("init", "-q", "--template=")
+        for name, data in self.inputs.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_bytes(data)
         self.held = self.save("held", BASE)
         self.reviewed = self.save("reviewed", FIX, self.held)
         self.repaired = self.save("repaired", FIX, self.held)
@@ -75,6 +80,8 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(row["status"], status, row)
         return row["candidate"]
 
+
+class CandidateTests(CandidateFixture):
     def test_clean_unrelated_change_still_requires_new_evidence(self):
         self.assertNotEqual(self.reviewed, self.repaired)
         report = self.report(self.clean)

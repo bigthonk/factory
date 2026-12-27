@@ -8,11 +8,13 @@ import re
 import sys
 
 from review.base_drift.compare import compare, locate, review_scope, snapshot, span, unknown
+from review.merge_candidate.freshness import freshness, validate_id
 from review.repair_scope.verify import Unavailable, commit, git, repository, unique
 
 
 def inventory(plan):
-    if not isinstance(plan, dict) or set(plan) != {"locations", "repair_checks", "candidate_checks"}:
+    if not isinstance(plan, dict) or set(plan) - {"test_inputs"} != {
+            "locations", "repair_checks", "candidate_checks"}:
         raise ValueError("expected locations and check inventories")
     targeted = plan["repair_checks"]
     if not isinstance(targeted, dict):
@@ -125,14 +127,13 @@ def assess(row, origin, edits, files, file_modes):
     return direct
 
 
-def inspect(repo, held, reviewed, repaired, reviewed_base, current_base, candidate, allowed, plan):
+def inspect(repo, held, reviewed, repaired, reviewed_base, current_base, candidate, allowed, plan,
+            input_paths=None):
     renew = inventory(plan)
     pins = dict(held=held, reviewed=reviewed, repaired=repaired, reviewed_base=reviewed_base,
                 current_base=current_base, candidate=candidate)
     for oid in pins.values():
-        if oid is not None and (not isinstance(oid, str)
-                                or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", oid)):
-            raise ValueError("expected full lowercase commit IDs")
+        validate_id(oid)
 
     drift = compare(repo, reviewed_base, repaired, current_base, allowed, plan["locations"])
     rows = drift["locations"]
@@ -194,6 +195,8 @@ def inspect(repo, held, reviewed, repaired, reviewed_base, current_base, candida
     if edits is not None:
         report["uncovered_edits"] = [edit for edit in edits
                                      if not any(covers(origin, edit) for origin in located)]
+    report["freshness"] = freshness(repo, pins, renew, plan.get("test_inputs", {}),
+                                    allowed, input_paths, problem)
     return report
 
 
@@ -203,12 +206,14 @@ def main():
     for name in ("held", "reviewed", "repaired", "reviewed-base", "current-base", "candidate"):
         parser.add_argument("--" + name)
     parser.add_argument("--path", action="append", required=True)
+    parser.add_argument("--input-path", action="append",
+                        help="authorize an additional test input outside the location search")
     parser.add_argument("plan", type=Path)
     args = parser.parse_args()
     try:
         plan = json.loads(args.plan.read_text(encoding="utf-8"), object_pairs_hook=unique)
         report = inspect(args.repo, args.held, args.reviewed, args.repaired, args.reviewed_base,
-                         args.current_base, args.candidate, args.path, plan)
+                         args.current_base, args.candidate, args.path, plan, args.input_path)
     except (OSError, ValueError, RecursionError):
         print("Invalid or unauthorized input. Independent review required.", file=sys.stderr)
         return 2
