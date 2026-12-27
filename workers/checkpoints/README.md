@@ -170,6 +170,67 @@ during delivery. This adapter cannot authenticate its caller, detect
 misclassified data, or prevent revocation after the check. Recheck on each
 later read. Keep all proof objects outside checkpoints and worker output.
 
+## Render a resumed assignment
+
+For one decision, call [render_resumed](assignment.py) in the trusted Python
+dispatcher in place of attaching a resume brief. Use the original
+[`Request`](../../providers/contract.py) for the active lease. Its `id` is
+the attempt ID and its `issue` must match that lease. Include all ordinary
+task data, permissions and budgets up front. Leave `evidence_references`,
+`memory_brief` and `memory_review` unset.
+
+1. Keep a private set of all material outcomes for the decision, including
+   the ones at risk of disappearing. Never reconstruct this set from the
+   readable subset. Supply `None` if coverage or classification is unknown.
+2. Use the [result grants above](#recheck-a-measured-result). Build a private
+   map from proposal digest to `Reference(check_id, evidence_id, report)`.
+   Follow the [selector guidance](../../integrations/exograph/brief_candidates/ranking.md)
+   for eligibility, execution identity, outcome and exact permitted line.
+   Never obtain text or classification from checkpoint fields. A reference
+   needs an exact check and evidence match in the current resume projection.
+3. Supply an independent `review(reference)` lookup for this reader, task,
+   revision and destination. Return the fresh
+   [proposal Result](../../integrations/exograph/brief_candidates/) for
+   that exact binding, or `None` when missing. Check the entire report,
+   including its line, against the reviewed source. A replacement needs its
+   own approval even if the execution or outcome is unchanged. Skip collection
+   and briefing entirely on a general read denial.
+
+```python
+from workers.checkpoints.assignment import Reference, render_resumed
+
+candidates = {digest: Reference(check, evidence, report)
+              for digest, check, evidence, report in verified_rows}
+assignment = render_resumed(root, request, current=commit, required=outcomes,
+                            candidates=candidates, review=fresh_reviews.get,
+                            recipient=recipient, destination=destination,
+                            grants=grants, byte_limit=current_limit)
+wire = assignment.wire
+```
+
+Send only `wire` unchanged on stdin. The [assignment renderer](../assignment_evidence/briefing.py)
+charges the complete serialized request, including JSON framing and escaping.
+An unavailable checkpoint, missing outcome, unresolved dispute or insufficient
+space adds only `Evidence incomplete.` to the task. This gives no verdict.
+Only a complete selection can communicate an approved negative observation.
+A known empty decision (empty outcome set and inventory) and an explicit
+proposal access denial both leave the task alone. Keep the private selection
+to distinguish them. Stop on errors, including a task or required marker
+that cannot fit, a changed snapshot or an expired lease.
+
+Run `python3 -m unittest -v workers.checkpoints.test_assignment` from the
+repository root. The [synthetic drill](test_assignment.py) checks exact bytes
+and an isolated receiver's receipt. Revoking only the contrary execution
+leaves 465 bytes including the marker at a 613-byte limit. With access restored,
+512 bytes still allows only the marker. Both lines fit at 513 bytes. The
+ordinary task takes 416 bytes.
+
+The dispatcher must authenticate reviews and preserve the original outcome
+set. This adapter cannot discover omitted outcomes or detect a mislabeled
+line. Keep access stable through delivery and repeat the whole call on
+delay or retry. The drill simulates proposal decisions and verifies delivery
+only. Other transports need separate accounting. The CLI remains unchanged.
+
 ## Use it in the workflow
 
 The trusted dispatcher owns a private lease root (mode 0700). Give each
