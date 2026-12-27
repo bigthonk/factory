@@ -64,8 +64,9 @@ assertion in job 11 at line 38 has no mapping. Gate 19 appears once in
 ### Read the report
 
 `shared_failure` is `observed` for an exact signature on multiple tested
-commits. A complete search without such a group returns `no_match`.
-Otherwise it returns `unknown`. Inspect `coverage`, `gaps` and
+commits. Without such a group, only `coverage: complete` returns `no_match`.
+Any gap, including a missing or unreviewed registry, makes that result
+`unknown`. Inspect `coverage`, `gaps` and
 `ownership_gaps` even with a match. Missing attempts, empty inventories,
 conflicting metadata, unavailable or unverified files and unsupported
 failures limit coverage. An intact observation survives unrelated gaps.

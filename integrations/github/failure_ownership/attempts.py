@@ -20,9 +20,13 @@ def read_log(directory, job):
     name = "{run_id}-{run_attempt}-{job_id}-{tested_revision}.txt".format(**job)
     path = directory / name
     try:
-        if not stat.S_ISREG(path.lstat().st_mode):
+        expected = path.lstat()
+        if not stat.S_ISREG(expected.st_mode):
             return None, "unavailable_log"
         with open(path, "rb", opener=no_follow) as stream:
+            # Check the opened file even on systems without O_NOFOLLOW.
+            if not os.path.samestat(expected, os.fstat(stream.fileno())):
+                return None, "unavailable_log"
             data = stream.read()
         if hashlib.sha256(data).hexdigest() != job.get("log_sha256"):
             return None, "unverified_log_digest"
@@ -32,7 +36,8 @@ def read_log(directory, job):
 
 
 def no_follow(path, flags):
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    # A FIFO substituted between lstat and open must not block the reader.
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 
 
 def inventory(workflow, gaps):

@@ -139,6 +139,7 @@ class AttemptTests(unittest.TestCase):
             (dict(run_id=999), "unavailable_log"),
             (dict(run_attempt=3), "unavailable_log"),
             (dict(job_id=900), "unavailable_log"),
+            (dict(log_complete=False), "unconfirmed_or_truncated_log"),
             (dict(log_complete=1), "unconfirmed_or_truncated_log"),
             (dict(log_sha256=None), "unverified_log_digest"),
             (dict(run_attempt=True), "incomplete_metadata"),
@@ -149,11 +150,27 @@ class AttemptTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.jobs[0] = dict(original, **changes)
                 self.check_unknown(reason)
+        self.jobs[0] = original.copy()
+        del self.jobs[0]["log_complete"]
+        self.check_unknown("unconfirmed_or_truncated_log")
         self.jobs[0] = original
         self.jobs.append(dict(original, run_attempt=True))
         self.check_unknown("conflicting_job")
         self.jobs[-1] = dict(original, job_id=30)
         self.check_unknown("ambiguous_attempt")
+
+    def test_replacement_between_stat_and_open_is_unavailable_even_with_same_bytes(self):
+        replacement = self.directory / "replacement"
+        replacement.write_bytes(self.first.read_bytes())
+        original_open = attempts.no_follow
+
+        def replace_before_open(path, flags):
+            if Path(path) == self.first:
+                replacement.replace(self.first)
+            return original_open(path, flags)
+
+        with patch.object(attempts, "no_follow", replace_before_open):
+            self.check_unknown("unavailable_log")
 
     def test_distinct_heads_testing_one_checkout_are_not_a_shared_candidate(self):
         self.jobs[1]["tested_revision"] = "a" * 40
@@ -166,6 +183,7 @@ class AttemptTests(unittest.TestCase):
     def test_no_match_requires_complete_evidence(self):
         self.data["jobs"] = self.jobs[1:2]
         self.assertEqual(self.report()["shared_failure"], "no_match")
+        self.assertEqual(attempts.analyze(self.data, self.directory)["shared_failure"], "unknown")
         self.data["complete"] = False
         self.assertEqual(self.report()["shared_failure"], "unknown")
         self.data["complete"] = True
