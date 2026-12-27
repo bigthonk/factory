@@ -16,7 +16,92 @@ python3 -m unittest discover -s metrics/verified
 python3 -m unittest discover -s examples/replay
 ```
 
-The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Expect 36 and 4 tests, both `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
+The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json). The third shows what was known an hour earlier, before the evidence for `example/widgets#7` was recorded. Both test suites should print `OK`. Use `--outcomes` and `--log` to read other files. Invalid input exits with status 2 and prints no report.
+
+## Recheck a delivery after a rerun
+
+Keep the original JSON report. The supplemental command reads it alongside
+the required jobs recorded at verification and a newer workflow inventory.
+Replay the synthetic example from the repository root in an isolated home.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+trap 'unlink "$HOME/history.json" && rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s metrics/verified
+python3 -m unittest discover -s integrations/github/failure_ownership
+python3 -m metrics.verified.report --format json > "$HOME/history.json"
+d=metrics/verified/fixtures
+cmp "$HOME/history.json" "$d/report.json"
+python3 -m metrics.verified.revalidate "$HOME/history.json" "$d/proofs.json" "$d/workflow.json"
+)
+```
+
+All **9** historical acceptances remain. Four have recorded jobs. Before
+the reruns all four pass. The current counts are as follows.
+
+| State | Issues | What changed |
+| --- | ---: | --- |
+| `reopened` | 1 | For widgets #1, job 1001 passed. Job 81 failed on attempt 2 of run 101. The successful repair in run 102 tested another revision. |
+| `pending` | 1 | For widgets #3, job 83 is in progress. |
+| `still_verified` | 1 | For widgets #5, only the optional large shard failed. |
+| `insufficient_coverage` | 6 | Job 87 has no known outcome or active status. Five acceptances lack a proof binding. |
+
+### Prepare the inputs
+
+1. Use a saved `metrics.verified.report --format json` from the time of
+   verification. For each accepted issue, match its first standing
+   `repository`, `issue`, `accepted_at` and `evidence` exactly. The published
+   report does not identify the individual required jobs.
+2. Record those jobs separately as in [proofs.json](fixtures/proofs.json).
+   Take the required set from the trusted verification record, including
+   all relevant revisions for a multi-pull delivery. Each entry in
+   `required` is the original successful job with its numeric `workflow_id`.
+   Set `complete` to true only when the list is exhaustive. Omit the binding
+   if the original evidence is unavailable. An empty file of bindings is
+   represented by `[]`. Never infer requirements from current job results.
+3. Supply one [workflow inventory](fixtures/workflow.json) per repository
+   and workflow, using the [attempts export](../../integrations/github/failure_ownership/README.md)
+   before log processing. Include all attempts, including the original
+   success. Mark only a full current export `complete: true`. Omit unavailable
+   inventories. For unfinished jobs add `status` (`queued`, `in_progress`,
+   `pending`, `waiting` or `requested`) with null or absent `conclusion`.
+   Finished jobs have `status: completed` or no status. These proof and
+   status conventions are local to this command.
+4. Substitute those paths in the last command. Inspect each check's
+   `original` and `current` attempt and job IDs. For browser jobs the
+   `name_digest` also matches the attempts chronology. Keep files and
+   output within one authorized access boundary, outside the checkout.
+   Repository, evidence, commit, run and issue identifiers and guessable
+   name digests can be sensitive. The command never opens job logs, follows
+   links, contacts GitHub, publishes checks or changes an issue.
+
+### Interpret the result
+
+The highest numeric attempt **within the recorded run** is authoritative.
+Both jobs must match the repository, workflow, checked head (`revision`),
+kind and exact job name including shard. Browser jobs also require the same
+actual checkout (`tested_revision`). Use full lowercase 40-hex IDs. Aggregate
+gates have no inferred checkout. Only a matching explicit `failure` reopens
+a claim. Another run cannot supersede this one, even on the same head.
+
+Each accepted issue counts once. A confirmed required failure takes priority,
+then insufficient coverage, then pending. All required checks must succeed
+for `still_verified`. Optional conclusions do not count. Missing run numbers,
+a selective rerun without the required job in the latest attempt, an
+unconfirmed original, incompatible checkouts, unsupported conclusions and
+contradictory statuses leave gaps. Rejected job metadata can obscure the
+run identity, so the whole workflow inventory becomes inconclusive.
+Check individual rows for simultaneous problems.
+
+The report trusts the supplied snapshots, bindings, access, completeness
+and freshness. It cannot detect silent omissions, determine branch policy,
+verify individual assertions or establish a new acceptance. Only the
+original and current jobs are compared. Historical windows and cohorts
+stay in the archived report. A report exits 0 even with gaps. Malformed
+inputs, duplicate JSON keys, ambiguous bindings or duplicate inventories
+for the same scope exit 2 without a report.
 
 ## Input
 
