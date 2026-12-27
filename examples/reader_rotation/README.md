@@ -56,7 +56,10 @@ real trusted launcher:
    single-scope inventory to `integrations.exograph.renewal.report` on a timer
    and after refresh or revocation events. Do not add an unverified or
    wrong-project candidate to the scope's coverage inventory.
-2. **Stage and verify before switching.** Open a fresh read-only client session
+2. **Stage and verify before switching.** The replacement must already have
+   started and have more than 60 and at most 3,600 seconds remaining. A
+   future start returns `credential_ineligible` before any request. Retry
+   once the grant starts. Open a fresh read-only client session
    with the replacement credential. Reject any previously issued or revoked
    credential value (tracked only by digest). Check `identity_trust == "credential"`,
    a distinct authenticated identity, `role == "reader"`, the exact target vault,
@@ -104,7 +107,8 @@ real trusted launcher:
   A warm entry saves a note read. Each hit still requires a fresh supervised
   session and a successful read-only status check (four HTTP requests including
   setup and teardown). A refusal, changed scope or outage discards the entry
-  and the worker proceeds without memory. A hit never extends the TTL. Warm hits
+  and the worker proceeds without memory. The default TTL is 10 controlled
+  seconds, measured from the original read. A hit never extends it. Warm hits
   are refused if `now >= auth_until`, if the generation is revoked, if clock
   skew is unknown, if the clock rolls back, if `age >= ttl`, or if a cutover
   activated a new generation. The launcher checks authorization again after
@@ -121,10 +125,18 @@ real trusted launcher:
 
 ## Missing data vs negative results
 
+Read `brief` and `citation` to check what the worker received and cited.
+The `coverage` field describes how much of the **current note** was checked
+on this assignment. For example, at second 105 the launcher returns
+`reason="cached"`, `brief=true` and `citation="handoff:1"`. The worker
+successfully used the cached decision. Coverage remains `"unknown"` because
+the launcher checked the reader's status without rereading the note. Only
+a complete fresh lookup can establish a negative result.
+
 | Surface | Missing or indeterminate data | Negative result |
 | --- | --- | --- |
-| Renewal monitor (`renewal.report`) | `state="unknown"` (`unknown_skew`, `missing_inventory`, `missing_receipt`, `stale_receipt`, `ambiguous_receipt`, `cached`, `unavailable`, `clock_rollback`, `invalid_snapshot`) | `state="uncovered"` (confirmed `expiry`, `early_expiry`, `revocation`, or broker `refused`) |
-| Worker preflight (`worker_read`) | `coverage="unknown"` (`not_found`, `unavailable`, `timeout`, `credentials`, `denied`, `cached`) or `coverage="partial"` (`partial`, `stale`) | `coverage="complete"` with `reason="no_hits"` (authorized project note was read completely and contained no matching records) |
+| Launcher renewal check (`monitor`) | `state="unknown"` for unknown skew, missing or stale receipts, clock rollback or invalid inputs | `state="uncovered"` for confirmed loss of coverage through expiry, revocation or refusal |
+| Fresh worker preflight (`worker_read`) | `coverage="unknown"` (`not_found`, `unavailable`, `timeout`, `credentials`, `denied`) or `coverage="partial"` (`partial`, `stale`) | `coverage="complete"` with `reason="no_hits"` (authorized project note was read completely and contained no matching records) |
 | Staged verification (`stage`) | `state="unknown"` for a missing note (`note_missing`), partial or ambiguous evidence (`lookup_unverified`), or outage (`validation_unavailable`) | `state="failed"` for a complete read with no match (`no_hits`), access or lifetime mismatch, refusal, or stale citation |
 | Prior refusal probe (`retire_prior`) | `state="unknown"` (`probe_incomplete` on HTTP 503 or transport failure; never treated as refused) | `state="refused"` (explicit HTTP 401 `credential_refused`) vs `state="still_accepted"` (old grant still returned HTTP 200) |
 

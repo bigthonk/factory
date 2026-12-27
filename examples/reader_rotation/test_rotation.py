@@ -87,6 +87,10 @@ class RotationTests(unittest.TestCase):
                          (2, "1->2:activated", "handoff:2", "JSON Lines"))
         self.assertEqual((warm2["generation"], warm2["cache"], warm2["requests"], warm2["citation"]),
                          (2, "warm", 4, "handoff:2"))
+        for hit in (warm1, warm2):
+            self.assertEqual((hit["brief"], hit["reason"], hit["coverage"]),
+                             (True, "cached", "unknown"))
+            self.assertIsNotNone(hit["citation"])
         self.assertEqual((dup["launches"], dup["requests"]), (0, 0))
         self.assertEqual((disabled["coverage"], disabled["brief"], disabled["launches"], disabled["build"]),
                          ("disabled", False, 1, "pass"))
@@ -139,7 +143,7 @@ class RotationTests(unittest.TestCase):
                          (1, "ok", 1, "pass"))
 
     def test_early_revocation_and_no_memory_fallback(self):
-        # Case A: Early server-side revocation discovered on online check latches supervisor.
+        # The first online refusal latches the supervisor until replacement.
         self.launcher.dispatch("before-revoke")
         self.launcher.now = 120  # Cache expired (age 20 >= TTL 10), still before planned expiry 460.
         self.launcher.revoke(1, server_only=True)
@@ -162,7 +166,7 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(len(self.launcher.launched), 3)
 
     def test_warm_cache_cannot_outlive_authorization(self):
-        # 1. Authorization ends before cache TTL: expires=460 -> confirmed coverage ends at 400.
+        # Authorization ends before cache TTL: expires=460 -> confirmed coverage ends at 400.
         self.launcher.now = 395
         prime = self.launcher.dispatch("near-expiry")
         self.assertEqual((prime["reason"], prime["citation"]), ("ok", "handoff:1"))
@@ -181,13 +185,26 @@ class RotationTests(unittest.TestCase):
                          ("auth_expired", "denied", False, None, 1, "pass"))
         self.assertIsNone(self.launcher.receipt)
 
-        # With ttl=0, every launch checks online and no warm cache is retained.
-        online_only = RotationRehearsal(self.server, self.root, ttl=0)
-        first = online_only.dispatch("online-1")
-        second = online_only.dispatch("online-2")
+    def test_zero_ttl_reads_the_note_on_each_assignment(self):
+        self.launcher.ttl = 0
+        first = self.launcher.dispatch("online-1")
+        self.server.memory.notes[NOTE] = [AFTER]
+        second = self.launcher.dispatch("online-2")
         self.assertEqual((first["reason"], second["reason"], second["cache"]), ("ok", "ok", "cold"))
-        self.assertGreater(second["requests"], 0)
-        self.assertIsNone(online_only.receipt)
+        self.assertEqual((first["citation"], second["citation"]), ("handoff:1", "handoff:2"))
+        self.assertIsNone(self.launcher.receipt)
+        self.assertFalse(self.launcher.cache.exists())
+
+    def test_stage_waits_for_the_grant_start(self):
+        self.launcher.now = 350
+        self.server.memory.notes[NOTE] = [AFTER]
+        early = self.launcher.stage(starts=360, expires=860, expected_citation=2)
+        self.assertEqual((early["state"], early["reason"]), ("failed", "credential_ineligible"))
+        self.assertFalse(self.server.seen)
+        self.assertIsNone(self.launcher.pending_cutover)
+        self.launcher.now = 360
+        ready = self.launcher.stage(starts=360, expires=860, expected_citation=2)
+        self.assertEqual((ready["state"], ready["citation"]), ("verified", "handoff:2"))
 
     def test_warm_cache_invalidated_on_early_revocation_unknown_skew_and_cutover(self):
         # 1. Early revocation while cache is warm (age < TTL).

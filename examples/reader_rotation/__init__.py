@@ -730,6 +730,8 @@ class RotationRehearsal:
             session = self.supervisor.session(attempt, owns)
             report = session.preflight(self._check_cached_reader)
             if report.reason == "ok":
+                # As in outage_drill, the brief is available while coverage
+                # of the current note remains unknown until a fresh read.
                 return cache, age, Result("cached", "cached", "unknown", brief)
             self._invalidate_cache()
             result = Result(report.state.value, report.reason, "unknown",
