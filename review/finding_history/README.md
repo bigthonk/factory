@@ -114,11 +114,14 @@ failure at `r5` on a later revision counts as **one reopening**.
 is a single report for `cols` despite exactly matching the first claim.
 The older export returns null counts and the uncited records in `unlinked`.
 
-1. Use an authorized copy of the complete ordered ledger input above, one
-   PR per issue and one access boundary per file. Keep all review rounds,
+1. For your own analysis, copy the authorized JSON Lines history used as
+   input to `review.finding_history.ledger`. See the
+   [annotated example](fixtures/recurrence.jsonl). Use one PR per issue
+   and one access boundary per file. Keep all review rounds,
    revisions, aliases and decisions. In this local copy, add a stable
    `"requirement":"rows"` to each finding, fix and adjudication decision.
-   Use one exact opaque label per obligation, following the ID rules above.
+   Use one exact opaque label per obligation with 1–80 ASCII letters,
+   digits, underscores or hyphens.
    Keep the label stable across revisions only if the obligation is unchanged.
    For a test citation, map the qualified case to its requirement upstream.
    The [citation check](../composition/README.md) can check the run itself.
@@ -145,8 +148,11 @@ dismissal with evidence can establish closure. `ledger_closed`,
 `ledger_reopened` and `ledger_status` report the ID-only ledger results.
 A nit or out-of-scope report cannot reopen a fix. A severity increase
 that reopens the ledger without a reproduction is uncertain here.
-Missing or inconsistent citations on that ID
-withhold classification for all its cited pairs. Unmatched records appear
+An unchanged quote with no evidence and no reproduction result stays
+in history with `reproducible: null`. It leaves a verified fix `resolved`
+and does not by itself set `missing_data`. Missing or inconsistent
+citations on that ID withhold classification for all its cited pairs.
+Unmatched records appear
 in `unlinked` outside counts. A failed reproduction (`false`) stays in
 history without adding a report. A failed retest differs from a null
 outcome. Neither closes a finding.

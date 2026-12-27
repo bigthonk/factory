@@ -89,6 +89,8 @@ class RecurrenceTests(unittest.TestCase):
         self.assertEqual(finding(self.events)["category"], "uncertain")
         del self.later["evidence"]
         self.assertEqual(finding(self.events)["category"], "resolved")
+        self.assertIsNone(finding(self.events)["history"][-1]["reproducible"])
+        self.assertFalse(grid(self.events)["missing_data"])
 
     def test_negative_retest_versus_missing_outcome(self):
         for outcome in (False, None):
@@ -191,6 +193,7 @@ class RecurrenceTests(unittest.TestCase):
                 # Deliberately isolate the CLI from inherited user configuration.
                 return subprocess.run([sys.executable, "-B", "-m", "review.finding_history.recurrence",
                                        *args], env={"HOME": home, "PYTHONNOUSERSITE": "1"},
+                                      cwd=Path(__file__).resolve().parents[2],
                                       capture_output=True, text=True)
 
             result = run()
@@ -199,7 +202,7 @@ class RecurrenceTests(unittest.TestCase):
             for value in ("writer", "reader", "crash", "grid rows", "clipped", "Heading"):
                 self.assertNotIn(value, result.stdout)
             path = Path(home) / "hidden-example"
-            for extra in ('{"id":"a","id":"b"}', "{", None):
+            for extra in ('{"id":"a","id":"b"}', "{", "null", "[]", None):
                 if extra:
                     path.write_text(extra, encoding="utf-8")
                 elif path.exists():
