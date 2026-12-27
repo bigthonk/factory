@@ -82,8 +82,9 @@ retry with counts `[1, 2, 2]` supports duplication and `[1, 1, 1]` refutes it.
 ## Limits
 
 The store accepts intake-checked Quill retry proposals with the example's
-model, hypothesis and revisions. The preview still supports only its dated
-public fixture. Each row keeps the request ID, attempt, result reference,
+model and hypothesis. It pins the source revisions from the approved premise.
+The preview still requires its dated public fixture, including revision
+`r1` for all three sources. Each row keeps the request ID, attempt, result reference,
 project and limits plus fingerprints of the approval ID and scope. Exact
 matching includes the original offer text, recipient, expiry, policy and
 source revisions. Changing even the offer formatting requires review.

@@ -93,7 +93,15 @@ class ReservationTests(TestCase):
         self.assertEqual(self.path.read_bytes(), original)
         _, row = original.splitlines()
         self.assertEqual(json.loads(row)[1]["attempt"], ATTEMPT)
-        self.assertEqual(recover_preview(self.path, approval=approved(), now=10), WITHHELD)
+        # The replacement can still reconstruct the exact handoff identity.
+        # The real preview must withhold because there was no measurement.
+        with patch("experiments.attempt_reservation.reservation.preview", wraps=preview) as checked:
+            self.assertEqual(recover_preview(self.path, approval=approved(), now=10), WITHHELD)
+            checked.assert_called_once()
+            handoff, = checked.call_args.args
+            self.assertEqual(handoff.approval, approved())
+            self.assertEqual(handoff.attempt_id, ATTEMPT)
+            self.assertIsNone(handoff.receipt)
         with self.assertRaises(FileExistsError):
             initialize(self.path)
 
