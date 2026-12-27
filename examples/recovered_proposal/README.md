@@ -1,0 +1,103 @@
+# Recover one charged note experiment
+
+When a worker loses its cleanup reply, the [executor](../exograph_retry_executor)
+can leave a verified note beside an outage. Before considering a new offer,
+give the [repeat guard](../../experiments/repeat_guard) the recovered result
+for that same request.
+
+## Try the handoff
+
+Run from the repository root on POSIX with Python 3.9+. The tests launch a
+synthetic local CLI in disposable homes. No account or installation is needed.
+
+```sh
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s examples/recovered_proposal -v
+```
+
+[The demonstration](verify.py) starts one fresh interpreter per worker. The
+first exits before the second starts. Their trusted parent carries the actual
+trial rows, private report and receipt through local pipes. Both workers use
+the same synthetic approval. Only the original worker gets the executable.
+The replacement also checks a reworded question with a new request ID.
+
+| Simulated stop | Original commands | Recovery commands | History for one request | Reworded offer |
+| --- | ---: | ---: | --- | --- |
+| Cleanup after a timely rebuild | 8 | 0 | outage, supported (two copies) | equivalent |
+| Before validating the final read | 8 | 0 | outage | review |
+
+Counts use Python's `subprocess.Popen` audit event inside each worker. They
+exclude the parent launching workers and anything internal to the executable.
+The tests also expire the clock during validation, alter the reporting and
+note evidence, and exercise a separately approved read-first trial.
+
+Optionally run the cleanup case against a trusted local Exograph 0.2.0
+binary. Check its path independently first.
+
+```sh
+(
+  set -eu
+  binary="$(command -v exograph)"
+  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m examples.recovered_proposal.verify --binary "$binary"
+)
+```
+
+## Use the existing dispatcher
+
+Start with the executor's published single-trial workflow. Use the complete
+mutable list of authorized project trials and a fresh absolute fixture path
+in a private directory. Preserve that directory through handoff. For example,
+with the synthetic grants and caller-supplied `binary`, `fixture` and `history`
+
+```python
+from examples.exograph_retry_executor.executor import Approval, RETRY, run
+from examples.recovered_proposal.recovery import receipt_for, reconcile
+from experiments.proposal_intake.__main__ import OFFER, POLICY, SOURCES
+
+approval = Approval(POLICY, RETRY)
+report = run(OFFER, current=SOURCES, approval=approval, binary=binary,
+             fixture=fixture, history=history)
+if report["status"] == "outage":
+    receipt = receipt_for(approval, fixture, report)
+```
+
+At that trusted boundary retain the receipt separately from any mutable
+report. It fingerprints the original approval, path and full private report,
+including the operation, budget and write evidence. Never reconstruct it
+from replacement inputs. Keep the history, receipt, report and fixture
+inside the original authorized audience. The receipt detects accidental
+changes and cannot authenticate a writer.
+
+In the replacement worker, supply fresh access checks and the original
+outage from the dispatcher. For the unchanged synthetic case
+
+```python
+result = reconcile(OFFER, current=SOURCES, approval=Approval(POLICY, RETRY),
+                   history=history, fixture=fixture, report=report, receipt=receipt)
+```
+
+* Only `equivalent` supplies a measurement. [Recovery](recovery.py) checks
+  intake and the exact charge, requires a timely verified rebuild, calls
+  the executor's read-only recovery and compares the note to the recorded
+  rebuild. The original outcome rules map one copy to `refuted` and two to
+  `supported`. The guard must accept the combined history before the adapter
+  appends a completion. The outage remains for audit. Both rows share one
+  request ID and count once. Reconciliation is idempotent.
+* Return the updated list to the trusted dispatcher and pass it to
+  `assess` before considering any subsequent proposal. Keep the stable
+  hypothesis, model, executor and evidence revisions across rewrites.
+  Never substitute a new offer for the original during recovery.
+* Every other status withholds the verdict. Keep the attempt charged and
+  seek review for unavailable history, conflicting records, interrupted
+  verification, changed receipts or inaccessible evidence. A changed
+  premise requires fresh review, authorization and a fresh request ID for
+  new work. This adapter cannot approve or dispatch it.
+
+This example covers the two fixed note policies only. It assumes a serial
+dispatcher, complete trusted history, trusted directory ancestors and no
+concurrent changes between reads. It adds no storage or locking. A lost
+dispatcher snapshot, missing outage report or missing receipt cannot be
+reconstructed here. Crash durability, hostile local writers, concurrent
+dispatch and hosted access remain unverified.
