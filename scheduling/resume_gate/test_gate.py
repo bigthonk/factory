@@ -2,10 +2,10 @@ import json
 import unittest
 from dataclasses import replace
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scheduling.resume_gate.gate import Gate, Reading, Scope
-from scheduling.resume_gate.replay import queue, replay
+from scheduling.resume_gate.replay import _segment, queue, replay
 from workers.leases import Leases
 
 
@@ -33,6 +33,14 @@ class GateTests(unittest.TestCase):
         for row in rows:
             expected = queue() if row["minute"] >= 10 else queue()[-1:]
             self.assertEqual(row["eligible"], [c.attempt_id for c in expected])
+
+    def test_replay_detects_divergent_decisions(self):
+        # Simulate a new refusal between the baseline and gated scans.
+        readings = [replace(self.ready, scope=c.scope) for c in queue()]
+        readings.extend([replace(self.hold, observed=2), readings[-1]])
+        with patch("scheduling.resume_gate.replay.observation", side_effect=readings):
+            rows, _ = _segment([2])
+        self.assertFalse(rows[0]["matching_decisions"])
 
     def test_each_scope_dimension_is_independent(self):
         self.start_hold()
@@ -68,6 +76,7 @@ class GateTests(unittest.TestCase):
             (replace(c, offer=replace(c.offer, extra_cents=False)), "included_only"),
             (replace(c, offer=replace(c.offer, amount=0)), "invalid_demand"),
             (replace(c, work=replace(c.work, kind="light")), "unsupported_role"),
+            (replace(c, work=replace(c.work, kind="recovery")), "unsupported_role"),
         ]
         check = Mock(return_value=self.ready)
         for changes in ([], [self.ready]):

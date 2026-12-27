@@ -45,11 +45,12 @@ def _segment(minutes, snapshot=None):
         changes = [observation(claims[0].scope, minute)] if minute == 10 else []
         decisions = gate.scan(minute, claims, check, recoveries=changes)
         saved = sum(d.saved for d in decisions)
-        if ([(d.claim, d.reason) for d in baseline] != [(d.claim, d.reason) for d in decisions]
-                or before != len(checks) + saved):
-            raise AssertionError("claim, eligibility or check accounting mismatch")
+        matches = ([(d.claim, d.reason) for d in baseline]
+                   == [(d.claim, d.reason) for d in decisions])
+        if before != len(checks) + saved:
+            raise AssertionError("check accounting mismatch")
         rows.append(dict(minute=minute, baseline=before, checked=len(checks), saved=saved,
-                         healthy_checks=checks.count("healthy"),
+                         healthy_checks=checks.count("healthy"), matching_decisions=matches,
                          eligible=[d.claim.attempt_id for d in decisions if d.reason == "eligible"]))
     return rows, gate.snapshot()
 
@@ -62,9 +63,13 @@ def replay():
     rows = first + rest
     totals = {key: sum(row[key] for row in rows)
               for key in ("baseline", "checked", "saved", "healthy_checks")}
-    return dict(scans=rows, restart_minute=2, matching_decisions=True,
+    return dict(scans=rows, restart_minute=2,
+                matching_decisions=all(row["matching_decisions"] for row in rows),
                 model_calls=0, **totals)
 
 
 if __name__ == "__main__":
-    print(json.dumps(replay(), indent=2))
+    report = replay()
+    print(json.dumps(report, indent=2))
+    if not report["matching_decisions"]:
+        raise SystemExit("claim or eligibility mismatch")

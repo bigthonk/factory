@@ -44,7 +44,9 @@ no estimate of provider calls avoided, spend or production throughput.
 
 1. Keep one `Gate` per serialized dispatcher and access boundary. Only
    combine queues and quota evidence the reader may access together.
-   On every scan, project each unfinished assignment into a
+   This gate handles only `build` and `review`. Keep `light` and `recovery`
+   on their existing paths. On every scan, project each unfinished build
+   or review into a
    [Claim](gate.py) with its existing [Work](../pressure/gate.py),
    [lease](../../workers/) attempt ID, opaque account and distinct quota
    window ID. Use canonical labels. Change the window ID at rollover even
@@ -62,7 +64,9 @@ no estimate of provider calls avoided, spend or production throughput.
    authoritative `available` readings in `recoveries`. A report must be
    newer than the matching refusal and no later than the scan. A tied
    timestamp cannot establish order. A recovery only invalidates a hold.
-   The next candidate gets a fresh check in that scan.
+   Each matching claim that passes local controls gets a fresh check
+   in that scan unless a new refusal establishes another hold. The gate
+   never caches positive results.
 4. Supply a local `check(scope)` that returns a [Reading](gate.py) for
    the current minute from the authorized observation source, or `None`
    for missing data. Use the [provider](../../providers/selection.py)
@@ -86,9 +90,20 @@ Each decision retains the original claim. Keep renewing and reconciling
 leases independently. Only `eligible` can advance to normal capacity,
 ownership and [review](../../review/) checks. No outcome starts work,
 approves a change, consumes quota, releases a claim or waives review.
-`unknown` includes missing, stale, mismatched and unconfirmed observations.
-It neither proves exhaustion nor allows a resume. A policy refusal such
-as `denied` stops that claim and earns no saved check.
+All other reasons pause the claim. Only reuse of a confirmed hold counts
+as a saved check.
+
+| Reason | Why the claim waits |
+| --- | --- |
+| `unknown` | Missing controls or offer, or missing, stale, mismatched or unconfirmed evidence. Exhaustion is unproven. |
+| `inactive` | The attempt is no longer active. |
+| `denied` | The assignment lacks authorization. |
+| `not_independent` | The reviewer fails the independence check. |
+| `unsupported_role` | Work has kind `light` or `recovery`. |
+| `provider_mismatch` | The offer would change the pinned provider. |
+| `included_only` | Billing is outside the included route or extra cost is not exactly zero. |
+| `invalid_demand` | The offer lacks a valid unit or positive whole amount. |
+| `held` | A confirmed quota refusal applies to this scope. |
 
 A confirmed `held` result has an exclusive `retry_at`. Recheck at the
 first scan on or after reset, or after at most five minutes even for a
