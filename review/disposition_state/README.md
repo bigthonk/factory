@@ -38,6 +38,57 @@ fix at `e17` clears `wide-names`. The author at `e24` cannot dismiss
    verification and check requirements. This report grants no approval.
    It reads a local file, never executes evidence and makes no GitHub calls.
 
+## Route a verified held disposition
+
+At the end of round five, use the same export and pins in one invocation.
+For the fictional example, suppose the operator has independently confirmed
+that `arbiter` is an eligible human adjudicator.
+
+```sh
+python3 -m review.disposition_state.state review/disposition_state/events.jsonl --issue grid --head g1 --eligible arbiter --route --human arbiter
+```
+
+The [held router](../README.md#finish-a-held-change) receives the five
+reviews and the original `decision` linked to `r5`. It recommends `check`
+because no check has been recorded on `g1`. Both findings have a dismissal,
+so `unresolved` is empty. There are zero review rounds remaining.
+
+Supply both repeatable lists from trusted sources outside the export.
+`--eligible` covers independent actors who can confirm fixes or decide
+findings. `--human` identifies confirmed human adjudicators. A held
+disposition requires a person on both lists who never authored, reviewed
+or verified this change. The tool cannot verify personhood. A field in a
+review, an author claim or a passing check cannot provide that confirmation.
+
+Routing requires exactly five reviews, an explicit independent `complete`
+fifth verdict on the pinned head and **one** linked held disposition covering
+exactly the remaining blockers and should-fixes with evidence. Ordinary
+adjudications cannot substitute. The adapter reuses the validated events in
+memory. It keeps the round count, original event IDs and canonical finding
+IDs, passes only blocking reports, accepted review fixes and current checks,
+and leaves the repair plan validation to the router. Find the original alias,
+proof or planned paths by looking up the source event. No separate input or
+finding ledger export is needed.
+
+Read the **top-level** result when using `--route`.
+
+| Exit | Status | Next step |
+| --- | --- | --- |
+| 0 | `routed` | Follow the router's recommendation. An upheld finding stays in `unresolved`. Even `operator decision` grants no approval. |
+| 1 | `missing` or `refused` | Keep the hold. The recommendation is null. Check `reason` and the source history. All known findings still pending before the disposition remain listed. An empty list here cannot establish an absence of findings. |
+| 2 | No report | Investigate input or access errors. |
+
+The nested `assessment` is the original evidence report. Its `cleared`
+status alone cannot satisfy the extra routing requirements. A single repair
+or rejection can keep that report ambiguous while the router recommends
+`repair` or `escalate`. Conflicting judgments, a later dissent, untrusted
+events or a changed head prevent the handoff. Try omitting `--human arbiter`
+or changing the pin to `g2` to see both pending IDs. For a repair use the
+existing held workflow with its own verification and scope checks. This
+handoff ends before repair and refuses verification or landing histories.
+It cannot update a queue, approve or merge. Keep the report within the
+source access boundary.
+
 ## How to read the evidence
 
 - `unresolved` means a reported in-scope blocker or should-fix lacks a
@@ -91,4 +142,5 @@ prevents a review or decision from closing findings and invalidates a
 revision's attribution. Neither field grants access. Keep reports under
 source permissions because they expose opaque IDs. Missing actor IDs,
 invalid histories, duplicate JSON keys, conflicting event IDs and denied
-access exit 2 without a partial report. Exit 0 means a report was produced.
+access exit 2 without a partial report. Without `--route`, exit 0 means a
+report was produced.

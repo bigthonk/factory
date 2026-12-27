@@ -5,6 +5,7 @@ from pathlib import Path
 
 from metrics.review_yield.report import canonical, label, unique_events
 from review import route
+from review.disposition_state.held import handoff
 from review.finding_history.ledger import distinct_fields
 
 
@@ -252,7 +253,7 @@ class Assessment:
                     ignored=sorted(set(self.ignored)), objections=self.objections)
 
 
-def assess(events, *, issue, head, eligible=()):
+def assess(events, *, issue, head, eligible=(), route_held=False, humans=()):
     """Inspect a single authorized issue history. No approval or workflow actions."""
     label({"issue": issue}, "issue")
     label({"head": head}, "head")
@@ -260,6 +261,8 @@ def assess(events, *, issue, head, eligible=()):
     assessment = Assessment(events, head, eligible)
     for event in events:
         assessment.apply(event)
+    if route_held:
+        return handoff(events, issue, assessment, humans)
     return assessment.summary()
 
 
@@ -269,11 +272,17 @@ if __name__ == "__main__":
     parser.add_argument("--issue", required=True)
     parser.add_argument("--head", required=True, help="exact current revision from a trusted source")
     parser.add_argument("--eligible", action="append", default=[], help="trusted independent actor (repeatable)")
+    parser.add_argument("--route", action="store_true", help="request a held recommendation")
+    parser.add_argument("--human", action="append", default=[],
+                        help="independently confirmed human adjudicator (repeatable, with --route)")
     args = parser.parse_args()
+    if args.human and not args.route:
+        parser.error("--human requires --route")
     try:
         with args.export.open(encoding="utf-8") as stream:
             events = (json.loads(line, object_pairs_hook=distinct_fields) for line in stream if line.strip())
-            result = assess(events, issue=args.issue, head=args.head, eligible=args.eligible)
+            result = assess(events, issue=args.issue, head=args.head, eligible=args.eligible,
+                            route_held=args.route, humans=args.human)
     except AccessDenied:
         parser.error("export access unavailable")
     except OSError:
@@ -281,3 +290,5 @@ if __name__ == "__main__":
     except (ValueError, RecursionError):
         parser.error("invalid review history or identifiers")
     print(json.dumps(result, indent=2))
+    if args.route and result["status"] != "routed":
+        raise SystemExit(1)
