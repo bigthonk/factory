@@ -95,16 +95,19 @@ _NOT_READY_RE = re.compile(
     r"not\s+ready\s+to\s+merge"
     r"|do\s+not\s+merge"
     r"|don['’]t\s+merge"
-    r"|cannot\s+merge"
     r"|must\s+not\s+merge"
     r"|stopped\s+here\s+without\s+merging"
-    r"|blocked\s+from\s+merging"
-    r"|merge\s+hold"
-    r"|review\s+hold"
-    r"|explicit\s+hold"
     r"|hold\s+merge"
+    r"|(?:merge|review|explicit)\s+hold\s+(?:remains|in\s+effect|is\s+active)"
     r")\b",
     re.I,
+)
+_HOLD_LABEL_RE = re.compile(
+    r"^[ \t>*(]*?(?:merge|review|explicit)\s+hold\b\**[ \t]*(?:[:.—-]|$)", re.I | re.M
+)
+_CHANGES_REQUESTED_RE = re.compile(
+    r"^[ \t>]*[*`_]*(?:(?:final[ \t]+)?verdict[*`_]*[ \t]*:[ \t]*[*`_]*)?"
+    r"changes[ _]+requested[*`_.!]*[ \t]*$", re.I | re.M,
 )
 _NEGATED_HOLD_RE = re.compile(
     r"\b(?:no|zero|without|not(?:\s+on)?)\s+(?:an?\s+)?(?:merge\s+hold|review\s+hold|explicit\s+hold|holds?)\b",
@@ -114,10 +117,10 @@ _NEGATED_HOLD_RE = re.compile(
 _REVIEW_LIMIT_RE = re.compile(
     r"\b(?:"
     r"review\s+(?:cap|limit)\s+(?:has\s+been\s+|was\s+)?reached"
-    r"|reached\s+the\s+(?:\d+-round\s+)?(?:review\s+)?(?:cap|limit)"
+    r"|reached\s+the\s+(?:\d+-round\s+(?:review\s+)?|review\s+)(?:cap|limit)"
     r"|(?:fifth|final|\d+(?:st|nd|rd|th))\s+and\s+last(?:\s+allowed)?\s+review\s+round"
-    r"|last\s+allowed(?:\s+review)?\s+round"
-    r"|5-round\s+(?:escalation\s+policy|limit|cap)"
+    r"|last\s+allowed\s+review\s+round"
+    r"|round\s+\d+\s+was\s+the\s+last\s+allowed\s+round"
     r"|maximum\s+review\s+rounds?\s+reached"
     r"|hit\s+the\s+review\s+(?:cap|limit)"
     r")\b",
@@ -127,7 +130,7 @@ _REVIEW_LIMIT_RE = re.compile(
 _ADJUDICATION_RE = re.compile(
     r"\b(?:"
     r"await(?:s|ing)?\s+(?:(?:one|an|single-pass|independent)\s+){0,3}adjudication"
-    r"|(?:for|needs?|requires?)\s+(?:(?:one|an|single-pass|independent)\s+){1,3}adjudication"
+    r"|(?:needs?|requires?)\s+(?:(?:one|an|single-pass|independent)\s+){1,3}adjudication"
     r"|independent\s+decision\s+(?:is\s+)?required"
     r"|escalat(?:ed|ing)\s+for\s+(?:(?:single-pass|independent)\s+){0,2}adjudication"
     r"|pending\s+(?:(?:single-pass|independent)\s+){0,2}adjudication"
@@ -152,16 +155,20 @@ _EARLIER_ATTEMPT_RE = re.compile(
 )
 
 _CLEAN_ROUND_RE = re.compile(
-    r"\b(?:"
+    r"^[ \t>]*[*`_]*(?:verdict:[ \t]*)?clean[*`_.!]*[ \t]*$|\b(?:"
     r"returned\s+\*{0,2}clean\*{0,2}"
     r"|was\s+\*{0,2}clean\*{0,2}"
     r"|final\s+(?:review|round)\s+(?:was\s+|returned\s+)?\*{0,2}clean\*{0,2}"
     r"|round\s+\d+\s+(?:was\s+|returned\s+)?\*{0,2}clean\*{0,2}"
     r")\b",
-    re.I,
+    re.I | re.M,
 )
 
 _PROSE_UNRESOLVED_STRONG_PATTERNS = (
+    re.compile(
+        r"\b" + _POS_NUM_TOKEN + r"\s+(?:open|unresolved)\s+(?:blockers?|should[- ]fix(?:es|\s+findings?)?)\b",
+        re.I,
+    ),
     re.compile(
         r"\bleft\s+" + _POS_NUM_TOKEN + r"\s+(?:blocking|blockers?|should[- ]fix(?:es|\s+findings?)?)\b",
         re.I,
@@ -193,8 +200,12 @@ _PROSE_UNRESOLVED_REVIEW_PATTERNS = _PROSE_UNRESOLVED_STRONG_PATTERNS + (
 )
 
 _INLINE_SEVERITY_TAG_RE = re.compile(
-    r"^\s*(?:>\s*)?(?:\*{1,2}|\[)?(?P<sev>blocker|should[- ]fix)(?:\*{1,2}|\])?\s*[:\-—]",
+    r"^\s*(?:>\s*)?(?:[-*+]\s+)?(?:\*{1,2}|\[)?(?P<sev>blocker|should[- ]fix)(?:\*{1,2}|\])?\s*(?:[:—]|-(?=\s))\**",
     re.I | re.M,
+)
+_INLINE_RESOLUTION_RE = re.compile(
+    r"^(?:now\s+|already\s+)?(?:fixed|resolved|closed|dismissed|addressed|done)"
+    r"(?:\s+(?:in|by|at|on)\s+\S+)?[.!]?$", re.I,
 )
 
 # Whole-sentence negation (only suppresses sentence when no nonzero blocking count is present).
@@ -915,8 +926,11 @@ def _paragraph_hold_signals(
     counts: Dict[str, Optional[int]] = {"blocker": None, "should_fix": None, "nit": None}
     cited_heads: List[str] = []
 
-    if _NOT_READY_RE.search(_NEGATED_HOLD_RE.sub(" ", paragraph)):
+    unnegated = _NEGATED_HOLD_RE.sub(" ", paragraph)
+    if _NOT_READY_RE.search(unnegated) or _HOLD_LABEL_RE.search(unnegated):
         kinds.add("explicit_not_ready")
+    if _CHANGES_REQUESTED_RE.search(paragraph):
+        kinds.add("changes_requested_verdict")
 
     if _REVIEW_LIMIT_RE.search(paragraph):
         kinds.add("review_limit_reached")
@@ -925,7 +939,11 @@ def _paragraph_hold_signals(
         kinds.add("awaiting_adjudication")
 
     missing = _MISSING_VERDICT_RE.search(paragraph)
-    if is_review_context and missing:
+    if missing and (
+        is_review_context
+        or re.search(r"\b(?:review|attempt|round\s+\d+)\b", paragraph, re.I)
+        or re.fullmatch(r"[>*\s]*missing (?:final )?verdict[.*!\s]*", paragraph, re.I)
+    ):
         is_earlier_only = (
             bool(_EARLIER_ATTEMPT_RE.search(paragraph))
             and (has_later_clean_round or bool(_CLEAN_ROUND_RE.search(paragraph, missing.end())))
@@ -958,13 +976,12 @@ def _paragraph_hold_signals(
                     counts[key] = sent_counts[key] if counts[key] is None else max(counts[key], sent_counts[key])
             for sha in _extract_cited_heads_from_text(sentence):
                 _add_unique_sha(cited_heads, sha)
-        elif allow_inline_tags and _INLINE_SEVERITY_TAG_RE.search(masked):
-            if not _RESOLVED_STATUS_RE.search(sentence[:30]):
+        elif allow_inline_tags:
+            tag = _INLINE_SEVERITY_TAG_RE.search(masked)
+            if tag and not _INLINE_RESOLUTION_RE.fullmatch(_clean_md_inline(masked[tag.end():])):
                 prose_unresolved = True
-                m = _INLINE_SEVERITY_TAG_RE.search(masked)
-                if m:
-                    sev_key = "blocker" if "blocker" in m.group("sev").lower() else "should_fix"
-                    counts[sev_key] = (counts[sev_key] or 0) + 1
+                sev_key = "blocker" if "blocker" in tag.group("sev").lower() else "should_fix"
+                counts[sev_key] = (counts[sev_key] or 0) + 1
                 for sha in _extract_cited_heads_from_text(sentence):
                     _add_unique_sha(cited_heads, sha)
 
@@ -988,9 +1005,10 @@ def _paragraph_hold_signals(
             masked = _ZERO_SEV_PHRASE_RE.sub(" ", sentence)
             qualifies = (
                 bool(_NOT_READY_RE.search(sentence))
+                or bool(_HOLD_LABEL_RE.search(sentence))
                 or bool(_REVIEW_LIMIT_RE.search(sentence))
                 or bool(_ADJUDICATION_RE.search(sentence))
-                or (is_review_context and bool(_MISSING_VERDICT_RE.search(sentence)))
+                or ("missing_verdict" in kinds and bool(_MISSING_VERDICT_RE.search(sentence)))
                 or any(pat.search(masked) for pat in unresolved_patterns)
             )
             if qualifies:
@@ -1108,6 +1126,7 @@ def _analyze_markdown(
     include_quotes: bool,
     missing_sources: List[str],
     *,
+    current_head: Optional[str] = None,
     comment_locator: Optional[str] = None,
     changes_requested: bool = False,
 ) -> Tuple[List[Dict[str, Any]], bool, bool]:
@@ -1144,8 +1163,8 @@ def _analyze_markdown(
         if sec["title"]:
             h_kinds, h_counts, h_shas = _paragraph_hold_signals(
                 sec["title"],
-                allow_inline_tags=is_comment,
-                is_review_context=True,
+                allow_inline_tags=is_review,
+                is_review_context=is_review,
                 has_later_clean_round=False,
             )
             if is_review or h_kinds:
@@ -1182,8 +1201,8 @@ def _analyze_markdown(
         for idx, para in enumerate(parts):
             p_kinds, p_counts, p_shas = _paragraph_hold_signals(
                 para,
-                allow_inline_tags=is_comment,
-                is_review_context=is_review or sec["level"] == 0,
+                allow_inline_tags=is_review or sec["level"] == 0,
+                is_review_context=is_review,
                 has_later_clean_round=idx < last_clean,
             )
             if p_kinds:
@@ -1268,8 +1287,11 @@ def _analyze_markdown(
         for sha in obs["cited_heads"]:
             _add_unique_sha(distinct_shas, sha)
 
-    # Single-revision (or uncited) PR body: unify all observations cleanly (e.g., #118, #148, #109).
-    if len(distinct_shas) <= 1:
+    # Consolidate a banner and supporting tables only when the one cited head
+    # matches the current revision. Never assign an uncited hold to an older SHA.
+    if not distinct_shas or (
+        len(distinct_shas) == 1 and current_head and _shas_match(distinct_shas[0], current_head)
+    ):
         return (
             [_build_body_hold_from_observations(observations, distinct_shas)],
             historical_fixed,
@@ -1633,12 +1655,10 @@ def _aggregate_holds(holds: List[Dict[str, Any]]) -> Dict[str, Any]:
                 for h in holds
                 if h["unresolved_counts"][key] is not None
             ]
-            if len(known) > 1 and all(ids for ids in per_hold_ids):
-                unique_ids = set().union(*per_hold_ids)
-                extra = sum(max(0, c - len(ids)) for c, ids in zip(known, per_hold_ids))
-                totals[key] = len(unique_ids) + extra
-            else:
-                totals[key] = sum(known)
+            # An additional source with no IDs must not undo deduplication of known IDs.
+            unique_ids = set().union(*per_hold_ids)
+            extra = sum(max(0, c - len(ids)) for c, ids in zip(known, per_hold_ids))
+            totals[key] = len(unique_ids) + extra
             if unknown_present:
                 counts_incomplete = True
 
@@ -1907,7 +1927,8 @@ def scan_export(
             if body_auth == "authorized":
                 refs = github_reader.references(pr["body"], repository)
                 body_holds, hist, bad_num = _analyze_markdown(
-                    number, pr["body"], pr_url, include_quotes, missing_sources
+                    number, pr["body"], pr_url, include_quotes, missing_sources,
+                    current_head=None if revision_conflict else current_head,
                 )
                 historical_fixed_observed = historical_fixed_observed or hist
                 malformed_numeric_observed = malformed_numeric_observed or bad_num

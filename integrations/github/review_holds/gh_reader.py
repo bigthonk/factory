@@ -84,6 +84,11 @@ def _gh_get_json(
         raise GhFetchError("read-only gh api returned invalid JSON for %s" % endpoint) from exc
 
 
+def _rest_body(item: Dict[str, Any]) -> Optional[str]:
+    """An explicit REST null is an empty body. Missing fields stay unknown."""
+    return "" if "body" in item and item["body"] is None else item.get("body")
+
+
 def fetch_live_queue(
     repository: str,
     *,
@@ -193,7 +198,7 @@ def fetch_live_queue(
                     "id": c.get("id"),
                     "url": c.get("html_url"),
                     "author_association": c.get("author_association"),
-                    "body": c.get("body"),
+                    "body": _rest_body(c),
                 }
                 for c in raw_comments
             ]
@@ -220,7 +225,7 @@ def fetch_live_queue(
                     "submitted_at": r.get("submitted_at"),
                     "commit_id": r.get("commit_id"),
                     "author_association": r.get("author_association"),
-                    "body": r.get("body"),
+                    "body": _rest_body(r),
                 }
                 for r in raw_reviews
             ]
@@ -235,7 +240,7 @@ def fetch_live_queue(
                     "commit_id": rc.get("commit_id"),
                     "original_commit_id": rc.get("original_commit_id"),
                     "author_association": rc.get("author_association"),
-                    "body": rc.get("body"),
+                    "body": _rest_body(rc),
                 }
                 for rc in raw_review_comments
             ]
@@ -244,9 +249,6 @@ def fetch_live_queue(
         # Normalize GitHub REST state ("open" -> "OPEN").
         raw_state = raw.get("state")
         state = raw_state.upper() if isinstance(raw_state, str) else None
-
-        # GitHub REST returns `body: null` for an empty PR description; preserve missing only if key absent.
-        body = "" if ("body" in raw and raw["body"] is None) else raw.get("body")
 
         pulls.append(
             {
@@ -259,7 +261,7 @@ def fetch_live_queue(
                 "mergeable": mergeable,
                 "review_decision": raw.get("review_decision") or raw.get("reviewDecision"),
                 "author_association": raw.get("author_association"),
-                "body": body,
+                "body": _rest_body(raw),
                 "comments": comments,
                 "reviews": reviews,
                 "review_comments": review_comments,

@@ -20,7 +20,7 @@ python3 -m unittest discover -s integrations/github/review_holds -v
 python3 -m integrations.github.review_holds replay
 ```
 
-On Python 3.12.3, the four starter tests and all 10 synthetic replay cases passed. The live reader was exercised with simulated GET responses. Live API behavior and a Python 3.9 runtime remain unverified.
+On Python 3.12.3, the four starter tests, 54 module tests and all 10 synthetic replay cases passed. The live reader was exercised with simulated GET responses. Live API behavior and a Python 3.9 runtime remain unverified.
 
 The replay compares scanner output on the synthetic public fixture ([fixtures/queue_replay.json](fixtures/queue_replay.json)) against hand-labeled expectations ([fixtures/hand_labels.json](fixtures/hand_labels.json)) covering:
 
@@ -99,14 +99,15 @@ If available, a PR-level `review_decision` or `reviewDecision` of `CHANGES_REQUE
 - **Source authorization**: individual PRs or comments with `authorized: false` are excluded before prose parsing and never quoted. When `--allowed-associations` is active, excluded or unknown associations are recorded in `missing_sources`. Withheld bodies and comments prevent a complete negative result.
 - **Quoted material redacted by default**: default output sets `quoted_material_redacted: true` and emits only structured metadata (PR number, SHAs, hold codes, counts, finding IDs, and GitHub URL/locator evidence links with `quoted_excerpt: null, redacted: true`). Pass `--include-quotes` explicitly to opt into short, whitespace-collapsed, secret-scrubbed excerpts.
 - **Missing data vs. negative result**:
-  - Unclosed Markdown fences are recorded as incomplete. Fenced examples remain excluded from prose evidence. Round tables with a final `Fixed` status represent historical totals unless the status also explicitly indicates outstanding findings.
+  - Unclosed Markdown fences and HTML comments are recorded as incomplete. Their contents remain excluded from prose evidence. Round tables with a final `Fixed` status represent historical totals unless the status also explicitly indicates outstanding findings.
   - `pulls: []` is a known empty queue (`complete`); `pulls: null` is an incomplete queue (`status: "incomplete"`, exit 1).
-  - `comments: []` / `reviews: []` / `review_comments: []` / `body: ""` are observed empty sources; `null` or omitted keys record `missing_sources` and prevent a `no_explicit_hold` classification.
+  - In local exports, empty arrays and `body: ""` are observed empty sources. Null or omitted sources record `missing_sources` and prevent a `no_explicit_hold` classification. The live reader converts an explicit REST `body: null` to an empty string. An absent field stays unknown.
   - On a `missing_verdict` hold (like PR #109) or a body-less `CHANGES_REQUESTED` review, unresolved severity counts are `null` (`?` in text output), never `0`.
 
 ## Limitations
 
-- **Prose is untrusted evidence only.** The scanner uses deterministic Markdown and phrasing rules. Non-standard wording, examples in ordinary prose and historical discussions can cause misses or false positives. Review tables belong under headings such as `## Review` or `## Grok review`. The scanner compares abbreviated SHA prefixes locally and cannot prove uniqueness. It groups evidence from the same body around a single cited revision when present. Multiple citations inside one observation can be ambiguous. Check individual evidence links and conflict flags before acting.
+- **Prose is untrusted evidence only.** The scanner uses deterministic Markdown and phrasing rules. Non-standard wording, examples in ordinary prose and historical discussions can cause misses or false positives. Review tables and inline severity labels belong under headings such as `## Review` or `## Grok review`. A standalone `CHANGES REQUESTED` verdict is prose evidence. It carries no GitHub approval authority.
+- **Revision matching.** The scanner compares abbreviated SHA prefixes locally and cannot prove uniqueness. It combines an uncited banner with a supporting table citing the current head, keeping an uncited banner separate from a table citing an older head. Multiple citations inside one sentence can be ambiguous. Check individual evidence links and conflict flags before acting.
 - **Redaction covers quoted prose.** The report retains structured metadata including repository, access boundary, base branch and check verdict. Keep reports within the same access boundary. Opt-in quote scrubbing recognizes only selected patterns and cannot guarantee removal of sensitive content.
 - **No authentication of local exports.** The caller/exporter is responsible for authenticating local JSON files, enforcing repository/boundary scope, and supplying consistent revision snapshots.
 - **No command execution or URL fetching.** Finding descriptions and reproduction steps are never executed, and external links inside prose are never followed; only validated `https://github.com/...` PR/comment URLs appear in `evidence_links`.

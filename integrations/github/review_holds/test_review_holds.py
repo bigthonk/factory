@@ -227,6 +227,51 @@ class AccessBoundaryAndRedactionTests(unittest.TestCase):
 
 
 class ParserAndQueueSemanticsTests(unittest.TestCase):
+    def test_feature_descriptions_and_check_status_are_not_review_holds(self) -> None:
+        for body in [
+            "The worker reached the limit of 3 retries.",
+            "This branch cannot merge until the synthetic checks finish.",
+            "This change fixes open blockers from the sample parser.",
+            "## Missing verdict handling\n\nDescribe the parser and recovery.",
+            "## Review hold scanner\n\nAdds a queue for independent adjudication.",
+            "## Summary\n\nBlocker: a field in the sample export.",
+            "## Review\n\nBlocker: fixed in abc1234.",
+            "## Review\n\nBlocker-free after the last round.",
+            "## Review\n\nThe first attempt ended before returning a verdict.\n\nCLEAN",
+            "## Review\n\nThe first attempt ended before returning a verdict.\n**CLEAN**",
+        ]:
+            with self.subTest(body=body):
+                report = scan_export(_base_export([_base_pr(body=body)]))
+                self.assertEqual(len(report["no_explicit_hold"]), 1)
+                self.assertEqual(report["no_explicit_hold"][0]["clearance"], "not_inferred")
+
+    def test_explicit_review_verdict_is_untrusted_and_distinct_from_github_state(self) -> None:
+        for verdict in ("CHANGES REQUESTED", "**CHANGES REQUESTED**", "Verdict: CHANGES REQUESTED"):
+            body = "## Grok review\n\nSummary of the last round.\n" + verdict
+            report = scan_export(_base_export([_base_pr(body=body)]))
+            hold = report["current_holds"][0]["current_holds"][0]
+            self.assertEqual(hold["hold_kinds"], ["changes_requested_verdict"])
+            self.assertEqual(hold["trust_level"], "untrusted_prose_evidence")
+            self.assertIsNone(hold["unresolved_counts"]["blocker"])
+        for body in ("The changes requested by the previous review were fixed.", "~~~\nCHANGES REQUESTED\n~~~"):
+            self.assertTrue(scan_export(_base_export([_base_pr(body=body)]))["no_explicit_hold"])
+
+    def test_review_body_and_comment_tags_with_status_words(self) -> None:
+        text = "Blocker: the fixed-size buffer overflows.\n- **Should-fix:** closed files leak."
+        for fields in ({"body": "## Grok review\n\n" + text}, {"comments": [{"body": text}]}):
+            report = scan_export(_base_export([_base_pr(**fields)]))
+            self.assertEqual(report["current_holds"][0]["unresolved_counts"],
+                             {"blocker": 1, "should_fix": 1, "nit": None})
+
+    def test_uncited_banner_is_not_downgraded_by_stale_table(self) -> None:
+        body = ("Not ready to merge.\n\n## Review\n\n| Round | Blockers | Status |\n"
+                "| --- | --- | --- |\n| 5 | 3 | Open at 1122334 |")
+        pr = scan_export(_base_export([_base_pr(head_sha="9988776", body=body)]))["current_holds"][0]
+        self.assertEqual(pr["head_match"], "uncited")
+        self.assertIsNone(pr["unresolved_counts"]["blocker"])
+        self.assertEqual(pr["outdated_holds"][0]["cited_head"], "1122334")
+        self.assertEqual(pr["outdated_holds"][0]["unresolved_counts"]["blocker"], 3)
+
     def test_aggregate_change_request_without_individual_review(self) -> None:
         for key in ("reviewDecision", "review_decision"):
             fields = _base_pr()
@@ -525,6 +570,10 @@ class ParserAndQueueSemanticsTests(unittest.TestCase):
         self.assertEqual(pr["unresolved_counts"], {"blocker": 1, "should_fix": 1, "nit": 0})
         self.assertEqual(pr["open_finding_ids"], ["B1", "S1"])
 
+        payload["pulls"][0]["comments"].append({"body": "Two open blockers remain."})
+        mixed = scan_export(payload)["current_holds"][0]
+        self.assertEqual(mixed["unresolved_counts"]["blocker"], 3)
+
     def test_closed_prs_skipped_unless_include_closed(self) -> None:
         payload = _base_export(
             pulls=[
@@ -689,6 +738,23 @@ class OutcomesIntegrationTests(unittest.TestCase):
 
 
 class GhReaderTests(unittest.TestCase):
+    def test_rest_null_bodies_distinct_from_absent_fields(self) -> None:
+        def runner(cmd: Sequence[str], timeout: int) -> Tuple[int, str, str]:
+            if "state=open" in cmd[-1]:
+                data = [{"number": 10, "state": "open", "head": {"sha": "a1b2c3d"},
+                         "mergeable": True, "body": None}]
+            elif "reviews?" in cmd[-1]:
+                data = [{"state": "CHANGES_REQUESTED", "body": None}]
+            else:
+                data = [{"body": None}, {}]
+            return 0, json.dumps(data), ""
+
+        export = fetch_live_queue("example/repo", access_boundary="sample", runner=runner)
+        pr = scan_export(export)["current_holds"][0]
+        self.assertEqual(pr["missing_sources"], ["issue_comment_item_body", "review_comment_item_body"])
+        self.assertEqual(pr["hold_kinds"], ["changes_requested_review"])
+        self.assertIsNone(pr["unresolved_counts"]["blocker"])
+
     def test_default_live_sources_and_review_supersession(self) -> None:
         from integrations.github.review_holds.__main__ import build_parser
 
