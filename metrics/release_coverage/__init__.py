@@ -25,11 +25,12 @@ def _tag(tag):
     require(".." not in tag and not tag.endswith((".", ".lock")))
 
 
-def _validate(query, releases, receipt):
+def _validate_query(query):
     fields(query, ("project", "acceptance", "revision", "platform", "probe", "tags"))
     accepted = query["acceptance"]
     validate(accepted)
     require(accepted["kind"] == "accepted" and "evidence" in accepted)
+    require(isinstance(query["revision"], str))
     width = len(query["revision"])
     require(width in (40, 64))
     _hex(query["revision"], width)
@@ -41,22 +42,30 @@ def _validate(query, releases, receipt):
         _tag(tag)
     require(len(set(tags)) == len(tags))
 
+
+def _validate_port(port, width):
+    fields(port, ("source", "target"), ("evidence",))
+    _hex(port["source"], width)
+    _hex(port["target"], width)
+    if port.get("evidence") is not None:
+        _label(port["evidence"])
+
+
+def _validate_releases(query, releases):
+    width = len(query["revision"])
     require(isinstance(releases, list))
     indexed = {}
     for release in releases:
         fields(release, ("project", "repository", "tag", "revision", "assets"), ("backport",))
         _scope(query, release)
-        require(release["tag"] in tags)
+        require(release["tag"] in query["tags"])
         _hex(release["revision"], width)
         require(release["tag"] not in indexed)
         indexed[release["tag"]] = release
         if "backport" in release:
             port = release["backport"]
-            fields(port, ("source", "target"), ("evidence",))
+            _validate_port(port, width)
             require(port["source"] == query["revision"])
-            _hex(port["target"], width)
-            if port.get("evidence") is not None:
-                _label(port["evidence"])
         require(isinstance(release["assets"], list))
         platforms = set()
         for build in release["assets"]:
@@ -70,19 +79,22 @@ def _validate(query, releases, receipt):
             if build.get("observed_sha256") is not None:
                 _hex(build["observed_sha256"], 64)
 
-    if receipt is not None:
-        fields(receipt, ("project", "repository", "issue", "acceptance_id", "revision",
-                         "probe", "tag", "platform", "sha256", "passed"))
-        _scope(query, receipt)
-        # An older install is an observation, never an instruction to read another ref.
-        _tag(receipt["tag"])
-        require(type(receipt["issue"]) is int and receipt["issue"] == accepted["issue"])
-        require(receipt["acceptance_id"] == accepted["id"])
-        require(receipt["revision"] == query["revision"] and receipt["probe"] == query["probe"])
-        _label(receipt["platform"])
-        _hex(receipt["sha256"], 64)
-        require(type(receipt["passed"]) is bool or receipt["passed"] is None)
     return indexed
+
+
+def _validate_receipt(query, receipt):
+    accepted = query["acceptance"]
+    fields(receipt, ("project", "repository", "issue", "acceptance_id", "revision",
+                     "probe", "tag", "platform", "sha256", "passed"))
+    _scope(query, receipt)
+    # An older install is an observation, never an instruction to read another ref.
+    _tag(receipt["tag"])
+    require(type(receipt["issue"]) is int and receipt["issue"] == accepted["issue"])
+    require(receipt["acceptance_id"] == accepted["id"])
+    require(receipt["revision"] == query["revision"] and receipt["probe"] == query["probe"])
+    _label(receipt["platform"])
+    _hex(receipt["sha256"], 64)
+    require(type(receipt["passed"]) is bool or receipt["passed"] is None)
 
 
 def _artifact(release, platform):
@@ -118,17 +130,26 @@ def _installed(receipt, tag, platform, build):
     return receipt["passed"], "probe_passed" if receipt["passed"] else "probe_failed"
 
 
+def _finding(tag, platform, ancestry, artifact, receipt):
+    included, why_tag = ancestry
+    build, verified, why_asset = artifact
+    working, why_client = _installed(receipt, tag, platform, build)
+    return dict(tag=tag, included_in_tag=included, tag_reason=why_tag,
+                artifact_verified=verified, artifact_reason=why_asset,
+                withdrawn=build and build["withdrawn"],
+                installed_working=working, installed_reason=why_client)
+
+
 def report(root, query, releases, receipt=None):
     """Validate the full join before touching Git. Only trusted tag labels leave scope."""
-    indexed = _validate(query, releases, receipt)
+    _validate_query(query)
+    indexed = _validate_releases(query, releases)
+    if receipt is not None:
+        _validate_receipt(query, receipt)
     rows = []
     for tag in query["tags"]:
         release = indexed.get(tag)
-        included, why_tag = inclusion(root, query["revision"], tag, release)
-        build, verified, why_asset = _artifact(release, query["platform"])
-        working, why_client = _installed(receipt, tag, query["platform"], build)
-        rows.append(dict(tag=tag, included_in_tag=included, tag_reason=why_tag,
-                         artifact_verified=verified, artifact_reason=why_asset,
-                         withdrawn=build and build["withdrawn"],
-                         installed_working=working, installed_reason=why_client))
+        ancestry = inclusion(root, query["revision"], tag, release)
+        artifact = _artifact(release, query["platform"])
+        rows.append(_finding(tag, query["platform"], ancestry, artifact, receipt))
     return rows
