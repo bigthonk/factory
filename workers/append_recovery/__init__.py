@@ -35,6 +35,17 @@ def _complete_shape(snapshot, destination):
                     for item in snapshot.records))
 
 
+def _prefix(fresh, destination, expected, record):
+    """The only possible old records given an unchanged or once-extended note."""
+    if not _complete_shape(fresh, destination):
+        raise ValueError
+    if fresh.checksum == expected:
+        return fresh.records
+    if fresh.records[-1:] != (record,):
+        raise ValueError
+    return fresh.records[:-1]
+
+
 class _Pinned:
     """A single Coordinator.commit, with a smaller I/O budget than the default."""
 
@@ -56,12 +67,7 @@ class _Pinned:
                 for old in before.records):
             raise ValueError
         fresh = self.tool.read(destination)
-        if not _complete_shape(fresh, destination):
-            raise ValueError
-        if fresh.checksum == before.checksum:
-            if fresh.records != before.records:
-                raise ValueError
-        elif fresh.records != before.records + (record,):
+        if _prefix(fresh, destination, before.checksum, record) != before.records:
             # Unattributed change, rewritten prefix or more than one addition.
             raise ValueError
         return fresh
