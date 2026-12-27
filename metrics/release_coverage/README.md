@@ -4,6 +4,8 @@ Compare one accepted revision with several tags for one platform and one
 installed behavior check. A user can still be running an older build even
 when the change is on the default branch. Each row answers three separate
 questions. Read `withdrawn` alongside them before relying on a build.
+For a feature that needs several changes together, use the
+[capability report](#verify-a-capability-across-releases).
 
 ## Reproduce the example
 
@@ -18,6 +20,7 @@ default path, run
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s metrics/release_coverage -v
   python3 -m metrics.release_coverage.demo
+  python3 -m metrics.release_coverage.capability_demo
 )
 ```
 
@@ -113,6 +116,81 @@ python3 -m metrics.release_coverage --repo "$REPO" \
   --receipt "$PRIVATE/receipt.json"
 ```
 
+## Verify a capability across releases
+
+The [capability demo](capability_demo.py) models an observer and the worker
+that acts on its evidence. Both are required. An optional summary has no
+probe receipt. The synthetic releases show why a single check can mislead.
+
+| Tag | Observation | Worker action | Shared build | Capability |
+| --- | --- | --- | --- | --- |
+| v1.1 | Attested backport, passes | Absent, fails | Verified | false |
+| v2 | Ancestor, passes | Absent, fails | Verified | false |
+| v3 | Ancestor, passes | Ancestor, passes | Digest mismatch | false |
+| v4 | Ancestor, passes | Ancestor, passes | Verified | true |
+
+Prepare one trusted query per acceptance and behavior as above. Move
+`project`, `platform` and `tags` to the top of one capability file. Give
+the tags in your approved release order, earliest first. For example,
+replace the placeholder strings for acceptances below with the **objects**
+from the verified log and the revision placeholders with their bound IDs.
+
+```json
+{
+  "capability":"act-on-evidence", "project":"sample", "platform":"linux-arm64",
+  "tags":["v1.1","v2","v3","v4"],
+  "rows":[
+    {"name":"observer","required":true,"probe":"observe",
+     "acceptance":"<r03 object>","revision":"<observer-commit>"},
+    {"name":"worker","required":true,"probe":"act",
+     "acceptance":"<r07 object>","revision":"<worker-commit>"},
+    {"name":"summary","required":false,"probe":"summarize",
+     "acceptance":"<r09 object>","revision":"<summary-commit>"}
+  ]
+}
+```
+
+Use 1–32 rows from one repository with at least one required row. Use
+distinct row names and distinct combinations of acceptance ID, revision
+and probe. Reuse an ID only with the identical acceptance object. Capability
+and row names follow the label rules below. Only use approved labels safe
+to include in output, including the platform.
+
+Use one shared releases file in the format above. For multiple picks on
+one tag, replace `backport` with `backports`, an array of the same claim
+objects, at most one per queried source revision. Put unchanged client
+receipts into a separate array, at most one per row and requested tag.
+Omit `--receipts` for no observations. Limit the array to requested tags.
+The report never collects receipts or runs a workflow. Use a separate
+report per client context and platform. The caller must check that the
+receipts describe the intended context, since they carry no client ID.
+
+```sh
+python3 -m metrics.release_coverage --repo "$REPO" \
+  --capability "$PRIVATE/capability.json" --releases "$PRIVATE/releases.json" \
+  --receipts "$PRIVATE/receipts.json"
+```
+
+Each release retains [tag, artifact and client findings](#read-the-evidence)
+for every row. A row needs all three plus an available build to verify.
+A release needs all required rows on that tag and platform with the same
+published package digest.
+A negative required result or withdrawal gives false. Otherwise a missing
+required result gives null. Optional findings never affect the verdict.
+`first_verified` is the first true tag in query order, or null. Earlier
+unknowns stay unknown. The report cannot establish the earliest historical
+version outside this evidence or infer support in later releases.
+
+For each tag, `failed` lists negative required checks and `missing` lists
+only outstanding required evidence. A shared artifact or moved tag counts
+once, ancestry once per revision and a missing probe once per row.
+If the asset is unknown and a probe result is already supplied, resolve
+the asset first and rerun to check the binding. A mismatched digest or
+platform on a receipt leaves that row needing a matching observation.
+`least_missing_tag` picks the first tag with the fewest missing items
+among those without failures, or null if all have failures. This counts
+distinct evidence items, without estimating the work to collect them.
+
 ## Read the evidence
 
 The CLI prints JSON in query order. Exit 0 means the report ran. Each
@@ -149,7 +227,9 @@ the requested tags. The receipt must match the issue, acceptance ID,
 revision and probe even if its installed tag or platform differs.
 The report rejects mismatched scope, duplicate rows or keys, malformed fields and
 unexpected keys before Git inspection with exit 2 and a generic diagnostic.
-Only query tag labels and fixed results appear on stdout.
+Only query tag labels and fixed results appear on stdout in single-change
+mode. Capability mode also prints the capability, row and platform labels
+and required flags from the query.
 
 Use regular UTF-8 files up to 1 MiB each and physical paths. Project,
 platform, probe, tag and comparison labels start with an ASCII alphanumeric
