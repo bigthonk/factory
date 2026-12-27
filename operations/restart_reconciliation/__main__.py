@@ -1,4 +1,4 @@
-"""Reconcile a restart or compare private reconciliation reports."""
+"""Reconcile a restart or compare private reports or action evidence."""
 import argparse
 import json
 import os
@@ -20,13 +20,21 @@ def read(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", nargs="+", help="snapshot and evidence, or reports with --compare")
+    parser.add_argument("files", nargs="+", help="snapshot and evidence, reports or action inventory")
     parser.add_argument("--minute", type=int, help="current minute for one restart")
-    parser.add_argument("--compare", action="store_true", help="compare successive restarts")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare", action="store_true", help="compare successive restarts")
+    mode.add_argument("--actions", action="store_true", help="compare first actions and final answers")
     parser.add_argument("--quota-unclaimed", help="private quota inventory for the last report")
     args = parser.parse_args()
     try:
-        if args.compare:
+        if args.actions:
+            from .actions import compare_actions
+
+            if len(args.files) != 1 or args.minute is not None or args.quota_unclaimed is not None:
+                parser.error("expected --actions inventory")
+            result = compare_actions(read(args.files[0]))
+        elif args.compare:
             if args.minute is not None:
                 parser.error("comparison uses the saved report minutes")
             quota = read(args.quota_unclaimed) if args.quota_unclaimed is not None else None
