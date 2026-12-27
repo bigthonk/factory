@@ -40,7 +40,7 @@ def snapshot(export):
             raise ValueError
         identity = key
         if job["kind"] == "browser":
-            if not observed(job["name"]) or job["name"] in jobs:
+            if job["name"] in jobs:
                 raise ValueError
             jobs[job["name"]] = job
     return jobs, identity
@@ -84,6 +84,8 @@ def compare_pair(repo, failed, later):
         elif left != right:
             changes.add(field)
 
+    if initial["conclusion"] not in ("success", "failure"):
+        gaps.add("unfinished_or_unsupported_initial_job")
     if initial["case_result"] != "failed" or initial["assertion_result"] != "failed":
         gaps.add("unconfirmed_initial_failure")
     if not later:
@@ -141,11 +143,17 @@ def analyze(initial, rerun):
     for label, export in (("initial", initial), ("rerun", rerun)):
         if export.get("complete") is not True:
             gaps.append(label + "_inventory_incomplete")
-    if any(job.get("conclusion") not in CONCLUSIONS for job in first.values()):
-        gaps.append("unknown_initial_conclusion")
-    pairs = [compare_pair(repo, job, second.get(name)) for name, job in first.items()
-             if job.get("conclusion") == "failure"]
-    if not pairs:
+    pairs = []
+    observed_failure = False
+    for name, job in first.items():
+        evidence = receipt(job)
+        failed = (job.get("conclusion") == "failure" or evidence.get("case_result") == "failed"
+                  or evidence.get("assertion_result") == "failed")
+        observed_failure |= failed
+        # A timeout can hide a recorded failure. Keep inconclusive jobs linked too.
+        if failed or job.get("conclusion") != "success":
+            pairs.append(compare_pair(repo, job, second.get(name)))
+    if not observed_failure:
         gaps.append("no_initial_failure_observed")
     return dict(comparisons=pairs, gaps=gaps,
                 coverage="partial" if gaps or any(p["gaps"] for p in pairs) else "complete",

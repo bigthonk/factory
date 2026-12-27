@@ -74,6 +74,33 @@ class RerunTests(unittest.TestCase):
         self.assertIsNone(self.pair()["rerun"])
         self.assertIsNone(self.pair()["passed_on_same_inputs"])
 
+    def test_timeouts_and_unknown_conclusions_keep_the_initial_job_link(self):
+        self.first["jobs"] = [self.failed]
+        for conclusion in ("timed_out", "cancelled", "Failure", None):
+            with self.subTest(conclusion=conclusion):
+                self.failed["conclusion"] = conclusion
+                report = analyze(self.first, self.second)
+                self.assertEqual(report["coverage"], "partial")
+                self.assertNotIn("no_initial_failure_observed", report["gaps"])
+                pair, = report["comparisons"]
+                self.assertTrue(pair["initial"]["link"].endswith("/job/12"))
+                self.assertEqual(pair["initial"]["case_result"], "failed")
+                self.assertIn("unfinished_or_unsupported_initial_job", pair["gaps"])
+                self.assertIsNone(pair["passed_on_same_inputs"])
+        del self.failed["receipt"]
+        report = analyze(self.first, self.second)
+        self.assertIn("no_initial_failure_observed", report["gaps"])
+        self.assertEqual(report["comparisons"][0]["initial"]["job_id"], 12)
+
+    def test_literal_job_name_and_failure_inside_successful_job(self):
+        self.failed["name"] = self.green["name"] = "unknown"
+        self.failed["conclusion"] = "success"
+        self.assertIs(self.pair()["passed_on_same_inputs"], True)
+        self.green["receipt"]["case_result"] = "failed"
+        pair = self.pair()
+        self.assertEqual(pair["rerun"]["assertion_result"], "passed")
+        self.assertIs(pair["passed_on_same_inputs"], False)
+
     def test_changes_require_full_field_equality(self):
         for field in ("tested_revision", "revision", "tested_tree"):
             with self.subTest(field=field), patch.dict(self.green, {field: "e" * 40}):

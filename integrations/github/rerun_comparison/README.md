@@ -7,7 +7,7 @@ overwrite the [initial failures](initial.json) with the [rerun](rerun.json).
 ```sh
 (set -eu
 test_home="$(mktemp -d)"
-trap 'rmdir "$test_home"' EXIT
+trap 'rmdir "$test_home" || echo "Temporary home retained for inspection" >&2' EXIT
 export HOME="$test_home" PYTHONNOUSERSITE=1
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s integrations/github/failure_clusters
@@ -79,16 +79,21 @@ other shards cannot substitute. Include the following for each browser job.
 
 ## Interpret the evidence
 
-Each original `failure` gets a row, even without a later match. Both the
-original case and assertion must have `failed`. Only `passed` and `failed`
-prove execution in a later completed job (`success` or `failure`). Skipped,
+Each original failed job or failed receipt gets a row, even without a later
+match. Initial jobs with other conclusions such as timeouts or unknown
+values remain linked with a gap. Both jobs must have a `success` or `failure`
+conclusion for a complete comparison. Both the original case and assertion
+must have `failed`. Only `passed` and `failed` prove later execution. Skipped,
 ignored, cancelled, filtered, absent or unknown results leave gaps.
 
 - `identical_observed_inputs` means all compared inputs match with explicit
   execution. `passed_on_same_inputs` is true if both case and assertion
-  passed, false for an observed failure. A case can pass in a failing job
-  or fail in a green one. Inspect the separate job conclusions.
-- `known_changes` lists observed differences, even alongside gaps.
+  passed, false for an observed failure. The case may fail after the focused
+  assertion passes. That is still a failed case. A passed case with a failed
+  assertion is inconsistent and leaves a gap. A case can pass in a failing
+  job or fail in a green one. Inspect the separate job conclusions.
+- When `comparison` is `known_changes`, the `changes` array lists observed
+  differences, even alongside gaps.
   `incomplete` means gaps prevent comparison with no known change.
   Both leave `passed_on_same_inputs` null.
 - Check `coverage` and both global and per-pair `gaps`. Inventory gaps limit
