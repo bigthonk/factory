@@ -1,0 +1,10 @@
+1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search
+    Error: expect(locator).toBeVisible() failed
+    Locator: getByRole('button', { name: 'Back' })
+    Expected: visible
+    at tests/home.spec.ts:24:9
+2) [mobile] › tests/home.spec.ts:34:1 › Homepage › Hero image loads
+    Error: expect(locator).toBeVisible() failed
+    Locator: getByRole('img')
+    Expected: visible
+    at tests/home.spec.ts:38:9

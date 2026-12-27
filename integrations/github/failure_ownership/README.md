@@ -1,6 +1,94 @@
 # Route shared browser failures
 
 Use this offline report to decide where to investigate a failed check.
+
+## Start with exported job logs
+
+Use `attempts` when you have separate text files from completed jobs. It runs
+the [cluster parser](../failure_clusters/README.md) and owner lookup together.
+From the repository root with Python 3.9+ and the standard library, replay
+the [synthetic workflow](example/workflow.json) in an isolated home.
+
+```sh
+(set -eu
+test_home="$(mktemp -d)"
+trap 'rmdir "$test_home" || echo "Temporary home retained for inspection" >&2' EXIT
+export HOME="$test_home" PYTHONNOUSERSITE=1
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s integrations/github/failure_clusters
+python3 -m unittest discover -s integrations/github/failure_origin
+python3 -m unittest discover -s integrations/github/failure_ownership
+sample=integrations/github/failure_ownership/example
+python3 -m integrations.github.failure_ownership.attempts "$sample/workflow.json" "$sample/tested-owners.json"
+)
+```
+
+Jobs 11 and 12 hit the same Back assertion at line 24 on two distinct
+checkouts. Both route to the fictional issue `example/site#1072`. The image
+assertion in job 11 at line 38 has no mapping. Gate 19 appears once in
+`aggregate_failures`. Attempt 2 passed without erasing either failure.
+
+### Prepare the local export
+
+1. Start with the failing head in [GitHub outcomes](../README.md). From
+   existing authorized exports, select one GitHub.com repository, workflow
+   and access boundary. Keep the files and report together in a private,
+   trusted directory outside the checkout. Include every relevant job and
+   attempt, even successes. Leave gaps where access is missing.
+2. Save UTF-8 JSON like [workflow.json](example/workflow.json). Use the
+   [cluster job fields](../failure_clusters/README.md), including the checked
+   head in `revision`.
+   Supply `repository` and `workflow_id` once at the top level. Mark
+   `complete` true only for a full inventory. Take `kind` from the workflow
+   definition. Use a stable `name` unique within each run attempt, including
+   matrix and shard. For each browser job, record the actual checkout in
+   `tested_revision` from trusted checkout evidence. A tested merge can
+   differ from the head. Use full lowercase 40-hex commit IDs and omit
+   unknown checkouts. Never guess from a branch tip or log text.
+3. Save each failed browser job's plain UTF-8 log beside the inventory as
+   `<run_id>-<run_attempt>-<job_id>-<tested_revision>.txt`. Record the
+   lowercase SHA-256 of the exact bytes as `log_sha256` at export time.
+   Set `log_complete` true only after confirming a complete download for that
+   job. A digest catches subsequent swaps or truncation. It cannot establish
+   origin or completeness. The command ignores arbitrary paths, inline log
+   fields, unrelated files and aggregate output. It reads no archives.
+4. Use a separate [reviewed snapshot](example/tested-owners.json) following
+   the ownership rules below. For this command, review the signature against
+   the **tested commits**, enumerate those commits in `revisions`, and set
+   `revision_basis` to `tested_revision`. An old head-based snapshot lacks
+   that review and disables routing. Omit the registry argument if unavailable.
+5. Substitute your inventory and registry paths in the command. Follow the
+   job, attempt, tested commit and issue URLs under existing permissions.
+   Check the owner is still open before sharing any evidence.
+
+### Read the report
+
+`shared_failure` is `observed` for an exact signature on multiple tested
+commits. A complete search without such a group returns `no_match`.
+Otherwise it returns `unknown`. Inspect `coverage`, `gaps` and
+`ownership_gaps` even with a match. Missing attempts, empty inventories,
+conflicting metadata, unavailable or unverified files and unsupported
+failures limit coverage. An intact observation survives unrelated gaps.
+An owner decision uses the tested commit even for single-revision groups.
+`head_sha` preserves the checked head. Aggregate gates have no inferred
+checkout. A later success must share the run, logical job and checkout.
+
+This local format adds no shared fields. The command buffers inputs in memory
+and prints redacted JSON only. It never executes log text, contacts GitHub,
+posts comments, reruns jobs or changes checks. Only the exporter can verify
+the inventory, roles, checkout and original download. Keep the export
+directory stable while reading. The parser supports numbered Playwright
+locator failures with matching frames. Interleaved, silently incomplete or
+custom output may be missed. Positions, digests, scope and links remain
+sensitive. Reports exit 0 even with gaps. Invalid inventory scope, missing
+job IDs, duplicate JSON keys, malformed active mappings or unreadable named
+JSON files give a generic error and exit 2.
+
+## Start with prepared inline jobs
+
+The original `ownership` command below uses **checked heads** for both
+grouping and review. Keep its registry separate from checkout mappings.
+
 From the repository root with Python 3.9+ and the standard library, run
 the synthetic replay and tests.
 
@@ -23,7 +111,7 @@ at the original line. Both stay local, as does aggregate gate 19. The later
 success in job 20 leaves both failures in job 11 intact. The closed-owner
 test changes only the saved state to `closed` and checks all seven matches.
 
-## Use during repair
+### Use during repair
 
 1. Start with the failing head in [GitHub outcomes](../README.md). Prepare
    the existing [cluster job export](../failure_clusters/README.md) for one
@@ -51,7 +139,7 @@ test changes only the saved state to `closed` and checks all seven matches.
    outside the checkout and within their original permissions. Leave gaps
    where access is missing. Substitute those files for the two sample paths.
 
-## Interpret each failed job within each signature
+### Interpret each failed job within each signature
 
 | Recommendation | Evidence and next step |
 | --- | --- |
