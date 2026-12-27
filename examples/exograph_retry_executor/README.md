@@ -77,6 +77,65 @@ result = run(OFFER, current=SOURCES, approval=Approval(POLICY, RETRY),
   in history. The report exposes the observation and measurement scope.
   There is no change to v1 or to the other example's reuse registry.
 
+## Inspect an outage without repeating the attempt
+
+An outage consumes the attempt, even before the first process starts.
+Resubmitting against that history returns `review`. Keep the private
+`run` result with the authorized dispatcher. Its outage `diagnostic` contains
+only `last_confirmed` and `may_have_executed`. The comparison CLI omits it.
+The flag turns true at the first **decision** append launch boundary, after
+the deadline check. Setup does not count. True allows for uncertainty even
+if process creation fails. It proves neither a save nor a duplicate.
+
+| Last confirmed stage | May have executed | What is known |
+| --- | --- | --- |
+| `attempt_charged` | false | No command has been confirmed |
+| `seed_verified` | false or true | Only setup is verified. A timeout during the first decision append gives true |
+| `append_verified` | true | The first decision was present in the note and journal |
+| `sync_verified` | true | A clean sync alone cannot establish the final count |
+| `rebuild_verified` | true | The complete read and matching physical evidence passed within budget. The reply can still time out |
+
+To keep a recovery fixture, use this variant of the single trial above.
+Choose a fresh absolute file path under a trusted, owner-only local
+directory. Keep the same history and approval. For a real handoff, keep
+the directory until the authorized reader finishes.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from examples.exograph_retry_executor.executor import recover
+
+with TemporaryDirectory() as directory:
+    fixture = Path(directory).absolute() / "attempt"
+    approval = Approval(POLICY, RETRY)
+    result = run(OFFER, current=SOURCES, approval=approval, history=history,
+                 binary=binary, fixture=fixture)
+    if result["status"] == "outage":
+        recovered = recover(OFFER, current=SOURCES, approval=approval, fixture=fixture)
+```
+
+By default there is no retained file. With this option, `run` exclusively
+creates an owner-only file before charging or launching. An existing or
+unsafe destination gives `invalid_fixture`. Only a timely verified rebuild
+can populate the file with the synthetic note and a checksum bound to the
+path, frozen request, source bindings and executor. The disposable home
+is still removed. A late reply always withholds the verdict.
+
+`recover` can run independently with fresh grants and source checks. It
+checks the binding and recounts complete attributed lines without invoking
+any command or updating history. Only `measured` gives an observation.
+Missing, empty, damaged, inaccessible or mismatched evidence gives
+`incomplete`. An unauthorized or changed request is withheld at intake.
+Never infer `single_save` from missing data or use recovery as permission
+to retry. Keep the original outage for review even after a successful read.
+
+This local option assumes POSIX permissions, trusted ancestors and a
+serial owner. The checksum detects accidental changes. It cannot authenticate
+the writer or prove the rebuild independently of the trusted executor.
+Recovery cannot reconstruct a missing fixture or replay the journal.
+The offline deadline tests simulate a lost reply during cleanup and a
+timeout during verification separately.
+
 ## Evidence and limits
 
 Each note trial runs with a disposable working directory, home and temporary
