@@ -1,0 +1,36 @@
+{
+  "repository": "example/site",
+  "workflow_id": 7,
+  "complete": true,
+  "reviewed": true,
+  "mappings": [
+    {
+      "issue": 1072,
+      "signature": {
+        "project": "chromium",
+        "suite": [
+          "Homepage"
+        ],
+        "test": "Back returns to search",
+        "assertion": "expect(locator).toBeVisible()",
+        "locator": "getByRole('button', { name: 'Back' })",
+        "expected": "Expected: visible",
+        "file": "tests/home.spec.ts",
+        "line": 24,
+        "column": 9
+      },
+      "revisions": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccccccccccccccccccccc",
+        "dddddddddddddddddddddddddddddddddddddddd",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "ffffffffffffffffffffffffffffffffffffffff",
+        "1111111111111111111111111111111111111111"
+      ]
+    }
+  ],
+  "issue_states": {
+    "1072": "open"
+  }
+}
