@@ -77,6 +77,14 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(row["severity"], "blocker")
         self.assertEqual([ref["event"] for ref in row["reports"]], ["t-review", "again"])
 
+    def test_final_blockers_use_canonical_ids(self):
+        start, review, landing = sample("table")
+        alias = dict(review, id="alias", findings=[
+            dict(review["findings"][0], id="zero", same_as="empty")])
+        case = run([start, review, alias, landing])
+        self.assertEqual(case["final_blockers"], ["empty"])
+        self.assertEqual(case["findings"]["empty"]["reports"][-1]["event"], "alias")
+
     def test_unknown_coverage_differs_from_checked_absence(self):
         start, review, landing = sample("table")
         clean = dict(review, findings=[], verdict="clean")
@@ -160,9 +168,24 @@ class LandingTests(unittest.TestCase):
                                  retest_of="s-review")])
         landing.update(head="s3", revision="s3", subsequent=[])
         events = [start, review, revision, fixed, landing]
+        self.assertEqual(run(events)["unresolved"], ["empty"])
         self.assertEqual(run(events, ["reader"])["findings"]["empty"]["status"], "fixed")
         events.insert(-1, dict(review, minute=5, revision="s3", id="recurrence"))
         self.assertEqual(run(events, ["reader"])["findings"]["empty"]["status"], "conflict")
+
+    def test_prelanding_uphold_needs_observed_failure_to_conflict(self):
+        start, review, landing, dismissal = sample("stale")
+        events = [start] + [dict(review, id="r" + str(i)) for i in range(5)]
+        decision = dict(id="header", decision="uphold", reason="Check the requirement")
+        events.append(dict(issue="stale", id="prior", minute=8, kind="adjudication",
+                           revision="d1", adjudicator="arbiter", decisions=[decision]))
+        events.append(landing)
+        dismissal["report"] = "r4"
+        self.assertEqual(run(events)["findings"]["header"]["status"], "missing")
+        self.assertEqual(run(events + [dismissal])["status"], "reconciled")
+        decision.update(passed=False, evidence=dict(command="grid empty", observed="missing header"))
+        self.assertEqual(run(events)["findings"]["header"]["status"], "outstanding")
+        self.assertEqual(run(events + [dismissal])["findings"]["header"]["status"], "conflict")
 
     def test_conflicting_decisions_do_not_count_in_either_order(self):
         events = sample("stale")

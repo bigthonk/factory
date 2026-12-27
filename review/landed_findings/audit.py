@@ -59,10 +59,22 @@ def landing_chain(landing, head, revisions):
         tip = revision
     return dict(event=landing["id"], head=source, revision=landed,
                 subsequent=None if changes is None else chain,
-                tip=None if gaps else tip), authors, sorted(set(gaps))
+                tip=None if gaps else tip), authors, gaps
 
 
-def repair_gap(item, finding, tip):
+def evidence_gap(item, action, finding, tip):
+    evidence = route.proof(item)
+    if not evidence:
+        return "evidence"
+    if action == "dismiss":
+        return None
+    if action == "uphold":
+        target = finding.retest["event"] if finding.retest else None
+        if item.get("passed") is not False or item.get("retest_of", target) != target:
+            return "observed_failure"
+        if finding.retest and evidence["command"] != finding.retest["command"]:
+            return "original_command"
+        return None
     if tip in finding.reported_on:
         return "newer_revision"
     if item.get("passed") is not True or not finding.supports_fix(item):
@@ -81,19 +93,7 @@ def disposition_gap(event, finding, tip, eligible):
         return "latest_report"
     if not isinstance(event.get("reason"), str) or not event["reason"].strip():
         return "reason"
-    evidence = route.proof(event)
-    if not evidence:
-        return "evidence"
-    if event["decision"] == "dismiss":
-        return None
-    if event["decision"] == "uphold":
-        target = finding.retest["event"] if finding.retest else None
-        if event.get("passed") is not False or event.get("retest_of", target) != target:
-            return "observed_failure"
-        if finding.retest and evidence["command"] != finding.retest["command"]:
-            return "original_command"
-        return None
-    return repair_gap(event, finding, tip)
+    return evidence_gap(event, event["decision"], finding, tip)
 
 
 def reconcile(key, finding, events, attempts, tip, eligible):
@@ -103,7 +103,6 @@ def reconcile(key, finding, events, attempts, tip, eligible):
     row["dispositions"] = []
     outcomes = set()
     conflict = False
-    upheld = False
     # Preserve the router's original decisions. A different tree needs fresh evidence.
     for judgment in row.pop("judgments"):
         event = events[judgment["event"]]
@@ -116,13 +115,10 @@ def reconcile(key, finding, events, attempts, tip, eligible):
         elif finding.conflict:
             conflict = True
             gap = "conflicting_evidence"
-        elif action == "uphold":
-            # The router accepts an explanation alone. Require observed failure here.
-            upheld = True
-            gap = "observed_failure"
-        elif action == "fixed":
+        elif action in ("fixed", "uphold"):
             items = event["fixed"] if event["kind"] == "review" else event["decisions"]
-            gap = repair_gap(next(item for item in items if item["id"] == key), finding, tip)
+            item = next(item for item in items if item["id"] == key)
+            gap = evidence_gap(item, action, finding, tip)
         row["dispositions"].append(dict(**reference(event), decision=action, missing=gap))
         if not gap:
             outcomes.add(action)
@@ -133,7 +129,7 @@ def reconcile(key, finding, events, attempts, tip, eligible):
         if not gap:
             outcomes.add(event["decision"])
 
-    if len(outcomes) > 1 or conflict or (upheld and outcomes - {"uphold"}):
+    if len(outcomes) > 1 or conflict:
         status = "conflict"
     elif outcomes:
         status = {"fixed": "fixed", "dismiss": "dismissed", "uphold": "outstanding"}[outcomes.pop()]
@@ -190,7 +186,7 @@ def audit_issue(issue, records, eligible):
                           if item["scope"] == "in" and item["severity"] == "blocker"]
     return dict(status=status, head=head, final_review=reference(final) if final else None,
                 final_blockers=final_blockers,
-                landing=chain, missing=gaps, incomplete_events=assessment.gaps,
+                landing=chain, missing=sorted(set(gaps)), incomplete_events=assessment.gaps,
                 ignored=assessment.ignored, objections=assessment.objections,
                 findings=rows, unresolved=unresolved)
 

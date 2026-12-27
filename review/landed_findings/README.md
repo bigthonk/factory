@@ -28,8 +28,11 @@ original router sample. All four cases lack landing evidence.
    dispositions below. Check the actual default-branch history upstream.
    A [GitHub outcome](../../integrations/github/README.md), green check,
    repair claim or PR description alone cannot reconcile a finding.
-3. Supply `--eligible` once per trusted decision maker from outside the
-   export. Without that list no finding can clear. Inspect `final_review`,
+3. Supply `--eligible` for each trusted reviewer who can confirm pre-landing
+   repairs and each trusted adjudicator. Obtain this list outside the export.
+   For example, use `--eligible reader --eligible arbiter` to include fixes
+   verified by `reader` as well as decisions by `arbiter`. Without the list
+   no finding can clear. Inspect `final_review`,
    `final_blockers`, `landing` and `unresolved`. Look up event IDs in the
    source for claims, reasons and observations. For each missing finding
    collect the indicated evidence and rerun on a refreshed copy.
@@ -74,8 +77,10 @@ IDs. All comparisons of actor labels ignore case and surrounding spaces.
 The audit reuses the disposition assessment for review history, independence,
 retest targets and pre-landing judgments. Earlier eligible dismissals on an
 unchanged tip can stand. A fix also needs the linked retest above. A router
-uphold alone requires a fresh observed failure to confirm a defect. Conflicting
-current decisions stay unresolved. Reports survive omissions and downgrades.
+uphold needs the same failure evidence as a later one. Without it the
+judgment stays visible but cannot contradict a supported post-landing
+dismissal. Conflicting current decisions stay unresolved. Reports survive
+omissions and downgrades.
 Only in-scope blockers and should-fixes enter the totals.
 
 Each finding counts once by status. `verified` counts only findings in
