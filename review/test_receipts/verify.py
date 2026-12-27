@@ -70,7 +70,8 @@ def validate_receipt(obj, label):
         require(isinstance(row, dict) and row.keys() == SUITE_KEYS,
                 f"{label}: invalid suite fields")
         state = row["state"]
-        require(state in SUITE_STATES, f"{label}: invalid suite state")
+        require(isinstance(state, str) and state in SUITE_STATES,
+                f"{label}: invalid suite state")
         states.add(state)
         checks = row["checks"]
         require(isinstance(checks, dict) and bool(checks), f"{label}: empty or invalid checks")
@@ -273,17 +274,21 @@ def verify_repair(repair_path, before_path, after_path=None):
                            if after_path is not None else (None, None))
 
     reasons = set()
+    global_reasons = set()
     missing_data = False
     negative_result = False
 
     if before["run_id"] != repair["failing_run_id"]:
         reasons.add("failing_run_mismatch")
+        global_reasons.add("failing_run_mismatch")
         missing_data = True
     if before["revision"] != repair["base_revision"]:
         reasons.add("failing_revision_mismatch")
+        global_reasons.add("failing_revision_mismatch")
         missing_data = True
     if before["platform"] != repair["environment"]:
         reasons.add("failing_environment_mismatch")
+        global_reasons.add("failing_environment_mismatch")
         missing_data = True
 
     valid_mappings = {}
@@ -295,11 +300,13 @@ def verify_repair(repair_path, before_path, after_path=None):
         suite_row = before["suites"].get(suite)
         if suite_row is None or from_case not in suite_row["checks"]:
             reasons.add("invalid_case_mapping")
+            global_reasons.add("invalid_case_mapping")
             missing_data = True
             mapping_issues.append({"suite": suite, "from_case": from_case,
                                    "to_case": to_case, "issue": "unknown_source_case"})
         elif to_case in suite_row["checks"]:
             reasons.add("invalid_case_mapping")
+            global_reasons.add("invalid_case_mapping")
             missing_data = True
             mapping_issues.append({"suite": suite, "from_case": from_case,
                                    "to_case": to_case, "issue": "target_exists_in_failing_receipt"})
@@ -320,6 +327,7 @@ def verify_repair(repair_path, before_path, after_path=None):
     unbound_failing = sorted(before_failed_cases - bound_cases)
     if unbound_failing:
         reasons.add("unbound_failing_cases")
+        global_reasons.add("unbound_failing_cases")
         missing_data = True
 
     if after is None:
@@ -333,15 +341,16 @@ def verify_repair(repair_path, before_path, after_path=None):
                 b_suite = before["suites"].get(s)
                 b_status = b_suite["checks"].get(c) if b_suite else None
                 mapping = valid_mappings.get((s, c))
-                c_reasons = ["missing_subsequent_receipt"]
+                c_reasons = {"missing_subsequent_receipt"} | global_reasons
                 if b_status != "failed":
                     reasons.add("case_not_failed_in_failing_receipt")
-                    c_reasons.append("case_not_failed_in_failing_receipt")
+                    c_reasons.add("case_not_failed_in_failing_receipt")
                 case_rows.append({
                     "suite": s,
                     "case": c,
                     "subsequent_case": mapping["to_case"] if mapping else c,
                     "mapped": mapping is not None,
+                    "mapping_reason": mapping["reason"] if mapping else None,
                     "before_status": b_status,
                     "after_status": None,
                     "after_suite_state": None,
@@ -407,27 +416,62 @@ def verify_repair(repair_path, before_path, after_path=None):
     after_suites = set(after["suites"].keys())
     if len(after_suites) != len(before_suites):
         reasons.add("inconsistent_suite_count")
+        global_reasons.add("inconsistent_suite_count")
         missing_data = True
     missing_suites = before_suites - after_suites
     extra_suites = after_suites - before_suites
     bound_suites = {s for s, _ in bound_cases}
     if extra_suites or (missing_suites & bound_suites):
         reasons.add("wrong_shard")
+        global_reasons.add("wrong_shard")
         missing_data = True
+
+    before_executed_refs = [
+        timestamp(row["ended_at"] or row["started_at"])
+        for row in before["suites"].values()
+        if row["started_at"] is not None
+    ]
+    before_fallback_ref = max(before_executed_refs) if before_executed_refs else None
+
+    stale_suites = set()
+    for suite_id in sorted(extra_suites):
+        a_suite_row = after["suites"][suite_id]
+        if (a_suite_row["started_at"] is not None and before_fallback_ref is not None
+                and timestamp(a_suite_row["started_at"]) < before_fallback_ref):
+            stale_suites.add(suite_id)
+            reasons.add("stale_subsequent_run")
+            global_reasons.add("stale_subsequent_run")
+            missing_data = True
 
     unexpected_by_suite = {}
     conflicted_mappings = set()
     for suite_id in sorted(before_suites & after_suites):
-        b_checks = before["suites"][suite_id]["checks"]
-        a_checks = after["suites"][suite_id]["checks"]
+        b_suite_row = before["suites"][suite_id]
+        a_suite_row = after["suites"][suite_id]
+        if a_suite_row["started_at"] is not None:
+            b_ref = (
+                timestamp(b_suite_row["ended_at"] or b_suite_row["started_at"])
+                if b_suite_row["started_at"] is not None
+                else before_fallback_ref
+            )
+            if b_ref is not None and timestamp(a_suite_row["started_at"]) < b_ref:
+                stale_suites.add(suite_id)
+                reasons.add("stale_subsequent_run")
+                global_reasons.add("stale_subsequent_run")
+                missing_data = True
+
+        b_checks = b_suite_row["checks"]
+        a_checks = a_suite_row["checks"]
         if len(a_checks) != len(b_checks):
             reasons.add("inconsistent_suite_count")
+            global_reasons.add("inconsistent_suite_count")
             missing_data = True
         suite_mappings = {fc: m for (ms, fc), m in valid_mappings.items() if ms == suite_id}
         active_mappings = {}
         for fc, mapping in suite_mappings.items():
             if fc in a_checks:
                 reasons.add("invalid_case_mapping")
+                global_reasons.add("invalid_case_mapping")
                 missing_data = True
                 conflicted_mappings.add((suite_id, fc))
                 mapping_issues.append({
@@ -453,9 +497,10 @@ def verify_repair(repair_path, before_path, after_path=None):
         if non_bound_missing or (unexpected_new and not (missing_expected & bound_expected_in_suite)):
             if len(a_checks) == len(b_checks):
                 reasons.add("unmapped_case_change")
+                global_reasons.add("unmapped_case_change")
                 missing_data = True
 
-    global_blockers = bool(reasons)
+    global_blockers = bool(global_reasons or context_reasons)
     any_after_suite_ran = any(row["state"] != "absent" for row in after["suites"].values())
     bound_after_targets = set()
     finding_rows = []
@@ -496,15 +541,10 @@ def verify_repair(repair_path, before_path, after_path=None):
                 if mapping_conflicted:
                     c_reasons.append("invalid_case_mapping")
                     c_missing = True
-                is_stale = False
-                if (b_suite is not None and b_suite["started_at"] is not None
-                        and a_suite["started_at"] is not None):
-                    b_ref = timestamp(b_suite["ended_at"] or b_suite["started_at"])
-                    if timestamp(a_suite["started_at"]) < b_ref:
-                        reasons.add("stale_subsequent_run")
-                        c_reasons.append("stale_subsequent_run")
-                        c_missing = True
-                        is_stale = True
+                is_stale = s in stale_suites
+                if is_stale:
+                    c_reasons.append("stale_subsequent_run")
+                    c_missing = True
 
                 if not on_target_context:
                     c_reasons.extend(context_reasons)
@@ -559,11 +599,13 @@ def verify_repair(repair_path, before_path, after_path=None):
             else:
                 case_status = "unverified"
 
+            applied_mapping = mapping is not None and not mapping_conflicted
             case_rows.append({
                 "suite": s,
                 "case": c,
                 "subsequent_case": target_case,
-                "mapped": mapping is not None and not mapping_conflicted,
+                "mapped": applied_mapping,
+                "mapping_reason": mapping["reason"] if applied_mapping else None,
                 "before_status": b_status,
                 "after_status": a_status,
                 "after_suite_state": a_suite_state,
@@ -589,6 +631,8 @@ def verify_repair(repair_path, before_path, after_path=None):
     regression_suites = []
     if on_target_context:
         for suite_id, suite_row in sorted(after["suites"].items()):
+            if suite_id in stale_suites:
+                continue
             if suite_row["state"] == "failed" and suite_id not in bound_suites:
                 regression_suites.append(suite_id)
             for case_id, status in sorted(suite_row["checks"].items()):
@@ -605,11 +649,16 @@ def verify_repair(repair_path, before_path, after_path=None):
     else:
         verdict = "unverified"
 
-    # Global structural/binding issues prevent any finding from claiming verified status.
+    # Global structural, binding, or freshness issues prevent findings or cases from claiming verified.
     if global_blockers:
+        propagated = global_reasons | set(context_reasons)
         for row in finding_rows:
             if row["status"] == "verified":
                 row["status"] = "unverified"
+            for case_row in row["cases"]:
+                if case_row["status"] == "verified":
+                    case_row["status"] = "unverified"
+                case_row["reasons"] = sorted(set(case_row["reasons"]) | propagated)
 
     full_run_passed = (
         verdict == "verified" and after["verdict"] == "passed"

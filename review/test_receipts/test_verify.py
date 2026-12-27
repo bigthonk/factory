@@ -225,11 +225,31 @@ class VerifyRepairTests(unittest.TestCase):
                 "suite = unittest.TestSuite(\n"
                 "    loader.loadTestsFromName(f'test_normalize.NormalizeTests.{c}') for c in selected\n"
                 ")\n"
-                "res = unittest.TestResult()\n"
+                "class TrackingResult(unittest.TestResult):\n"
+                "    def __init__(self):\n"
+                "        super().__init__()\n"
+                "        self.outcomes = {}\n"
+                "    def addSuccess(self, test):\n"
+                "        super().addSuccess(test)\n"
+                "        self.outcomes[test._testMethodName] = 'passed'\n"
+                "    def addFailure(self, test, err):\n"
+                "        super().addFailure(test, err)\n"
+                "        self.outcomes[test._testMethodName] = 'failed'\n"
+                "    def addError(self, test, err):\n"
+                "        super().addError(test, err)\n"
+                "        self.outcomes[test._testMethodName] = 'failed'\n"
+                "    def addSkip(self, test, reason):\n"
+                "        super().addSkip(test, reason)\n"
+                "        self.outcomes[test._testMethodName] = 'skipped'\n"
+                "    def addExpectedFailure(self, test, err):\n"
+                "        super().addExpectedFailure(test, err)\n"
+                "        self.outcomes[test._testMethodName] = 'skipped'\n"
+                "    def addUnexpectedSuccess(self, test):\n"
+                "        super().addUnexpectedSuccess(test)\n"
+                "        self.outcomes[test._testMethodName] = 'failed'\n"
+                "res = TrackingResult()\n"
                 "suite.run(res)\n"
-                "failed = {t._testMethodName for t, _ in res.failures + res.errors}\n"
-                "out = {c: ('failed' if c in failed else 'passed') for c in selected}\n"
-                "print(json.dumps(out, sort_keys=True))\n"
+                "print(json.dumps(res.outcomes, sort_keys=True))\n"
                 "sys.exit(0 if res.wasSuccessful() else 1)\n"
             )
             proc = subprocess.run(
@@ -327,6 +347,31 @@ class VerifyRepairTests(unittest.TestCase):
         cropped = self.assert_verdict("unverified", raw_paths=[repair_path, before_rec, cropped_rec])
         self.assertIn("inconsistent_suite_count", cropped["reasons"])
         self.assertIn("case_missing", cropped["reasons"])
+
+        # 3c. Superficially green run with the failing case skipped via @unittest.skip!
+        original_tests = tests.read_text(encoding="utf-8")
+        tests.write_text(
+            "import unittest\n"
+            "from normalize import clean\n\n"
+            "class NormalizeTests(unittest.TestCase):\n"
+            "    def test_small(self):\n"
+            "        self.assertEqual(clean(' ok '), 'ok')\n\n"
+            "    @unittest.skip('synthetic skip')\n"
+            "    def test_large(self):\n"
+            "        self.assertEqual(clean(' alpha '), 'alpha')\n",
+            encoding="utf-8",
+        )
+        runner_rc, receipt_rc, skipped_rec = run_suite(
+            "run-skipped", "rev-b", ["test_small", "test_large"],
+            "2025-01-01T00:03:30Z", "2025-01-01T00:03:40Z",
+        )
+        self.assertEqual(runner_rc, 0)
+        self.assertEqual(receipt_rc, 1)
+        skipped = self.assert_verdict("unverified", raw_paths=[repair_path, before_rec, skipped_rec])
+        self.assertEqual(skipped["reasons"], ["case_skipped"])
+        self.assertTrue(skipped["missing_data"])
+        self.assertFalse(skipped["negative_result"])
+        tests.write_text(original_tests, encoding="utf-8")
 
         # 4. Matching verified rerun: both cases execute and pass.
         runner_rc, receipt_rc, verified_rec = run_suite(
@@ -498,6 +543,7 @@ class VerifyRepairTests(unittest.TestCase):
         verified = self.assert_verdict("verified", repair=mapped_repair, after=renamed_after)
         case_row = verified["findings"][0]["cases"][0]
         self.assertTrue(case_row["mapped"])
+        self.assertEqual(case_row["mapping_reason"], "Renamed test for clarity in bounded repair")
         self.assertEqual(case_row["subsequent_case"], "parse::large_input")
         self.assertIn("parse::large->parse::large_input",
                       verified["route_evidence"]["review_fixed"][0]["evidence"]["observed"])
@@ -605,15 +651,25 @@ class VerifyRepairTests(unittest.TestCase):
         pinned_ok = {**self.repair, "subsequent_run_id": "run-12"}
         self.assert_verdict("verified", repair=pinned_ok)
 
-        # Failing receipt binding mismatches.
+        # Failing receipt binding mismatches propagate into finding and nested case statuses.
         bad_before_run = {**self.before, "run_id": "run-other"}
-        self.assertIn("failing_run_mismatch", self.assert_verdict("unverified", before=bad_before_run)["reasons"])
+        bad_run_data = self.assert_verdict("unverified", before=bad_before_run)
+        self.assertIn("failing_run_mismatch", bad_run_data["reasons"])
+        self.assertEqual(bad_run_data["findings"][0]["status"], "unverified")
+        self.assertEqual(bad_run_data["findings"][0]["cases"][0]["status"], "unverified")
+        self.assertIn("failing_run_mismatch", bad_run_data["findings"][0]["cases"][0]["reasons"])
+
         bad_before_rev = {**self.before, "revision": "rev-old"}
-        self.assertIn("failing_revision_mismatch", self.assert_verdict("unverified", before=bad_before_rev)["reasons"])
+        bad_rev_data = self.assert_verdict("unverified", before=bad_before_rev)
+        self.assertIn("failing_revision_mismatch", bad_rev_data["reasons"])
+        self.assertEqual(bad_rev_data["findings"][0]["cases"][0]["status"], "unverified")
+        self.assertIn("failing_revision_mismatch", bad_rev_data["findings"][0]["cases"][0]["reasons"])
+
         bad_before_env = {**self.before, "platform": "windows-x64"}
-        reasons = self.assert_verdict("unverified", before=bad_before_env)["reasons"]
-        self.assertIn("failing_environment_mismatch", reasons)
-        self.assertIn("environment_mismatch", reasons)
+        bad_env_data = self.assert_verdict("unverified", before=bad_before_env)
+        self.assertIn("failing_environment_mismatch", bad_env_data["reasons"])
+        self.assertIn("environment_mismatch", bad_env_data["reasons"])
+        self.assertEqual(bad_env_data["findings"][0]["cases"][0]["status"], "unverified")
 
         # Stale subsequent suite timestamp (started before failing suite ended).
         stale_suites = copy.deepcopy(self.after["suites"])
@@ -625,8 +681,22 @@ class VerifyRepairTests(unittest.TestCase):
         data = self.assert_verdict("unverified", after=stale_after)
         self.assertEqual(data["reasons"], ["stale_subsequent_run"])
         self.assertFalse(data["negative_result"])
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
 
-        # Stale subsequent receipt with a failure is still missing fresh data, not a post-repair negative.
+        # Stale target suite where bound case passed and sibling case failed -> still missing data, not negative.
+        stale_sibling_fail = copy.deepcopy(stale_suites)
+        stale_sibling_fail["cargo:parser"]["checks"]["parse::small"] = "failed"
+        data = self.assert_verdict(
+            "unverified",
+            after=make_receipt("run-12", "rev-b", "linux-x64", stale_sibling_fail),
+        )
+        self.assertEqual(data["reasons"], ["stale_subsequent_run"])
+        self.assertTrue(data["missing_data"])
+        self.assertFalse(data["negative_result"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+        self.assertEqual(data["regressions"], {"cases": [], "suites": []})
+
+        # Stale subsequent receipt with bound case failing -> still missing fresh data, not negative.
         stale_fail_suites = copy.deepcopy(stale_suites)
         stale_fail_suites["cargo:parser"]["checks"]["parse::large"] = "failed"
         stale_fail_after = make_receipt("run-12", "rev-b", "linux-x64", stale_fail_suites)
@@ -634,6 +704,35 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertEqual(data["reasons"], ["stale_subsequent_run"])
         self.assertTrue(data["missing_data"])
         self.assertFalse(data["negative_result"])
+
+        # Stale non-target suite (passing) cannot yield a passing head check or verified verdict.
+        stale_other = copy.deepcopy(self.after["suites"])
+        stale_other["browser:checkout"].update(
+            started_at="2025-01-01T00:00:10Z",
+            ended_at="2025-01-01T00:00:20Z",
+        )
+        data = self.assert_verdict(
+            "unverified",
+            after=make_receipt("run-12", "rev-b", "linux-x64", stale_other),
+        )
+        self.assertEqual(data["reasons"], ["stale_subsequent_run"])
+        self.assertFalse(data["full_run_passed"])
+        self.assertFalse(data["negative_result"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+        self.assertEqual(data["findings"][0]["status"], "unverified")
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
+
+        # Stale non-target suite (failing) does not emit a negative regression result.
+        stale_other_fail = copy.deepcopy(stale_other)
+        stale_other_fail["browser:checkout"]["checks"]["pay"] = "failed"
+        data = self.assert_verdict(
+            "unverified",
+            after=make_receipt("run-12", "rev-b", "linux-x64", stale_other_fail),
+        )
+        self.assertEqual(data["reasons"], ["stale_subsequent_run"])
+        self.assertFalse(data["negative_result"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+        self.assertEqual(data["regressions"], {"cases": [], "suites": []})
 
     def test_ignored_skipped_cancelled_absent_and_missing_vs_negative(self):
         # Missing subsequent receipt (omitted on CLI).
@@ -762,6 +861,9 @@ class VerifyRepairTests(unittest.TestCase):
         })
         data = self.assert_verdict("unverified", after=dropped_suite)
         self.assertEqual(data["reasons"], ["inconsistent_suite_count"])
+        self.assertEqual(data["findings"][0]["status"], "unverified")
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
+        self.assertIn("inconsistent_suite_count", data["findings"][0]["cases"][0]["reasons"])
 
         # Added suite (2 suites -> 3 suites).
         added_suite = make_receipt("run-12", "rev-b", "linux-x64", {
@@ -836,6 +938,21 @@ class VerifyRepairTests(unittest.TestCase):
 
         extra_field_receipt = {**self.after, "extra": "private-marker"}
         self.assert_invalid(after=extra_field_receipt)
+
+        # Unhashable JSON values (lists/objects) never crash with uncaught TypeError or leak paths.
+        for bad_value in ([], {}, 123, True, None):
+            with self.subTest(bad_state=bad_value):
+                bad_state_receipt = copy.deepcopy(self.after)
+                bad_state_receipt["suites"]["cargo:parser"]["state"] = bad_value
+                self.assert_invalid(after=bad_state_receipt)
+            with self.subTest(bad_check=bad_value):
+                bad_check_receipt = copy.deepcopy(self.after)
+                bad_check_receipt["suites"]["cargo:parser"]["checks"]["parse::large"] = bad_value
+                self.assert_invalid(after=bad_check_receipt)
+            with self.subTest(bad_selection=bad_value):
+                bad_sel_receipt = copy.deepcopy(self.after)
+                bad_sel_receipt["suites"]["cargo:parser"]["selection"] = [bad_value]
+                self.assert_invalid(after=bad_sel_receipt)
 
         # Duplicate JSON key rejected.
         dup_json = json.dumps(self.after).replace(

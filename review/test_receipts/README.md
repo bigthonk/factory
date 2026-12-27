@@ -160,9 +160,12 @@ those files to `verify.py`.
 ### Access boundaries and limitations
 
 - Original receipts and repair bindings are opened read-only and referenced by
-  `run_id`, revision, platform and SHA-256 digest in the output. File paths,
-  raw logs and parser errors are never echoed. Keep the binding, receipts and
-  verification JSON within the same access boundary as the source run.
+  `run_id`, revision, platform and SHA-256 digest in the output. Input
+  filenames, raw logs and parser diagnostics are never echoed. IDs, selections,
+  timestamps, caller-supplied `command` strings and mapping `reason` strings
+  (carried in `mapping_reason` when a rename mapping applies) remain visible in
+  the report, so keep sensitive data and private paths out of those fields and
+  restrict the output like its sources.
 - `command` and mapping `reason` fields are inert printable strings carried for
   auditability and `review/route.py` evidence. `verify.py` never executes
   commands, inspects Git or reads paths inside input JSON.
