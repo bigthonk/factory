@@ -1,0 +1,19 @@
+{
+  "request": {
+    "version": 1,
+    "id": "explore-c6594bc137e06ed4cb49ab5a83be90ce1f51b145e3d30bc32a025f676123adfb",
+    "question": "Save one decision, drop its acknowledgement and retry the same write once. Are there two durable copies?",
+    "decision_refs": [],
+    "evidence_refs": ["a1", "b1", "c1"],
+    "hypotheses": [
+      "The retry saves the same decision twice.",
+      "Only the display duplicates it. Storage contains one decision."
+    ],
+    "test_id": "retry_after_ack_loss",
+    "outcome_rules": {"duplicate_save": "supported", "single_save": "refuted"},
+    "max_attempts": 1
+  },
+  "novelty_reason": "Quill [a1], Atlas [b1], Loft [c1] report duplicate_save after retry_after_ack_loss. The pattern spans projects. A direct check can separate a storage or index error from what the client shows.",
+  "estimated_resources": {"minutes": 6},
+  "stop_condition": "Stop after one trial or 6 minutes, whichever comes first. An unmeasured outcome cannot refute the hypothesis."
+}
