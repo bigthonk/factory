@@ -80,8 +80,21 @@ def check_report(entry, ledger):
         raise ValueError
 
 
+def check_access(value):
+    """A denial anywhere in the supplied ledger holds the whole request."""
+    if isinstance(value, dict):
+        if any(value.get(key, True) is not True for key in ("authorized", "authenticated")):
+            raise ValueError
+        for child in value.values():
+            check_access(child)
+    elif isinstance(value, list):
+        for child in value:
+            check_access(child)
+
+
 def select(issue, finding, revision, ledger):
     """Return only maintained constants. No lookup by command, path or claim."""
+    check_access(ledger)
     matches = [row for row in CATALOG if row[:3] == (issue, finding, revision)]
     if len(matches) != 1:
         raise ValueError
@@ -99,14 +112,6 @@ def select(issue, finding, revision, ledger):
     }
 
 
-def ledger_object(pairs):
-    record = distinct_fields(pairs)
-    # A denial anywhere in the supplied export is a hold, even outside B1.
-    if any(record.get(key, True) is not True for key in ("authorized", "authenticated")):
-        raise ValueError
-    return record
-
-
 def reject_number(_):
     # Ledger counts are integers. Reject nonstandard constants and float overflow.
     raise ValueError
@@ -119,7 +124,7 @@ def main(args, stream):
         raw = stream.read(MAX_BYTES + 1)
         if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
             raise ValueError
-        ledger = json.loads(raw.decode("utf-8"), object_pairs_hook=ledger_object,
+        ledger = json.loads(raw.decode("utf-8"), object_pairs_hook=distinct_fields,
                             parse_constant=reject_number, parse_float=reject_number)
         result = select(issue, finding, revision, ledger)
     except (KeyError, TypeError, ValueError, RecursionError, OSError):

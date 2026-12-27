@@ -19,8 +19,9 @@ The three arguments are the issue, canonical finding ID and reviewed
 revision, in that order. Pin these independently. The complete ledger on
 standard input must show one open target, its matching independent report
 with reproduction evidence and a completed changes-requested review on
-that head. The brief omits the report revision. A new head needs a new
-catalog entry and matching evidence.
+that head. The brief shows the head and report ID but omits the rounds
+and finding history needed to check the reviewed revision and evidence.
+A new head needs a new catalog entry and matching evidence.
 
 Exit 0 returns this JSON, reformatted for readability.
 

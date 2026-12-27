@@ -90,7 +90,8 @@ class Planning(unittest.TestCase):
         self.refused()
 
     def test_open_report_and_evidence_required(self):
-        for key, value in [("evidence", None), ("evidence", 1), ("independent", False),
+        for key, value in [("evidence", None), ("evidence", 1), ("evidence", False),
+                           ("independent", False),
                            ("reproducible", False), ("reproducible", None),
                            ("scope", "out"), ("round", 4), ("reported_as", "other")]:
             with self.subTest(key=key), patch.dict(self.report, {key: value}):
@@ -154,3 +155,5 @@ class Planning(unittest.TestCase):
         for key in ("authorized", "authenticated"):
             with patch.dict(self.state["rounds"][0], {key: False}):
                 self.refused()
+                with self.assertRaises(ValueError):
+                    plan.select(*SELECTORS, self.source)
