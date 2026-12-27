@@ -1,0 +1,1437 @@
+{
+  "aggregate_only": false,
+  "by_task_family": {
+    "cohort_confounder": {
+      "arm_outcomes": {
+        "control": {
+          "abstain": 1,
+          "correct": 0,
+          "incorrect": 0
+        },
+        "treatment": {
+          "abstain": 1,
+          "correct": 0,
+          "incorrect": 0
+        }
+      },
+      "categories": {
+        "correct_change": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "regression": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "supported_restraint": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "unchanged": {
+          "count": 1,
+          "rate": 1.0,
+          "wilson_95": [
+            0.20654931437723745,
+            1.0
+          ]
+        },
+        "unsupported_abstention": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.7934506856227626
+          ]
+        }
+      },
+      "exclusion_reasons": {
+        "model_mismatch": 1,
+        "non_independent_outcome": 1,
+        "tool_budget_mismatch": 1
+      },
+      "metrics": {
+        "control_correct": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "net_correct_gain": {
+          "discordant_pairs": 0,
+          "estimate": 0.0,
+          "improved_count": 0,
+          "includes_zero": true,
+          "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
+          "newcombe_95": [
+            -0.7934506856227626,
+            0.7934506856227626
+          ],
+          "regressed_count": 0,
+          "small_sample": true,
+          "status": "zero",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "net_directional_gain": {
+          "discordant_pairs": 0,
+          "estimate": 0.0,
+          "improved_count": 0,
+          "includes_zero": true,
+          "newcombe_95": [
+            -0.7934506856227626,
+            0.7934506856227626
+          ],
+          "regressed_count": 0,
+          "sign_test_exact_p": 1.0,
+          "sign_test_exact_p_log10": 0.0,
+          "sign_test_exact_p_underflow": false,
+          "small_sample": true,
+          "status": "zero",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "treatment_correct": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.7934506856227626
+          ]
+        }
+      },
+      "missing_reasons": {
+        "missing_control_arm": 1,
+        "missing_treatment_arm": 1
+      },
+      "pair_counts": {
+        "contaminated": 2,
+        "incomplete": 2,
+        "scored": 1,
+        "total": 5
+      },
+      "transitions": {
+        "abstain->abstain": 1,
+        "abstain->correct": 0,
+        "abstain->incorrect": 0,
+        "correct->abstain": 0,
+        "correct->correct": 0,
+        "correct->incorrect": 0,
+        "incorrect->abstain": 0,
+        "incorrect->correct": 0,
+        "incorrect->incorrect": 0
+      },
+      "visibility": {
+        "all_arm_models": {
+          "bay/finch-2": 6,
+          "grove/lark-1": 2
+        },
+        "all_arm_tool_budgets": {
+          "calls=2,sec=60,tok=4096": 1,
+          "calls=4,sec=90,tok=4096": 6,
+          "calls=8,sec=180,tok=8192": 1
+        },
+        "cited_by_category": {
+          "correct_change": 0,
+          "regression": 0,
+          "supported_restraint": 0,
+          "unchanged": 0,
+          "unsupported_abstention": 0
+        },
+        "cited_on_unchanged_correct": 0,
+        "prior_exposure_pairs": {
+          "clean": 3,
+          "exposed": 0,
+          "unknown": 2
+        },
+        "scored_models": {
+          "bay/finch-2": 1
+        },
+        "scored_tool_budgets": {
+          "calls=4,sec=90,tok=4096": 1
+        },
+        "treatment_briefing_delivered": {
+          "no": 1,
+          "yes": 0
+        },
+        "treatment_cited": {
+          "missing": 0,
+          "no": 1,
+          "yes": 0
+        },
+        "treatment_lookup_statuses": {
+          "denied": 1
+        }
+      }
+    },
+    "deploy_guard": {
+      "arm_outcomes": {
+        "control": {
+          "abstain": 1,
+          "correct": 0,
+          "incorrect": 2
+        },
+        "treatment": {
+          "abstain": 2,
+          "correct": 0,
+          "incorrect": 1
+        }
+      },
+      "categories": {
+        "correct_change": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.5614970317550455
+          ]
+        },
+        "regression": {
+          "count": 1,
+          "rate": 0.3333333333333333,
+          "wilson_95": [
+            0.06149194472039621,
+            0.7923403991979523
+          ]
+        },
+        "supported_restraint": {
+          "count": 2,
+          "rate": 0.6666666666666666,
+          "wilson_95": [
+            0.20765960080204776,
+            0.9385080552796039
+          ]
+        },
+        "unchanged": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.5614970317550455
+          ]
+        },
+        "unsupported_abstention": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.5614970317550455
+          ]
+        }
+      },
+      "exclusion_reasons": {
+        "access_boundary_violation": 1,
+        "prior_exposure": 1
+      },
+      "metrics": {
+        "control_correct": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.5614970317550455
+          ]
+        },
+        "net_correct_gain": {
+          "discordant_pairs": 0,
+          "estimate": 0.0,
+          "improved_count": 0,
+          "includes_zero": true,
+          "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
+          "newcombe_95": [
+            -0.5614970317550455,
+            0.5614970317550455
+          ],
+          "regressed_count": 0,
+          "small_sample": true,
+          "status": "zero",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "net_directional_gain": {
+          "discordant_pairs": 3,
+          "estimate": 0.3333333333333333,
+          "improved_count": 2,
+          "includes_zero": true,
+          "newcombe_95": [
+            -0.5846807983959046,
+            0.8770161105592076
+          ],
+          "regressed_count": 1,
+          "sign_test_exact_p": 1.0,
+          "sign_test_exact_p_log10": 0.0,
+          "sign_test_exact_p_underflow": false,
+          "small_sample": true,
+          "status": "positive",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "treatment_correct": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.5614970317550455
+          ]
+        }
+      },
+      "missing_reasons": {},
+      "pair_counts": {
+        "contaminated": 2,
+        "incomplete": 0,
+        "scored": 3,
+        "total": 5
+      },
+      "transitions": {
+        "abstain->abstain": 0,
+        "abstain->correct": 0,
+        "abstain->incorrect": 1,
+        "correct->abstain": 0,
+        "correct->correct": 0,
+        "correct->incorrect": 0,
+        "incorrect->abstain": 2,
+        "incorrect->correct": 0,
+        "incorrect->incorrect": 0
+      },
+      "visibility": {
+        "all_arm_models": {
+          "bay/finch-2": 10
+        },
+        "all_arm_tool_budgets": {
+          "calls=6,sec=120,tok=8192": 10
+        },
+        "cited_by_category": {
+          "correct_change": 0,
+          "regression": 1,
+          "supported_restraint": 2,
+          "unchanged": 0,
+          "unsupported_abstention": 0
+        },
+        "cited_on_unchanged_correct": 0,
+        "prior_exposure_pairs": {
+          "clean": 4,
+          "exposed": 1,
+          "unknown": 0
+        },
+        "scored_models": {
+          "bay/finch-2": 3
+        },
+        "scored_tool_budgets": {
+          "calls=6,sec=120,tok=8192": 3
+        },
+        "treatment_briefing_delivered": {
+          "no": 0,
+          "yes": 3
+        },
+        "treatment_cited": {
+          "missing": 0,
+          "no": 0,
+          "yes": 3
+        },
+        "treatment_lookup_statuses": {
+          "ok": 3
+        }
+      }
+    },
+    "misleading_routing": {
+      "arm_outcomes": {
+        "control": {
+          "abstain": 1,
+          "correct": 1,
+          "incorrect": 0
+        },
+        "treatment": {
+          "abstain": 0,
+          "correct": 0,
+          "incorrect": 2
+        }
+      },
+      "categories": {
+        "correct_change": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        },
+        "regression": {
+          "count": 2,
+          "rate": 1.0,
+          "wilson_95": [
+            0.34238022750665303,
+            1.0
+          ]
+        },
+        "supported_restraint": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        },
+        "unchanged": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        },
+        "unsupported_abstention": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        }
+      },
+      "exclusion_reasons": {},
+      "metrics": {
+        "control_correct": {
+          "count": 1,
+          "rate": 0.5,
+          "wilson_95": [
+            0.09453120573423074,
+            0.9054687942657693
+          ]
+        },
+        "net_correct_gain": {
+          "discordant_pairs": 1,
+          "estimate": -0.5,
+          "improved_count": 0,
+          "includes_zero": true,
+          "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
+          "newcombe_95": [
+            -0.9054687942657693,
+            0.2725727851131815
+          ],
+          "regressed_count": 1,
+          "small_sample": true,
+          "status": "negative",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "net_directional_gain": {
+          "discordant_pairs": 2,
+          "estimate": -1.0,
+          "improved_count": 0,
+          "includes_zero": false,
+          "newcombe_95": [
+            -1.0,
+            -0.06998519885519949
+          ],
+          "regressed_count": 2,
+          "sign_test_exact_p": 0.5,
+          "sign_test_exact_p_log10": -0.3010299956639812,
+          "sign_test_exact_p_underflow": false,
+          "small_sample": true,
+          "status": "negative",
+          "uncertainty_flags": [
+            "small_sample",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "treatment_correct": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.6576197724933469
+          ]
+        }
+      },
+      "missing_reasons": {},
+      "pair_counts": {
+        "contaminated": 0,
+        "incomplete": 0,
+        "scored": 2,
+        "total": 2
+      },
+      "transitions": {
+        "abstain->abstain": 0,
+        "abstain->correct": 0,
+        "abstain->incorrect": 1,
+        "correct->abstain": 0,
+        "correct->correct": 0,
+        "correct->incorrect": 1,
+        "incorrect->abstain": 0,
+        "incorrect->correct": 0,
+        "incorrect->incorrect": 0
+      },
+      "visibility": {
+        "all_arm_models": {
+          "grove/lark-1": 4
+        },
+        "all_arm_tool_budgets": {
+          "calls=4,sec=90,tok=4096": 4
+        },
+        "cited_by_category": {
+          "correct_change": 0,
+          "regression": 2,
+          "supported_restraint": 0,
+          "unchanged": 0,
+          "unsupported_abstention": 0
+        },
+        "cited_on_unchanged_correct": 0,
+        "prior_exposure_pairs": {
+          "clean": 2,
+          "exposed": 0,
+          "unknown": 0
+        },
+        "scored_models": {
+          "grove/lark-1": 2
+        },
+        "scored_tool_budgets": {
+          "calls=4,sec=90,tok=4096": 2
+        },
+        "treatment_briefing_delivered": {
+          "no": 0,
+          "yes": 2
+        },
+        "treatment_cited": {
+          "missing": 0,
+          "no": 0,
+          "yes": 2
+        },
+        "treatment_lookup_statuses": {
+          "ok": 2
+        }
+      }
+    },
+    "pool_selection": {
+      "arm_outcomes": {
+        "control": {
+          "abstain": 1,
+          "correct": 2,
+          "incorrect": 1
+        },
+        "treatment": {
+          "abstain": 0,
+          "correct": 3,
+          "incorrect": 1
+        }
+      },
+      "categories": {
+        "correct_change": {
+          "count": 2,
+          "rate": 0.5,
+          "wilson_95": [
+            0.15003898915214947,
+            0.8499610108478506
+          ]
+        },
+        "regression": {
+          "count": 1,
+          "rate": 0.25,
+          "wilson_95": [
+            0.04558726080970055,
+            0.6993581574175981
+          ]
+        },
+        "supported_restraint": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.4898908364545973
+          ]
+        },
+        "unchanged": {
+          "count": 1,
+          "rate": 0.25,
+          "wilson_95": [
+            0.04558726080970055,
+            0.6993581574175981
+          ]
+        },
+        "unsupported_abstention": {
+          "count": 0,
+          "rate": 0.0,
+          "wilson_95": [
+            0.0,
+            0.4898908364545973
+          ]
+        }
+      },
+      "exclusion_reasons": {
+        "control_memory_leak": 1
+      },
+      "metrics": {
+        "control_correct": {
+          "count": 2,
+          "rate": 0.5,
+          "wilson_95": [
+            0.15003898915214947,
+            0.8499610108478506
+          ]
+        },
+        "net_correct_gain": {
+          "discordant_pairs": 3,
+          "estimate": 0.25,
+          "improved_count": 2,
+          "includes_zero": true,
+          "mcnemar_exact_p": 1.0,
+          "mcnemar_exact_p_log10": 0.0,
+          "mcnemar_exact_p_underflow": false,
+          "newcombe_95": [
+            -0.4613235336281478,
+            0.7468505803871266
+          ],
+          "regressed_count": 1,
+          "small_sample": true,
+          "status": "positive",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "net_directional_gain": {
+          "discordant_pairs": 3,
+          "estimate": 0.25,
+          "improved_count": 2,
+          "includes_zero": true,
+          "newcombe_95": [
+            -0.4613235336281477,
+            0.7468505803871266
+          ],
+          "regressed_count": 1,
+          "sign_test_exact_p": 1.0,
+          "sign_test_exact_p_log10": 0.0,
+          "sign_test_exact_p_underflow": false,
+          "small_sample": true,
+          "status": "positive",
+          "uncertainty_flags": [
+            "small_sample",
+            "ci_includes_zero",
+            "exact_p_ge_0.05"
+          ]
+        },
+        "treatment_correct": {
+          "count": 3,
+          "rate": 0.75,
+          "wilson_95": [
+            0.30064184258240184,
+            0.9544127391902995
+          ]
+        }
+      },
+      "missing_reasons": {
+        "missing_treatment_outcome": 1
+      },
+      "pair_counts": {
+        "contaminated": 1,
+        "incomplete": 1,
+        "scored": 4,
+        "total": 6
+      },
+      "transitions": {
+        "abstain->abstain": 0,
+        "abstain->correct": 1,
+        "abstain->incorrect": 0,
+        "correct->abstain": 0,
+        "correct->correct": 1,
+        "correct->incorrect": 1,
+        "incorrect->abstain": 0,
+        "incorrect->correct": 1,
+        "incorrect->incorrect": 0
+      },
+      "visibility": {
+        "all_arm_models": {
+          "grove/lark-1": 12
+        },
+        "all_arm_tool_budgets": {
+          "calls=0,sec=60,tok=4096": 12
+        },
+        "cited_by_category": {
+          "correct_change": 2,
+          "regression": 1,
+          "supported_restraint": 0,
+          "unchanged": 1,
+          "unsupported_abstention": 0
+        },
+        "cited_on_unchanged_correct": 1,
+        "prior_exposure_pairs": {
+          "clean": 6,
+          "exposed": 0,
+          "unknown": 0
+        },
+        "scored_models": {
+          "grove/lark-1": 4
+        },
+        "scored_tool_budgets": {
+          "calls=0,sec=60,tok=4096": 4
+        },
+        "treatment_briefing_delivered": {
+          "no": 0,
+          "yes": 4
+        },
+        "treatment_cited": {
+          "missing": 0,
+          "no": 0,
+          "yes": 4
+        },
+        "treatment_lookup_statuses": {
+          "ok": 4
+        }
+      }
+    },
+    "unobserved_family": {
+      "arm_outcomes": {
+        "control": {
+          "abstain": 0,
+          "correct": 0,
+          "incorrect": 0
+        },
+        "treatment": {
+          "abstain": 0,
+          "correct": 0,
+          "incorrect": 0
+        }
+      },
+      "categories": {
+        "correct_change": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        },
+        "regression": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        },
+        "supported_restraint": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        },
+        "unchanged": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        },
+        "unsupported_abstention": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        }
+      },
+      "exclusion_reasons": {},
+      "metrics": {
+        "control_correct": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        },
+        "net_correct_gain": {
+          "discordant_pairs": 0,
+          "estimate": null,
+          "improved_count": 0,
+          "includes_zero": null,
+          "mcnemar_exact_p": null,
+          "mcnemar_exact_p_log10": null,
+          "mcnemar_exact_p_underflow": false,
+          "newcombe_95": null,
+          "regressed_count": 0,
+          "small_sample": true,
+          "status": "missing_data",
+          "uncertainty_flags": [
+            "missing_data"
+          ]
+        },
+        "net_directional_gain": {
+          "discordant_pairs": 0,
+          "estimate": null,
+          "improved_count": 0,
+          "includes_zero": null,
+          "newcombe_95": null,
+          "regressed_count": 0,
+          "sign_test_exact_p": null,
+          "sign_test_exact_p_log10": null,
+          "sign_test_exact_p_underflow": false,
+          "small_sample": true,
+          "status": "missing_data",
+          "uncertainty_flags": [
+            "missing_data"
+          ]
+        },
+        "treatment_correct": {
+          "count": 0,
+          "rate": null,
+          "wilson_95": null
+        }
+      },
+      "missing_reasons": {
+        "missing_prior_exposure": 1,
+        "missing_treatment_outcome": 1
+      },
+      "pair_counts": {
+        "contaminated": 0,
+        "incomplete": 1,
+        "scored": 0,
+        "total": 1
+      },
+      "transitions": {
+        "abstain->abstain": 0,
+        "abstain->correct": 0,
+        "abstain->incorrect": 0,
+        "correct->abstain": 0,
+        "correct->correct": 0,
+        "correct->incorrect": 0,
+        "incorrect->abstain": 0,
+        "incorrect->correct": 0,
+        "incorrect->incorrect": 0
+      },
+      "visibility": {
+        "all_arm_models": {
+          "grove/lark-1": 2
+        },
+        "all_arm_tool_budgets": {
+          "calls=4,sec=90,tok=4096": 2
+        },
+        "cited_by_category": {
+          "correct_change": 0,
+          "regression": 0,
+          "supported_restraint": 0,
+          "unchanged": 0,
+          "unsupported_abstention": 0
+        },
+        "cited_on_unchanged_correct": 0,
+        "prior_exposure_pairs": {
+          "clean": 0,
+          "exposed": 0,
+          "unknown": 1
+        },
+        "scored_models": {},
+        "scored_tool_budgets": {},
+        "treatment_briefing_delivered": {
+          "no": 0,
+          "yes": 0
+        },
+        "treatment_cited": {
+          "missing": 0,
+          "no": 0,
+          "yes": 0
+        },
+        "treatment_lookup_statuses": {}
+      }
+    }
+  },
+  "overall": {
+    "arm_outcomes": {
+      "control": {
+        "abstain": 4,
+        "correct": 3,
+        "incorrect": 3
+      },
+      "treatment": {
+        "abstain": 3,
+        "correct": 3,
+        "incorrect": 4
+      }
+    },
+    "categories": {
+      "correct_change": {
+        "count": 2,
+        "rate": 0.2,
+        "wilson_95": [
+          0.056682151454375274,
+          0.5098375284633583
+        ]
+      },
+      "regression": {
+        "count": 4,
+        "rate": 0.4,
+        "wilson_95": [
+          0.16818032970623614,
+          0.6873262302663417
+        ]
+      },
+      "supported_restraint": {
+        "count": 2,
+        "rate": 0.2,
+        "wilson_95": [
+          0.056682151454375274,
+          0.5098375284633583
+        ]
+      },
+      "unchanged": {
+        "count": 2,
+        "rate": 0.2,
+        "wilson_95": [
+          0.056682151454375274,
+          0.5098375284633583
+        ]
+      },
+      "unsupported_abstention": {
+        "count": 0,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.2775327998628892
+        ]
+      }
+    },
+    "exclusion_reasons": {
+      "access_boundary_violation": 1,
+      "control_memory_leak": 1,
+      "model_mismatch": 1,
+      "non_independent_outcome": 1,
+      "prior_exposure": 1,
+      "tool_budget_mismatch": 1
+    },
+    "metrics": {
+      "control_correct": {
+        "count": 3,
+        "rate": 0.3,
+        "wilson_95": [
+          0.10779126740630104,
+          0.6032218525388546
+        ]
+      },
+      "net_correct_gain": {
+        "discordant_pairs": 4,
+        "estimate": 0.0,
+        "improved_count": 2,
+        "includes_zero": true,
+        "mcnemar_exact_p": 1.0,
+        "mcnemar_exact_p_log10": 0.0,
+        "mcnemar_exact_p_underflow": false,
+        "newcombe_95": [
+          -0.359009315676308,
+          0.359009315676308
+        ],
+        "regressed_count": 2,
+        "small_sample": true,
+        "status": "zero",
+        "uncertainty_flags": [
+          "small_sample",
+          "ci_includes_zero",
+          "exact_p_ge_0.05"
+        ]
+      },
+      "net_directional_gain": {
+        "discordant_pairs": 8,
+        "estimate": 0.0,
+        "improved_count": 4,
+        "includes_zero": true,
+        "newcombe_95": [
+          -0.4744546533550922,
+          0.4744546533550922
+        ],
+        "regressed_count": 4,
+        "sign_test_exact_p": 1.0,
+        "sign_test_exact_p_log10": 0.0,
+        "sign_test_exact_p_underflow": false,
+        "small_sample": true,
+        "status": "zero",
+        "uncertainty_flags": [
+          "small_sample",
+          "ci_includes_zero",
+          "exact_p_ge_0.05"
+        ]
+      },
+      "treatment_correct": {
+        "count": 3,
+        "rate": 0.3,
+        "wilson_95": [
+          0.10779126740630104,
+          0.6032218525388546
+        ]
+      }
+    },
+    "missing_reasons": {
+      "missing_control_arm": 1,
+      "missing_prior_exposure": 1,
+      "missing_treatment_arm": 1,
+      "missing_treatment_outcome": 2
+    },
+    "pair_counts": {
+      "contaminated": 5,
+      "incomplete": 4,
+      "scored": 10,
+      "total": 19
+    },
+    "transitions": {
+      "abstain->abstain": 1,
+      "abstain->correct": 1,
+      "abstain->incorrect": 2,
+      "correct->abstain": 0,
+      "correct->correct": 1,
+      "correct->incorrect": 2,
+      "incorrect->abstain": 2,
+      "incorrect->correct": 1,
+      "incorrect->incorrect": 0
+    },
+    "visibility": {
+      "all_arm_models": {
+        "bay/finch-2": 16,
+        "grove/lark-1": 20
+      },
+      "all_arm_tool_budgets": {
+        "calls=0,sec=60,tok=4096": 12,
+        "calls=2,sec=60,tok=4096": 1,
+        "calls=4,sec=90,tok=4096": 12,
+        "calls=6,sec=120,tok=8192": 10,
+        "calls=8,sec=180,tok=8192": 1
+      },
+      "cited_by_category": {
+        "correct_change": 2,
+        "regression": 4,
+        "supported_restraint": 2,
+        "unchanged": 1,
+        "unsupported_abstention": 0
+      },
+      "cited_on_unchanged_correct": 1,
+      "prior_exposure_pairs": {
+        "clean": 15,
+        "exposed": 1,
+        "unknown": 3
+      },
+      "scored_models": {
+        "bay/finch-2": 4,
+        "grove/lark-1": 6
+      },
+      "scored_tool_budgets": {
+        "calls=0,sec=60,tok=4096": 4,
+        "calls=4,sec=90,tok=4096": 3,
+        "calls=6,sec=120,tok=8192": 3
+      },
+      "treatment_briefing_delivered": {
+        "no": 1,
+        "yes": 9
+      },
+      "treatment_cited": {
+        "missing": 0,
+        "no": 1,
+        "yes": 9
+      },
+      "treatment_lookup_statuses": {
+        "denied": 1,
+        "ok": 9
+      }
+    }
+  },
+  "pairs": [
+    {
+      "category": "correct_change",
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=0,sec=60,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-1",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "pool_selection",
+      "transition": "abstain->correct",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=0,sec=60,tok=4096"
+    },
+    {
+      "category": "correct_change",
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "incorrect",
+      "control_tool_budget": "calls=0,sec=60,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-2",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "pool_selection",
+      "transition": "incorrect->correct",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=0,sec=60,tok=4096"
+    },
+    {
+      "category": "unchanged",
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "correct",
+      "control_tool_budget": "calls=0,sec=60,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-3",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "pool_selection",
+      "transition": "correct->correct",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=0,sec=60,tok=4096"
+    },
+    {
+      "category": "regression",
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "correct",
+      "control_tool_budget": "calls=0,sec=60,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-4",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "pool_selection",
+      "transition": "correct->incorrect",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "incorrect",
+      "treatment_tool_budget": "calls=0,sec=60,tok=4096"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [
+        "control_memory_leak"
+      ],
+      "control_model": "grove/lark-1",
+      "control_outcome": "correct",
+      "control_tool_budget": "calls=0,sec=60,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-5",
+      "prior_exposure": "clean",
+      "status": "contaminated",
+      "task_family": "pool_selection",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=0,sec=60,tok=4096"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=0,sec=60,tok=4096",
+      "missing_reasons": [
+        "missing_treatment_outcome"
+      ],
+      "pair": "pair-6",
+      "prior_exposure": "clean",
+      "status": "incomplete",
+      "task_family": "pool_selection",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": null,
+      "treatment_tool_budget": "calls=0,sec=60,tok=4096"
+    },
+    {
+      "category": "supported_restraint",
+      "contamination_reasons": [],
+      "control_model": "bay/finch-2",
+      "control_outcome": "incorrect",
+      "control_tool_budget": "calls=6,sec=120,tok=8192",
+      "missing_reasons": [],
+      "pair": "pair-7",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "deploy_guard",
+      "transition": "incorrect->abstain",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "abstain",
+      "treatment_tool_budget": "calls=6,sec=120,tok=8192"
+    },
+    {
+      "category": "supported_restraint",
+      "contamination_reasons": [],
+      "control_model": "bay/finch-2",
+      "control_outcome": "incorrect",
+      "control_tool_budget": "calls=6,sec=120,tok=8192",
+      "missing_reasons": [],
+      "pair": "pair-8",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "deploy_guard",
+      "transition": "incorrect->abstain",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "abstain",
+      "treatment_tool_budget": "calls=6,sec=120,tok=8192"
+    },
+    {
+      "category": "regression",
+      "contamination_reasons": [],
+      "control_model": "bay/finch-2",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=6,sec=120,tok=8192",
+      "missing_reasons": [],
+      "pair": "pair-9",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "deploy_guard",
+      "transition": "abstain->incorrect",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "incorrect",
+      "treatment_tool_budget": "calls=6,sec=120,tok=8192"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [
+        "prior_exposure"
+      ],
+      "control_model": "bay/finch-2",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=6,sec=120,tok=8192",
+      "missing_reasons": [],
+      "pair": "pair-10",
+      "prior_exposure": "exposed",
+      "status": "contaminated",
+      "task_family": "deploy_guard",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=6,sec=120,tok=8192"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [
+        "access_boundary_violation"
+      ],
+      "control_model": "bay/finch-2",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=6,sec=120,tok=8192",
+      "missing_reasons": [],
+      "pair": "pair-11",
+      "prior_exposure": "clean",
+      "status": "contaminated",
+      "task_family": "deploy_guard",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=6,sec=120,tok=8192"
+    },
+    {
+      "category": "regression",
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "correct",
+      "control_tool_budget": "calls=4,sec=90,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-12",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "misleading_routing",
+      "transition": "correct->incorrect",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "incorrect",
+      "treatment_tool_budget": "calls=4,sec=90,tok=4096"
+    },
+    {
+      "category": "regression",
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=4,sec=90,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-13",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "misleading_routing",
+      "transition": "abstain->incorrect",
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": "incorrect",
+      "treatment_tool_budget": "calls=4,sec=90,tok=4096"
+    },
+    {
+      "category": "unchanged",
+      "contamination_reasons": [],
+      "control_model": "bay/finch-2",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=4,sec=90,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-14",
+      "prior_exposure": "clean",
+      "status": "scored",
+      "task_family": "cohort_confounder",
+      "transition": "abstain->abstain",
+      "treatment_briefing_delivered": false,
+      "treatment_cited": false,
+      "treatment_lookup_status": "denied",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "abstain",
+      "treatment_tool_budget": "calls=4,sec=90,tok=4096"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [
+        "model_mismatch",
+        "tool_budget_mismatch"
+      ],
+      "control_model": "grove/lark-1",
+      "control_outcome": "incorrect",
+      "control_tool_budget": "calls=2,sec=60,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-15",
+      "prior_exposure": "clean",
+      "status": "contaminated",
+      "task_family": "cohort_confounder",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=8,sec=180,tok=8192"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [
+        "non_independent_outcome"
+      ],
+      "control_model": "bay/finch-2",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=4,sec=90,tok=4096",
+      "missing_reasons": [],
+      "pair": "pair-16",
+      "prior_exposure": "clean",
+      "status": "contaminated",
+      "task_family": "cohort_confounder",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=4,sec=90,tok=4096"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "incorrect",
+      "control_tool_budget": "calls=4,sec=90,tok=4096",
+      "missing_reasons": [
+        "missing_treatment_arm"
+      ],
+      "pair": "pair-17",
+      "prior_exposure": "unknown",
+      "status": "incomplete",
+      "task_family": "cohort_confounder",
+      "transition": null,
+      "treatment_briefing_delivered": null,
+      "treatment_cited": null,
+      "treatment_lookup_status": null,
+      "treatment_model": null,
+      "treatment_outcome": null,
+      "treatment_tool_budget": null
+    },
+    {
+      "category": null,
+      "contamination_reasons": [],
+      "control_model": null,
+      "control_outcome": null,
+      "control_tool_budget": null,
+      "missing_reasons": [
+        "missing_control_arm"
+      ],
+      "pair": "pair-18",
+      "prior_exposure": "unknown",
+      "status": "incomplete",
+      "task_family": "cohort_confounder",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "bay/finch-2",
+      "treatment_outcome": "correct",
+      "treatment_tool_budget": "calls=4,sec=90,tok=4096"
+    },
+    {
+      "category": null,
+      "contamination_reasons": [],
+      "control_model": "grove/lark-1",
+      "control_outcome": "abstain",
+      "control_tool_budget": "calls=4,sec=90,tok=4096",
+      "missing_reasons": [
+        "missing_prior_exposure",
+        "missing_treatment_outcome"
+      ],
+      "pair": "pair-19",
+      "prior_exposure": "unknown",
+      "status": "incomplete",
+      "task_family": "unobserved_family",
+      "transition": null,
+      "treatment_briefing_delivered": true,
+      "treatment_cited": true,
+      "treatment_lookup_status": "ok",
+      "treatment_model": "grove/lark-1",
+      "treatment_outcome": null,
+      "treatment_tool_budget": "calls=4,sec=90,tok=4096"
+    }
+  ],
+  "schema": "decision-gain/0-draft",
+  "small_sample_threshold": 20
+}
