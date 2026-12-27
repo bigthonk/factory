@@ -127,7 +127,12 @@ dispatcher still needs its own authorized executor inputs. After private
 reconciliation, `read_access()` must independently check the authenticated
 recipient's destination grant, policy and readable sources. Return `None`
 for unknown access. Sample the same trusted clock again at release.
-Here is one synthetic read at tick 11 with restored access.
+If either callback raises an exception, the dispatcher withholds the
+reference and keeps the verified history.
+
+This synthetic read at tick 11 uses restored access. Reuse the executor
+`approval`, `fixture`, `report` and `history` from the original run.
+The separate release approval travels inside `prepared`.
 
 ```python
 def read_access():
@@ -139,11 +144,12 @@ response = deliver(OFFER, current=SOURCES, approval=approval, fixture=fixture,
 ```
 
 Send only `response`. The [delivery tests](test_recovery.py) count synthetic
-CLI launches and compare the full JSON bytes after a verified rebuild.
+CLI launches and compare `json.dumps(response).encode()` with the expected
+bytes after a verified rebuild.
 
 | Stage | Recipient output | Additional commands | Private history |
 | --- | --- | ---: | --- |
-| Cleanup interrupted | None | 8 | outage |
+| Cleanup interrupted | No response sent | 8 | outage |
 | Atlas revoked before recovery | `{"status": "withheld"}` | 0 | outage, supported |
 | Atlas restored | `{"status": "released", "result_ref": "record-1"}` | 0 | outage, supported |
 

@@ -118,6 +118,7 @@ def deliver(offer, *, current, approval, fixture, report, receipt, history,
     try:
         access = read_access()
         now = clock()
-    except OSError:
+    except Exception:
+        # Neither callback has a fixed error type. Keep failure details private.
         return release(None)
     return release(record, approval=original, current=access, now=now)

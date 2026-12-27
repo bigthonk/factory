@@ -147,7 +147,12 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.recipient(WITHHELD, replace(self.access, **change))
         self.recipient(WITHHELD, None)
-        self.recipient(WITHHELD, None, read_access=Mock(side_effect=TimeoutError))
+        for name, error in (("read_access", TimeoutError), ("read_access", RuntimeError),
+                            ("clock", ValueError), ("clock", TypeError)):
+            with self.subTest(callback=name, error=error):
+                failed = Mock(side_effect=error("private diagnostic"))
+                self.recipient(WITHHELD, self.access, **{name: failed})
+                failed.assert_called_once_with()
         self.recipient(WITHHELD, self.access, clock=None)
         self.recipient(WITHHELD, replace(self.access, observed_at=15, expires_at=16), tick=15)
         original = self.receipt.original
