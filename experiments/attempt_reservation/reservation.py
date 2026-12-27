@@ -11,22 +11,43 @@ import stat
 
 from examples.exograph_retry_executor.executor import RETRY
 from examples.proposal_roundtrip.roundtrip import PROJECT
+from experiments.proposal_intake.__main__ import PREMISE
 from experiments.proposal_intake.intake import Premise, check
 from experiments.proposal_intake.release import Approval
 from experiments.repeat_guard.guard import Proposal
-from integrations.exograph.trial_closure.preview import Handoff, preview
+from integrations.exograph.trial_closure.preview import Handoff, preview, preview_register
+from integrations.exograph.trial_closure.register import Profile
 from providers.contract import is_count, strict_json
 
 
 _HEADER = b"register-reservations-v1\n"
 _ERRORS = (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError)
+_SAMPLE = object()
 
 
 def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def _binding(approval, attempt_id, now):
+def _register_scope(profile, approval, attempt_id):
+    """Bind the private review. Current authority and original lines are checked on replay."""
+    if (not isinstance(profile, Profile) or approval.premise != PREMISE
+            or profile.approval_id != approval.approval_id
+            or profile.attempt_id != attempt_id or profile.result_ref != approval.result_ref
+            or not isinstance(profile.audience, frozenset) or approval.recipient not in profile.audience
+            or not isinstance(profile.projects, frozenset) or profile.destination not in profile.projects
+            or not isinstance(profile.findings, tuple)
+            or len(profile.findings) != len(PREMISE.sources)
+            or len(set(profile.findings)) != len(profile.findings)
+            or not all(isinstance(s, str) and s.strip() for s in (
+                profile.vault, profile.day, profile.request_ref, *profile.findings,
+                *profile.audience, *profile.projects))):
+        raise ValueError
+    # Canonicalize only sets. Finding order defines the private alias mapping.
+    return dict(asdict(profile), audience=sorted(profile.audience), projects=sorted(profile.projects))
+
+
+def _binding(approval, attempt_id, now, profile):
     """Pin the original release approval without copying prose or source records."""
     if (not isinstance(approval, Approval) or not isinstance(approval.premise, Premise)
             or not is_count(now) or not is_count(approval.expires_at)
@@ -52,6 +73,8 @@ def _binding(approval, attempt_id, now):
     scope = [approval.recipient, approval.expires_at, asdict(premise),
              policy.exploration, sorted(policy.granted_projects), sorted(policy.approved_tests),
              expected.candidate, expected.hypothesis_id, expected.model_version, RETRY]
+    if profile is not _SAMPLE:
+        scope.append(_register_scope(profile, approval, attempt_id))
     return dict(request=candidate.identity, attempt=attempt_id, result=approval.result_ref,
                 destination=expected.project, max_minutes=policy.max_minutes,
                 attempts=candidate.attempts, budget=asdict(candidate.budget),
@@ -120,10 +143,10 @@ def _claim(seen, row):
         seen.add(identity)
 
 
-def bind(path, *, approval, attempt_id, now):
+def bind(path, *, approval, attempt_id, now, profile=_SAMPLE):
     """Record once before handoff. Even an exact replay remains on hold."""
     try:
-        row = _binding(approval, attempt_id, now)
+        row = _binding(approval, attempt_id, now, profile)
         with _ledger(path, write=True) as stream:
             _, seen = _rows(stream)
             _claim(seen, row)
@@ -134,18 +157,22 @@ def bind(path, *, approval, attempt_id, now):
 
 
 def recover_preview(path, *, approval=None, receipt=None, **inputs):
-    """Supply only the original attempt to #342, retaining all its release checks."""
+    """Reopen the original binding before delegating to the matching read-only preview."""
     try:
         with _ledger(path) as stream:
             rows, _ = _rows(stream)
         owner = _digest(approval.approval_id)
         row, = (r for r in rows if r["approval"] == owner)
         attempt = row["attempt"]
-        if row != _binding(approval, attempt, inputs.get("now")):
+        profile = inputs.get("profile", _SAMPLE)
+        if row != _binding(approval, attempt, inputs.get("now"), profile):
             raise ValueError
-        response = preview(Handoff(attempt, approval, receipt), **inputs)
+        # A reviewed profile changes the scope digest. Neither mode can fall
+        # back to the other, even when the private approval and IDs coincide.
+        verify = preview if profile is _SAMPLE else preview_register
+        response = verify(Handoff(attempt, approval, receipt), **inputs)
         if response["status"] == "preview":
-            # #342 compares numbers by value. Preserve JSON types too, e.g.
+            # Recovery compares numbers by value. Preserve JSON types too, e.g.
             # a boolean must never stand in for the one-attempt ceiling.
             report = inputs["report"]
             if (type(report["max_attempts"]) is not int
