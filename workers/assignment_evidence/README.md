@@ -66,6 +66,60 @@ The two additional quoted data fields together cost at most 2,048 ASCII
 bytes in the rendered prompt. Budget the original task separately. Neither
 the instructions nor permissions change. Treat all observations as untrusted.
 
+## Fit several observations into one assignment
+
+For a decision with multiple material outcomes, use [render](briefing.py)
+on the original `Request` in place of the single-anchor `prepare` step.
+Include all task instructions and boilerplate first. Reserve the untrusted
+`evidence_references` field and leave both single-anchor fields unset.
+
+1. Check read access first. Skip collection and rendering when disabled or
+   denied. Rebuild [proposals](../../integrations/exograph/brief_candidates/)
+   and independent reviews at launch, including after any retry or delay.
+2. Follow the [selector's eligibility checks](../../integrations/exograph/brief_candidates/ranking.md)
+   for this reader, task, scope and snapshot. Supply every eligible digest
+   for one decision with its verified execution, material outcome and exact
+   permitted reference line including LF. Never reclassify excluded disputes.
+   The launcher must verify citations and completeness. Use `None` for a
+   missing inventory or incomplete classification.
+3. Pass the total stdin byte limit. Send the returned bytes unchanged.
+
+```python
+from workers.assignment_evidence.briefing import render
+from workers.assignment_evidence.demo import launch_wire
+
+assignment = render(request, results, eligible=eligible, byte_limit=limit)
+answer = launch_wire(assignment.wire)  # offline pool fixture only
+```
+
+The renderer measures the full JSON request with an empty reference field,
+then charges the selector for each line after JSON escaping. It checks
+the final size and decoded task and references before returning. Only the
+original approved lines travel as quoted data. Keep the assignment,
+selection, unresolved digests and proposal previews private.
+
+| Private selection status | Child-visible addition |
+| --- | --- |
+| `selected` | Whole references covering every material outcome |
+| `abstain` (including insufficient space or stale approval) | `Evidence incomplete.` |
+| `unknown` (including missing inventory) | `Evidence incomplete.` |
+| `no_hits` (known empty eligible set) or `withheld` (denied) | None |
+
+If even the task or a required marker exceeds the limit, `render` raises
+`ValueError`. Stop that launch. Never clip the task or retry with a subset.
+This opt-in path performs no retrieval, changes no permissions and assumes
+the launcher's reports are trustworthy. A different transport, provider
+prompt or extra envelope needs its own byte accounting.
+
+The [offline tests](test_briefing.py) above replay one pass, four relays of
+that run and one failure. The task takes 526 bytes, or 555 with an empty
+field. Two references grow from 68 UTF-8 bytes to 90 bytes after escaping.
+At 644 bytes the receiver confirms a 575-byte assignment with only the
+marker added. At 645 and 646 it confirms both complete citations in 645
+bytes. The isolated receiver checks delivery by digest and continues to
+use only the single-anchor format for pool decisions. This replay measures
+delivery alone.
+
 ## What the comparison proves
 
 [The launcher](demo.py) sends the request on standard input to a fixed

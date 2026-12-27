@@ -1,7 +1,7 @@
 """Bind a clean preflight anchor to an independently reviewed assignment."""
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Optional
 
 from integrations.exograph.client.model import Document, ProtocolError
@@ -12,6 +12,11 @@ from providers.contract import Request, strict_json
 
 MAX_ADDED_BYTES = 2048
 MAX_NOTE_CHARS = 65536
+
+
+def serialize(request: Request) -> bytes:
+    """The complete assignment consumed on the fixture receiver's stdin."""
+    return json.dumps(asdict(request), default=sorted).encode("ascii")
 
 
 @dataclass(frozen=True, repr=False)
