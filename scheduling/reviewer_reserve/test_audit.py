@@ -148,6 +148,51 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(result[policy]["admitted"], {})
             self.assertEqual(result[policy]["builds"][0]["gate_reason"], "host_pressure")
 
+    def test_blocked_descendant_without_handoff_still_affects_ranking(self):
+        queue = self.snapshot["dispatcher"]
+        queue["capacity"] = 1
+        child = "demo/orchard#2"
+        queue["tasks"].append(dict(issue=child, priority=1, requires=[SECOND], reads=[],
+                                   writes=[child], estimate=1))
+        self.evidence["queue"][child] = "approved"
+        self.assertEqual(audit(self.data)["both"], [SECOND])
+
+    def test_failed_claim_does_not_earn_downstream_credit(self):
+        queue = self.snapshot["dispatcher"]
+        failed, child = "demo/orchard#2", "demo/orchard#3"
+        queue["claims"].append(dict(issue=failed, reads=[], writes=[failed]))
+        for issue, deps in ((failed, []), (child, [SECOND, failed])):
+            queue["tasks"].append(dict(issue=issue, priority=1, requires=deps,
+                                       reads=[], writes=[issue], estimate=1))
+            self.evidence["builds"][issue] = handoff("build", issue, "codex")
+        self.evidence["queue"].update({failed: "failed", child: "approved"})
+        self.assertEqual(audit(self.data)["both"], [FIRST])
+
+    def test_unbuildable_waiter_keeps_its_path_hold(self):
+        first, second = self.snapshot["dispatcher"]["tasks"]
+        first.update(waited=4, writes=["shared"])
+        second.update(writes=["shared"])
+        del self.evidence["builds"][FIRST]
+        report = audit(self.data)
+        for policy in ("reserve", "unlock"):
+            self.assertEqual(report[policy]["admitted"], {})
+            blocked, held = report[policy]["deferred"]
+            self.assertEqual(blocked["reasons"][0]["code"], "build_unknown")
+            self.assertEqual(held["reasons"][0]["code"], "held_for_waiting_task")
+
+    def test_stale_snapshot_keeps_reserve_deferral_reasons(self):
+        self.evidence["observed"] = 4
+        deferred = audit(self.data)["reserve"]["deferred"]
+        self.assertEqual([r["issue"] for r in deferred], [FIRST, SECOND])
+        self.assertEqual([r["reasons"][0]["code"] for r in deferred], ["snapshot_unknown"] * 2)
+
+    def test_no_reservation_cannot_attribute_refusals_or_delay(self):
+        self.evidence["reviews"][FIRST]["eligible"][0].update(
+            route="claude-metered", access="metered_api")
+        row = audit(self.data)["reserve"]["admitted"][FIRST]
+        self.assertFalse(row["completed"])
+        self.assertEqual([r["reason"] for r in row["invalidations"]], ["no_authorized_reviewer"])
+
     def test_unknown_idle_and_no_double_counting_one_idle_seat(self):
         self.data["idle"] = {}
         self.assertIsNone(audit(self.data)["reserve"]["metrics"]["stranded_minutes"])

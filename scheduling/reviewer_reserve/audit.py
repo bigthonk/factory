@@ -8,6 +8,41 @@ from .planner import plan
 from .snapshot import capacity, fields, label, rows
 
 
+class _BuildOnly(Evidence):
+    """Use Unlock's ownership, aging and placement rules before Reserve."""
+
+    def refusal(self, issue):
+        reason = super().refusal(issue)
+        if reason and reason["code"] in (
+            "review_unknown", "review_denied", "author_excluded", "review_busy"
+        ):
+            return None
+        return reason
+
+    def proposals(self, queue, tasks, claims, ranking):
+        # Encode Unlock's full order for the dispatcher, including blocked
+        # descendants and potential path holders without build handoffs.
+        patience = queue.get("patience", dispatch.PATIENCE)
+        positions = {i: n for n, i in enumerate(ranking)}
+        promotions = {i: t["waited"] // patience for i, t in tasks.items()}
+        ranked = self.with_ownership(queue)
+        ranked["tasks"] = [
+            dict(t, priority=positions[t["issue"]] + promotions[t["issue"]])
+            for t in queue["tasks"]
+        ]
+        # place() debits a review counter for every proposal. This pass
+        # limits only builds, even for a missing reviewer. Discard these
+        # counters and check actual windows separately after the gate.
+        self.free = dict.fromkeys((*PROVIDERS, None), len(tasks))
+        slots = max(0, queue["capacity"] - len(claims))
+        result = self.place(ranked, tasks, patience, slots)
+        for row in result["deferred"]:
+            issue = row["issue"]
+            priority = tasks[issue]["priority"]
+            row.update(priority=priority, effective_priority=max(0, priority - promotions[issue]))
+        return result
+
+
 def _remaining(free, preview):
     """Deduct one turn and worker per admitted start, including existing reviews."""
     left = free.copy()
@@ -40,18 +75,8 @@ def _proposals(snapshot):
     # Unlock assumes capacity is net of other commitments. Do not give it
     # workers already needed by the reserve planner's existing queue.
     review = dict(source, free=_remaining(free, current))
-    evidence = Evidence(review, now, tasks)
     aware = unlock.plan(queue, minute=now, review=review)
-
-    # The reserve planner takes ready dispatcher proposals. Retain PR path
-    # ownership without charging PRs as workers, just as Unlock does.
-    owned = evidence.with_ownership(queue)
-    eligible = [task for task in queue["tasks"] if evidence.approved(task["issue"])
-                and evidence.builds[task["issue"]][0]]
-    owned = dict(owned, tasks=eligible,
-                 capacity=queue["capacity"] + len(owned["claims"]) - len(claims))
-    baseline = unlock.plan(owned)
-    fresh = evidence.age is not None and 0 <= evidence.age <= 5
+    baseline = _BuildOnly(review, now, tasks).proposals(queue, tasks, claims, aware["ranking"])
 
     def preview(assigned):
         builds = []
@@ -84,8 +109,7 @@ def _proposals(snapshot):
                                    coverage=reason or "reserved")
         return dict(admitted=admitted, builds=result["builds"], waiting=result["reviews"])
 
-    reserve = preview(baseline["assigned"] if fresh else [])
-    reserve["snapshot_unknown"] = not fresh
+    reserve = preview(baseline["assigned"])
     reserve["deferred"] = baseline["deferred"]
     checked = preview(aware["assigned"])
     checked.update(recommended=aware["assigned"], deferred=aware["deferred"])
@@ -134,9 +158,7 @@ def _outcome(trace, pair, end, limit):
         return dict(ready=None, start=None, complete=None, actual=None, completed=None,
                     wait=None, on_time=None, invalidations=[])
     ready, start, actual = trace["ready"], trace["start"], trace["actual"]
-    invalid = list(trace["refusals"])
-    if pair["reviewer"]:
-        invalid = [r for r in invalid if r["provider"] == pair["reviewer"]]
+    invalid = [r for r in trace["refusals"] if r["provider"] == pair["reviewer"]]
     # A missing quota reading at assignment does not erase later service
     # by a known authorized reviewer. Missing authorization still cannot qualify.
     unknown = pair["coverage"] == "review_unknown" and pair["reviewer"] is None
@@ -145,7 +167,8 @@ def _outcome(trace, pair, end, limit):
     if not independent:
         invalid.append(dict(minute=start, provider=actual, reason="independence"))
     elif actual and not matched and not unknown:
-        invalid.append(dict(minute=start, provider=actual, reason="different_reviewer"))
+        reason = "different_reviewer" if pair["reviewer"] else "no_authorized_reviewer"
+        invalid.append(dict(minute=start, provider=actual, reason=reason))
 
     # A later return is useful evidence even when the deadline was missed.
     wait = (start if matched else end) - ready
@@ -155,7 +178,7 @@ def _outcome(trace, pair, end, limit):
             on_time = wait <= limit
         elif end >= ready + limit or actual:
             on_time = False
-        if wait > limit or (not matched and end >= ready + limit):
+        if pair["reviewer"] and (wait > limit or (not matched and end >= ready + limit)):
             invalid.append(dict(minute=ready + limit, provider=pair["reviewer"], reason="delay"))
     return dict(ready=ready, start=start, complete=trace["complete"], actual=actual,
                 completed=None if unknown else matched and trace["complete"] is not None,

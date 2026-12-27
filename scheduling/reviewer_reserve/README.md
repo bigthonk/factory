@@ -161,10 +161,11 @@ observation provenance. No event grants access or triggers a fallback.
   Reserve. It derives Unlock's `free` from the same windows after accounting
   for existing review assignments. Supply disjoint build and future review
   pools as required by Unlock. A stale, future or undated export stops builds.
-- Reserve takes approved, authorized build proposals from the ordinary
-  Unlock ranking with PR ownership folded into claims. The other pass uses
-  review-aware Unlock. Inspect `unlock.recommended` before the common Reserve
-  pressure and capacity checks and `builds` for gate decisions. Neither pass
+- Both passes use the full review-aware Unlock ranking, ownership, path
+  holds and build checks. Reserve defers consideration of future review
+  coverage until after build placement. Inspect `unlock.recommended` before
+  the common Reserve pressure and capacity checks and `builds` for gate
+  decisions. Neither pass
   backfills after gate rejection. The comparison lists admitted IDs in
   `both`, `reserve_only` and `unlock_only`. Each pass checks simultaneous
   coverage in admission order after deducting builds and waiting reviews.
