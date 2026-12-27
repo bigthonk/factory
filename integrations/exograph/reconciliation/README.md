@@ -105,6 +105,61 @@ serial append-only history and an intact in-memory attempt. It cannot distinguis
 another session reusing the same author and markers. It does not exercise a
 restart, real transport loss, concurrent writers, hosted access or the launcher.
 
+### Explain a hold privately
+
+In step 3, keep the result of the **one** recovery and inspect the same client
+in memory. On a capture or initial send failure, stop there and call only
+`client.explain()`. The offline test command above exercises both paths.
+
+```python
+result = client.recover()
+decision = result.decision
+detail = client.explain()
+```
+
+Use `result.worker`, `result.cli` and `result.exact_match` to see what the clients
+reported. Only `decision` controls the workflow. The frozen explanation uses
+fixed labels and makes no calls. Keep it with the authorized reviewer. It
+describes the latest check on this serial client, expires with the workflow
+and is omitted from the command output. Do not publish the client, request,
+exception, baseline or decision object.
+
+For the identical unmarked copy, the CLI matches the new write exactly but
+the worker holds. The explanation records `scope=matched` for the checked
+caller and destination, `condition=changed` for the checksum against capture,
+`occurrence=repeated_line_id` for one new write sharing a prior citation,
+and `attribution=unmarked`. The `reason` is `missing_markers`. The minimum
+missing evidence (`needed=attempt_and_evidence_for_write`) would bind the
+approved attempt and evidence to that specific write. Another copy of the
+text cannot establish that link.
+
+| Observation | What the reviewer still needs |
+| --- | --- |
+| Two new writes with the same markers (`ambiguous_writes`) | Independent evidence binding the attempt to a unique write. Picking either CLI match leaves the hold in place. |
+| `scope_changed` or `prefix_changed` | Confirmation of the original scope or an intact sequence of prior writes, respectively. |
+| `read_unavailable` at capture or recovery | A complete authorized read for the original caller. |
+| `cli_unavailable` or `invalid_cli_answer` | A usable CLI check. The command failed to return, or it returned invalid output or an unexpected exit status, respectively. |
+| `cli_unresolved` or `condition_disagreement` | A conclusive check or observations of the same condition, respectively. |
+| `incomplete_match` or `occurrence_mismatch` | A complete CLI occurrence or agreement on the same new line and write, respectively. |
+| `capability_unavailable` | Confirmation that the CLI supports both capture and check. |
+| `access_unconfirmed` | Usable status for the original caller. This applies during capture and recovery alike. |
+| `access_denied` at capture or `access_lost` on recheck | The original caller's grants. A grant list explicitly excludes the required vault. Stop without an alternate reader. |
+| `markers_already_present` at capture | Evidence explaining the prior use of these markers. |
+| `cli_capture_unconfirmed` | A successful CLI capture result. A file left behind by a failed command is insufficient. |
+| `baseline_unavailable` or `stale_baseline` | The original private file. It was missing or unusable, or it differed from the captured baseline. |
+
+Capture and send are single-use after interruption. `recapture_blocked` and
+`resend_blocked` refer to the original delivery. Neither call can establish
+its outcome. Do not recapture after sending, as this invalidates the trial.
+
+`unknown` means the check lacks usable evidence. Only a complete authorized
+read can show `none_new` or `unchanged`. A failed scope recheck discards the
+read details. When the CLI cannot confirm an unmarked write, `reason` describes
+the CLI gap and `attribution` still records `unmarked`. Both gaps matter.
+`needed` names one missing observation, which may be impossible
+to fill in this trial. It grants no permission to retry or override a hold.
+On agreement it is `None`, even when a retry would still require approval.
+
 ## Give a new worker the approved handoffs
 
 [worker_read](../worker_read/README.md) reads a note of its own that no writer fills yet. This reader takes the same task and returns the same fields, but reads the records that [worker_write](../worker_write/README.md) saved.

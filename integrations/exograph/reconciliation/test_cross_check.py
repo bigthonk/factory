@@ -140,6 +140,18 @@ class CrossCheckTests(unittest.TestCase):
         self.assertEqual(self.client.capture(), "captured")
         self.assertEqual(self.client.send_once(), "review")
 
+    def assertExplanation(self, expected):
+        calls = len(self.cli.calls)
+        self.assertEqual(self.client.explain(), expected)
+        self.assertEqual(self.client.explain(), expected)
+        self.assertEqual(len(self.cli.calls), calls)
+
+    def check_recovery(self, result, explanation):
+        sends = self.client.sends, len(self.cli.sent)
+        self.assertEqual(self.client.recover(), result)
+        self.assertExplanation(explanation)
+        self.assertEqual((self.client.sends, len(self.cli.sent)), sends)
+
     def test_disposable_trial_counts_physical_records_and_rebuilt_citations(self):
         for case, count, ids in [("prior_identical", 2, 1), ("lost_reply", 2, 2),
                                  ("dropped", 1, 1)]:
@@ -161,27 +173,71 @@ class CrossCheckTests(unittest.TestCase):
                          dict(case="lost_reply", decision="hold", cli="unavailable", sends=0))
         self.assertEqual(self.client.capture(), "hold")
         self.assertEqual(self.client.send_once(), "hold")
+        self.check_recovery(adapter.Result(), adapter.Explanation(
+            "capability_unavailable", "capture_and_check_support"))
         self.assertFalse(any(argv[1] == "call" for argv, _ in self.cli.calls))
 
     def test_capture_must_succeed_and_keep_private_file(self):
         self.assertEqual(self.client.send_once(), "hold")
         self.cli.capture = (1, b'{"status":"captured"}')
         self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("cli_capture_unconfirmed", "successful_cli_capture"))
         self.assertTrue(self.cli.before.exists())
         self.assertEqual(self.client.send_once(), "hold")
         self.assertEqual(self.client.recover().decision, adapter.HOLD)
         self.assertEqual(self.cli.sent, [])
 
+    def test_capture_distinguishes_missing_grant_status_from_denial(self):
+        for key in ("vaults", "write_vaults"):
+            with self.subTest(key=key):
+                grants = self.cli.server.pop(key)
+                self.assertEqual(self.client.capture(), "hold")
+                self.assertExplanation(adapter.Explanation("access_unconfirmed", "same_caller_access"))
+                self.cli.server[key] = []
+                self.assertEqual(self.client.capture(), "hold")
+                self.assertExplanation(adapter.Explanation("access_denied", "same_caller_access"))
+                self.cli.server[key] = grants
+        self.assertFalse(any(argv[2] == "capture" or "read" in argv for argv, _ in self.cli.calls))
+        self.assertEqual(self.cli.sent, [])
+
+    def test_capture_distinguishes_worker_read_markers_and_private_file(self):
+        self.cli.change = lambda page: page.update(truncated=True)
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("read_unavailable", "complete_authorized_read"))
+        self.cli.change = lambda page: None
+        self.cli.values.append(adapter.MARKED)
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("markers_already_present", "prior_attempt_binding"))
+        self.cli.values.pop()
+        self.cli.before.touch()
+        self.cli.before.chmod(0o644)
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("baseline_unavailable", "original_private_baseline"))
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertEqual(self.cli.sent, [])
+
+    def test_repeated_send_and_capture_cannot_replace_the_original_baseline(self):
+        self.interrupt()
+        self.cli.calls.clear()
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertExplanation(adapter.Explanation("resend_blocked", "original_delivery_outcome"))
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("recapture_blocked", "original_delivery_outcome"))
+        self.assertEqual(self.cli.calls, [])
+        self.assertEqual(len(self.cli.sent), 1)
+
     def test_changed_baseline_blocks_initial_send(self):
         self.assertEqual(self.client.capture(), "captured")
         self.cli.before.write_bytes(b"replacement")
         self.assertEqual(self.client.send_once(), "hold")
+        self.assertExplanation(adapter.Explanation("stale_baseline", "original_private_baseline"))
         self.assertEqual(self.cli.sent, [])
 
     def test_lost_response_exact_scope_and_request_no_second_send(self):
         self.interrupt()
-        self.assertEqual(self.client.recover(), adapter.Result(
-            "already_recorded", "matched", Decision("already_recorded"), True))
+        self.check_recovery(
+            adapter.Result("already_recorded", "matched", Decision("already_recorded"), True),
+            adapter.Explanation("agreement", None, "matched", "one_marked", "one_new", "changed"))
         self.assertEqual(self.client.send_once(), "hold")
         self.assertEqual(len(self.cli.sent), 1)
         operations = []
@@ -206,46 +262,162 @@ class CrossCheckTests(unittest.TestCase):
         self.interrupt("prior_identical")
         self.assertEqual(self.cli.match(0)["line_id"], self.cli.match()["line_id"])
         self.assertNotEqual(self.cli.match(0)["write_id"], self.cli.match()["write_id"])
-        self.assertEqual(self.client.recover(), adapter.Result("hold", "matched", adapter.HOLD, True))
+        self.check_recovery(
+            adapter.Result("hold", "matched", adapter.HOLD, True),
+            adapter.Explanation("missing_markers", "attempt_and_evidence_for_write",
+                                "matched", "unmarked", "repeated_line_id", "changed"))
         self.assertEqual(self.cli.values, [adapter.PLAIN, adapter.PLAIN])
+
+    def test_unmarked_write_preserves_cli_evidence_gaps(self):
+        self.interrupt("prior_identical")
+        for answer, reason, needed in [
+                (dict(status="unresolved"), "cli_unresolved", "conclusive_cli_check"),
+                (dict(status="unchanged"), "condition_disagreement", "same_condition_observation"),
+                (dict(self.cli.match(), line=6.0), "incomplete_match", "complete_cli_occurrence"),
+                (self.cli.match(0), "occurrence_mismatch", "same_new_line_and_write")]:
+            with self.subTest(reason=reason):
+                code = 1 if answer["status"] == "unresolved" else 0
+                self.cli.check = (code, json.dumps(answer).encode())
+                self.check_recovery(
+                    adapter.Result("hold", answer["status"]),
+                    adapter.Explanation(reason, needed, "matched", "unmarked",
+                                        "repeated_line_id", "changed"))
+
+    def test_two_new_matching_writes_cannot_be_resolved_by_picking_either(self):
+        self.interrupt()
+        self.cli.values.append(adapter.MARKED)  # Independent write with the same markers.
+        first, second = self.cli.match(1), self.cli.match(2)
+        self.assertEqual(first["line_id"], second["line_id"])
+        self.assertNotEqual(first["write_id"], second["write_id"])
+        for answer in (first, second):
+            self.cli.check = (0, json.dumps(answer).encode())
+            self.check_recovery(
+                adapter.Result("hold", "matched"),
+                adapter.Explanation("ambiguous_writes", "unique_attempt_to_write_binding",
+                                    "matched", "multiple_marked", "multiple_new", "changed"))
+        self.assertEqual(len(self.cli.sent), 1)
+
+    def test_marked_observation_cannot_prove_an_unmarked_request(self):
+        self.interrupt("prior_identical")
+        self.cli.values[-1] = adapter.MARKED
+        self.check_recovery(
+            adapter.Result("already_recorded", "matched", adapter.HOLD, True),
+            adapter.Explanation("request_mismatch", "original_request_binding",
+                                "matched", "one_marked", "one_new", "changed"))
+
+    def test_stale_or_missing_baseline_stops_before_any_lookup_of_the_note(self):
+        self.interrupt()
+        self.cli.calls.clear()
+        self.cli.before.write_bytes(b"replacement")
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "stale_baseline", "original_private_baseline"))
+        self.cli.before.unlink()
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "baseline_unavailable", "original_private_baseline"))
+        self.assertEqual(self.cli.calls, [])
+
+    def test_missing_status_and_explicit_access_loss_are_distinct(self):
+        self.interrupt()
+        self.cli.calls.clear()
+        self.cli.server.pop("vaults")
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "access_unconfirmed", "same_caller_access"))
+        self.cli.server["vaults"] = []
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "access_lost", "same_caller_access", "changed"))
+        self.assertEqual([argv[6] for argv, _ in self.cli.calls], ["status", "status"])
+
+    def test_lost_access_discards_observations_even_after_a_successful_read(self):
+        self.interrupt()
+        self.cli.change = lambda page: self.cli.server.update(write_vaults=[])
+        self.check_recovery(adapter.Result("already_recorded"), adapter.Explanation(
+            "access_lost", "same_caller_access", "changed"))
+        self.assertFalse(any(argv[2] == "check" for argv, _ in self.cli.calls))
+
+    def test_unavailable_and_unresolved_checks_keep_only_authorized_labels(self):
+        self.interrupt()
+        self.cli.check = FileNotFoundError(adapter.PLAIN, adapter.PLACE["note"])
+        self.check_recovery(
+            adapter.Result("already_recorded"),
+            adapter.Explanation("cli_unavailable", "valid_cli_check",
+                                "matched", "one_marked", "one_new", "changed"))
+        self.cli.check = (1, b'{"status":"unresolved"}')
+        self.check_recovery(
+            adapter.Result("already_recorded", "unresolved"),
+            adapter.Explanation("cli_unresolved", "conclusive_cli_check",
+                                "matched", "one_marked", "one_new", "changed"))
+        for reply in [(0, b'{"status":"nope"}'), (1, b'{"status":"unresolved","extra":1}'),
+                      (0, b"[]"), (0, adapter.PLAIN.encode())]:
+            self.cli.check = reply
+            self.check_recovery(
+                adapter.Result("already_recorded"),
+                adapter.Explanation("invalid_cli_answer", "valid_cli_check",
+                                    "matched", "one_marked", "one_new", "changed"))
 
     def test_dropped_request_only_agreement_retains_original_condition(self):
         self.interrupt("dropped")
-        self.assertEqual(self.client.recover(), adapter.Result(
-            "retry_original", "unchanged", Decision("retry_original", self.client.attempt.before.checksum)))
-        for result in [(0, json.dumps(self.cli.match()).encode()), (1, b'{"status":"unresolved"}'),
-                       (2, b'{"status":"unchanged"}'), (0, b'{"status":"unchanged","status":"unchanged"}'),
-                       (0, b""), FileNotFoundError(), subprocess.TimeoutExpired("check", 1)]:
-            with self.subTest(result=result):
-                self.cli.check = result
-                self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.check_recovery(
+            adapter.Result("retry_original", "unchanged",
+                           Decision("retry_original", self.client.attempt.before.checksum)),
+            adapter.Explanation("agreement", None, "matched", "none_new", "none_new", "unchanged"))
+        for reply, status, reason, needed in [
+                ((0, json.dumps(self.cli.match()).encode()), "matched",
+                 "condition_disagreement", "same_condition_observation"),
+                ((1, b'{"status":"unresolved"}'), "unresolved", "cli_unresolved", "conclusive_cli_check"),
+                ((2, b'{"status":"unchanged"}'), "unavailable", "invalid_cli_answer", "valid_cli_check"),
+                ((0, b'{"status":"unchanged","status":"unchanged"}'),
+                 "unavailable", "invalid_cli_answer", "valid_cli_check"),
+                ((0, b""), "unavailable", "invalid_cli_answer", "valid_cli_check"),
+                (FileNotFoundError(), "unavailable", "cli_unavailable", "valid_cli_check"),
+                (subprocess.TimeoutExpired("check", 1), "unavailable", "cli_unavailable", "valid_cli_check")]:
+            with self.subTest(reply=reply):
+                self.cli.check = reply
+                self.check_recovery(
+                    adapter.Result("retry_original", status),
+                    adapter.Explanation(reason, needed, "matched", "none_new", "none_new", "unchanged"))
         self.assertEqual(self.cli.sent, [])
 
     def test_disagreement_or_wrong_line_number_line_id_or_write_id(self):
         self.interrupt()
         old = self.cli.match(0)
-        for change in [dict(line=old["line"]), dict(line=6.0),
-                       dict(line_id=old["line_id"]), dict(write_id=old["write_id"]), dict(write_id=None)]:
+        for change in [dict(line=old["line"]), dict(line_id=old["line_id"]),
+                       dict(write_id=old["write_id"])]:
             with self.subTest(change=change):
                 answer = dict(self.cli.match(), **change)
                 self.cli.check = (0, json.dumps(answer).encode())
-                self.assertEqual(self.client.recover(), adapter.Result("already_recorded", "matched"))
+                self.check_recovery(
+                    adapter.Result("already_recorded", "matched"),
+                    adapter.Explanation("occurrence_mismatch", "same_new_line_and_write",
+                                        "matched", "one_marked", "one_new", "changed"))
+        for change in [dict(line=6.0), dict(write_id=None), dict(line_id=adapter.PLACE["note"])]:
+            answer = dict(self.cli.match(), **change)
+            self.cli.check = (0, json.dumps(answer).encode())
+            self.check_recovery(
+                adapter.Result("already_recorded", "matched"),
+                adapter.Explanation("incomplete_match", "complete_cli_occurrence",
+                                    "matched", "one_marked", "one_new", "changed"))
         self.cli.check = (0, b'{"status":"unchanged"}')
-        self.assertEqual(self.client.recover(), adapter.Result("already_recorded", "unchanged"))
+        self.check_recovery(
+            adapter.Result("already_recorded", "unchanged"),
+            adapter.Explanation("condition_disagreement", "same_condition_observation",
+                                "matched", "one_marked", "one_new", "changed"))
         self.assertEqual(len(self.cli.sent), 1)
 
     def test_incomplete_or_reattributed_worker_read_never_falls_back(self):
         self.interrupt()
         for change in [lambda page: page.update(truncated=True),
                        lambda page: page["lines"].pop(),
-                       lambda page: page["lines"][0].update(write_id="123456abcdef.1"),
                        lambda page: page["lines"][1].update(write_id=page["lines"][0]["write_id"]),
                        lambda page: page["lines"][1]["author"].update(kind="person"),
                        lambda page: page["lines"][1]["loc"].update(note="another.md"),
                        lambda page: page["lines"][1].pop("write_id")]:
             with self.subTest(change=change):
                 self.cli.change = change
-                self.assertEqual(self.client.recover(), adapter.Result("hold"))
+                self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+                    "read_unavailable", "complete_authorized_read"))
+        self.cli.change = lambda page: page["lines"][0].update(write_id="123456abcdef.1")
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "prefix_changed", "intact_original_prefix"))
         self.assertFalse(any(argv[2] == "check" for argv, _ in self.cli.calls))
         self.assertEqual(len(self.cli.sent), 1)
 
@@ -260,12 +432,14 @@ class CrossCheckTests(unittest.TestCase):
         self.assertEqual(self.client.recover().decision, adapter.HOLD)
         self.cli.author.pop("harness")
         self.approvals.clear()
-        self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "worker_unavailable", "authorized_worker_read"))
         self.assertEqual(self.cli.sent, [])
 
     def test_replaced_executable_is_not_launched(self):
         self.interrupt()
         self.cli.binary.write_bytes(b"replacement")
         self.cli.calls.clear()
-        self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "scope_changed", "original_scope", "changed"))
         self.assertEqual(self.cli.calls, [])
