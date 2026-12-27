@@ -1,0 +1,238 @@
+{
+  "authorized": true,
+  "repository": "example/widgets",
+  "workflow_id": 7,
+  "start": "2026-01-01T00:00:00Z",
+  "landed_at": "2026-01-03T00:00:00Z",
+  "end": "2026-01-07T00:00:00Z",
+  "repair": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "target": {
+    "name": "browser (shard 1)",
+    "suite": "navigation",
+    "case": "back-to-list",
+    "assertion": "history.back:list-visible",
+    "source": "ffffffffffffffffffffffffffffffffffffffff"
+  },
+  "parents": {
+    "1111111111111111111111111111111111111111": ["dddddddddddddddddddddddddddddddddddddddd"],
+    "2222222222222222222222222222222222222222": ["dddddddddddddddddddddddddddddddddddddddd"],
+    "3333333333333333333333333333333333333333": ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"],
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    "cccccccccccccccccccccccccccccccccccccccc": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    "dddddddddddddddddddddddddddddddddddddddd": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+  },
+  "sources": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "ffffffffffffffffffffffffffffffffffffffff",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "ffffffffffffffffffffffffffffffffffffffff",
+    "cccccccccccccccccccccccccccccccccccccccc": "ffffffffffffffffffffffffffffffffffffffff",
+    "dddddddddddddddddddddddddddddddddddddddd": "ffffffffffffffffffffffffffffffffffffffff",
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "ffffffffffffffffffffffffffffffffffffffff",
+    "1111111111111111111111111111111111111111": "ffffffffffffffffffffffffffffffffffffffff",
+    "2222222222222222222222222222222222222222": "ffffffffffffffffffffffffffffffffffffffff",
+    "3333333333333333333333333333333333333333": "9999999999999999999999999999999999999999"
+  },
+  "complete": true,
+  "attempts": [
+    {
+      "issue": 1,
+      "at": "2026-01-01T01:00:00Z",
+      "checkout": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "job": {
+        "run_id": 101,
+        "run_attempt": 1,
+        "job_id": 11,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": { "job_id": 11, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "failed", "assertion_result": "failed" }
+      }
+    },
+    {
+      "issue": 1,
+      "at": "2026-01-01T02:00:00Z",
+      "checkout": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "job": {
+        "run_id": 101,
+        "run_attempt": 2,
+        "job_id": 12,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": { "job_id": 12, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "failed", "assertion_result": "failed" }
+      }
+    },
+    {
+      "issue": 3,
+      "at": "2026-01-02T01:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 102,
+        "run_attempt": 1,
+        "job_id": 13,
+        "revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "receipt": { "job_id": 13, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "failed", "assertion_result": "failed" }
+      }
+    },
+    {
+      "issue": 1,
+      "at": "2026-01-03T01:00:00Z",
+      "checkout": "dddddddddddddddddddddddddddddddddddddddd",
+      "job": {
+        "run_id": 103,
+        "run_attempt": 1,
+        "job_id": 14,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "receipt": { "job_id": 14, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "passed", "assertion_result": "passed" }
+      }
+    },
+    {
+      "issue": 3,
+      "at": "2026-01-03T02:00:00Z",
+      "checkout": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "job": {
+        "run_id": 104,
+        "run_attempt": 1,
+        "job_id": 15,
+        "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "receipt": { "job_id": 15, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "skipped", "assertion_result": "skipped" }
+      }
+    },
+    {
+      "issue": 2,
+      "at": "2026-01-04T01:00:00Z",
+      "checkout": "1111111111111111111111111111111111111111",
+      "job": {
+        "run_id": 105,
+        "run_attempt": 1,
+        "job_id": 16,
+        "revision": "1111111111111111111111111111111111111111",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "1111111111111111111111111111111111111111",
+        "receipt": { "job_id": 16, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "failed", "assertion_result": "failed" }
+      }
+    },
+    {
+      "issue": 2,
+      "at": "2026-01-04T02:00:00Z",
+      "checkout": "1111111111111111111111111111111111111111",
+      "job": {
+        "run_id": 105,
+        "run_attempt": 2,
+        "job_id": 17,
+        "revision": "1111111111111111111111111111111111111111",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "1111111111111111111111111111111111111111",
+        "receipt": { "job_id": 17, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "passed", "assertion_result": "passed" }
+      }
+    },
+    {
+      "issue": 4,
+      "at": "2026-01-04T03:00:00Z",
+      "checkout": "2222222222222222222222222222222222222222",
+      "job": {
+        "run_id": 106,
+        "run_attempt": 1,
+        "job_id": 18,
+        "revision": "2222222222222222222222222222222222222222",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "skipped"
+      }
+    },
+    {
+      "issue": 5,
+      "at": "2026-01-05T01:00:00Z",
+      "checkout": "3333333333333333333333333333333333333333",
+      "job": {
+        "run_id": 107,
+        "run_attempt": 1,
+        "job_id": 19,
+        "revision": "3333333333333333333333333333333333333333",
+        "name": "browser (shard 1)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "3333333333333333333333333333333333333333",
+        "receipt": { "job_id": 19, "suite": "navigation", "case": "back-to-list", "assertion": "history.back:list-visible",
+                    "case_result": "passed", "assertion_result": "passed" }
+      }
+    },
+    {
+      "issue": 7,
+      "at": "2026-01-06T01:00:00Z",
+      "checkout": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "job": null
+    }
+  ],
+  "independent": true,
+  "outcomes_complete": true,
+  "verified": {
+    "as_of": "2026-01-19T09:00:00Z",
+    "repositories": {
+      "example/widgets": {
+        "read_at": "2026-01-19T06:00:00Z",
+        "observed_through": "2026-01-19T06:00:00Z"
+      }
+    },
+    "issues": [
+      {
+        "repository": "example/widgets",
+        "issue": 1,
+        "state": "accepted",
+        "accepted_at": "2026-01-03T04:00:00Z",
+        "pulls": [
+          11
+        ],
+        "evidence": "acceptance/widgets-1",
+        "evidence_recorded_at": "2026-01-03T04:00:00Z"
+      },
+      {
+        "repository": "example/widgets",
+        "issue": 2,
+        "state": "unverified",
+        "accepted_at": null,
+        "pulls": [],
+        "evidence": null,
+        "evidence_recorded_at": null
+      },
+      {
+        "repository": "example/widgets",
+        "issue": 3,
+        "state": "accepted",
+        "accepted_at": "2026-01-06T00:00:00Z",
+        "pulls": [
+          13
+        ],
+        "evidence": "acceptance/widgets-3",
+        "evidence_recorded_at": "2026-01-05T09:00:00Z"
+      }
+    ]
+  }
+}
