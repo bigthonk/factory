@@ -96,8 +96,10 @@ Its revision names this example fixture. No note client runs here.
 The recorded ID and ordered source bindings must match. An authorized,
 valid recording keeps its saved IDs and observation even when a scope
 check fails. A legacy recording without scope stays incomplete. Each
-registered executor revision fixes all four measured fields. Use a new
-revision if the implementation or test conditions change. Supply the
+registered executor revision fixes exactly four measured fields. Extra
+keys inside `scope` yield `executor_scope_mismatch` because they could
+describe unrecognized test conditions. Use a new revision if the
+implementation or test conditions change. Supply the
 intended target separately, never by copying labels from a result.
 Missing data and mismatches yield no verdict. Only trusted, project-local
 recordings are supported. The comparison cannot authenticate their origin.
@@ -112,9 +114,10 @@ and total, and zero spend. The [scheduler simulation](../../scheduling/explorati
 uses two separate steps and cannot finish this one-attempt proposal.
 
 The executor reads the closed file back before cleanup. The inline
-`artifact` carries every stored ID plus the request ID, executor ID and
-reviewed source bindings. Only one or two complete matching records map
-to `single_save` or `duplicate_save` under the request's outcome rules.
+`artifact` carries every stored ID plus the request ID, executor ID,
+reviewed source bindings and measured `scope`. One or two complete matching
+records give `run` the observation `single_save` or `duplicate_save`.
+Only `reuse` with a matching target returns the corresponding verdict.
 Unavailable or invalid observations yield `outage` without a verdict.
 Withheld offers return only a status.
 

@@ -91,7 +91,10 @@ class RoundTripTests(unittest.TestCase):
     def test_scope_fields_are_independently_required_on_both_sides(self):
         artifact = self.submit()["artifact"]
         original = json.loads(json.dumps(artifact))
-        self.assertEqual(self.interpret(artifact)["reason"], "missing_target")
+        self.assertEqual(self.interpret(artifact), {
+            "status": "incomplete", "reason": "missing_target",
+            "artifact": original, "observation": "single_save",
+        })
         for field in ("operation", "retry_policy", "implementation_revision", "durability_boundary"):
             for value in ("different", " ", None, True):
                 with self.subTest(field=field, value=value):
@@ -117,6 +120,7 @@ class RoundTripTests(unittest.TestCase):
         control = self.submit()["artifact"]
         for changes, reason in [
             ({"scope": asdict(NOTE_APPEND)}, "executor_scope_mismatch"),
+            ({"scope": dict(control["scope"], extra="unknown")}, "executor_scope_mismatch"),
             ({"executor_id": "another"}, "unknown_executor"),
             ({"scope": None}, "missing_scope"),
         ]:
