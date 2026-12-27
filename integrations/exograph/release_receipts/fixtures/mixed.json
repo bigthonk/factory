@@ -1,0 +1,11 @@
+[
+  {
+    "version": "0.2.0",
+    "results": [
+      {"workflow": "verify-citations", "status": "pass"},
+      {"workflow": "installed-handoff", "status": "incompatible_response", "step": "claude-code -> codex retrieval"},
+      {"workflow": "recorded-history", "status": "inconclusive", "step": "examples/recorded-history/test_history.py"},
+      {"workflow": "client-freshness", "status": "inconclusive", "step": "examples/client-freshness/test_live.py timeout"}
+    ]
+  }
+]
