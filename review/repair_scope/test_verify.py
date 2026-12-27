@@ -142,6 +142,15 @@ class RepairTests(unittest.TestCase):
         self.reviewed = tip
         self.assertIs(self.run_case(tip, names)["evidence"]["scope_only"], True)
 
+    def test_insertion_before_repeated_lines(self):
+        self.source.write_text(FIX + "# note\n" * 250)
+        self.reviewed = self.commit("repeated lines", self.held)
+        self.source.write_text(FIX + "# extra\n" + "# note\n" * 250)
+        tip = self.commit("one insertion", self.held)
+        evidence = self.run_case(tip)["evidence"]
+        self.assertEqual(evidence["unreviewed"][0]["hunks"],
+                         [{"before": [6, 6], "after": [6, 7]}])
+
     def test_even_a_reviewed_edit_needs_an_allowed_path(self):
         (self.repo / "notes").unlink()
         (self.repo / "extra").write_text("different\n")
@@ -233,3 +242,10 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(result["evidence"]["unreported"], ["journal.py"])
         self.assertEqual(result["evidence"]["absent"], ["notes"])
         self.assertEqual(result["recommendation"], "escalate")
+
+    def test_missing_event_kind_uses_router_validation(self):
+        tip = self.reviewed
+        events = journal(self.held, tip)
+        del events[-1]["kind"]
+        with self.assertRaisesRegex(ValueError, "kind"):
+            check(self.repo, self.held, tip, tip, events)

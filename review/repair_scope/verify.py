@@ -91,7 +91,7 @@ def delta(repo, base, tip):
         else:
             change["hunks"] = [
                 {"before": [i, j], "after": [k, end]}
-                for op, i, j, k, end in SequenceMatcher(None, left, right).get_opcodes()
+                for op, i, j, k, end in SequenceMatcher(None, left, right, autojunk=False).get_opcodes()
                 if op != "equal"
             ]
         result.append(change)
@@ -155,7 +155,7 @@ def check(repo, held, repaired, reviewed, events):
     evidence = inspect(repo, held, repaired, reviewed, planned, declared)
     gated = []
     for event in events:
-        if event["kind"] == "verification" and evidence["scope_only"] is not True:
+        if event.get("kind") == "verification" and evidence["scope_only"] is not True:
             event = event.copy()
             if evidence["scope_only"] is False:
                 event["scope_only"] = False
