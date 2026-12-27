@@ -168,8 +168,8 @@ issue (taking the union of active and preserved scopes) and calls
 | --- | --- | --- |
 | `confirmed_entry` | Valid #162 `Spec` and `Entry` (neither from a future feed) confirm within `max_age` and review expiry, and `launch_id` matches a `started` launch. Works before any PR exists. | Preserved until authoritative release. |
 | `awaiting_entry` | Valid #162 `Spec` and `started` launch with `launch_id`, and a complete, fresh `entries` feed observed at or after `launches` reports no worker entry yet. | Preserved until authoritative release. |
-| `replaced_attempt` | Superseded by an acyclic retry on the same `(repository, issue)` via explicit `replaces` or a newer active/spec attempt. | Hands off to the retry only with verified absence of worker entry and either an explicit failed launch or verified absence of launch; otherwise preserved until authoritative release. |
-| `failed_launch` | Launcher reported `status="failed"` with verified absence of worker entry (`entries` complete, fresh and `>= launches`), or a valid `Spec` has verified absence in complete, fresh `launches` and `entries` feeds observed at or after `specs`. | Preserved until authoritative release. |
+| `replaced_attempt` | Superseded by an acyclic retry on the same `(repository, issue)` via a valid spec's explicit `replaces` edge or a newer active/spec attempt. | Hands off to the retry only with complete, fresh, unambiguous, non-colliding `specs`, `launches` and `entries` feeds verifying absence of worker entry and either an explicit failed launch or verified absence of launch; otherwise preserved until authoritative release. |
+| `failed_launch` | Launcher reported `status="failed"` in a complete, fresh `launches` feed with verified absence of worker entry (`entries` complete, fresh and `>= launches`), or a valid `Spec` has verified absence in complete, fresh `launches` and `entries` feeds observed at or after `specs`. | Preserved until authoritative release. |
 | `insufficient_evidence` | Missing, partial, stale, future, contradictory or mismatched records (including unavailable worker receipt, missing/colliding `launch_id`, invalid scope, or #162 `stale`/`changed`/`missing`). | Preserved until authoritative release. |
 
 ### Missing data vs negative results and access boundaries
@@ -180,11 +180,17 @@ issue (taking the union of active and preserved scopes) and calls
   `launches >= specs` and `entries >= specs` for unlaunched `failed_launch`)
   is a verified negative result. An omitted feed, `data: null`,
   `complete: false`, a stale/future minute, an older observation minute or
-  an explicit `EntryRecord(..., entry=None)` is missing data and yields
-  `insufficient_evidence` with the specific deficient records listed in
-  `missing_records`. Expired leases without receipt records are omitted
-  only when `specs`, `launches` and `entries` all verify absence; otherwise
-  they stay held and audited as `insufficient_evidence`.
+  an explicit `EntryRecord(..., entry=None)` cannot establish verified
+  absence and yields `insufficient_evidence` with the specific deficient
+  records listed in `missing_records`. Positive, non-future #162 worker
+  entry receipts that pass freshness (`max_age` and review expiry) and
+  launch-identity checks can still yield `confirmed_entry` even when the
+  `entries` feed is `partial` or `stale`, while attempts without a positive
+  entry remain `insufficient_evidence`. Expired leases without receipt
+  records are omitted only when `specs`, `launches` and `entries` all
+  verify absence at or after both `assignments.observed` and the lease
+  `expires` minute; otherwise they stay held and audited as
+  `insufficient_evidence`.
 - **Inventory gating and exported freshness:** Missing, partial, stale or
   future `specs` marks that repository `unknown` in `scheduling.refill`
   because an unobserved spec could hold otherwise-ready work. Unavailable
@@ -197,7 +203,11 @@ issue (taking the union of active and preserved scopes) and calls
   fails closed with `missing_scope` even if an unrelated claim or open PR
   exists for the issue; a hold on a completed issue fails closed with
   `claimed_and_completed`. PR-only and dispatcher-only claims are included
-  in issue-level audit counts so held totals reconcile with `scheduling.refill`.
+  in issue-level audit counts, with `counts.issues.held_in_queue` matching
+  `scheduling.refill` `inventory.claimed` and `counts.issues.held_external`
+  tracking out-of-queue reservations separately. When a replaced attempt
+  still holds the issue after a retry is released, the issue summary
+  surfaces the still-held attempt in `held_attempts` and `current_attempt`.
 - **Authoritative release:** Only a non-future `ReleaseRecord` from a
   complete, fresh `releases` feed releases a receipt-only hold for that
   specific `(repository, issue, attempt)`. It never cancels an active
