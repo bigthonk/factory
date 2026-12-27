@@ -7,6 +7,10 @@ every observer hold in force until the existing owner independently
 reconciles it. No report marks work eligible, edits leases, changes the
 observer, matches launches (#196) or dispatches workers.
 
+If a worker may already have submitted a batch, also
+[compare first actions with final answers](#inspect-first-actions-after-a-crash)
+using `--actions`.
+
 ## Replay
 
 From the repository root on a local POSIX system with Python 3.9+ run
@@ -222,7 +226,7 @@ with two fresh processes.
 (
   set -eu
   umask 077
-  HOME=$(mktemp -d)
+  HOME="$(mktemp -d)"
   export HOME PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
   trap 'for sample in actions.json first second; do
     if test -f "$HOME/$sample"; then unlink "$HOME/$sample"; fi
@@ -281,6 +285,9 @@ and barrier revision must also agree or the comparison reports
 observer independence, order and terminality before projection.
 
 ### Interpret the comparison
+
+Valid inventories exit 0 even for a mismatch or a pending report.
+Read each row's `status` to identify unresolved work.
 
 Each row counts distinct first acknowledgements and terminal reports.
 Identical copies collapse. Conflicting first records or a first receipt
