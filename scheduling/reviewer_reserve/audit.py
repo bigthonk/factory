@@ -101,6 +101,8 @@ def _proposals(snapshot):
             reason = refusal["code"] if refusal else None
             if not reason:
                 projected.free[reviewer] -= 1
+            elif reason == "author_excluded":
+                reviewer = None
             elif reason == "review_busy" and base["windows"][reviewer]["remaining"] == 0:
                 reason = "quota_exhausted"
             elif error == "quota_exhausted":

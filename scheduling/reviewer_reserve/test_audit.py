@@ -127,8 +127,21 @@ class AuditTests(unittest.TestCase):
         self.events.clear()
         result = audit(self.data)
         self.assertEqual(result["unlock"]["admitted"], {})
-        self.assertEqual(result["reserve"]["admitted"][FIRST]["coverage"], "author_excluded")
+        row = result["reserve"]["admitted"][FIRST]
+        self.assertEqual(row["coverage"], "author_excluded")
+        self.assertIsNone(row["reviewer"])
+        self.assertEqual(row["invalidations"], [])
         self.assertEqual(result["reserve"]["admitted"][SECOND]["coverage"], "review_denied")
+
+    def test_no_refusal_or_delay_attributed_to_excluded_author(self):
+        self.evidence["reviews"][FIRST] = handoff("review", FIRST, "codex")
+        for provider, reason in (("codex", "independence"), ("claude", "no_authorized_reviewer")):
+            self.events[:] = [dict(kind="refused", minute=11, provider="codex", reason="quota"),
+                              dict(kind="started", minute=12, provider=provider)]
+            row = audit(self.data)["reserve"]["admitted"][FIRST]
+            self.assertEqual(row["invalidations"], [
+                dict(minute=12, provider=provider, reason=reason)])
+            self.assertFalse(row["on_time"])
 
     def test_both_respect_ownership_approval_build_access_and_staleness(self):
         for patch in (dict(prs=[dict(issue="demo/other#1", writes=[FIRST], reads=[])]),
