@@ -16,6 +16,20 @@ def _label(value):
     return type(value) is str and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value)
 
 
+def _cites_result(label):
+    return re.search(r"evidence-[0-9]", label)
+
+
+def _has_private_labels(progress):
+    labels = [progress["next"], *progress["completed"], *progress["checks"]]
+    return any(map(_cites_result, labels))
+
+
+def _restricted(check):
+    # A pre-existing citation has no proof of independent local provenance.
+    return (check["evidence"] or "").startswith("evidence-")
+
+
 def _validate(progress):
     if type(progress) is not dict or set(progress) != {"completed", "checks", "next"}:
         raise ValueError("expected structured progress")
@@ -40,7 +54,7 @@ def _validate(progress):
             raise ValueError("invalid check fields")
         evidence = check["evidence"]
         if evidence is not None and not (
-            type(evidence) is str and re.fullmatch(r"evidence-[0-9]{1,10}", evidence)
+            type(evidence) is str and re.fullmatch(r"(?:local|evidence)-[0-9]{1,10}", evidence)
         ):
             raise ValueError("invalid evidence reference")
     if len(dependencies) > 128:
@@ -131,6 +145,10 @@ def save(leases: Leases, attempt: str, *, version, tree, progress, base="main"):
     data = json.dumps(record, sort_keys=True).encode("ascii")
     snapshot = decode(data)
     _validate(snapshot["progress"])
+    # Older snapshots can contain citations in step names. Read those
+    # privately, but never publish a new snapshot with ambiguous labels.
+    if _has_private_labels(snapshot["progress"]):
+        raise ValueError("expected public progress labels")
     if _observe(leases, attempt, base) != snapshot["tree"]:
         raise ValueError("tree changed or unavailable")
     # The lease transaction serializes publication with advance, claim and finish.
@@ -187,6 +205,15 @@ def handoff(leases: Leases, attempt: str, *, base="main"):
             reasons.append("changed_revision")
         if not reasons and tree["changed_paths"] != saved["changed_paths"]:
             reasons.append("changed_paths")
+    # Raw history includes advice, results and approvals. Never provide a
+    # second way to retrieve them around the replacement brief's policy gate.
+    version = record["version"] if source == attempt else 0
+    progress = record["progress"]
+    if _has_private_labels(progress) or any(
+            _restricted(check) or check.get("kind") == "approval"
+            for check in progress["checks"].values()):
+        reasons.append("requires_resume")
+        record = None
     return dict(status="invalidated" if reasons else "reusable",
-                version=record["version"] if source == attempt else 0,
+                version=version,
                 tree=tree, checkpoint=record, reasons=reasons)
