@@ -144,11 +144,14 @@ could not read or validate the inputs. Neither grants approval.
 
 Read the three parts together.
 
-* **Findings.** Inspect each canonical ID's category, reason and source event
-  IDs. A pending in-scope `blocker` or `should-fix` requires
+* **Findings.** Inspect each canonical ID's severity, scope, category, reason
+  and source event IDs. A pending in-scope `blocker` or `should-fix` requires
   `independent_review`, even if omitted or renamed with `same_as`. This
   includes new reports during verification. Conflicting ratings or an
-  explicit dispute also need independent review. Resolved rows distinguish
+  explicit dispute still need independent review even when the underlying
+  disposition accepted a fix or dismissal. The local dispute field is
+  invisible to that router. Check the source reports and resolve the rating
+  independently before relying on the decision. Resolved rows distinguish
   `dismissed` from `verified_fix` and cite the accepted judgments.
   Only current nonblocking reports enter
   the follow-up list. Out-of-scope suggestions and acknowledged nits can
@@ -163,7 +166,9 @@ Read the three parts together.
   incomplete or non-independent fifth review, or a verdict other than
   `complete` also prevent an advisory-only result. Unknown severity or
   scope and missing claims stop classification with `held` and null
-  results. No words in a claim can change a rating.
+  results. The tool lists all such input problems. Both downstream checks
+  need valid reports, so correct the export and rerun for their diagnostics.
+  No words in a claim can change a rating.
 * **Disposition.** Follow the [held disposition rules](../disposition_state/README.md#route-a-verified-held-disposition).
   Pass the same independently trusted `--eligible`, `--human` and optional
   scoped `--policy` inputs. A missing or refused decision leaves the gate

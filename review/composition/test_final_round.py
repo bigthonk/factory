@@ -88,6 +88,7 @@ class FinalRoundTests(unittest.TestCase):
         self.nit.update(scope="out", severity="should-fix")
         row = self.check("advisory_only")["findings"]["wording"]
         self.assertEqual(row["reason"], "out_of_scope")
+        self.assertEqual(row["scope"], "out")
 
     def test_unresolved_B1_survives_omission_and_matching_receipt(self):
         self.events[1]["findings"] = [BLOCKER]
@@ -178,12 +179,25 @@ class FinalRoundTests(unittest.TestCase):
         failed = self.check("held")["composition"]
         self.assertEqual(failed["cases"][1]["observed"], ["failed"])
 
-    def test_only_eligible_current_fix_removes_an_earlier_blocker(self):
+    def prepare_review_fix(self):
         self.events[0]["revision"] = self.events[1]["revision"] = "grid-a"
         self.events[1]["findings"] = [BLOCKER]
         self.events.insert(2, dict(self.events[0], kind="revised", revision="grid-b",
                                    id="edit", minute=2))
         self.final["fixed"] = [dict(id="B1", evidence=PROOF)]
+
+    def test_downgrade_survives_simultaneous_eligible_fix(self):
+        self.prepare_review_fix()
+        self.options["eligible"] = ["reader"]
+        self.final["findings"].append(dict(self.nit, id="B1"))
+        result = self.check("independent_review")
+        self.assertEqual(result["disposition"]["unresolved"], [])
+        row = result["findings"]["B1"]
+        self.assertEqual(row["reason"], "disputed_rating")
+        self.assertEqual((row["severity"], row["scope"]), ("blocker", "in"))
+
+    def test_only_eligible_current_fix_removes_an_earlier_blocker(self):
+        self.prepare_review_fix()
         self.check("independent_review")
         self.options["eligible"] = ["reader"]
         row = self.check("advisory_only")["findings"]["B1"]
@@ -228,6 +242,18 @@ class FinalRoundTests(unittest.TestCase):
         self.assertEqual(human, self.invoke())
         self.assertEqual(human["disposition"]["recommendation"], "check")
         self.assertEqual(human["findings"]["B1"]["reason"], "dismissed")
+
+    def test_explicit_dispute_survives_routed_dismissal(self):
+        self.options.update(eligible=["arbiter"], humans=["arbiter"])
+        self.final["findings"].append(dict(BLOCKER, severity_disputed=True))
+        self.events.append(dict(
+            id="decision", issue="grid", minute=6, kind="adjudication", revision="grid-b",
+            review="r5", adjudicator="arbiter", disposition="clear",
+            decisions=[dict(id="B1", decision="dismiss", reason="Required width works",
+                            evidence=PROOF)]))
+        result = self.check("independent_review")
+        self.assertEqual(result["disposition"]["status"], "routed")
+        self.assertEqual(result["findings"]["B1"]["reason"], "disputed_rating")
 
     def test_access_precedes_unknown_severity_and_covers_all_sources(self):
         self.nit["severity"] = "unclear"

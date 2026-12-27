@@ -20,8 +20,13 @@ def classify_finding(reports, blocking, pending, current_reviews, disposition):
     disputed = len(ratings) > 1 or any(
         row.get("severity_disputed", False) is not False for _, row in reports)
     result = dict(severity=blocking["severity"] if blocking else item["severity"],
+                  scope="in" if blocking else item["scope"],
                   reports=[event["id"] for event, _ in reports])
 
+    # The disposition reader tracks blocking reports, so a later nit can
+    # conflict with a fix even when the underlying handoff has no pending IDs.
+    if disputed:
+        return dict(result, category="independent_review", reason="disputed_rating")
     if blocking and not pending:
         # An accepted review fix can coexist with a later refused disposition.
         judgments = [j for j in blocking["judgments"]
@@ -30,8 +35,6 @@ def classify_finding(reports, blocking, pending, current_reviews, disposition):
             return dict(result, category="held", reason="missing_resolution_evidence")
         reason = "dismissed" if judgments[-1]["decision"] == "dismiss" else "verified_fix"
         return dict(result, category="resolved", reason=reason, judgments=judgments)
-    if disputed:
-        return dict(result, category="independent_review", reason="disputed_rating")
     if blocking:
         if blocking["status"] == "ambiguous":
             reason = "conflicting_decisions"
