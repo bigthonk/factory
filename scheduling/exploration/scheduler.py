@@ -4,7 +4,9 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import count
 from threading import Lock
+from typing import Mapping
 
+from experiments.repeat_guard.guard import Proposal as GuardProposal, Trial
 from providers.budget.ledger import Ledger, Proposal
 from providers.budget.policy import ALLOWANCE, label, parse_policy
 from scheduling.pressure.gate import Gate, Work
@@ -13,6 +15,14 @@ from scheduling.runway.planner import Runway
 from scheduling.runway.replay import stamp
 
 from .candidate import MIN_TOKENS, Candidate, parse
+from .guarded import (
+    ExperimentIdentity,
+    PlanDecision,
+    ReplicationApproval,
+    Reservation,
+    evaluate_proposal,
+    extract_identity,
+)
 
 
 @dataclass(frozen=True)
@@ -61,11 +71,24 @@ class Attempt:
     grant: str
 
 
+@dataclass(frozen=True)
+class _GuardedState:
+    project: str
+    route: tuple
+    proposal: GuardProposal
+    identity: ExperimentIdentity
+    candidate: Candidate
+    commission_disposition: str
+    replication: bool
+    approval: object
+
+
 class Scheduler:
-    def __init__(self, path, budget_json, pools, providers, project_slots, pressure, allocations):
+    def __init__(self, path, budget_json, pools, providers, project_slots, pressure,
+                 allocations=None, *, history=None):
         """Trusted controls. Use a fresh file and one scheduler for the entire run."""
         policy = parse_policy(budget_json)
-        self.allocations = dict(allocations)
+        self.allocations = dict(allocations or {})
         for (project, provider), limit in self.allocations.items():
             label(project, "project")
             label(provider, "provider")
@@ -75,6 +98,19 @@ class Scheduler:
             if (provider not in providers or grant is None or grant.kind != ALLOWANCE
                     or grant.unit != "tokens" or pools[providers[provider]].unit != "tokens"):
                 raise ValueError("an included token pool and grant are required")
+        self._history_explicit = history is not None
+        self._trials = {}
+        if history is not None:
+            if not isinstance(history, Mapping):
+                raise ValueError("expected project history mapping")
+            for project, entries in history.items():
+                label(project, "project")
+                if entries is None:
+                    self._trials[project] = None
+                elif isinstance(entries, (list, tuple)):
+                    self._trials[project] = list(entries)
+                else:
+                    raise ValueError("expected list, tuple or None for project history")
         self.planner = Runway(pools, providers, project_slots)
         self.gate = Gate(pressure)
         self.ledger = Ledger(path)
@@ -87,6 +123,9 @@ class Scheduler:
         self.tokens = Counter()
         self.seconds = Counter()
         self.history = []
+        self._guarded = {}
+        self.active_reservations = {}
+        self.reservations = []
 
     def begin(self, now, host, snapshots, *, priority=None, reservations=None):
         """End prior slices first. The caller supplies complete outside observations."""
@@ -124,6 +163,197 @@ class Scheduler:
             self.blocked = self.blocked or "priority demand"
             return (self.now + 1) * 60 - second if self.active else 0
 
+    def project_history(self, project):
+        """Return a read-only snapshot of one project's local trial history."""
+        label(project, "project")
+        with self.lock:
+            entries = self._project_trials(project)
+            return None if entries is None else tuple(entries)
+
+    def record_trial(self, project, trial):
+        """Record an external project-local trial outcome (e.g. outage or missing result)."""
+        label(project, "project")
+        if not isinstance(trial, Trial) or not isinstance(trial.proposal, GuardProposal):
+            raise ValueError("expected a Trial with a Proposal")
+        if trial.proposal.project != project:
+            raise ValueError("project mismatch")
+        with self.lock:
+            entries = self._project_trials(project)
+            if entries is None:
+                raise ValueError("cannot append to unavailable project history")
+            request_id = None
+            if isinstance(trial.proposal.candidate, str):
+                try:
+                    request_id = parse(trial.proposal.candidate).identity
+                except ValueError:
+                    request_id = None
+            if request_id is not None and request_id in self.active:
+                raise ValueError("cannot record external trial for an active reservation")
+            entries.append(trial)
+
+    def _project_trials(self, project):
+        if project in self._trials:
+            return self._trials[project]
+        if self._history_explicit:
+            return None
+        self._trials[project] = []
+        return self._trials[project]
+
+    def _external_checkpoint_conflict(self, existing):
+        project = existing.project
+        request_id = existing.identity.request_id
+        entries = self._project_trials(project)
+        if entries is None:
+            return "missing_evidence", "history unavailable"
+        for trial in entries:
+            if not isinstance(trial, Trial) or not isinstance(trial.proposal, GuardProposal):
+                return "review", "invalid trial history"
+            if trial.proposal.project != project:
+                continue
+            ident = extract_identity(trial.proposal)
+            if ident is None:
+                return "review", "invalid candidate or incomplete trial metadata"
+            if trial.outcome not in (None, "pending", "checkpoint", "outage",
+                                     "supported", "refuted"):
+                return "review", "unknown disposition"
+            if ident.request_id != request_id:
+                continue
+            if (ident != existing.identity
+                    or parse(trial.proposal.candidate) != existing.candidate):
+                return "review", "inconsistent request history"
+            if trial.outcome in ("supported", "refuted"):
+                return "review", "inconsistent request history"
+            if trial.outcome in ("outage", None):
+                return "missing_evidence", "missing measurement, check for outage or unfinished work"
+        return None
+
+    def plan(self, now, project, provider, proposal, *, replication=False, approval=None):
+        """Apply the repeat guard before reserving spare or earmarked capacity."""
+        try:
+            label(project, "project")
+            label(provider, "provider")
+        except (TypeError, ValueError):
+            return PlanDecision("review", "review", "invalid project or provider", False,
+                                str(provider))
+
+        if not isinstance(proposal, GuardProposal) or proposal.project != project:
+            return PlanDecision("review", "review", "project mismatch", False, provider)
+        if type(replication) is not bool:
+            return PlanDecision("review", "review", "unknown replication intent", False,
+                                provider, extract_identity(proposal))
+        if approval is not None and not isinstance(approval, ReplicationApproval):
+            return PlanDecision("review", "review", "invalid replication approval", False,
+                                provider, extract_identity(proposal))
+        if not replication and approval is not None:
+            return PlanDecision("review", "review",
+                                "replication approval requires replication=True", False,
+                                provider, extract_identity(proposal))
+
+        route = project, provider
+        with self.lock:
+            identity = extract_identity(proposal)
+            if self.now < 0 or not natural(now) or now != self.now:
+                return PlanDecision("stale claim", "stale", "stale claim", False,
+                                    provider, identity)
+            limit = self.allocations.get(route, Allocation())
+            if limit.mode == "off":
+                return PlanDecision("off", "off", "exploration disabled", False,
+                                    provider, identity)
+
+            # Check if this offer targets an existing guarded reservation in this scheduler.
+            existing = self._guarded.get(identity.request_id) if identity is not None else None
+            if existing is not None:
+                if existing.project != project:
+                    return PlanDecision("request changed", "request_changed",
+                                        "request ID already used", False, provider, identity)
+                candidate = parse(proposal.candidate)
+                if (existing.route != route
+                        or existing.identity != identity or existing.candidate != candidate
+                        or existing.replication != replication
+                        or existing.approval != approval):
+                    return PlanDecision("request changed", "request_changed",
+                                        "changed identity, evidence revisions or request on existing ID",
+                                        False, provider, identity,
+                                        commission_disposition=existing.commission_disposition)
+                job = self.jobs[identity.request_id]
+                if identity.request_id in self.active:
+                    return PlanDecision("running", "running", "request already active", False,
+                                        provider, identity,
+                                        attempt_id=self.active_reservations[identity.request_id].attempt_id,
+                                        commission_disposition=existing.commission_disposition,
+                                        prior_outcome="pending")
+                if job.outcome in ("refuted", "supported"):
+                    return PlanDecision("completed", "completed",
+                                        f"request already measured as {job.outcome}", False,
+                                        provider, identity,
+                                        commission_disposition=existing.commission_disposition,
+                                        prior_outcome=job.outcome)
+                conflict = self._external_checkpoint_conflict(existing)
+                if conflict is not None:
+                    disp, reason = conflict
+                    return PlanDecision("review", disp, reason, False, provider, identity,
+                                        commission_disposition=existing.commission_disposition,
+                                        prior_outcome=job.outcome)
+                disposition = "resume"
+                commission_disposition = existing.commission_disposition
+                prior_outcome = job.outcome
+                reason = "resuming checkpointed reservation"
+            else:
+                if identity is not None and identity.request_id in self.jobs:
+                    return PlanDecision("request changed", "request_changed",
+                                        "request ID already used without guard metadata",
+                                        False, provider, identity)
+                history = self._project_trials(project)
+                admit, status, disposition, reason, identity = evaluate_proposal(
+                    project, proposal, history, replication=replication, approval=approval,
+                )
+                if not admit:
+                    return PlanDecision(status, disposition, reason, False, provider, identity)
+                candidate = parse(proposal.candidate)
+                job = Investigation(route, candidate)
+                commission_disposition = disposition
+                prior_outcome = None
+
+            if self.blocked:
+                return PlanDecision(self.blocked, disposition, self.blocked, False, provider,
+                                    identity, commission_disposition=commission_disposition,
+                                    prior_outcome=prior_outcome)
+
+            status, attempt_id = self._reserve_locked(now, route, candidate, job, limit)
+            if status != "started":
+                return PlanDecision(status, disposition, status, False, provider, identity,
+                                    commission_disposition=commission_disposition,
+                                    prior_outcome=prior_outcome)
+
+            key = identity.request_id
+            if existing is None:
+                self._guarded[key] = _GuardedState(
+                    project=project,
+                    route=route,
+                    proposal=proposal,
+                    identity=identity,
+                    candidate=candidate,
+                    commission_disposition=commission_disposition,
+                    replication=replication,
+                    approval=approval,
+                )
+            self._project_trials(project).append(Trial(proposal, "pending"))
+            self.active_reservations[key] = Reservation(
+                minute=now,
+                attempt_id=attempt_id,
+                provider=provider,
+                identity=identity,
+                commission_disposition=commission_disposition,
+                disposition=disposition,
+                outcome="pending",
+                tokens=candidate.budget.attempt_tokens,
+                seconds=60,
+            )
+            return PlanDecision("started", disposition, reason, True, provider, identity,
+                                attempt_id=attempt_id,
+                                commission_disposition=commission_disposition,
+                                prior_outcome=prior_outcome)
+
     def claim(self, now, project, provider, text):
         """Try one minute on an explicitly approved project and route."""
         candidate = parse(text)
@@ -137,6 +367,8 @@ class Scheduler:
             if self.blocked:
                 return self.blocked
             key = candidate.identity
+            if key in self._guarded:
+                return "request changed"
             job = self.jobs.get(key, Investigation(route, candidate))
             if job.route != route or job.candidate != candidate:
                 return "request changed"
@@ -144,48 +376,54 @@ class Scheduler:
                 return "running"
             if job.outcome in ("refuted", "supported"):
                 return "completed"
-            budget = candidate.budget
-            maximum = budget.attempt_tokens
-            if (job.attempts >= candidate.attempts
-                    or (job.attempts + 1) * 60 > budget.total_seconds
-                    or job.tokens + maximum > budget.total_tokens):
-                return "request limit"
-            running = sum(a.job.route == route for a in self.active.values())
-            if (running >= limit.workers or self.seconds[route] + 60 > limit.seconds
-                    or self.tokens[route] + maximum > limit.tokens):
-                return "allocation limit"
-            reason = self._capacity(route, maximum)
-            if reason:
-                return reason
+            status, _ = self._reserve_locked(now, route, candidate, job, limit)
+            return status
 
-            attempt = f"explore-{next(self.serial)}"
-            work = Work(project, attempt, provider, "build")
-            decision, = self.gate.poll(now, self.host, (work,)).decisions
-            if not decision.admitted:
-                return decision.reason
-            task = Task(attempt, project, 1, (Offer(provider, "tokens", maximum),),
-                        kind="regression", approved=True, backlog=limit.mode == "spare-only")
-            quota, = self.planner.poll(now, (task,), self.rows)
-            if not quota.proposal:
-                self.gate.cancel(work)
-                return quota.reason
-            proposal = Proposal(attempt, project, provider, "subscription", limit.grant,
-                                maximum, 60)
-            decision = self.ledger.reserve(proposal)
-            if decision:
-                decision = self.ledger.start(attempt)
-                if not decision:
-                    self.ledger.cancel(attempt)
+    def _reserve_locked(self, now, route, candidate, job, limit):
+        budget = candidate.budget
+        maximum = budget.attempt_tokens
+        if (job.attempts >= candidate.attempts
+                or (job.attempts + 1) * 60 > budget.total_seconds
+                or job.tokens + maximum > budget.total_tokens):
+            return "request limit", None
+        running = sum(a.job.route == route for a in self.active.values())
+        if (running >= limit.workers or self.seconds[route] + 60 > limit.seconds
+                or self.tokens[route] + maximum > limit.tokens):
+            return "allocation limit", None
+        reason = self._capacity(route, maximum)
+        if reason:
+            return reason, None
+
+        project, provider = route
+        attempt = f"explore-{next(self.serial)}"
+        work = Work(project, attempt, provider, "build")
+        decision, = self.gate.poll(now, self.host, (work,)).decisions
+        if not decision.admitted:
+            return decision.reason, None
+        task = Task(attempt, project, 1, (Offer(provider, "tokens", maximum),),
+                    kind="regression", approved=True, backlog=limit.mode == "spare-only")
+        quota, = self.planner.poll(now, (task,), self.rows)
+        if not quota.proposal:
+            self.gate.cancel(work)
+            return quota.reason, None
+        proposal = Proposal(attempt, project, provider, "subscription", limit.grant,
+                            maximum, 60)
+        decision = self.ledger.reserve(proposal)
+        if decision:
+            decision = self.ledger.start(attempt)
             if not decision:
-                self.planner.settle(attempt, cancelled=True)
-                self.gate.cancel(work)
-                return decision.reason
+                self.ledger.cancel(attempt)
+        if not decision:
+            self.planner.settle(attempt, cancelled=True)
+            self.gate.cancel(work)
+            return decision.reason, None
 
-            self.jobs[key] = job
-            self.active[key] = Attempt(task, work, job, limit.grant)
-            self.tokens[route] += maximum
-            self.seconds[route] += 60
-            return "started"
+        key = candidate.identity
+        self.jobs[key] = job
+        self.active[key] = Attempt(task, work, job, limit.grant)
+        self.tokens[route] += maximum
+        self.seconds[route] += 60
+        return "started", attempt
 
     def _capacity(self, route, maximum):
         pool = self.planner.permitted[route[1]]
@@ -242,6 +480,26 @@ class Scheduler:
             raise RuntimeError("unreconciled quota")
         self.gate.cancel(attempt.work)
         self.tokens[job.route] -= offer.amount - actual
-        self.history.append(dict(minute=self.now, request_id=job.candidate.identity,
-                                 attempt_id=task.key, tokens=actual, seconds=60,
-                                 outcome=job.outcome))
+        key = job.candidate.identity
+        entry = dict(minute=self.now, request_id=key,
+                     attempt_id=task.key, tokens=actual, seconds=60,
+                     outcome=job.outcome)
+        active_res = self.active_reservations.pop(key, None)
+        if active_res is not None:
+            settled = replace(active_res, outcome=job.outcome, tokens=actual, seconds=60)
+            self.reservations.append(settled)
+            state = self._guarded[key]
+            trials = self._project_trials(state.project)
+            if trials is not None:
+                trials.append(Trial(state.proposal, job.outcome))
+            entry.update(
+                project=state.project,
+                provider=active_res.provider,
+                hypothesis_id=state.identity.hypothesis_id,
+                model_version=state.identity.model_version,
+                fixture_revision=state.identity.fixture_revision,
+                evidence_revisions=dict(state.identity.evidence_revisions),
+                commission_disposition=active_res.commission_disposition,
+                disposition=active_res.disposition,
+            )
+        self.history.append(entry)
