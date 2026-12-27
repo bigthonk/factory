@@ -54,10 +54,16 @@ class GuardedTests(unittest.TestCase):
         return steps, len(sessions)
 
     def run_case(self, name, initial, final, before, after):
-        popen, send = subprocess.Popen, recheck.send
+        popen, send, trial = subprocess.Popen, recheck.send, demo.trial
         messages = []
         forbidden = [*self.server.tokens.values(), self.server.url, demo.VAULT, demo.READER,
                      "secret://", "policy.json", "Bearer "]
+
+        def inspect_config(config, *args, **options):
+            # The reader talks to a relay on a different port from its target.
+            self.assertTrue(config.endpoint != self.server.url)
+            forbidden.extend([config.endpoint, config.secret_ref, str(options["policy"])])
+            return trial(config, *args, **options)
 
         def isolated(args, **options):
             self.assertEqual(self.calls()[0], before)
@@ -77,7 +83,8 @@ class GuardedTests(unittest.TestCase):
             return send(child, data)
 
         out = io.StringIO()
-        with patch.object(subprocess, "Popen", side_effect=isolated) as launch, \
+        with patch.object(demo, "trial", side_effect=inspect_config), \
+                patch.object(subprocess, "Popen", side_effect=isolated) as launch, \
                 patch.object(recheck, "send", side_effect=inspect), \
                 redirect_stdout(out), redirect_stderr(out):
             row = demo.exercise(self.server, name)
@@ -155,6 +162,17 @@ class GuardedTests(unittest.TestCase):
 
         self.memory.tool_read = change
         self.run_case("scoped", "inconsistent", "inconsistent", READY, READY)
+
+    def test_lost_match_before_release_is_a_conflict(self):
+        read = self.memory.tool_read
+
+        def change(worker, args):
+            if args["note"] == demo.NOTE:
+                self.memory.notes[demo.PLAIN] = ["# No records"]
+            return read(worker, args)
+
+        self.memory.tool_read = change
+        self.run_case("scoped", "index_changed", "no_hits", READY, GATE)
 
     def test_missing_stamped_note_never_releases_the_plain_index(self):
         read = self.memory.tool_read

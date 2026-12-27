@@ -3,9 +3,14 @@
 Run from the Factory root with Python 3.9+ and the standard library.
 
 ```sh
+(set -e
+HOME=$(mktemp -d)
+export HOME
+trap 'rmdir "$HOME"' EXIT
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s examples/guarded_reader
 python3 -m examples.guarded_reader
+)
 ```
 
 The default exercise starts a new synthetic MCP service on loopback for
@@ -26,8 +31,13 @@ The workload needs 72 units. The child always finishes the accounting.
 For a separate check with a trusted portable Exograph executable, run
 
 ```sh
+(set -e
 EXOGRAPH=$(command -v exograph)
+HOME=$(mktemp -d)
+export HOME
+trap 'rmdir "$HOME"' EXIT
 python3 -m examples.guarded_reader --exograph "$EXOGRAPH"
+)
 ```
 
 This adds a disposable [team server](../../integrations/exograph/worker_write/service.py)
@@ -37,7 +47,8 @@ revocation, one status call and zero reads. Both choices must abstain.
 The native trial deliberately has no plain index and must stop before
 reading one. Successful read-only delegation is verified only on the
 protocol fixture. Both modes use the [audit protocol double](../../integrations/exograph/reader_authority/test_reader_authority.py)
-against actual session replies. To try a separately trusted access-audit
+against actual session replies. Run from a checkout including the authority
+tests, which supply that fixture. To try a separately trusted access-audit
 module in the parent, pass it as `audit` to `exercise` in [the driver](__main__.py).
 
 ## At the two boundaries
