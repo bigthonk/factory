@@ -112,6 +112,12 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(self.run_pass(signal(), signal(
             10, "recovered", provider="gemini"))["withheld"]), 1)
 
+    def test_future_reviewer_uses_unlock_route_names(self):
+        self.evidence["reviews"][FIRST]["eligible"][0]["route"] = "claude#plan"
+        result = self.run_pass(signal(reviewer="claude#plan"))
+        self.assertIn(FIRST, result["unchanged"]["unlock"]["admitted"])
+        self.assertEqual(result["adjusted"]["both"], [SECOND])
+
     def test_expiry_and_recovery_never_grant_access_or_restore_quota(self):
         self.snapshot["windows"]["claude"]["remaining"] = 0
         for reports in ([signal(5)], [signal(), signal(10, "recovered")]):
@@ -150,6 +156,15 @@ class ReplayTests(unittest.TestCase):
         for policy in POLICIES:
             self.assertFalse(result["adjusted"][policy]["admitted"])
             self.assertEqual(result["adjusted"][policy]["waiting"][0]["action"], "refresh_evidence")
+
+    def test_exhausted_waiting_route_keeps_capacity_diagnostic(self):
+        self.add_waiter(["claude"])
+        self.snapshot["windows"]["claude"]["remaining"] = 0
+        result = self.run_pass(signal())
+        for policy in POLICIES:
+            row, = result["adjusted"][policy]["waiting"]
+            self.assertEqual(row["action"], "wait_for_capacity")
+            self.assertIsNone(row["provider"])
 
     def test_build_cannot_take_last_independent_reviewer_after_refusal(self):
         self.snapshot["waiting"] = [job("demo/library", "1", 8, ["gemini", "codex"],

@@ -81,11 +81,11 @@ def _project(snapshot, states):
         if job["offers"] is None:
             continue
         issue = job["repo"] + "#" + job["key"]
-        # Missing windows already prevent placement and may hold all builds.
-        # Never turn that unknown into a known absence by dropping the route.
+        # Missing or empty windows already prevent placement. Preserve
+        # capacity diagnostics and any fleet-wide hold for unknown evidence.
         job["offers"] = [
             offer for offer in job["offers"]
-            if not offer["eligible"] or offer["eligible"][0]["provider"] not in free
+            if not offer["eligible"] or not free.get(offer["eligible"][0]["provider"])
             or not refused(issue, offer, job["author"])
         ]
     return projected, withheld

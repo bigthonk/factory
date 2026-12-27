@@ -56,7 +56,9 @@ rm "$sample"
 2. Add `history` on the same clock. For example, a refusal reported one
    minute late is `{"minute":11,"known":12,"provider":"claude","reviewer":"claude-plan","issue":null,"kind":"quota"}`.
    Use the selected subscription route ID as `reviewer` and keep it stable
-   for that reviewer within a provider. Bind reports to trusted selections
+   for that reviewer within a provider. Unlock accepts a nonblank route
+   name for future reviews. Reserve also excludes `#` in waiting offer
+   names. Bind reports to trusted selections
    upstream. Audit events alone lack the route and receipt time, so the
    replay never infers history from later outcomes. Use `[]` for confirmed
    empty history or `null` for incomplete history. The latter returns only
@@ -76,13 +78,15 @@ rm "$sample"
    records positive evidence at the displayed minute. Neither overrides
    a stale window, spent quota or missing permission.
 
-`withheld` lists matching selections removed before placement. For both
-previews a local build pause (`build_denied` with message
+`withheld` lists paused builds and withdrawn waiting offers. The future
+review handoff stays intact. For both previews a local build pause
+(`build_denied` with message
 `review_refusal_window`) preserves priority aging and path holds even
 though Reserve normally admits builds without future review coverage.
-For waiting reviews only affected offers are withdrawn. Other independently
-authorized offers still compete for shared provider seats. Missing capacity
-stays unknown. Use `--details` to inspect both audits, including gate
+For waiting reviews only affected offers with positive capacity are
+withdrawn. Other independently authorized offers still compete for shared
+provider seats. Missing and exhausted capacity retain their original
+diagnostics. Use `--details` to inspect both audits, including gate
 decisions, deferrals and service for waiting reviews.
 
 ## Boundaries
