@@ -1,0 +1,667 @@
+{
+  "as_of_minute": 26460,
+  "events": 121,
+  "issues": {
+    "example/gadgets#1": {
+      "accepted_minute": 17820,
+      "active_time": {
+        "minutes": 120,
+        "status": "observed",
+        "worker_minutes": 120
+      },
+      "cost": {
+        "actual": {
+          "attempts": 2,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 2,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 1,
+      "landed_minute": 16440,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 1,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 1440,
+        "reviews": 2,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/gadgets#2": {
+      "accepted_minute": 6480,
+      "active_time": {
+        "minutes": 30,
+        "status": "observed",
+        "worker_minutes": 30
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 6360,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 60,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/gadgets#3": {
+      "accepted_minute": 7920,
+      "active_time": {
+        "minutes": 30,
+        "status": "observed",
+        "worker_minutes": 30
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 1,
+      "landed_minute": 7800,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 60,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/gadgets#4": {
+      "accepted_minute": 9300,
+      "active_time": {
+        "minutes": 30,
+        "status": "observed",
+        "worker_minutes": 30
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": null,
+        "status": "missing"
+      },
+      "interventions": 0,
+      "landed_minute": 9240,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 0,
+        "status": "not_applicable"
+      },
+      "verified_off_default": false
+    },
+    "example/gadgets#5": {
+      "accepted_minute": 23760,
+      "active_time": {
+        "minutes": 30,
+        "status": "observed",
+        "worker_minutes": 30
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": null,
+        "status": "missing"
+      },
+      "interventions": 0,
+      "landed_minute": 23640,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 0,
+        "status": "not_applicable"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#1": {
+      "accepted_minute": 3120,
+      "active_time": {
+        "minutes": 60,
+        "status": "observed",
+        "worker_minutes": 60
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 2880,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 120,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#2": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 60,
+        "status": "observed",
+        "worker_minutes": 60
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 7200,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 120,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#3": {
+      "accepted_minute": 7200,
+      "active_time": {
+        "minutes": 60,
+        "status": "observed",
+        "worker_minutes": 60
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": 7200,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 1380,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#4": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 60,
+        "status": "observed",
+        "worker_minutes": 60
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": null,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 120,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": true
+    },
+    "example/widgets#5": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 150,
+        "status": "observed",
+        "worker_minutes": 150
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "failed",
+        "status": "observed"
+      },
+      "interventions": 2,
+      "landed_minute": 2940,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 1,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 120,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#6": {
+      "accepted_minute": 13080,
+      "active_time": {
+        "minutes": 1890,
+        "status": "observed",
+        "worker_minutes": 1890
+      },
+      "cost": {
+        "actual": {
+          "attempts": 2,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 2,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "passed",
+        "status": "observed"
+      },
+      "interventions": 2,
+      "landed_minute": 3000,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 1,
+      "retries": {
+        "count": 1,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 240,
+        "reviews": 2,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#7": {
+      "accepted_minute": 7380,
+      "active_time": {
+        "minutes": 90,
+        "status": "observed",
+        "worker_minutes": 90
+      },
+      "cost": {
+        "actual": {
+          "attempts": 2,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 2,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "failed",
+        "status": "observed"
+      },
+      "interventions": 1,
+      "landed_minute": 7260,
+      "queue_time": {
+        "minutes": 30,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 1,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": 240,
+        "reviews": 1,
+        "status": "observed"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#8": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 2400,
+        "status": "open",
+        "worker_minutes": 2400
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": "failed",
+        "status": "observed"
+      },
+      "interventions": 0,
+      "landed_minute": null,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 0,
+        "status": "not_applicable"
+      },
+      "verified_off_default": false
+    },
+    "example/widgets#9": {
+      "accepted_minute": null,
+      "active_time": {
+        "minutes": 2200,
+        "status": "open",
+        "worker_minutes": 2200
+      },
+      "cost": {
+        "actual": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        },
+        "estimated": {
+          "attempts": 1,
+          "attempts_covered": 0,
+          "usd": null
+        }
+      },
+      "first_check": {
+        "result": null,
+        "status": "not_applicable"
+      },
+      "interventions": 0,
+      "landed_minute": null,
+      "queue_time": {
+        "minutes": 60,
+        "status": "observed"
+      },
+      "reopened": 0,
+      "retries": {
+        "count": 0,
+        "parallel": 0,
+        "status": "observed"
+      },
+      "review_delay": {
+        "minutes": null,
+        "reviews": 0,
+        "status": "not_applicable"
+      },
+      "verified_off_default": false
+    }
+  },
+  "summary": {
+    "active_time": {
+      "applicable": 14,
+      "median_minutes": 60,
+      "missing": 0,
+      "observed": 12,
+      "open": 2,
+      "total_minutes": 2610,
+      "worker_minutes": 2610
+    },
+    "changes": {
+      "landed_elsewhere": 1,
+      "not_landed": 3,
+      "on_default": 13,
+      "total": 17
+    },
+    "cost": {
+      "actual": {
+        "attempts": 17,
+        "attempts_covered": 0,
+        "usd": null
+      },
+      "estimated": {
+        "attempts": 17,
+        "attempts_covered": 0,
+        "usd": null
+      }
+    },
+    "first_check": {
+      "applicable": 13,
+      "missing": 2,
+      "observed": 11,
+      "open": 0,
+      "passed": 8
+    },
+    "interventions": {
+      "count": 7,
+      "issues": 5
+    },
+    "issues": 14,
+    "outcomes": {
+      "accepted": 9,
+      "landed": 11,
+      "landed_not_accepted": 2,
+      "reopened": 2,
+      "verified_off_default": 1
+    },
+    "queue_time": {
+      "applicable": 14,
+      "median_minutes": 45,
+      "missing": 0,
+      "observed": 14,
+      "open": 0,
+      "total_minutes": 630
+    },
+    "retries": {
+      "applicable": 14,
+      "count": 3,
+      "missing": 0,
+      "observed": 14,
+      "open": 0,
+      "parallel": 0
+    },
+    "review_delay": {
+      "applicable": 10,
+      "median_minutes": 120,
+      "missing": 0,
+      "observed": 10,
+      "open": 0,
+      "reviews": 12,
+      "total_minutes": 3900
+    }
+  }
+}
