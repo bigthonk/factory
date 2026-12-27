@@ -23,6 +23,7 @@ from .guarded import (
     Reservation,
     evaluate_proposal,
     extract_identity,
+    is_missing_evidence_revisions,
 )
 
 
@@ -113,7 +114,7 @@ class Scheduler:
                 elif isinstance(entries, (list, tuple)):
                     scoped = []
                     for entry in entries:
-                        kind, req_id = self._classify_trial_entry(project, entry)
+                        kind, req_id, normalized = self._classify_trial_entry(project, entry)
                         if kind == "foreign":
                             continue
                         if kind == "malformed":
@@ -123,7 +124,7 @@ class Scheduler:
                         if owner is not None and owner[0] != project:
                             raise ValueError("request ID used by multiple projects")
                         self._request_owners[req_id] = (project, "external")
-                        scoped.append(entry)
+                        scoped.append(normalized)
                     self._trials[project] = scoped
                 else:
                     raise ValueError("expected list, tuple or None for project history")
@@ -190,39 +191,63 @@ class Scheduler:
 
     @staticmethod
     def _classify_trial_entry(project, entry):
-        """Classify an imported trial entry without retaining malformed or foreign objects."""
-        if not (isinstance(entry, Trial) and isinstance(entry.proposal, GuardProposal)):
-            return "malformed", None
+        """Validate and normalize an imported or recorded trial entry without retaining subclasses."""
+        if type(entry) is not Trial or type(entry.proposal) is not GuardProposal:
+            return "malformed", None, None
         past = entry.proposal
+        if type(past.project) is not str:
+            return "malformed", None, None
         try:
             label(past.project, "project")
         except (TypeError, ValueError):
-            return "malformed", None
+            return "malformed", None, None
         if past.project != project:
-            return "foreign", None
-        if entry.outcome not in (None, "pending", "checkpoint", "outage",
-                                 "supported", "refuted"):
-            return "malformed", None
-        if not isinstance(past.candidate, str):
-            return "malformed", None
+            return "foreign", None, None
+        if entry.outcome is not None and (
+            type(entry.outcome) is not str
+            or entry.outcome not in ("pending", "checkpoint", "outage",
+                                     "supported", "refuted")
+        ):
+            return "malformed", None, None
+        if type(past.candidate) is not str:
+            return "malformed", None, None
         try:
             parsed = parse(past.candidate)
             for field_name in ("hypothesis_id", "model_version", "fixture_revision"):
-                label(getattr(past, field_name), field_name)
+                value = getattr(past, field_name)
+                if type(value) is not str:
+                    return "malformed", None, None
+                label(value, field_name)
         except (TypeError, ValueError):
-            return "malformed", None
+            return "malformed", None, None
+        refs_list = json.loads(parsed.envelope)["request"]["evidence_refs"]
+        if len(set(refs_list)) != len(refs_list):
+            return "malformed", None, None
+        refs = set(refs_list)
         revisions = past.evidence_revisions
         if not isinstance(revisions, Mapping):
-            return "malformed", None
-        refs = set(json.loads(parsed.envelope)["request"]["evidence_refs"])
+            return "malformed", None, None
+        clean_revisions = {}
         for ref, rev in revisions.items():
-            if not isinstance(ref, str) or ref not in refs:
-                return "malformed", None
+            if type(ref) is not str or ref not in refs or type(rev) is not str:
+                return "malformed", None, None
             try:
                 label(rev, "revision")
             except (TypeError, ValueError):
-                return "malformed", None
-        return "valid", parsed.identity
+                return "malformed", None, None
+            clean_revisions[ref] = rev
+        normalized = Trial(
+            GuardProposal(
+                project=past.project,
+                candidate=past.candidate,
+                hypothesis_id=past.hypothesis_id,
+                model_version=past.model_version,
+                fixture_revision=past.fixture_revision,
+                evidence_revisions=clean_revisions,
+            ),
+            entry.outcome,
+        )
+        return "valid", parsed.identity, normalized
 
     def project_history(self, project):
         """Return a read-only snapshot of one project's local trial history, or None if unavailable/corrupt."""
@@ -236,13 +261,14 @@ class Scheduler:
     def record_trial(self, project, trial):
         """Record an external project-local trial outcome (e.g. outage or missing result)."""
         label(project, "project")
-        if not isinstance(trial, Trial) or not isinstance(trial.proposal, GuardProposal):
+        if type(trial) is not Trial or type(trial.proposal) is not GuardProposal:
             raise ValueError("expected a Trial with a Proposal")
         if trial.proposal.project != project:
             raise ValueError("project mismatch")
-        kind, request_id = self._classify_trial_entry(project, trial)
+        kind, request_id, normalized = self._classify_trial_entry(project, trial)
         if kind != "valid":
             raise ValueError("malformed trial entry")
+        parsed = parse(normalized.proposal.candidate)
         with self.lock:
             if project in self._corrupt_history:
                 raise ValueError("cannot append to invalid project history")
@@ -254,20 +280,23 @@ class Scheduler:
                 raise ValueError("request ID already used")
             if request_id in self.active:
                 raise ValueError("cannot record external trial for an active reservation")
+            if request_id in self.jobs and self.jobs[request_id].candidate != parsed:
+                raise ValueError("conflicting candidate for existing request ID")
             if owner is None:
                 self._request_owners[request_id] = (project, "external")
-            entries.append(trial)
+            entries.append(normalized)
 
-    def _raw_external_conflict(self, project, request_id):
+    def _raw_external_conflict(self, project, request_id, candidate):
         entries = self._trials.get(project)
         if not entries:
             return False
         for trial in entries:
-            if (isinstance(trial, Trial) and isinstance(trial.proposal, GuardProposal)
+            if (type(trial) is Trial and type(trial.proposal) is GuardProposal
                     and trial.proposal.project == project
-                    and self._candidate_request_id(trial.proposal.candidate) == request_id
-                    and trial.outcome in ("supported", "refuted", "outage", None)):
-                return True
+                    and self._candidate_request_id(trial.proposal.candidate) == request_id):
+                if (parse(trial.proposal.candidate) != candidate
+                        or trial.outcome in ("supported", "refuted", "outage", None)):
+                    return True
         return False
 
     def _project_trials(self, project):
@@ -287,18 +316,23 @@ class Scheduler:
         if entries is None:
             return "missing_evidence", "history unavailable"
         for trial in entries:
-            if not isinstance(trial, Trial) or not isinstance(trial.proposal, GuardProposal):
+            if type(trial) is not Trial or type(trial.proposal) is not GuardProposal:
                 return "review", "invalid trial history"
             if trial.proposal.project != project:
                 continue
-            ident = extract_identity(trial.proposal)
-            if ident is None:
+            trial_req_id = self._candidate_request_id(trial.proposal.candidate)
+            if trial_req_id is None:
                 return "review", "invalid candidate or incomplete trial metadata"
+            if trial_req_id != request_id:
+                continue
             if trial.outcome not in (None, "pending", "checkpoint", "outage",
                                      "supported", "refuted"):
                 return "review", "unknown disposition"
-            if ident.request_id != request_id:
-                continue
+            ident = extract_identity(trial.proposal)
+            if ident is None:
+                if is_missing_evidence_revisions(trial.proposal):
+                    return "missing_evidence", "invalid candidate or incomplete trial metadata"
+                return "review", "invalid candidate or incomplete trial metadata"
             if (ident != existing.identity
                     or parse(trial.proposal.candidate) != existing.candidate):
                 return "review", "inconsistent request history"
@@ -317,12 +351,12 @@ class Scheduler:
             return PlanDecision("review", "review", "invalid project or provider", False,
                                 str(provider))
 
-        if not isinstance(proposal, GuardProposal) or proposal.project != project:
+        if type(proposal) is not GuardProposal or proposal.project != project:
             return PlanDecision("review", "review", "project mismatch", False, provider)
         if type(replication) is not bool:
             return PlanDecision("review", "review", "unknown replication intent", False,
                                 provider, extract_identity(proposal))
-        if approval is not None and not isinstance(approval, ReplicationApproval):
+        if approval is not None and type(approval) is not ReplicationApproval:
             return PlanDecision("review", "review", "invalid replication approval", False,
                                 provider, extract_identity(proposal))
         if not replication and approval is not None:
@@ -469,7 +503,7 @@ class Scheduler:
                 return "running"
             if job.outcome in ("refuted", "supported"):
                 return "completed"
-            if key in self.jobs and self._raw_external_conflict(project, key):
+            if key in self.jobs and self._raw_external_conflict(project, key, candidate):
                 return "request changed"
             status, _ = self._reserve_locked(now, route, candidate, job, limit)
             if status == "started":

@@ -1,6 +1,6 @@
 """Local composition tests for repeat-guarded exploration planning."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 from tempfile import TemporaryDirectory
 import unittest
@@ -306,15 +306,35 @@ class GuardedExploration(unittest.TestCase):
         self.assertTrue(admitted.reserved)
         self.assertEqual(admitted.disposition, "new")
 
-        # Malformed wrappers, nested foreign objects and invalid labels fail closed
+        # Malformed wrappers, subclasses, duplicate refs and nested foreign objects fail closed
         # without exposing raw entries or collapsing corrupt history to empty ().
+        @dataclass(frozen=True)
+        class AnnotatedTrial(Trial):
+            related: Proposal
+
+        @dataclass(frozen=True)
+        class AnnotatedProposal(Proposal):
+            related: Proposal
+
         foreign_obj = make_proposal("red-unwrapped", project="red")
+        dup_refs = make_proposal("dup-refs", evidence_refs=["report-a", "report-a", "report-b"])
+        annotated_trial = AnnotatedTrial(BASE, "refuted", foreign_obj)
+        annotated_proposal = AnnotatedProposal(
+            BASE.project, BASE.candidate, BASE.hypothesis_id, BASE.model_version,
+            BASE.fixture_revision, BASE.evidence_revisions, foreign_obj,
+        )
         for bad_entry in (
             foreign_obj,
+            annotated_trial,
+            Trial(annotated_proposal, "refuted"),
+            Trial(dup_refs, "refuted"),
             Trial(replace(BASE, candidate=foreign_obj), "refuted"),
             Trial(BASE, foreign_obj),
             Trial(replace(BASE, hypothesis_id=foreign_obj), "refuted"),
+            Trial(replace(BASE, model_version=foreign_obj), "refuted"),
+            Trial(replace(BASE, fixture_revision=foreign_obj), "refuted"),
             Trial(replace(BASE, evidence_revisions={"report-a": foreign_obj}), "refuted"),
+            Trial(replace(BASE, evidence_revisions={"extra-ref": "r1"}), "refuted"),
             Trial(replace(BASE, project=None), "refuted"),
             Trial(replace(BASE, project=""), "refuted"),
             None,
@@ -336,15 +356,28 @@ class GuardedExploration(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid project history"):
                 corrupt.record_trial("blue", Trial(BASE, "outage"))
 
-        # record_trial rejects nested malformed candidates and outcomes.
+        # record_trial rejects subclasses, duplicate refs and all nested malformed fields.
         clean_trial = self.ready(cap=4, allocations=allocs)
         for bad_recorded in (
+            annotated_trial,
+            Trial(annotated_proposal, "refuted"),
+        ):
+            with self.assertRaisesRegex(ValueError, "expected a Trial"):
+                clean_trial.record_trial("blue", bad_recorded)
+        for bad_recorded in (
+            Trial(dup_refs, "refuted"),
             Trial(replace(BASE, candidate=foreign_obj), "refuted"),
             Trial(BASE, foreign_obj),
             Trial(BASE, "bogus-outcome"),
+            Trial(replace(BASE, hypothesis_id=foreign_obj), "refuted"),
+            Trial(replace(BASE, model_version=foreign_obj), "refuted"),
+            Trial(replace(BASE, fixture_revision=foreign_obj), "refuted"),
+            Trial(replace(BASE, evidence_revisions={"report-a": foreign_obj}), "refuted"),
+            Trial(replace(BASE, evidence_revisions={"extra-ref": "r1"}), "refuted"),
         ):
             with self.assertRaisesRegex(ValueError, "malformed trial entry"):
                 clean_trial.record_trial("blue", bad_recorded)
+        self.assertFalse(clean_trial.plan(297, "blue", "codex", annotated_proposal).reserved)
 
         # Incomplete evidence revisions with valid labels remain classified as missing_evidence.
         incomplete_hist = Trial(replace(BASE, evidence_revisions={"report-a": "r1"}), "refuted")
@@ -642,6 +675,30 @@ class GuardedExploration(unittest.TestCase):
         self.assertFalse(blocked.reserved)
         self.assertEqual(blocked.disposition, "missing_evidence")
 
+        # 5b. Unrelated incomplete trial does not strand an existing checkpoint,
+        # while incomplete evidence for the checkpoint itself yields missing_evidence.
+        unrelated = self.ready()
+        self.assertTrue(unrelated.plan(297, PROJECT, PROVIDER, BASE).reserved)
+        observe(unrelated, 298)
+        other_inc = make_proposal(
+            "unrelated", hypothesis_id="different", evidence_revisions={"report-a": "r1"},
+        )
+        unrelated.record_trial(PROJECT, Trial(other_inc, "outage"))
+        still_resumes = unrelated.plan(298, PROJECT, PROVIDER, BASE)
+        self.assertTrue(still_resumes.reserved)
+        self.assertEqual(still_resumes.disposition, "resume")
+
+        own_inc = self.ready()
+        self.assertTrue(own_inc.plan(297, PROJECT, PROVIDER, BASE).reserved)
+        observe(own_inc, 298)
+        own_inc.record_trial(
+            PROJECT, Trial(replace(BASE, evidence_revisions={"report-a": "r1"}), "checkpoint"),
+        )
+        blocked_own = own_inc.plan(298, PROJECT, PROVIDER, BASE)
+        self.assertFalse(blocked_own.reserved)
+        self.assertEqual(blocked_own.status, "review")
+        self.assertEqual(blocked_own.disposition, "missing_evidence")
+
         # 6. Matching measurement takes precedence over an unmeasured trial for the same inputs.
         mixed_hist = self.ready(history={"blue": [
             Trial(BASE, "refuted"),
@@ -801,6 +858,11 @@ class GuardedExploration(unittest.TestCase):
         raw_ok = self.ready(cap=4)
         self.assertEqual(raw_ok.claim(297, *ROUTE, CANDIDATE), "started")
         observe(raw_ok, 298)
+        # Conflicting candidate for an existing raw checkpoint is rejected on record_trial.
+        different = make_proposal("retry-1", max_attempts=1)
+        with self.assertRaisesRegex(ValueError, "conflicting candidate"):
+            raw_ok.record_trial(PROJECT, Trial(different, "checkpoint"))
+        # Identical canonical checkpoint allows normal local continuation.
         raw_ok.record_trial(PROJECT, Trial(BASE, "checkpoint"))
         self.assertEqual(raw_ok.claim(298, *ROUTE, CANDIDATE), "started")
 

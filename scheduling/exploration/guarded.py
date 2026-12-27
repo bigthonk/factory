@@ -17,8 +17,10 @@ def _freeze_revisions(revisions):
         raise ValueError("expected evidence_revisions mapping")
     frozen = {}
     for ref, rev in revisions.items():
-        if not isinstance(ref, str) or not ref.strip():
+        if type(ref) is not str or not ref.strip():
             raise ValueError("expected evidence reference string")
+        if type(rev) is not str:
+            raise ValueError("expected revision string")
         label(rev, "revision")
         frozen[ref] = rev
     return MappingProxyType(frozen)
@@ -35,11 +37,16 @@ class ExperimentIdentity:
     evidence_revisions: Mapping[str, str]
 
     def __post_init__(self):
+        if type(self.project) is not str:
+            raise ValueError("expected project string")
         label(self.project, "project")
-        if not isinstance(self.request_id, str) or not self.request_id.strip():
+        if type(self.request_id) is not str or not self.request_id.strip():
             raise ValueError("expected request_id")
         for field_name in ("hypothesis_id", "model_version", "fixture_revision"):
-            label(getattr(self, field_name), field_name)
+            value = getattr(self, field_name)
+            if type(value) is not str:
+                raise ValueError(f"expected {field_name} string")
+            label(value, field_name)
         object.__setattr__(self, "evidence_revisions",
                            _freeze_revisions(self.evidence_revisions))
 
@@ -66,13 +73,18 @@ class ReplicationApproval:
     candidate: str
 
     def __post_init__(self):
+        if type(self.project) is not str:
+            raise ValueError("expected project string")
         label(self.project, "project")
-        if not isinstance(self.request_id, str) or not self.request_id.strip():
+        if type(self.request_id) is not str or not self.request_id.strip():
             raise ValueError("expected request_id")
         for field_name in ("hypothesis_id", "model_version", "fixture_revision"):
-            label(getattr(self, field_name), field_name)
+            value = getattr(self, field_name)
+            if type(value) is not str:
+                raise ValueError(f"expected {field_name} string")
+            label(value, field_name)
         frozen = _freeze_revisions(self.evidence_revisions)
-        if not isinstance(self.candidate, str):
+        if type(self.candidate) is not str:
             raise ValueError("expected candidate JSON text")
         parsed = parse(self.candidate)
         if parsed.identity != self.request_id:
@@ -173,7 +185,7 @@ class PlanDecision:
 
 def extract_identity(proposal):
     """Build an ExperimentIdentity if the proposal's candidate and metadata validate."""
-    if not isinstance(proposal, Proposal) or not isinstance(proposal.candidate, str):
+    if type(proposal) is not Proposal or type(proposal.candidate) is not str:
         return None
     try:
         candidate = parse(proposal.candidate)
@@ -194,13 +206,16 @@ def extract_identity(proposal):
         return None
 
 
-def _is_missing_evidence_revisions(proposal):
-    if not isinstance(proposal, Proposal) or not isinstance(proposal.candidate, str):
+def is_missing_evidence_revisions(proposal):
+    if type(proposal) is not Proposal or type(proposal.candidate) is not str:
         return False
     try:
         candidate = parse(proposal.candidate)
         for field_name in ("hypothesis_id", "model_version", "fixture_revision"):
-            label(getattr(proposal, field_name), field_name)
+            val = getattr(proposal, field_name)
+            if type(val) is not str:
+                return False
+            label(val, field_name)
     except (TypeError, ValueError):
         return False
     refs = json.loads(candidate.envelope)["request"]["evidence_refs"]
@@ -210,6 +225,8 @@ def _is_missing_evidence_revisions(proposal):
     if not isinstance(revisions, Mapping) or set(refs) != set(revisions):
         return True
     for rev in revisions.values():
+        if type(rev) is not str:
+            return True
         try:
             label(rev, "revision")
         except (TypeError, ValueError):
@@ -221,9 +238,9 @@ def _history_has_missing_evidence_revisions(project, history):
     if not isinstance(history, (list, tuple)):
         return False
     for trial in history:
-        if (isinstance(trial, Trial) and isinstance(trial.proposal, Proposal)
+        if (type(trial) is Trial and type(trial.proposal) is Proposal
                 and trial.proposal.project == project
-                and _is_missing_evidence_revisions(trial.proposal)):
+                and is_missing_evidence_revisions(trial.proposal)):
             return True
     return False
 
@@ -242,11 +259,11 @@ def _history_contains_request_id(project, history, request_id):
 
 def evaluate_proposal(project, proposal, history, *, replication=False, approval=None):
     """Run the existing repeat guard and separate all planning dispositions."""
-    if not isinstance(proposal, Proposal) or proposal.project != project:
+    if type(proposal) is not Proposal or proposal.project != project:
         return False, "review", "review", "project mismatch", None
     if type(replication) is not bool:
         return False, "review", "review", "unknown replication intent", extract_identity(proposal)
-    if approval is not None and not isinstance(approval, ReplicationApproval):
+    if approval is not None and type(approval) is not ReplicationApproval:
         return False, "review", "review", "invalid replication approval", extract_identity(proposal)
     if not replication and approval is not None:
         return (False, "review", "review",
@@ -266,7 +283,7 @@ def evaluate_proposal(project, proposal, history, *, replication=False, approval
             ):
                 disposition = "missing_evidence"
             elif base.reason == "invalid candidate or incomplete trial metadata" and (
-                _is_missing_evidence_revisions(proposal)
+                is_missing_evidence_revisions(proposal)
                 or _history_has_missing_evidence_revisions(project, history)
             ):
                 disposition = "missing_evidence"
