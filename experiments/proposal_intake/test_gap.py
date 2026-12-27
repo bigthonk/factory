@@ -108,6 +108,30 @@ class GapTests(unittest.TestCase):
     def test_missing_receipt_even_if_remaining_refs_are_readable(self):
         self.request["evidence_refs"].pop()
         self.assertEqual(reviewed(self.request, sources=SOURCES[:-1]).fields, ("references",))
+        self.request["evidence_refs"].append(self.request["evidence_refs"][-1])
+        self.assertEqual(reviewed(self.request, sources=SOURCES[:-1]).fields, ("references",))
+
+    def test_measurement_is_separate_from_the_final_two_procedure_lines(self):
+        question = self.request["question"]
+        multiline = question.replace("threshold?", "threshold?\nUse the recorded survey.")
+        self.assertEqual(reviewed(dict(self.request, question=multiline)).status, "compatible")
+        human = question.removeprefix("measurable: ")
+        self.assertEqual(reviewed(dict(self.request, question=human)).fields, ("question",))
+
+    def test_non_object_and_oversize_canonical_export(self):
+        for text in ("null", "[]"):
+            self.assertEqual(evaluate(text), Compatibility("incomplete", None, ("request",)))
+        fields = dict(self.request)
+        del fields["id"]
+        fields["decision_refs"] = [
+            "org:" + "\U0001f600" * 165 + f".md#^{n:012x}@" + SOURCES[0].revision
+            for n in range(32)]
+        identity = "gap-" + sha256(canonical(fields).encode()).hexdigest()
+        request = dict(fields, id=identity)
+        text = json.dumps(request, ensure_ascii=False)
+        self.assertLess(len(text.encode()), 65536)
+        self.assertGreater(len(canonical(request)), 65536)
+        self.assertEqual(evaluate(text), Compatibility("incomplete", identity, ("request",)))
 
     def test_another_reviewed_plan_with_headroom_and_different_prediction(self):
         prefix, raw = self.request["question"].rsplit("\n", 1)
@@ -158,7 +182,8 @@ class GapTests(unittest.TestCase):
 
     def test_plan_requires_direct_changes_controls_and_a_bounded_cost(self):
         prefix, raw = self.request["question"].rsplit("\n", 1)
-        for changes in (dict(controls=[]), dict(controls=["east"]), dict(failed=["east", "east"]),
+        for changes in (dict(controls=[]), dict(controls=["east"]), dict(failed=["east"]),
+                        dict(failed=["east", "east"]),
                         dict(replace={}), dict(replace={"yes": "output:setup"}),
                         dict(replace={"yes": "South gauge"}), dict(cost=True), dict(cost=3),
                         dict(max_cost=0), dict(max_cost=2.0), dict(extra=True)):

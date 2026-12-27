@@ -63,16 +63,16 @@ def _label(value):
 def _procedure(request):
     question = request["question"]
     _require(_text(question) and len(question) <= 1000, "question")
-    lines = question.split("\n")
+    lines = question.rsplit("\n", 2)
     _require(len(lines) == 3 and lines[1] == INSTRUCTIONS and lines[0].startswith("measurable: ")
              and lines[0][len("measurable: "):].strip(), "question")
     raw = lines[2]
     plan = _embedded(raw, {"name", "replace", "failed", "controls", "cost", "max_cost"},
                      "procedure")
     _require(_label(plan["name"]), "name")
-    for field in ("failed", "controls"):
+    for field, minimum in (("failed", 2), ("controls", 1)):
         runs = plan[field]
-        _require(isinstance(runs, list) and runs and all(map(_label, runs))
+        _require(isinstance(runs, list) and len(runs) >= minimum and all(map(_label, runs))
                  and len(set(runs)) == len(runs), field)
     _require(set(plan["failed"]).isdisjoint(plan["controls"]), "controls")
     _require(is_count(plan["cost"], 1) and is_count(plan["max_cost"], 1)
@@ -182,7 +182,8 @@ def check_export(text, *, executor=None, premise=None, current=None, granted_pro
         _require(isinstance(text, str) and len(text) <= 65536 and len(text.encode()) <= 65536,
                  "request")
         request = strict_json(text)
-        _require(isinstance(request, dict) and _text(request.get("id"))
+        _require(isinstance(request, dict), "request")
+        _require(_text(request.get("id"))
                  and re.fullmatch("gap-[0-9a-f]{64}", request["id"]), "id")
         identity = request["id"]
         _require(request.keys() == FIELDS and is_count(request["version"])
@@ -190,6 +191,8 @@ def check_export(text, *, executor=None, premise=None, current=None, granted_pro
                  and is_count(request["max_attempts"]) and request["max_attempts"] == 1, "request")
         content = {k: v for k, v in request.items() if k != "id"}
         _require(identity == "gap-" + sha256(_canonical(content).encode()).hexdigest(), "id")
+        # The producer emits ASCII canonical JSON followed by a newline.
+        _require(len(_canonical(request)) + 1 <= 65536, "request")
         _require(_matches(premise, request), "premise")
         plan = _procedure(request)
         required = _comparison(request, plan)

@@ -22,8 +22,9 @@ synthetic data, Factory modules from this checkout and the standard library.
 
 [south.json](south.json) reproduces the public
 [#1308 export](https://github.com/bigthonk/exograph/tree/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority#export-a-reviewed-inspection)
-from the synthetic South depth example. [The tests](test_gap.py) check all
-1,568 bytes against the [producer's published digest](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/test_export.py).
+from the synthetic South depth example. [The offline tests](test_gap.py) check
+the local file's 1,568-byte length and a pinned copy of the
+[producer's published digest](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/test_export.py).
 The [demo](gap_demo.py) checks the same request against five synthetic
 executor snapshots. Each response retains its ID and reports
 `clearance="human_required"`.
@@ -75,6 +76,13 @@ report = check_export(export_text, executor=profile, cost_unit=reviewed_unit,
   approval or measurement and never reserves, launches or clears a sailing.
 
 This local reader recognizes the #1308 procedure and pinned line formats.
+The [proposal selector](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/proposal.py#L40-L42)
+leaves questions without the literal `measurable: ` prefix to a human.
+Here the measurement can span lines before the final two lines of fixed
+instructions and JSON. Require distinct pins, one receipt per run,
+[two or more failures and at least one control](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/common-assumptions/discover.py#L106-L110).
+Both the input and the canonical export including its terminating newline
+must fit 64 KiB.
 Like the [exporter](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/export_request.py#L76-L78),
 it limits each complete encoded prediction to 100 characters. Only
 [fixture labels](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/common-assumptions/discover.py#L32-L40)
