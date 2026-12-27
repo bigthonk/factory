@@ -11,11 +11,11 @@ from workers.leases import LEASE_MINUTES
 
 
 def observation(number, *inputs, result="pass"):
-    return dict(kind="observation", result=result, evidence=f"evidence-{number}",
+    return dict(kind="observation", result=result, evidence=f"local-{number}",
                 inputs=list(inputs))
 
 
-class Resume(CheckpointFixture):
+class ResumeFixture(CheckpointFixture):
     def setUp(self):
         super().setUp()
         self.git("config", "--local", "factory.repository", "fixture")
@@ -26,8 +26,8 @@ class Resume(CheckpointFixture):
             "parse": observation(1, "case.py"),
             "validate": observation(2, "rules", result="fail"),
             "integration": observation(3, "case.py", "rules"),
-            "land": dict(kind="approval", result="pass", evidence="evidence-4"),
-            "legacy": dict(result="pass", evidence="evidence-5"),
+            "land": dict(kind="approval", result="pass", evidence="local-4"),
+            "legacy": dict(result="pass", evidence="local-5"),
             "uncited": dict(observation(6, "rules"), evidence=None),
         }
 
@@ -77,12 +77,14 @@ class Resume(CheckpointFixture):
         self.assertEqual(result.stderr, b"")
         self.assertEqual(before, database.read_bytes())
         self.assertLess(len(result.stdout), 8192)
-        for hidden in (b"private-", b"case.py", b"rules", b"fixture", b"evidence-4", b"evidence-5"):
+        for hidden in (b"private-", b"case.py", b"rules", b"fixture", b"local-4", b"local-5"):
             self.assertNotIn(hidden, result.stdout)
         brief = json.loads(result.stdout)
         self.assertEqual(brief["current"], current)
         return brief
 
+
+class Resume(ResumeFixture):
     def test_interruption_then_unrelated_base_skips_verified_step(self):
         def run(cache):
             executed = []
@@ -107,9 +109,9 @@ class Resume(CheckpointFixture):
         self.assertEqual(brief, dict(
             status="assessed", current=self.git("rev-parse", "HEAD"),
             observations={
-                "parse": dict(result="pass", evidence="evidence-1"),
-                "validate": dict(result="fail", evidence="evidence-2"),
-                "integration": dict(result="pass", evidence="evidence-3"),
+                "parse": dict(result="pass", evidence="local-1"),
+                "validate": dict(result="fail", evidence="local-2"),
+                "integration": dict(result="pass", evidence="local-3"),
             },
             renew_approvals=["land"],
             rerun=dict(legacy="inputs_unknown", uncited="evidence_missing"),
@@ -151,7 +153,7 @@ class Resume(CheckpointFixture):
                        "uncited": dict(observation(8, *paths), evidence=None)}
         self.replace()
         brief = self.brief()
-        self.assertEqual(brief["observations"]["nested"]["evidence"], "evidence-7")
+        self.assertEqual(brief["observations"]["nested"]["evidence"], "local-7")
         self.assertEqual(brief["rerun"], {"uncited": "evidence_missing"})
         self.commit("src/input", "changed")
         self.assertEqual(self.brief()["rerun"]["nested"], "input_changed")
@@ -161,7 +163,7 @@ class Resume(CheckpointFixture):
         self.git("config", "factory.repository", "fork")
         report = self.read()
         self.assertEqual(report["status"], "invalidated")
-        self.assertEqual(report["reasons"], ["changed_repository"])
+        self.assertEqual(report["reasons"], ["changed_repository", "requires_resume"])
 
     def test_all_128_max_length_inputs_can_be_verified(self):
         paths = self.long_inputs(128)
@@ -190,11 +192,11 @@ class Resume(CheckpointFixture):
             self.commit("case.py", value)
             brief = self.brief()
             self.assertEqual(brief["observations"], {
-                "validate": dict(result="fail", evidence="evidence-2")})
+                "validate": dict(result="fail", evidence="local-2")})
             for name in ("parse", "integration"):
                 self.assertEqual(brief["rerun"][name], reason)
-            self.assertNotIn("evidence-1", json.dumps(brief))
-            self.assertNotIn("evidence-3", json.dumps(brief))
+            self.assertNotIn("local-1", json.dumps(brief))
+            self.assertNotIn("local-3", json.dumps(brief))
 
     def test_compares_old_topic_instead_of_assuming_base_was_tested(self):
         self.commit("case.py", "topic only")

@@ -47,7 +47,7 @@ print(Leases(sys.argv[1]).claim("A").attempt_id)' "$root")
 before = json.load(sys.stdin)
 progress = {"completed": ["trace-input"], "next": "inspect-output",
             "checks": {"parser": {"kind": "observation", "inputs": ["input"],
-                                  "result": "pass", "evidence": "evidence-7"},
+                                  "result": "pass", "evidence": "local-7"},
                        "land": {"kind": "approval", "result": "pass", "evidence": "evidence-8"}}}
 print(json.dumps(dict(version=before["version"], tree=before["tree"], progress=progress)))' \
     < "$root/before" | python3 -m workers.checkpoints save "$root" "$attempt"
@@ -76,7 +76,7 @@ print(leases.claim("A").attempt_id)' "$root")
 Use `resume ROOT ATTEMPT --current FULL_COMMIT [--base main]` before starting
 the replacement's own investigation. The Python equivalent is
 `workers.checkpoints.brief.resume(root, attempt, current=commit, base="main")`.
-The example keeps `parser` with `evidence-7` and requires fresh approval for
+The example keeps `parser` with `local-7` and requires fresh approval for
 `land`. Only the example dispatcher advances the clock and claims a retry.
 
 1. Before the first handoff, the dispatcher assigns a unique public label
@@ -103,9 +103,11 @@ steps and the old next-step advice.
 
 | Field | How to act |
 | --- | --- |
-| `observations` | Reuse the cited pass or failure for investigation only, subject to the original evidence access policy. |
-| `rerun` | Repeat these checks. Only a reason survives, including missing evidence, unknown inputs, dirty trees, changed or removed inputs, and unavailable history. |
+| `observations` | Reuse the cited local pass or failure for investigation only. |
+| `rerun` | These checks need new verification. Only a reason survives, including missing evidence, unknown inputs, dirty trees, changed or removed inputs, and unavailable history. Check budget and authority before doing any work. |
 | `renew_approvals` | Obtain fresh decisions. No approval result or citation transfers. |
+| `renew_access` (when present) | Ask the dispatcher to verify access for these check IDs. A refusal and missing policy give the same response. Neither implies a failed check. |
+| `released` (when present) | Only the opaque result reference for each admitted check. Resolve under current permissions. No saved verdict or authority transfers. |
 
 `missing`, `repository_unknown` (including older unlabelled checkpoints) and
 `tree_unavailable` give no usable information. Start fresh. A different
@@ -121,6 +123,50 @@ or environment changes, or intervening edits reverted before comparison.
 Rerun if those matter. The interruption drill in `test_resume.py` kills a
 writer before publication, removes its worktree and compares a two-probe
 cold run with one probe plus a verified observation in the replacement.
+
+## Recheck a measured result
+
+The dispatcher assigns two disjoint namespaces when saving checks.
+Use `local-7` for an independent probe whose result and citation are safe
+for every worker in this investigation. For a policy-controlled measurement,
+reserve an immutable `evidence-921` style reference with the
+[result gate](../../experiments/proposal_intake/README.md#before-returning-a-measurement).
+Use that exact reference in every check citing the measurement. Old
+`evidence-` citations have no independent provenance marker, so they also
+require the gate. Verify old local probes independently before saving new
+local references. Never relabel a restricted result or let worker text
+choose the namespace, check IDs, recipient, destination or policy.
+
+The CLI has no authority reader and always withholds these references.
+For renewal use Python in the trusted dispatcher. Keep the original
+`Approval`, indexed `Result` and charged trial private. Obtain a fresh
+`Access` for the authenticated recipient and destination from an independent
+reader, using the lease clock's current minute. Include the earliest expiry
+and all currently readable sources. Omit the entry on any uncertainty.
+
+```python
+from workers.checkpoints.brief import ReleaseEvidence, resume
+
+proof = ReleaseEvidence(attempt, repository, original, indexed_result, access)
+brief = resume(root, attempt, current=commit, recipient=recipient,
+               destination=destination, grants={original.result_ref: proof})
+```
+
+Bind each proof to the active attempt and its repository label. Resume
+checks the reference returned by the gate, both policies, approval ID,
+recipient, destination, source projects and revisions, test, ceiling and
+exclusive deadlines. Only admitted checks proceed to input comparison.
+Retry with fresh evidence if the clock advances during release. Read access
+never restores a workflow approval, changes a charge or authorizes a repeat.
+Use the existing repeat guard and private trial history before any new run.
+
+[The offline drill](test_access.py) uses the existing file control, drops
+the Loft grant after saving and compares replacement briefs with renewed
+and absent access. Run `python3 -m unittest workers.checkpoints.test_access -v`.
+The dispatcher must ensure unique reference bindings and stable authority
+during delivery. This adapter cannot authenticate its caller, detect
+misclassified data, or prevent revocation after the check. Recheck on each
+later read. Keep all proof objects outside checkpoints and worker output.
 
 ## Use it in the workflow
 
@@ -151,7 +197,7 @@ existing heartbeat and simulated clock.
 | --- | --- |
 | `missing` | No saved checkpoint. A null tree separately means Git observations were unavailable. |
 | `reusable` | Same active lease, base and HEAD, clean at both observations. Keep the completed steps and check outcomes, including failures. |
-| `invalidated` | Use the snapshot as history only. Rerun checks unless individually verified by resume. Reasons include a moved base or HEAD, changed repository label, dirty saved or current state, unavailable tree, expired source lease or inconsistent path lists. |
+| `invalidated` | Use any returned snapshot as history only. Reasons include a moved base or HEAD, changed repository label, dirty saved or current state, unavailable tree, expired source lease or inconsistent path lists. With `requires_resume`, a protected citation or approval suppresses the entire raw checkpoint even on the same lease. Use resume for the filtered brief. The current tree and save version remain available. |
 
 A retry gets the newest available snapshot from the **same issue** when it
 has none of its own. Even with identical commits that history is invalidated.
@@ -175,10 +221,12 @@ reset a live lease's version by moving its checkpoint.
   using letters, digits, dot, underscore, hyphen and slash.
 - `completed` holds up to 64 distinct step IDs. `next` identifies one
   unresolved step. `checks` maps up to 64 IDs to `pass` or `fail` results
-  with an evidence ID (`evidence-` and 1–10 digits) or null. Absent checks
+  with an evidence ID (`local-` or `evidence-` and 1–10 digits) or null. Absent checks
   are unknown. Null evidence means no reference was supplied. IDs start
   with a lowercase letter and use lowercase letters, digits and hyphens
-  (40 characters maximum). Use public, non-sensitive labels and filenames.
+  (40 characters maximum). Keep `evidence-` followed by digits out of
+  progress labels, including check IDs. Such records are rejected.
+  Use public, non-sensitive labels and filenames.
   No free-form field, command, transcript or check output is accepted.
   The format cannot detect secrets deliberately encoded in valid names.
   Evidence is never opened. Resolve it only under the original access policy.

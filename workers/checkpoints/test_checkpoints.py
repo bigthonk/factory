@@ -21,7 +21,7 @@ from workers.leases import LEASE_MINUTES, Leases
 PROGRESS = {
     "completed": ["trace-input", "isolate-case"],
     "checks": {
-        "parser": {"result": "pass", "evidence": "evidence-7"},
+        "parser": {"result": "pass", "evidence": "local-7"},
         "replay": {"result": "fail", "evidence": None},
     },
     "next": "inspect-replay",

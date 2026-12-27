@@ -2,11 +2,14 @@
 
 from collections import defaultdict
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import sqlite3
 
-from . import _latest, _private
+from experiments.proposal_intake.release import Access, Approval, Result, release
+
+from . import _latest, _private, _restricted
 from .tree import _git, changed_paths, observe, valid_revision
 
 
@@ -62,7 +65,27 @@ def _compare(workspace, saved, current, paths):
     return reasons
 
 
-def _brief(workspace, record, tree, current):
+@dataclass(frozen=True)
+class ReleaseEvidence:
+    """Private dispatcher inputs for one citation, never checkpoint fields."""
+    attempt: str
+    repository: str
+    approval: Approval
+    result: Result
+    access: Access
+
+
+def _admitted(ref, grants, attempt, repository, recipient, destination, now):
+    proof = grants.get(ref) if type(grants) is dict else None
+    if (not isinstance(proof, ReleaseEvidence) or proof.attempt != attempt
+            or proof.repository != repository or not isinstance(proof.access, Access)
+            or proof.access.recipient != recipient or proof.access.destination != destination):
+        return False
+    decision = release(proof.result, approval=proof.approval, current=proof.access, now=now)
+    return decision == {"status": "released", "result_ref": ref}
+
+
+def _brief(workspace, record, tree, current, *, attempt, recipient, destination, grants, now):
     brief = dict(current=None, observations={}, rerun={}, renew_approvals=[])
     if tree is None:
         return dict(brief, status="tree_unavailable")
@@ -77,15 +100,23 @@ def _brief(workspace, record, tree, current):
     if saved["repository"] != tree["repository"]:
         raise PermissionError("different repository")
 
-    checks = record["progress"]["checks"]
+    checks = {}
+    for name, check in record["progress"]["checks"].items():
+        if check.get("kind") == "approval":
+            brief["renew_approvals"].append(name)
+        elif _restricted(check) and not _admitted(
+                check["evidence"], grants, attempt, saved["repository"], recipient,
+                destination, now):
+            brief.setdefault("renew_access", []).append(name)
+        else:
+            checks[name] = check
+
     paths = sorted({path for check in checks.values() if check["evidence"] is not None
                     for path in check.get("inputs", [])})
     dirty = saved["dirty"] or tree["dirty"]
     reasons = _compare(workspace, saved, current, paths) if paths and not dirty else {}
     for name, check in checks.items():
-        if check.get("kind") == "approval":
-            brief["renew_approvals"].append(name)
-        elif "inputs" not in check:
+        if "inputs" not in check:
             brief["rerun"][name] = "inputs_unknown"
         elif check["evidence"] is None:
             brief["rerun"][name] = "evidence_missing"
@@ -95,6 +126,9 @@ def _brief(workspace, record, tree, current):
             reason = next((reasons[p] for p in check["inputs"] if p in reasons), None)
             if reason:
                 brief["rerun"][name] = reason
+            elif _restricted(check):
+                # Release admits only the reference, never the private verdict.
+                brief.setdefault("released", {})[name] = check["evidence"]
             else:
                 brief["observations"][name] = {
                     "result": check["result"], "evidence": check["evidence"]
@@ -102,7 +136,8 @@ def _brief(workspace, record, tree, current):
     return dict(brief, status="assessed")
 
 
-def resume(root: Path, attempt: str, *, current: str, base="main"):
+def resume(root: Path, attempt: str, *, current: str, base="main",
+           recipient=None, destination=None, grants=None):
     """Read without initializing lease state or entering an expired workspace."""
     if not valid_revision(current):
         raise ValueError("expected full commit ID")
@@ -116,10 +151,15 @@ def resume(root: Path, attempt: str, *, current: str, base="main"):
         with db:
             db.execute("BEGIN")
             record = _latest(db, root, attempt)
+            now, = db.execute("SELECT minute FROM clock").fetchone()
         workspace = root / attempt
-        brief = _brief(workspace, record, observe(workspace, base), current)
+        brief = _brief(workspace, record, observe(workspace, base), current,
+                       attempt=attempt, recipient=recipient, destination=destination,
+                       grants=grants, now=now)
         with db:
             db.execute("BEGIN")
             if record != _latest(db, root, attempt):
                 raise ValueError("checkpoint changed during resume")
+            if "released" in brief and db.execute("SELECT minute FROM clock").fetchone() != (now,):
+                raise ValueError("release tick changed during resume")
             return brief
