@@ -78,6 +78,7 @@ class FollowupTests(unittest.TestCase):
         item = self.item
         for changes in (dict(project="other"), dict(recipient="other"),
                         dict(investigations=[item, item]),
+                        dict(tasks=[replace(self.task, worker="Reader")]),
                         dict(tasks=[replace(self.task, worker="other")]),
                         dict(tasks=[replace(self.task, result_ref="other")])):
             self.assertEqual(self.one(**changes), {"status": "withheld"})
@@ -165,6 +166,7 @@ class FollowupTests(unittest.TestCase):
             self.assertEqual(report["rejected"], 0)
         report = self.one(acceptances=[replace(self.review, accepted=False)])
         self.assertEqual(report["rejected"], 1)
+        self.assertEqual(report["status"], "missing_data")
         self.assertEqual(report["missing_evidence"]["count"], 0)
         self.assertIsNone(report["confirmed_change"]["rate"])
 

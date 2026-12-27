@@ -38,6 +38,11 @@ def fixture():
     document = Document(where, f"- factory-v1 7 experiment r2 {path} copies 2",
                         False, None, False, ())
     review = Review(repo, vault, "r2", where.checksum, 7, path, 2, claim, 140)
+    # Freeze the reviewed result's revision and checksum before any assignment,
+    # using the delivery receipt wire format independently of the receiver.
+    pin = json.dumps((review.revision, review.checksum)).encode("ascii")
+    snapshot = hashlib.sha256(pin).hexdigest()
+    item = Investigation(approval, result, access(120), "writer", 80, snapshot)
     tasks, plans, deliveries, observations, acceptances = [], [], [], [], []
     for issue, prior, choice, acted_at, cited in (
         ("changed", "read-first", "retry", 108, True),
@@ -72,7 +77,6 @@ def fixture():
 
     tasks.append(tasks[0])  # Repeated handoff of the same task.
     deliveries.append(deliveries[0])
-    item = Investigation(approval, result, access(120), "writer", 80, deliveries[0].selected.evidence)
     return dict(project="Quill", recipient="reader", repository=repo, vault=vault,
                 now=120, max_age=20, investigations=[item], tasks=tasks, baselines=plans,
                 deliveries=deliveries, observations=observations, acceptances=acceptances)

@@ -7,13 +7,17 @@ calls or external services are needed.
 ```sh
 (
   set -eu
-  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
-  trap 'rmdir "$HOME"' EXIT
+  scratch="$(mktemp -d)"
+  trap 'rmdir "$scratch"' EXIT
+  export HOME="$scratch" PYTHONDONTWRITEBYTECODE=1
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s metrics/investigation_followup -v
   python3 -m metrics.investigation_followup.replay
 )
 ```
+
+The empty-directory check on exit surfaces unexpected writes to the
+temporary home. Inspect any leftovers before removing them.
 
 One completed exclusive-file experiment has five later eligible tasks.
 The [fixture](replay.py) repeats the first handoff. Its two copies count once.
@@ -63,6 +67,8 @@ print(assess(**snapshot)["confirmed_change"])
    Conflicting tasks or shared attempts are excluded. Exclude the investigation
    itself, its input refs, result refs and self-handoffs. Use canonical opaque
    IDs, unify actor aliases and align task IDs with source IDs for these checks.
+   The worker must match the authorized recipient exactly. Case variants
+   cannot grant access and count as conflicts when checking independence.
 3. Retain the prospective `Baseline` for that task, digest and revision from
    **before investigation completion**. This can be a planned choice for a
    future task or an explicit plan to abstain. Use the same normalized labels
@@ -101,7 +107,9 @@ even with a citation. Warranted abstentions stand alone without a comparison.
 Missing or ambiguous evidence stops the task at its first gap. The eligible
 count equals changes + unchanged + warranted abstentions + rejections +
 missing evidence. No comparable choices yields `missing_data`. A measured
-zero requires an observed comparison.
+zero requires an observed comparison. Read `status` as the availability of
+the change rate only. For example, a rejected action with complete evidence
+gives one rejection, zero gaps and no comparison.
 
 This describes differences after delivery. It cannot establish cause,
 savings, correctness outside the review, or retention after acceptance.
