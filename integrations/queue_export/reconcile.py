@@ -226,8 +226,8 @@ def _validate_releases(rows, repo, now, problems):
     return validated
 
 
-def _group_unique(items, key_fn, equal_fn):
-    """Group items by key, deduplicating identical redeliveries and flagging conflicts."""
+def _group_unique(items, key_fn, equal_fn, choose_fn=None):
+    """Group items by key, deduplicating equivalent redeliveries deterministically."""
     by_key, ambiguous = {}, set()
     for item in items:
         key = key_fn(item)
@@ -237,7 +237,19 @@ def _group_unique(items, key_fn, equal_fn):
             by_key[key] = item
         elif not equal_fn(by_key[key], item):
             ambiguous.add(key)
+        elif choose_fn is not None:
+            by_key[key] = choose_fn(by_key[key], item)
     return by_key, ambiguous
+
+
+def _choose_earliest_spec(a, b):
+    """Pick the earliest rendered_at among equivalent #162 specs (order-independent)."""
+    spec_a, spec_b = a[0].spec, b[0].spec
+    if isinstance(spec_a, Spec) and isinstance(spec_b, Spec):
+        ra = spec_a.rendered_at if type(spec_a.rendered_at) is int else 2**53
+        rb = spec_b.rendered_at if type(spec_b.rendered_at) is int else 2**53
+        return a if ra <= rb else b
+    return a
 
 
 def _explicit_replacements(specs_by_key, spec_ambiguous):
@@ -259,6 +271,18 @@ def _explicit_replacements(specs_by_key, spec_ambiguous):
                 seen.add(current)
                 current = edges[current]
     return replaced_by
+
+
+def _creates_replacement_cycle(replaced_map, issue, attempt, candidate):
+    """Return True if mapping (issue, attempt) -> candidate closes a cycle."""
+    current = candidate
+    seen = {attempt}
+    while current is not None:
+        if current in seen:
+            return True
+        seen.add(current)
+        current = replaced_map.get((issue, current))
+    return False
 
 
 def _can_trust_absence(feed_name, observed, problems, *, after_feed=None):
@@ -313,12 +337,24 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         for task in snapshot["tasks"]:
             tasks_by_issue[task["issue"]] = task
 
+    specs_future = "future" in problems.get("specs", ())
+    launches_future = "future" in problems.get("launches", ())
+    entries_future = "future" in problems.get("entries", ())
+
     # Group receipt records by (issue, attempt), rejecting conflicting duplicates.
+    # For equivalent #162 specs (which ignore rendered_at in equality), pick the earliest rendered_at.
+    def _spec_equal(a, b):
+        if not (a[0] == b[0] and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]):
+            return False
+        va = _valid_spec_for(a[0].spec, repo, a[0].vault, a[0].issue, a[0].attempt)
+        vb = _valid_spec_for(b[0].spec, repo, b[0].vault, b[0].issue, b[0].attempt)
+        return va == vb
+
     specs_by_key, spec_ambiguous = _group_unique(
         r_data["specs"],
         key_fn=lambda item: (item[0].issue, item[0].attempt),
-        equal_fn=lambda a, b: (a[0] == b[0] and a[1] == b[1]
-                               and a[2] == b[2] and a[3] == b[3]),
+        equal_fn=_spec_equal,
+        choose_fn=_choose_earliest_spec,
     )
     spec_scopes_by_key = defaultdict(lambda: (set(), set()))
     for row, reads, writes, _replaces in r_data["specs"]:
@@ -343,42 +379,54 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             if prev is None or row.released_at >= prev.released_at:
                 releases_by_key[key] = row
 
-    # Collect all known attempts (active assignments + receipt/launch/entry attempts).
-    # Expired assignments with verified absence of receipts stay plain expired leases.
+    # Validate explicit replacement edges on supplied specs, but do not trust future specs
+    # to drive replacement inference or confirm worker entry.
+    explicit_replacements = _explicit_replacements(specs_by_key, spec_ambiguous)
+    trusted_explicit_replacements = {} if specs_future else explicit_replacements
+
+    # Collect all known attempts. Expired assignments can only drop out when absence is
+    # verified across specs, launches, and entries; otherwise they remain held/audited.
+    all_absence_verified = (
+        _can_trust_absence("specs", observed, problems)
+        and _can_trust_absence("launches", observed, problems)
+        and _can_trust_absence("entries", observed, problems)
+    )
     attempt_keys = (
         set(active_assignments)
         | set(specs_by_key)
         | set(launches_by_key)
         | set(entries_by_key)
     )
-    # Include any expired assignment explicitly named in a `replaces` edge.
-    explicit_replacements = _explicit_replacements(specs_by_key, spec_ambiguous)
-    attempt_keys |= {key for key in explicit_replacements if key in expired_assignments}
+    if not all_absence_verified:
+        attempt_keys |= set(expired_assignments)
+    attempt_keys |= {key for key in trusted_explicit_replacements if key in expired_assignments}
 
-    # Build valid spec map so we can also detect implicit replacements safely.
+    # Build valid spec map (excluding future specs).
     valid_specs = {}
-    for key, (row, _reads, _writes, _replaces) in specs_by_key.items():
-        if key not in spec_ambiguous and _valid_spec_for(
-            row.spec, repo, row.vault, row.issue, row.attempt,
-        ):
-            valid_specs[key] = row.spec
+    if not specs_future:
+        for key, (row, _reads, _writes, _replaces) in specs_by_key.items():
+            if key not in spec_ambiguous and _valid_spec_for(
+                row.spec, repo, row.vault, row.issue, row.attempt,
+            ):
+                valid_specs[key] = row.spec
 
     attempts_by_issue = defaultdict(list)
     for issue, attempt in sorted(attempt_keys):
         attempts_by_issue[issue].append(attempt)
 
-    # Determine replacements per (issue, attempt).
+    # Determine replacements per (issue, attempt): explicit edges first, then acyclic implicit edges.
     replaced_map = {}
     for issue, attempt_list in attempts_by_issue.items():
         for attempt in attempt_list:
             key = (issue, attempt)
-            explicit = sorted(explicit_replacements.get(key, ()))
+            explicit = sorted(trusted_explicit_replacements.get(key, ()))
             if explicit:
                 replaced_map[key] = explicit[-1]
-                continue
-            # Implicit replacement: an inactive attempt superseded by an active lease
-            # or a strictly newer valid spec on the same (repo, issue).
-            if key in active_assignments:
+
+    for issue, attempt_list in attempts_by_issue.items():
+        for attempt in attempt_list:
+            key = (issue, attempt)
+            if key in replaced_map or key in active_assignments:
                 continue
             my_spec = valid_specs.get(key)
             my_rendered = None if my_spec is None else my_spec.rendered_at
@@ -394,6 +442,8 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                         continue
                 elif other_key not in active_assignments:
                     continue
+                if _creates_replacement_cycle(replaced_map, issue, attempt, other):
+                    continue
                 candidates.append((other_rendered if other_rendered is not None else -1, other))
             if candidates:
                 candidates.sort()
@@ -403,13 +453,13 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     attempt_rows = []
     preserved_witnesses = defaultdict(list)
     issue_attempts = defaultdict(list)
-
-    launches_future = "future" in problems.get("launches", ())
-    entries_future = "future" in problems.get("entries", ())
+    used_feeds_for_hold_removal = set()
+    if all_absence_verified and (set(expired_assignments) - attempt_keys):
+        used_feeds_for_hold_removal.update(("launches", "entries"))
 
     for issue, attempt in sorted(attempt_keys):
         key = (issue, attempt)
-        spec_item = specs_by_key.get(key)
+        spec_item = None if specs_future else specs_by_key.get(key)
         spec_row = None if spec_item is None else spec_item[0]
         launch_row = None if launches_future else launches_by_key.get(key)
         entry_row = None if entries_future else entries_by_key.get(key)
@@ -421,7 +471,10 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         receipt_summary = None
 
         has_valid_spec = key in valid_specs
-        if key in spec_ambiguous:
+        if specs_future:
+            missing_records.append("spec")
+            reasons.append("future_specs")
+        elif key in spec_ambiguous:
             reasons.append("ambiguous_spec")
         elif spec_item is None or spec_row.spec is None:
             missing_records.append("spec")
@@ -433,7 +486,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             and key not in entry_ambiguous
             and _valid_entry_for(entry_row.entry, repo, entry_row.vault, issue, attempt)
         )
-        if key in entry_ambiguous:
+        if entries_future:
+            reasons.append("future_entries")
+        elif key in entry_ambiguous:
             reasons.append("ambiguous_entry")
         elif entry_row is not None and entry_row.entry is None:
             missing_records.append("worker_entry")
@@ -441,7 +496,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             reasons.append("invalid_entry_receipt")
 
         launch_id = None
-        if key in launch_ambiguous:
+        if launches_future:
+            reasons.append("future_launches")
+        elif key in launch_ambiguous:
             reasons.append("ambiguous_launch")
         elif launch_row is not None:
             launch_id = launch_row.launch_id
@@ -463,6 +520,17 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 valid_specs[key], entry_row.entry, max_age=max_age,
             )
 
+        spec_anchor = "specs" if has_valid_spec else None
+        launches_verified_absent = _can_trust_absence(
+            "launches", observed, problems, after_feed=spec_anchor,
+        )
+        entries_verified_absent_after_spec = _can_trust_absence(
+            "entries", observed, problems, after_feed=spec_anchor,
+        )
+        entries_verified_absent_after_launch = _can_trust_absence(
+            "entries", observed, problems, after_feed="launches",
+        )
+
         # Classification decision tree.
         if replaced_by is not None:
             classification = "replaced_attempt"
@@ -475,13 +543,16 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         ):
             classification = "insufficient_evidence"
         elif launch_row is not None and launch_row.status == "failed":
+            reasons.append("failed_start")
             if entry_row is not None:
                 classification = "insufficient_evidence"
                 if entry_row.entry is not None:
                     reasons.append("conflicting_launch_and_entry")
-            else:
+            elif entries_verified_absent_after_launch:
                 classification = "failed_launch"
-                reasons.append("failed_start")
+            else:
+                classification = "insufficient_evidence"
+                missing_records.append("worker_entry")
         elif launch_row is not None and launch_row.status == "started":
             if launch_row.launch_id is None:
                 classification = "insufficient_evidence"
@@ -493,9 +564,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 elif entry_row.launch_id != launch_row.launch_id:
                     classification = "insufficient_evidence"
                     reasons.append("launch_identity_mismatch")
-                elif not has_valid_spec:
-                    classification = "insufficient_evidence"
-                elif not has_valid_entry:
+                elif not has_valid_spec or not has_valid_entry:
                     classification = "insufficient_evidence"
                 elif receipt_summary["state"] == "confirmed":
                     classification = "confirmed_entry"
@@ -506,9 +575,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 classification = "insufficient_evidence"
             elif not has_valid_spec:
                 classification = "insufficient_evidence"
-                if not _can_trust_absence("entries", observed, problems, after_feed="launches"):
+                if not entries_verified_absent_after_launch:
                     missing_records.append("worker_entry")
-            elif _can_trust_absence("entries", observed, problems, after_feed="launches"):
+            elif entries_verified_absent_after_launch:
                 classification = "awaiting_entry"
             else:
                 classification = "insufficient_evidence"
@@ -521,27 +590,49 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             elif (
                 has_valid_spec
                 and entry_row is None
-                and _can_trust_absence("launches", observed, problems, after_feed="specs")
-                and _can_trust_absence("entries", observed, problems, after_feed="specs")
+                and launches_verified_absent
+                and entries_verified_absent_after_spec
             ):
                 classification = "failed_launch"
                 reasons.append("no_launch_observed")
             else:
                 classification = "insufficient_evidence"
-                missing_records.append("launch")
-                if not _can_trust_absence("entries", observed, problems):
+                if not launches_verified_absent:
+                    missing_records.append("launch")
+                elif not has_valid_spec:
+                    reasons.append("no_launch_observed")
+                if entry_row is None and not entries_verified_absent_after_spec:
                     missing_records.append("worker_entry")
 
         # Hold preservation: preserve until authoritative release.
-        # A replaced attempt that never launched and has no observed worker entry
-        # hands off the hold to its retry; otherwise its hold stays until authoritative release.
-        started_launch = launch_row is not None and launch_row.status == "started"
-        observed_entry = entry_row is not None and entry_row.entry is not None
-        needs_receipt_hold = (
-            not released
-            and (classification != "replaced_attempt" or observed_entry or started_launch)
+        # A replaced attempt may hand off its hold ONLY with affirmative, verified evidence
+        # that no child launched (or launch failed) AND no worker entered.
+        safe_replaced_handoff = (
+            classification == "replaced_attempt"
+            and not problems.get("specs")
+            and key not in launch_ambiguous
+            and key not in entry_ambiguous
+            and entry_row is None
+            and (
+                (
+                    launch_row is not None
+                    and launch_row.status == "failed"
+                    and entries_verified_absent_after_launch
+                )
+                or (
+                    launch_row is None
+                    and launches_verified_absent
+                    and entries_verified_absent_after_spec
+                )
+            )
         )
+        would_hold_without_release = not safe_replaced_handoff
+        needs_receipt_hold = not released and would_hold_without_release
         active_in_queue = key in active_assignments
+        if safe_replaced_handoff and not active_in_queue:
+            used_feeds_for_hold_removal.update(("launches", "entries"))
+        if released and would_hold_without_release and not active_in_queue:
+            used_feeds_for_hold_removal.add("releases")
         hold_preserved = active_in_queue or needs_receipt_hold
 
         if hold_preserved:
@@ -555,7 +646,8 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 if not reads and not writes and issue in tasks_by_issue:
                     reads.update(tasks_by_issue[issue]["reads"])
                     writes.update(tasks_by_issue[issue]["writes"])
-                if not reads and not writes and issue not in evidence:
+                # Unrelated claims (such as an open PR) cannot establish this attempt's scope.
+                if not reads and not writes:
                     problems.setdefault("specs", set()).add("missing_scope")
                 preserved_witnesses[issue].append(dict(
                     id=attempt, issue=issue, reads=sorted(reads), writes=sorted(writes),
@@ -598,9 +690,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             claim[field] = sorted({path for row in witnesses for path in row[field]})
         merged_claims.append(claim)
 
-    # Build issue-level reconciliation (each issue counted ONCE).
+    # Build issue-level reconciliation (every held or attempted issue counted ONCE).
     reconciled_issues = sorted(
-        set(issue_attempts) | dispatcher_claim_issues
+        set(issue_attempts) | dispatcher_claim_issues | open_pr_issues
     )
     issues_audit = {}
     for issue in reconciled_issues:
@@ -644,12 +736,12 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     )
 
     # Build scheduling.refill project input.
-    # Inventory depends on queue, dispatcher, assignments, prs, and specs (an unavailable
-    # specs feed could hide an unreleased spec). Unavailable entries/launches/releases
-    # keep all observed holds intact and still let scheduling.refill compute ready counts.
+    # Inventory depends on queue, dispatcher, assignments, prs, specs, and any auxiliary
+    # feed (releases, launches, entries) relied upon to omit or hand off a hold.
     inventory_blocking = {"dispatcher", "assignments", "prs", "specs"}
     has_inventory_problem = any(problems.get(key) for key in inventory_blocking)
-    times = [observed[key] for key in ("dispatcher", "assignments", "prs", "specs")]
+    time_keys = ["dispatcher", "assignments", "prs", "specs", *sorted(used_feeds_for_hold_removal)]
+    times = [observed[key] for key in time_keys]
     oldest = min(times) if None not in times else None
     refill_snapshot = None
     if not has_inventory_problem and snapshot is not None:

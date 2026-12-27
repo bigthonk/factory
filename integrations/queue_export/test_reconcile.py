@@ -595,11 +595,209 @@ class AssignmentReconciliation(unittest.TestCase):
         refill_input, planned, audit = reconcile(self.bundle, self.receipts, 60, max_age=20)
         row = self.by_attempt(audit)[("work-06", "attempt-6")]
         self.assertEqual(row["classification"], "insufficient_evidence")
-        self.assertEqual(row["missing_records"], ["launch", "worker_entry"])
+        self.assertEqual(row["missing_records"], ["worker_entry"])
         # Oldest observation (specs at 57) propagates to scheduling.refill so minute 61 goes unknown.
         self.assertEqual(refill_input["projects"][APPLE]["observed"]["dispatcher"], 57)
         self.assertEqual(planned["projects"][APPLE]["status"], "refill")
         self.assertEqual(preview(refill_input, 61)["projects"][APPLE]["status"], "unknown")
+
+    def test_b1_replaced_attempt_keeps_hold_when_launch_or_entry_feeds_unavailable(self):
+        bundle, receipts, minute = demo_scenario()
+        for row in bundle["projects"][APPLE]["assignments"]["data"]:
+            if row["issue"] == "work-04":
+                row["expires"] = 60
+        receipts[APPLE]["releases"]["data"].append(
+            ReleaseRecord(APPLE, "work-04", "attempt-4b", "dispatcher", 60),
+        )
+        receipts[APPLE].pop("launches")
+        receipts[APPLE].pop("entries")
+
+        _, planned, audit = reconcile(bundle, receipts, minute, max_age=20)
+        attempts = self.by_attempt(audit, APPLE)
+        self.assertEqual(attempts[("work-04", "attempt-4a")]["classification"], "replaced_attempt")
+        self.assertTrue(attempts[("work-04", "attempt-4a")]["hold_preserved"])
+        self.assertTrue(audit["projects"][APPLE]["issues"]["work-04"]["held"])
+        self.assertEqual(planned["projects"][APPLE]["inventory"]["excluded"]["work-04"]["category"],
+                         "claimed")
+
+    def test_b2_combined_explicit_and_implicit_replacements_cannot_cycle_or_drop_all_holds(self):
+        _, spec_a = make_spec(APPLE, "work-04", "attempt-a", now_sec=104)
+        _, spec_b = make_spec(APPLE, "work-04", "attempt-b", now_sec=100)
+        self.receipts[APPLE]["specs"]["data"] = [
+            SpecRecord(APPLE, "secret-vault", "work-04", "attempt-a", spec_a),
+            SpecRecord(APPLE, "secret-vault", "work-04", "attempt-b", spec_b, replaces="attempt-a"),
+        ]
+        _, planned, audit = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        attempts = self.by_attempt(audit)
+        self.assertEqual(attempts[("work-04", "attempt-a")]["classification"], "replaced_attempt")
+        self.assertEqual(attempts[("work-04", "attempt-a")]["replaced_by"], "attempt-b")
+        self.assertEqual(attempts[("work-04", "attempt-b")]["classification"], "failed_launch")
+        self.assertIsNone(attempts[("work-04", "attempt-b")]["replaced_by"])
+        self.assertTrue(attempts[("work-04", "attempt-b")]["hold_preserved"])
+        self.assertEqual(planned["projects"][APPLE]["inventory"]["claimed"], 1)
+
+    def test_b3_expired_assignment_remains_held_when_launch_or_entry_feeds_unavailable(self):
+        self.bundle["projects"][APPLE]["assignments"]["data"] = [
+            dict(id="attempt-6", issue="work-06", reads=[], writes=["parts/6"], expires=60),
+        ]
+        self.receipts[APPLE].pop("launches")
+        self.receipts[APPLE].pop("entries")
+
+        _, planned, audit = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        attempts = self.by_attempt(audit)
+        self.assertIn(("work-06", "attempt-6"), attempts)
+        row = attempts[("work-06", "attempt-6")]
+        self.assertEqual(row["classification"], "insufficient_evidence")
+        self.assertTrue(row["hold_preserved"])
+        self.assertEqual(row["missing_records"], ["launch", "spec", "worker_entry"])
+        self.assertEqual(planned["projects"][APPLE]["inventory"]["excluded"]["work-06"]["category"],
+                         "claimed")
+        self.assertEqual(planned["projects"][APPLE]["inventory"]["ready"], 29)
+
+    def test_s1_failed_launch_requires_trustworthy_entry_absence(self):
+        prep, spec = make_spec(APPLE, "work-02", "attempt-2")
+        entry = make_entry(APPLE, "work-02", "attempt-2", prep.request, spec)
+        self.receipts[APPLE]["specs"]["data"] = [
+            SpecRecord(APPLE, "secret-vault", "work-02", "attempt-2", spec),
+        ]
+        self.receipts[APPLE]["launches"]["data"] = [
+            LaunchRecord(APPLE, "work-02", "attempt-2", "failed", None),
+        ]
+        for label, feed in (
+            ("omitted", None),
+            ("null_data", source(60, None, complete=True)),
+            ("partial", source(60, [], complete=False)),
+            ("future_with_entry", source(61, [EntryRecord(
+                APPLE, "secret-vault", "work-02", "attempt-2", "launch-2", entry,
+            )], complete=True)),
+        ):
+            with self.subTest(label=label):
+                receipts = copy.deepcopy(self.receipts)
+                if feed is None:
+                    receipts[APPLE].pop("entries")
+                else:
+                    receipts[APPLE]["entries"] = feed
+                _, planned, audit = reconcile(self.bundle, receipts, 60, max_age=20)
+                row = self.by_attempt(audit)[("work-02", "attempt-2")]
+                self.assertEqual(row["classification"], "insufficient_evidence")
+                self.assertIn("worker_entry", row["missing_records"])
+                self.assertIn("failed_start", row["reasons"])
+                self.assertTrue(row["hold_preserved"])
+                self.assertEqual(planned["projects"][APPLE]["inventory"]["claimed"], 1)
+
+    def test_s2_future_specs_cannot_confirm_entry_or_drive_replacement(self):
+        bundle, receipts, minute = demo_scenario()
+        receipts[APPLE]["specs"]["observed"] = 61
+        _, planned, audit = reconcile(bundle, receipts, minute, max_age=20)
+        attempts = self.by_attempt(audit, APPLE)
+        self.assertEqual(attempts[("work-00", "attempt-0")]["classification"], "insufficient_evidence")
+        self.assertIn("future_specs", attempts[("work-00", "attempt-0")]["reasons"])
+        self.assertIn("spec", attempts[("work-00", "attempt-0")]["missing_records"])
+        self.assertEqual(planned["projects"][APPLE]["status"], "unknown")
+
+        # Future specs alone (without an active lease in assignments) cannot drive replacement.
+        _, spec_a = make_spec(APPLE, "work-04", "attempt-4a", now_sec=100)
+        _, spec_b = make_spec(APPLE, "work-04", "attempt-4b", now_sec=104)
+        self.receipts[APPLE]["specs"] = source(61, [
+            SpecRecord(APPLE, "secret-vault", "work-04", "attempt-4a", spec_a),
+            SpecRecord(APPLE, "secret-vault", "work-04", "attempt-4b", spec_b, replaces="attempt-4a"),
+        ])
+        _, planned_r, audit_r = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        attempts_r = self.by_attempt(audit_r)
+        self.assertEqual(attempts_r[("work-04", "attempt-4a")]["classification"],
+                         "insufficient_evidence")
+        self.assertIsNone(attempts_r[("work-04", "attempt-4a")]["replaced_by"])
+        self.assertTrue(attempts_r[("work-04", "attempt-4a")]["hold_preserved"])
+        self.assertEqual(planned_r["projects"][APPLE]["status"], "unknown")
+
+    def test_s3_equivalent_spec_redeliveries_are_order_independent(self):
+        prep100, spec100 = make_spec(APPLE, "work-00", "attempt-0", now_sec=100, cached_at=95)
+        _, spec106 = make_spec(APPLE, "work-00", "attempt-0", now_sec=106, cached_at=95)
+        self.assertEqual(spec100, spec106)
+        entry = make_entry(APPLE, "work-00", "attempt-0", prep100.request, spec100, now_sec=105)
+        self.receipts[APPLE]["launches"]["data"] = [
+            LaunchRecord(APPLE, "work-00", "attempt-0", "started", "launch-0"),
+        ]
+        self.receipts[APPLE]["entries"]["data"] = [
+            EntryRecord(APPLE, "secret-vault", "work-00", "attempt-0", "launch-0", entry),
+        ]
+        rec100 = SpecRecord(APPLE, "secret-vault", "work-00", "attempt-0", spec100)
+        rec106 = SpecRecord(APPLE, "secret-vault", "work-00", "attempt-0", spec106)
+
+        results = []
+        for ordered in ([rec100, rec106], [rec106, rec100]):
+            receipts = copy.deepcopy(self.receipts)
+            receipts[APPLE]["specs"]["data"] = ordered
+            _, _, audit = reconcile(self.bundle, receipts, 60, max_age=20)
+            results.append(self.by_attempt(audit)[("work-00", "attempt-0")])
+        self.assertEqual(results[0]["classification"], "confirmed_entry")
+        self.assertEqual(results[0], results[1])
+
+    def test_s4_missing_record_diagnostics_identify_only_the_deficient_feed(self):
+        _, spec = make_spec(APPLE, "work-06", "attempt-6")
+        self.receipts[APPLE]["specs"] = source(
+            60, [SpecRecord(APPLE, "secret-vault", "work-06", "attempt-6", spec)],
+        )
+        self.receipts[APPLE]["launches"] = source(60, [])
+        self.receipts[APPLE]["entries"] = source(59, [])
+
+        _, _, audit = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        row = self.by_attempt(audit)[("work-06", "attempt-6")]
+        self.assertEqual(row["classification"], "insufficient_evidence")
+        self.assertEqual(row["missing_records"], ["worker_entry"])
+
+    def test_s5_unrelated_pr_cannot_hide_missing_receipt_scope(self):
+        _, ext_spec = make_spec(APPLE, "external-99", "attempt-ext")
+        self.bundle["projects"][APPLE]["prs"]["data"] = [
+            dict(id="pr-99", issue="external-99", reads=[], writes=["parts/20"]),
+        ]
+        self.receipts[APPLE]["specs"]["data"] = [
+            SpecRecord(APPLE, "secret-vault", "external-99", "attempt-ext", ext_spec),
+        ]
+        self.receipts[APPLE]["launches"]["data"] = [
+            LaunchRecord(APPLE, "external-99", "attempt-ext", "failed", None),
+        ]
+        _, planned, audit = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        self.assertEqual(planned["projects"][APPLE]["status"], "unknown")
+        self.assertIn("missing_scope", audit["projects"][APPLE]["problems"]["specs"])
+
+    def test_s6_release_freshness_propagates_to_exported_refill_input(self):
+        _, spec = make_spec(APPLE, "work-05", "attempt-5")
+        for key in ("dispatcher", "assignments", "prs"):
+            self.bundle["projects"][APPLE][key]["observed"] = 60
+        self.receipts[APPLE]["specs"] = source(
+            60, [SpecRecord(APPLE, "secret-vault", "work-05", "attempt-5", spec)],
+        )
+        self.receipts[APPLE]["launches"] = source(
+            60, [LaunchRecord(APPLE, "work-05", "attempt-5", "failed", None)],
+        )
+        self.receipts[APPLE]["entries"] = source(60, [])
+        self.receipts[APPLE]["releases"] = source(
+            57, [ReleaseRecord(APPLE, "work-05", "attempt-5", "dispatcher", 57)],
+        )
+
+        refill_input, planned_60, _ = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        self.assertEqual(planned_60["projects"][APPLE]["inventory"]["ready"], 30)
+        self.assertEqual(refill_input["projects"][APPLE]["observed"]["dispatcher"], 57)
+        # Replaying exported refill_input at minute 61 rejects the now-stale release feed.
+        self.assertEqual(preview(refill_input, 61)["projects"][APPLE]["status"], "unknown")
+
+    def test_s7_pr_only_claims_appear_in_issue_level_audit_counts(self):
+        self.bundle["projects"][APPLE]["prs"]["data"] = [
+            dict(id="pr-1", issue="work-00", reads=[], writes=["parts/0"]),
+        ]
+        _, planned, audit = reconcile(self.bundle, self.receipts, 60, max_age=20)
+        self.assertEqual(planned["projects"][APPLE]["inventory"]["claimed"], 1)
+        counts = audit["projects"][APPLE]["counts"]["issues"]
+        self.assertEqual(counts["total"], 1)
+        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["insufficient_evidence"], 1)
+        issue_row = audit["projects"][APPLE]["issues"]["work-00"]
+        self.assertTrue(issue_row["held"])
+        self.assertTrue(issue_row["has_open_pr"])
+        self.assertEqual(issue_row["hold_sources"], ["prs"])
+        self.assertEqual(issue_row["missing_records"],
+                         ["attempt", "spec", "launch", "worker_entry"])
 
     def test_privacy_boundaries_omit_digests_vaults_and_brief_text(self):
         prep, spec = make_spec(APPLE, "work-00", "attempt-0", vault="private-vault-marker")
