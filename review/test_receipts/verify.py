@@ -379,7 +379,8 @@ def verify_repair(repair_path, before_path, after_path=None):
             "verdict": "unverified",
             "negative_result": False,
             "missing_data": True,
-            "full_run_passed": False,
+            "pinned_inventory_passed": False,
+            "head_inventory_verified": False,
             "reasons": sorted(reasons),
             "findings": finding_rows,
             "unbound_failing_cases": [{"suite": s, "case": c} for s, c in unbound_failing],
@@ -403,7 +404,7 @@ def verify_repair(repair_path, before_path, after_path=None):
         reasons.add("environment_mismatch")
         context_reasons.append("environment_mismatch")
         missing_data = True
-    if after["run_id"] == before["run_id"]:
+    if after["run_id"] == before["run_id"] or after["run_id"] == repair["failing_run_id"]:
         reasons.add("reused_run_id")
         context_reasons.append("reused_run_id")
         missing_data = True
@@ -427,10 +428,19 @@ def verify_repair(repair_path, before_path, after_path=None):
         global_reasons.add("wrong_shard")
         missing_data = True
 
-    before_executed_refs = [
-        timestamp(row["ended_at"] or row["started_at"])
+    before_missing_end = any(
+        row["started_at"] is not None and row["ended_at"] is None
         for row in before["suites"].values()
-        if row["started_at"] is not None
+    )
+    if before_missing_end:
+        reasons.add("missing_failing_end_time")
+        global_reasons.add("missing_failing_end_time")
+        missing_data = True
+
+    before_executed_refs = [
+        timestamp(row["ended_at"])
+        for row in before["suites"].values()
+        if row["ended_at"] is not None
     ]
     before_latest_ref = max(before_executed_refs) if before_executed_refs else None
 
@@ -443,6 +453,8 @@ def verify_repair(repair_path, before_path, after_path=None):
                 reasons.add("stale_subsequent_run")
                 global_reasons.add("stale_subsequent_run")
                 missing_data = True
+
+    ordering_established = not before_missing_end
 
     unexpected_by_suite = {}
     conflicted_mappings = set()
@@ -542,11 +554,14 @@ def verify_repair(repair_path, before_path, after_path=None):
                 if is_stale:
                     c_reasons.append("stale_subsequent_run")
                     c_missing = True
+                if not ordering_established:
+                    c_reasons.append("missing_failing_end_time")
+                    c_missing = True
 
                 if not on_target_context:
                     c_reasons.extend(context_reasons)
                     c_missing = True
-                elif not is_stale:
+                elif not is_stale and ordering_established:
                     if a_status is None:
                         if mapping is None and unexpected_by_suite.get(s):
                             reasons.add("unmapped_rename")
@@ -626,7 +641,7 @@ def verify_repair(repair_path, before_path, after_path=None):
 
     regression_cases = []
     regression_suites = []
-    if on_target_context:
+    if on_target_context and ordering_established:
         for suite_id, suite_row in sorted(after["suites"].items()):
             if suite_id in stale_suites:
                 continue
@@ -657,7 +672,7 @@ def verify_repair(repair_path, before_path, after_path=None):
                     case_row["status"] = "unverified"
                 case_row["reasons"] = sorted(set(case_row["reasons"]) | propagated)
 
-    full_run_passed = (
+    pinned_inventory_passed = (
         verdict == "verified" and after["verdict"] == "passed"
     )
 
@@ -685,7 +700,7 @@ def verify_repair(repair_path, before_path, after_path=None):
         ]
         route_evidence = {
             "ready_for_fixed": True,
-            "check_kind": "passed" if full_run_passed else None,
+            "check_kind": None,
             "review_fixed": review_fixed,
             "held_verification_results": held_results,
         }
@@ -743,7 +758,8 @@ def verify_repair(repair_path, before_path, after_path=None):
         "verdict": verdict,
         "negative_result": negative_result,
         "missing_data": missing_data,
-        "full_run_passed": full_run_passed,
+        "pinned_inventory_passed": pinned_inventory_passed,
+        "head_inventory_verified": False,
         "reasons": sorted(reasons),
         "findings": finding_rows,
         "unbound_failing_cases": [{"suite": s, "case": c} for s, c in unbound_failing],

@@ -181,10 +181,11 @@ class VerifyRepairTests(unittest.TestCase):
         )
         self.assertFalse(verified_data["missing_data"])
         self.assertFalse(verified_data["negative_result"])
-        self.assertTrue(verified_data["full_run_passed"])
+        self.assertTrue(verified_data["pinned_inventory_passed"])
+        self.assertFalse(verified_data["head_inventory_verified"])
         self.assertEqual(verified_data["reasons"], [])
         self.assertTrue(verified_data["route_evidence"]["ready_for_fixed"])
-        self.assertEqual(verified_data["route_evidence"]["check_kind"], "passed")
+        self.assertIsNone(verified_data["route_evidence"]["check_kind"])
         self.assertEqual(verified_data["failing_receipt"]["sha256"], digests_before[before_path])
         self.assertEqual(verified_data["subsequent_receipt"]["sha256"], digests_before[verified_path])
 
@@ -381,8 +382,10 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertEqual(runner_rc, 0)
         self.assertEqual(receipt_rc, 0)
         verified = self.assert_verdict("verified", raw_paths=[repair_path, before_rec, verified_rec])
-        self.assertTrue(verified["full_run_passed"])
+        self.assertTrue(verified["pinned_inventory_passed"])
+        self.assertFalse(verified["head_inventory_verified"])
         self.assertTrue(verified["route_evidence"]["ready_for_fixed"])
+        self.assertIsNone(verified["route_evidence"]["check_kind"])
 
     def test_route_py_integration_ordinary_and_held_without_editing_route(self):
         route_mod = load_route_module()
@@ -396,7 +399,8 @@ class VerifyRepairTests(unittest.TestCase):
         failed_after = make_receipt("run-13", "rev-b", "linux-x64", failed_after["suites"])
         failed = self.assert_verdict("failed", after=failed_after)
 
-        # Ordinary replay mode: verified evidence closes the finding.
+        # Ordinary replay mode: verified evidence closes the finding, while check_kind stays None
+        # so the router stops at "check" until an independently confirmed head inventory passes.
         base_events = [
             {"id": "e0", "issue": "parser-repair", "minute": 0, "kind": "started",
              "author": "worker", "revision": "rev-a"},
@@ -409,12 +413,22 @@ class VerifyRepairTests(unittest.TestCase):
             {"id": "e2", "issue": "parser-repair", "minute": 2, "kind": "revised",
              "author": "worker", "revision": "rev-b"},
         ]
-        verified_stream = base_events + [
+        self.assertTrue(verified["pinned_inventory_passed"])
+        self.assertFalse(verified["head_inventory_verified"])
+        self.assertIsNone(verified["route_evidence"]["check_kind"])
+        verified_without_head_check = base_events + [
             {"id": "e3", "issue": "parser-repair", "minute": 3, "kind": "review",
              "reviewer": "reviewer-2", "revision": "rev-b",
              "findings": [], "fixed": verified["route_evidence"]["review_fixed"]},
-            {"id": "e4", "issue": "parser-repair", "minute": 4,
-             "kind": verified["route_evidence"]["check_kind"], "revision": "rev-b"},
+        ]
+        row = route_mod.route(verified_without_head_check)["issues"]["parser-repair"]
+        self.assertEqual(row["recommendation"], "check")
+        self.assertEqual(row["unresolved"], [])
+
+        # Once the separate head check passes after confirming head-inventory completeness,
+        # the router reaches operator decision.
+        verified_stream = verified_without_head_check + [
+            {"id": "e4", "issue": "parser-repair", "minute": 4, "kind": "passed", "revision": "rev-b"},
         ]
         row = route_mod.route(verified_stream)["issues"]["parser-repair"]
         self.assertEqual(row["recommendation"], "operator decision")
@@ -471,21 +485,26 @@ class VerifyRepairTests(unittest.TestCase):
              "changes": [{"id": "large-input", "paths": ["parser.rs"]}]},
         ]
 
-        # Verified held change reaches operator decision.
-        held_verified = held_prefix + [
+        # Verified held change satisfies targeted verification and stops at "check" until
+        # an independently confirmed head inventory check passes.
+        held_verified_only = held_prefix + [
             {"id": "v", "issue": "parser-repair", "minute": 8, "kind": "verification",
              "repair": "edit", "revision": "rev-b", "verifier": "checker",
              "scope_only": True, "findings": [],
              "results": verified["route_evidence"]["held_verification_results"]},
-            {"id": "c", "issue": "parser-repair", "minute": 9,
-             "kind": verified["route_evidence"]["check_kind"], "revision": "rev-b"},
+        ]
+        row = route_mod.route(held_verified_only, held_head="rev-b")["issues"]["parser-repair"]
+        self.assertEqual(row["recommendation"], "check")
+
+        held_verified = held_verified_only + [
+            {"id": "c", "issue": "parser-repair", "minute": 9, "kind": "passed", "revision": "rev-b"},
         ]
         row = route_mod.route(held_verified, held_head="rev-b")["issues"]["parser-repair"]
         self.assertEqual(row["recommendation"], "operator decision")
         self.assertEqual(row["unresolved"], [])
 
         # Targeted rerun (failing case passed, non-failing case filtered): held verification passes,
-        # but check_kind is None so route.py still asks for full head checks ("check").
+        # pinned_inventory_passed is False, and check_kind stays None.
         targeted_after = make_receipt("run-14", "rev-b", "linux-x64", {
             "cargo:parser": suite_entry(
                 {"parse::small": "filtered", "parse::large": "passed"},
@@ -494,7 +513,8 @@ class VerifyRepairTests(unittest.TestCase):
             "browser:checkout": suite_entry({"cart": "absent", "pay": "absent"}, state="absent"),
         })
         targeted = self.assert_verdict("verified", after=targeted_after)
-        self.assertFalse(targeted["full_run_passed"])
+        self.assertFalse(targeted["pinned_inventory_passed"])
+        self.assertFalse(targeted["head_inventory_verified"])
         self.assertIsNone(targeted["route_evidence"]["check_kind"])
         held_targeted = held_prefix + [
             {"id": "v", "issue": "parser-repair", "minute": 8, "kind": "verification",
@@ -687,6 +707,46 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertIn("environment_mismatch", bad_env_data["reasons"])
         self.assertEqual(bad_env_data["findings"][0]["cases"][0]["status"], "unverified")
 
+        # Combined mismatch: baseline has wrong run_id ("run-other") while subsequent receipt
+        # reuses the declared repair.failing_run_id ("run-10") with a failure -> must withhold,
+        # never emit actionable negative evidence.
+        after_reusing_declared_fail_id = make_receipt("run-10", "rev-b", "linux-x64", {
+            "cargo:parser": suite_entry({"parse::small": "passed", "parse::large": "failed"}),
+            "browser:checkout": suite_entry({"cart": "passed", "pay": "passed"}),
+        })
+        combined = self.assert_verdict(
+            "unverified", before=bad_before_run, after=after_reusing_declared_fail_id
+        )
+        self.assertEqual(combined["reasons"], ["failing_run_mismatch", "reused_run_id"])
+        self.assertFalse(combined["negative_result"])
+        self.assertTrue(combined["missing_data"])
+        self.assertIsNone(combined["route_evidence"]["check_kind"])
+        self.assertEqual(combined["findings"][0]["status"], "unverified")
+        self.assertEqual(combined["findings"][0]["cases"][0]["status"], "unverified")
+
+        # Cancelled failing suite with ended_at: null cannot establish post-repair ordering.
+        cancelled_before_suites = copy.deepcopy(self.before["suites"])
+        cancelled_before_suites["cargo:parser"].update(state="cancelled", ended_at=None)
+        cancelled_before = make_receipt("run-10", "rev-a", "linux-x64", cancelled_before_suites)
+        data = self.assert_verdict("unverified", before=cancelled_before)
+        self.assertEqual(data["reasons"], ["missing_failing_end_time"])
+        self.assertTrue(data["missing_data"])
+        self.assertFalse(data["negative_result"])
+        self.assertFalse(data["pinned_inventory_passed"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+        self.assertEqual(data["findings"][0]["status"], "unverified")
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
+
+        # Cancelled failing suite with ended_at: null also prevents negative attribution on after failure.
+        failed_after = make_receipt("run-12", "rev-b", "linux-x64", {
+            "cargo:parser": suite_entry({"parse::small": "passed", "parse::large": "failed"}),
+            "browser:checkout": suite_entry({"cart": "passed", "pay": "passed"}),
+        })
+        data = self.assert_verdict("unverified", before=cancelled_before, after=failed_after)
+        self.assertEqual(data["reasons"], ["missing_failing_end_time"])
+        self.assertFalse(data["negative_result"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+
         # Stale subsequent suite timestamp (started before failing suite ended).
         stale_suites = copy.deepcopy(self.after["suites"])
         stale_suites["cargo:parser"].update(
@@ -732,7 +792,7 @@ class VerifyRepairTests(unittest.TestCase):
             after=make_receipt("run-12", "rev-b", "linux-x64", stale_other),
         )
         self.assertEqual(data["reasons"], ["stale_subsequent_run"])
-        self.assertFalse(data["full_run_passed"])
+        self.assertFalse(data["pinned_inventory_passed"])
         self.assertFalse(data["negative_result"])
         self.assertIsNone(data["route_evidence"]["check_kind"])
         self.assertEqual(data["findings"][0]["status"], "unverified")
@@ -762,7 +822,7 @@ class VerifyRepairTests(unittest.TestCase):
         })
         data = self.assert_verdict("unverified", before=cross_before, after=cross_after)
         self.assertEqual(data["reasons"], ["stale_subsequent_run"])
-        self.assertFalse(data["full_run_passed"])
+        self.assertFalse(data["pinned_inventory_passed"])
         self.assertIsNone(data["route_evidence"]["check_kind"])
         self.assertEqual(data["findings"][0]["status"], "unverified")
         self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")

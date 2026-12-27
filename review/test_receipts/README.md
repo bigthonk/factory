@@ -129,9 +129,14 @@ those files to `verify.py`.
    - **Verified (`verdict: "verified"`, exit 0):** copy
      `route_evidence.review_fixed` into an independent `review` event's `fixed`
      list (ordinary replay), or copy `route_evidence.held_verification_results`
-     into the `verification` event's `results` list (`--held`). Record a
-     `passed` check event only when `route_evidence.check_kind == "passed"`
-     (which requires `full_run_passed: true`, not merely a targeted rerun).
+     into the `verification` event's `results` list (`--held`).
+     `pinned_inventory_passed` reports whether every case in the pinned failing
+     inventory passed, while `head_inventory_verified` is always `false` and
+     `route_evidence.check_kind` stays `null`: `verify.py` cannot prove that
+     the pinned inventory includes newly added tests on `reviewed_revision`.
+     Record the ordinary head `passed` check event in `review/route.py`
+     separately only after independently confirming head-inventory completeness
+     and observing a passing `receipt.py` verdict on that head inventory.
    - **Negative result (`verdict: "failed"`, exit 1, `negative_result: true`):**
      an explicit failure occurred on the matching `reviewed_revision` and
      `environment` (bound case failed, target suite failed, or a regression
@@ -162,19 +167,24 @@ those files to `verify.py`.
 - Original receipts and repair bindings are opened read-only and referenced by
   `run_id`, revision, platform and SHA-256 digest in the output. Input
   filenames, raw logs and parser diagnostics are never echoed (including on
-  argument errors). IDs, selections, timestamps, caller-supplied `command`
-  strings and mapping `reason` strings (carried in `applied_mappings` for all
-  applied renames and in `mapping_reason` on mapped bound cases) remain visible
-  in the report, so keep sensitive data and private paths out of those fields
-  and restrict the output like its sources.
+  argument errors). Identifiers (`repair_id`, `issue`, `run_id`, revisions,
+  platform/environment, finding/suite/case IDs), counts, statuses, verdicts,
+  digests, caller-supplied `command` strings and mapping `reason` strings
+  (carried in `applied_mappings` for all applied renames and in
+  `mapping_reason` on mapped bound cases) remain visible in the report, so keep
+  sensitive data and private paths out of those fields and restrict the output
+  like its sources.
 - `command` and mapping `reason` fields are inert printable strings carried for
   auditability and `review/route.py` evidence. `verify.py` never executes
   commands, inspects Git or reads paths inside input JSON.
 - Verification requires identical suite sets, suite counts and per-suite case
   counts between the failing receipt and the subsequent receipt (accounting for
-  explicit 1-to-1 `case_mappings` within the same suite). If a repair also adds
-  brand-new test cases, verify the regression rerun against the pinned failing
-  inventory first and track expanded coverage in a separate inventory run.
+  explicit 1-to-1 `case_mappings` within the same suite) and completed failing
+  suite timestamps (`ended_at` non-null) so post-repair ordering is verifiable.
+  If a repair also adds brand-new test cases, verify the regression rerun
+  against the pinned failing inventory first, then independently confirm
+  head-inventory completeness and run the expanded inventory before recording a
+  passing head check in `review/route.py`.
 - `verify.py` trusts the normalized receipts, timestamps, environment labels
   and explicit rename justifications supplied by the caller. It cannot prove
   semantic equivalence of a renamed test, authenticate runner identity or
