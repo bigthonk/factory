@@ -1,0 +1,15 @@
+{
+  "snapshot": "sample-v1",
+  "labels": [
+    {"issue": "1", "case": "vague_title", "relevant": ["parse"]},
+    {"issue": "2", "case": "vague_title", "relevant": ["emit"]},
+    {"issue": "3", "case": "shared_filename", "relevant": ["batch"]},
+    {"issue": "4", "case": "shared_filename", "relevant": ["parse"]},
+    {"issue": "5", "case": "renamed_code", "relevant": ["legacy"]},
+    {"issue": "6", "case": "renamed_code", "relevant": ["limits"]},
+    {"issue": "7", "case": "irrelevant_keyword", "relevant": []},
+    {"issue": "8", "case": "irrelevant_keyword", "relevant": ["batch"]},
+    {"issue": "9", "case": "other", "relevant": ["policy"]},
+    {"issue": "10", "case": "other", "relevant": []}
+  ]
+}

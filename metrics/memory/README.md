@@ -15,7 +15,11 @@ python3 -m unittest discover -s metrics/memory
 python3 -m unittest discover -s examples/replay
 ```
 
-The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json), byte for byte. Expect 32 and 4 tests, both `OK`. Use `--events` and `--memory` to read other files, and `--as-of` to set the last observed minute. Invalid input exits with status 2 and prints no report.
+The first two commands print the published [Markdown](fixtures/report.md) and [JSON](fixtures/report.json), byte for byte. Both test suites should print `OK`. Use `--events` and `--memory` to read other files, and `--as-of` to set the last observed minute. Invalid input exits with status 2 and prints no report.
+
+For a separate comparison of title-only and path-aware briefing selection, run
+`python3 -m metrics.memory.selection --fixture`. The [selection audit](selection.md)
+measures which eligible references each rule would include before a handoff.
 
 ## Stages
 
