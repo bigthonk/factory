@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from examples.retained_finding import follow
+from examples.retained_finding.history import validate
 from metrics.handoff_audit.inputs import fields, require
 from scheduling.dependency_frontier.evidence import reconcile
 from scheduling.idle.snapshot import identifier
@@ -18,12 +19,15 @@ RESULT = {
 
 
 def _bind(mapping, plan, repository):
+    fields(plan, ("writer", "revisions", "rules"), ("replacement",))
+    validate(plan["revisions"])
     fields(mapping, ("issue", "condition", "original", "writer", "evidence",
                      "artifact", "expected"))
     issue = identifier(mapping["issue"], issue=True)
     condition = identifier(mapping["condition"])
     original = mapping["original"]
     require(original == plan["revisions"][0] and mapping["writer"] == plan["writer"])
+    require(isinstance(plan["rules"], dict) and original in plan["rules"])
     rule = plan["rules"][original]
     require(issue == repository + "#" + rule["issue"])
     require(all(mapping[key] == rule[key] for key in ("evidence", "artifact", "expected")))
@@ -41,6 +45,7 @@ def _history(revisions, finding, observations, condition):
         states = [finding["current"]] + ["unknown"] * (len(revisions) - 1)
     else:
         states = ["retained"] + [row["state"] for row in window["history"]]
+    require(len(states) == len(revisions))
     return [dict(revision=rev, results={**extra.get(rev, {}), condition: RESULT[state]})
             for rev, state in zip(revisions, states)]
 

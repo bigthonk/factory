@@ -6,8 +6,9 @@ It reads no accounts and makes no network calls.
 
 ```sh
 (set -e
-export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-trap 'rmdir "$HOME"' EXIT
+test_home=$(mktemp -d)
+trap 'rmdir "$test_home" || echo "Inspect the retained test home" >&2' EXIT
+export HOME="$test_home" PYTHONNOUSERSITE=1
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s examples/retained_finding
 python3 -m unittest discover -s scheduling/dependency_frontier

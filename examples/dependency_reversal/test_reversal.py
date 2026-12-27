@@ -81,6 +81,25 @@ class ReversalTests(unittest.TestCase):
             self.assertIsNone(conditions[missing]["result"])
             self.assertEqual(conditions[missing]["previous"]["revision"], self.revisions[1])
 
+    def test_original_mismatch_fails_at_landing_without_opening_a_window(self):
+        # Use the small tree as the original landing for a separate inventory.
+        replay = self.check(*scenario(self.revisions[1:2]))
+        report = replay["frontier"]
+        self.assertEqual(replay["finding"], "reverted_at_landing")
+        self.assertFalse(report["unknown"])
+        self.assertEqual(list(report["roots"]), [CONTROL])
+        self.assertEqual(replay["review_claims"], [ASSIGNED])
+        check = report["acceptance"][SERVICE]
+        self.assertEqual(check["conditions"]["pool-size"], dict(result="failed", previous=None))
+
+        replay = self.check(*scenario(self.revisions[1:3]))
+        report = replay["frontier"]
+        self.assertTrue(report["unknown"])
+        self.assertEqual(list(report["roots"]), [CONTROL])
+        condition = report["acceptance"][SERVICE]["conditions"]["pool-size"]
+        self.assertIsNone(condition["result"])
+        self.assertEqual(condition["previous"]["result"], "failed")
+
     def test_replacement_and_explicit_failure_are_known_holds(self):
         plan, trials = inputs(self.example.revisions)
         _, _, mapping, snapshot, evidence = scenario(self.example.revisions)
@@ -138,6 +157,11 @@ class ReversalTests(unittest.TestCase):
 
     def test_mapping_scope_and_pin_checked_before_observing(self):
         with patch("examples.dependency_reversal.follow") as observer:
+            for invalid in (dict(revisions=[]), dict(rules={})):
+                args = scenario(self.revisions)
+                args[0].update(invalid)
+                with self.assertRaises(ValueError):
+                    self.check(*args)
             for field in ("issue", "condition", "writer", "original", "artifact",
                           "evidence", "expected"):
                 args = scenario(self.revisions)
