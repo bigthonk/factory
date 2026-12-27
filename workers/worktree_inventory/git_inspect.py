@@ -69,7 +69,7 @@ class GitObservation:
 
 def _git_env() -> Dict[str, str]:
     return {
-        "PATH": os.defpath,
+        "PATH": os.defpath + os.pathsep + "/usr/local/bin",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_ALLOW_PROTOCOL": "",

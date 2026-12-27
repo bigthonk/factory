@@ -206,6 +206,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         self._create_landed_repo(wt, branch="landed-feature")
         _write_bytes(wt / "target" / "debug" / "artifact.o", 65536, b"o")
         self.assertTrue(leases.complete(attempt.attempt_id))
+        leases.advance(LEASE_MINUTES)
 
         # Verify strict read-only behavior on both worktree and read-only lease DB/dir.
         before_wt = _snapshot_tree_metadata(wt)
@@ -223,6 +224,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         entry = report["worktrees"][0]
         self.assertEqual(entry["leases"]["status"], "inactive")
         self.assertIs(entry["leases"]["has_active_owner"], False)
+        self.assertIsNone(entry["leases"]["stale_heartbeat"])
         self.assertEqual(entry["active_owners"], [])
         self.assertEqual(entry["git"]["status"], "ok")
         self.assertEqual(entry["git"]["worktree_kind"], "standalone")
@@ -239,7 +241,27 @@ class WorktreeInventoryTests(unittest.TestCase):
         re = entry["reclaim_estimate"]
         self.assertEqual(re["status"], "reclaim_estimate_eligible")
         self.assertEqual(re["exclusion_reasons"], [])
-        self.assertEqual(re["reclaim_estimate_bytes"], attr["build_output_bytes"])
+        self.assertEqual(re["reclaim_estimate_bytes"], (wt / "target/debug/artifact.o").stat().st_blocks * 512)
+
+        # Run the documented CLI against the real process table as well.
+        cli = subprocess.run(
+            [sys.executable, "-B", "-m", "workers.worktree_inventory",
+             "--worktree", str(wt), "--lease-export", str(lease_db),
+             "--base-ref", "origin/main", "--json"],
+            cwd=Path(__file__).resolve().parents[2], env=_clean_git_env(self.home),
+            check=True, capture_output=True, text=True,
+        )
+        observed = json.loads(cli.stdout)
+        actual = observed["worktrees"][0]
+        self.assertEqual(actual["leases"]["status"], "inactive")
+        self.assertEqual(actual["git"]["landed_in_base"]["status"], "landed")
+        self.assertEqual(actual["disk"]["attribution"], attr)
+        if observed["process_scan"]["status"] == "observed_all":
+            self.assertEqual(actual["reclaim_estimate"], re)
+        else:
+            self.assertEqual(actual["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+            self.assertEqual(actual["reclaim_estimate"]["exclusion_reasons"],
+                             ["uncertain_process_visibility"])
 
         # Confirm zero filesystem mutations occurred.
         self.assertEqual(before_wt, _snapshot_tree_metadata(wt))
@@ -395,16 +417,15 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.assertIn("shared_hardlinks_excluded", rep_b["reclaim_estimate"]["path_exclusion_reasons"])
         self.assertEqual(
             rep_a["reclaim_estimate"]["reclaim_estimate_bytes"],
-            rep_a["disk"]["attribution"]["build_output_bytes"] - shared_phys - ext_phys,
+            (excl_a.stat().st_blocks + intra_1.stat().st_blocks) * 512,
         )
         self.assertEqual(
             rep_b["reclaim_estimate"]["reclaim_estimate_bytes"],
-            rep_b["disk"]["attribution"]["build_output_bytes"] - shared_phys,
+            excl_b.stat().st_blocks * 512,
         )
         self.assertEqual(
             rec["total_reclaim_estimate_bytes"],
-            sum(w["disk"]["attribution"]["build_output_bytes"] for w in (rep_a, rep_b))
-            - 2 * shared_phys - ext_phys,
+            sum(p.stat().st_blocks * 512 for p in (excl_a, excl_b, intra_1)),
         )
 
     def test_missing_lease_history_and_expired_lease_distinguished_from_inactive(self) -> None:
@@ -570,7 +591,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.assertEqual(rep_linked["reclaim_estimate"]["status"], "reclaim_estimate_eligible")
         self.assertEqual(
             rep_linked["reclaim_estimate"]["reclaim_estimate_bytes"],
-            rep_linked["disk"]["attribution"]["build_output_bytes"],
+            (linked_wt / "target/linked_out.o").stat().st_blocks * 512,
         )
         # Linked .git pointer file is small; common git dir bytes stay in main_wt only.
         self.assertLess(
@@ -941,6 +962,37 @@ class WorktreeInventoryTests(unittest.TestCase):
             self.assertEqual(compiler.returncode, 0)
             self.assertGreater((wt / "build/live.o").stat().st_size, 0)
 
+    def test_absent_kernel_thread_links_are_distinct_from_denied_access(self):
+        wt, leases = self._clean_fixture()
+        pid = self.proc / "2"
+        (pid / "fd").mkdir(parents=True)
+        (pid / "maps").touch()
+        (pid / "stat").write_text("2 (kernel task) S 0 0 0 0 0 2097152\n")
+        report = self._inventory([wt], lease_exports=[leases])
+        self.assertEqual(report["process_scan"]["status"], "observed_all")
+        self.assertGreater(report["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+        (pid / "fd/4").symlink_to(wt / "build/app.o")
+        entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertIn("open_fd", entry["process_references"]["reference_kinds"])
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+        (pid / "fd/4").unlink()
+        with patch("workers.worktree_inventory.proc_inspect.os.readlink", side_effect=PermissionError):
+            denied = self._inventory([wt], lease_exports=[leases])
+        self.assertEqual(denied["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+        (pid / "stat").write_text("2 (ordinary) S 0 0 0 0 0 0\n")
+        unknown = self._inventory([wt], lease_exports=[leases])
+        self.assertEqual(unknown["process_scan"]["status"], "partial_visibility")
+
+    def test_cli_reports_missing_root_and_returns_failure(self):
+        cli = subprocess.run(
+            [sys.executable, "-B", "-m", "workers.worktree_inventory",
+             "--worktree", str(self.root / "missing"), "--json"],
+            cwd=Path(__file__).resolve().parents[2], env=_clean_git_env(self.home),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(cli.returncode, 1)
+        self.assertEqual(json.loads(cli.stdout)["worktrees"][0]["root_status"], "missing")
+
     def test_partial_process_visibility_self_fd_and_long_maps(self):
         wt, leases = self._clean_fixture()
         with (wt / "build/app.o").open("rb"):
@@ -1060,6 +1112,14 @@ class WorktreeInventoryTests(unittest.TestCase):
                 command.assert_not_called()
             self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
             link.unlink()
+
+    def test_directory_with_only_shared_build_output_contributes_zero(self):
+        wt, leases = self._clean_fixture()
+        os.link(wt / "build/app.o", self.root / "outside.o")
+        report = self._inventory([wt], lease_exports=[leases])
+        self._assert_reconciliation_invariants(report, [wt])
+        self.assertGreater(report["reconciliation"]["shared_unique_physical_bytes"], 0)
+        self.assertEqual(report["reconciliation"]["total_reclaim_estimate_bytes"], 0)
 
     def test_late_hardlink_mutation_and_overlapping_roots(self):
         wt, leases = self._clean_fixture()

@@ -6,7 +6,7 @@ import errno
 import os
 from typing import Any, Dict, Optional, Sequence
 
-from .path_safety import open_directory, open_path_nofollow
+from .path_safety import open_directory, open_path_nofollow, read_file_nofollow
 
 MAX_MATCHED_PATHS_PER_WORKTREE = 20
 MAX_PID = 2_147_483_647
@@ -47,6 +47,18 @@ def _check_pid_liveness(pid: int) -> str:
         return "uncertain"
 
 
+def _can_lack_process_links(proc_dir: str) -> bool:
+    """Recognize absent Linux cwd/exe links only for kernel threads or final zombies."""
+    try:
+        raw = read_file_nofollow(os.path.join(proc_dir, "stat"), 8192)
+        # The parenthesized comm field can itself contain spaces and parentheses.
+        fields = raw.rsplit(b") ", 1)[1].split()
+        flags = int(fields[6])  # stat field 9, PF_KTHREAD
+        return bool(flags & 0x00200000) or (fields[0] == b"Z" and int(fields[17]) == 1)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def inspect_process_references(
     worktree_roots: Sequence[str],
     *,
@@ -57,8 +69,9 @@ def inspect_process_references(
     """Inspect /proc read-only for processes referencing any explicitly supplied worktree.
 
     Inspects all processes including the calling process, streams memory maps without
-    truncation, never reads process environment variables or command lines, never signals
-    processes, and fails closed whenever any process or file descriptor is unreadable.
+    truncation and never reads environments or command lines. Explicit lease PIDs
+    are probed with os.kill(pid, 0), which checks existence without delivering a
+    signal. Unreadable processes and file descriptors fail closed.
     """
     per_wt: Dict[str, Dict[str, Any]] = {
         wt: {
@@ -131,11 +144,16 @@ def inspect_process_references(
         try:
             with open_directory(proc_dir) as pid_fd:
                 same_uid = os.fstat(pid_fd).st_uid == my_uid
+                missing_link = False
                 for kind in ("cwd", "exe"):
                     try:
                         record(kind, os.readlink(kind, dir_fd=pid_fd))
+                    except FileNotFoundError:
+                        missing_link = True
                     except OSError:
                         unreadable = True
+                if missing_link and not _can_lack_process_links(proc_dir):
+                    unreadable = True
                 try:
                     with open_directory(os.path.join(proc_dir, "fd")) as fd_dir:
                         for number in os.listdir(fd_dir):

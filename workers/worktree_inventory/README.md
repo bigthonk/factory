@@ -33,7 +33,10 @@ python3 -B -m workers.worktree_inventory \
 ```
 
 Repeat either path option for multiple inputs. Omit `--json` for a text
-summary. The observer never calls lease lifecycle methods, changes a checkout,
+summary. The CLI prints the report and exits 1 for inaccessible roots,
+unreadable entries or failed exports. Other exclusions such as incomplete
+process visibility are in the report and do not imply a CLI failure.
+The observer never calls lease lifecycle methods, changes a checkout,
 fetches, or recommends automatic removal. It produces a point-in-time estimate
 for manual review. No issue status or heartbeat alone makes a path eligible.
 
@@ -68,9 +71,9 @@ scan differ from a verified zero or a complete scan with no matches.
 `--no-process-scan` always excludes estimates. Inspect `exclusion_reasons`
 and `path_exclusion_reasons` for each worktree.
 
-Only **exclusive build output** contributes. Ignored regular files must match
+Only **exclusive build files** contribute. Ignored regular files must match
 both a known directory such as `build` or `target` and an artifact suffix such
-as `.o`, `.rlib` or `.pyc`. Pure build directories also count. Names are a
+as `.o`, `.rlib` or `.pyc`. Directory blocks count toward attribution only. Names are a
 heuristic and cannot establish provenance. An ignored `build/notes.md` is
 unknown. Tracked files and Git metadata are attributed to `tracked_work` and
 never enter the estimate. Unclassified entries are `unknown`. When Git cannot
@@ -109,7 +112,13 @@ totals satisfy these identities for a stable, fully readable snapshot.
   Only matching relative paths are reported. A lease PID also receives a
   signal-zero existence check. No command lines or environments are read.
   Hidden processes, other namespaces and path aliases may be invisible.
-  Restricted multi-user hosts often yield a zero estimate.
+  For a missing working directory or executable, the observer checks the
+  kernel-thread flag and single-threaded zombie state in the PID stat record.
+  Missing links are expected in those two cases. Permission failures still
+  block estimates, including on restricted single-user hosts.
+- Git is looked up on the system default search path plus `/usr/local/bin`.
+  A warning from a successful Git query is treated as uncertain because Git
+  can warn and omit unreadable entries while exiting successfully.
 - The observer rechecks all entries and lease exports. Filesystem, Git and
   process observations are not atomic. They cannot detect every concurrent
   change or defend against malicious replacement during Git subprocesses.

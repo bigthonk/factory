@@ -691,7 +691,7 @@ def inventory_worktrees(
                 cat = wi.canonical_category
                 # Repository history and administrative files can contain local-only
                 # state even when HEAD is landed. Estimate build output only.
-                if cat != "build_output" or wi.is_external_link:
+                if wi.is_dir or cat != "build_output" or wi.is_external_link:
                     continue
                 reclaim_by_cat[f"{cat}_bytes"] += wi.physical_bytes
 
@@ -700,6 +700,8 @@ def inventory_worktrees(
             + reclaim_by_cat["tracked_work_bytes"]
             + reclaim_by_cat["unknown_bytes"]
         )
+        if not reclaim_bytes and not exclusion_reasons:
+            path_exclusion_reasons.append("no_exclusive_build_files")
         excluded_bytes = physical_referenced - reclaim_bytes
         total_reclaim_estimate += reclaim_bytes
         for k in total_reclaim_by_category:

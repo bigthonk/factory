@@ -163,6 +163,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(_format_text(report))
+    if report["lease_exports"]["has_errors"] or any(
+        wt["root_status"] != "ok" or wt["disk"]["unreadable_entries"]
+        for wt in report["worktrees"]
+    ):
+        return 1
     return 0
 
 

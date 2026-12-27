@@ -168,7 +168,7 @@ def _parse_json_record(
         stale_heartbeat = obj["stale_heartbeat"]
     elif state == "expired":
         stale_heartbeat = True
-    elif expires is not None and clock_minute is not None:
+    elif state == "active" and expires is not None and clock_minute is not None:
         stale_heartbeat = expires <= clock_minute
     else:
         stale_heartbeat = None
@@ -279,7 +279,9 @@ def _load_sqlite_export(path: Path, raw_bytes: bytes) -> Tuple[LeaseExportReport
                 [],
             )
         ws_norm = os.path.normpath(str(base_dir / attempt_id))
-        stale_hb = True if state == "expired" else (expires <= clock_minute)
+        stale_hb = None
+        if state in ("active", "expired"):
+            stale_hb = state == "expired" or expires <= clock_minute
         dev_ino, sym_alias = _safe_stat_dir_identity(ws_norm)
         records.append(
             LeaseRecord(
