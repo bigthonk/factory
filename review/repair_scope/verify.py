@@ -100,7 +100,8 @@ def delta(repo, base, tip):
 
 def inspect(repo, held, repaired, reviewed, plan, changes_by_id):
     report = dict(held=held, repaired=repaired, reviewed=reviewed, changes=None,
-                  unreviewed=None, mismatches=[], unknown=[])
+                  unreviewed=None, outside_plan=None, unreported=None, absent=None,
+                  mismatches=[], unknown=[])
     problems, unknown = report["mismatches"], report["unknown"]
     planned = {path for names in plan.values() for path in names}
     declared = {path for names in changes_by_id.values() for path in names}
@@ -164,6 +165,7 @@ def check(repo, held, repaired, reviewed, events):
     result = route(gated, held_head=repaired)
     row, = result["issues"].values()
     return dict(evidence=evidence, recommendation=row["recommendation"],
+                reason=row["reason"], escalation_owner=row["escalation_owner"],
                 review_rounds_remaining=row["review_rounds_remaining"],
                 unresolved=[item["id"] for item in row["unresolved"]])
 
@@ -188,7 +190,7 @@ def main():
             events = [json.loads(line, object_pairs_hook=unique) for line in stream if line.strip()]
         if not all(isinstance(event, dict) for event in events):
             raise ValueError("expected event objects")
-        result = check(args.repo, args.held, args.repaired, args.reviewed or "", events)
+        result = check(args.repo, args.held, args.repaired, args.reviewed, events)
     except (ValueError, OSError, KeyError, RecursionError):
         print("Invalid or unavailable held repair history. Independent review required.",
               file=sys.stderr)

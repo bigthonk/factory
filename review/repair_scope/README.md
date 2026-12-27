@@ -23,7 +23,9 @@ five-round router with the scope evidence applied in memory.
    *all* its changes. Copying the author's tip into `--reviewed` without that
    review would defeat this check. If evidence is missing, omit that flag.
 
-Run from the Factory root with Python 3.9+, Git 2.39+ and a POSIX system.
+Run from the Factory root on POSIX with Python 3.9+ and Git 2.39+.
+The verifier and tests look for Git on Python's system default search path
+(`os.defpath`, typically `/bin:/usr/bin`) to avoid inherited path overrides.
 Set `repo` to the root of the local repository containing the objects,
 `history` to the events file, and the three revision variables as above.
 
@@ -52,7 +54,8 @@ python3 -m review.repair_scope.verify --repo "$repo" \
   if coverage is unknown. Either sends a submitted verification to `escalate`.
   A match leaves the independent statement untouched, even if missing or
   negative. Without a verification the router can still ask to `verify`.
-  Follow the resulting `recommendation`. No outcome approves or lands anything.
+  Follow the resulting `recommendation`. Use the router's `reason` and
+  `escalation_owner` for handoff. No outcome approves or lands anything.
 - Exit 0 means the Git scope comparison matched, even if another router
   requirement failed. Exit 1 means scope needs review. Exit 2 means an input
   error such as an invalid disposition or a stale repair pin. Stop for review

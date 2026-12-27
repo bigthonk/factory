@@ -188,12 +188,14 @@ class RepairTests(unittest.TestCase):
             with self.subTest(reviewed=reviewed):
                 result = self.cli(tip, journal(self.held, tip), reviewed, code=1)
                 self.assertEqual(result["recommendation"], "escalate")
+                self.assertEqual(result["evidence"]["reviewed"], reviewed)
                 self.assertIsNone(result["evidence"]["scope_only"])
                 self.assertIsNone(result["evidence"]["unreviewed"])
         missing = "e" * len(tip)
         for base, head in ((missing, tip), (self.held, missing)):
             result = check(self.repo, base, head, self.reviewed, journal(base, head))
-            self.assertIsNone(result["evidence"]["changes"])
+            for field in ("changes", "unreviewed", "outside_plan", "unreported", "absent"):
+                self.assertIsNone(result["evidence"][field])
             self.assertEqual(result["recommendation"], "escalate")
 
     def test_missing_blob(self):
@@ -214,8 +216,10 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(result["recommendation"], "escalate")
         events[8]["scope_only"] = True
         events[8]["results"][0]["result"] = "failed"
-        self.assertEqual(check(self.repo, self.held, tip, tip, events)["recommendation"],
-                         "escalate")
+        result = check(self.repo, self.held, tip, tip, events)
+        self.assertEqual(result["recommendation"], "escalate")
+        self.assertIn("verification failed for lost", result["reason"])
+        self.assertEqual(result["escalation_owner"], "operator")
         check(self.repo, self.held, tip, "", events)
         self.assertIs(events[8]["scope_only"], True)
 
