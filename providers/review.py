@@ -308,9 +308,16 @@ def _extract_partial_findings(outcome, partial_findings):
             raise ValueError("partial_findings must be a list or tuple")
         for row in partial_findings:
             captured.append(_validate_finding_payload(row))
-    if outcome is not None and valid_output("findings", outcome.output):
-        for row in outcome.output["findings"]:
-            captured.append(_validate_finding_payload(row))
+    if outcome is not None and isinstance(outcome.output, dict):
+        rows = outcome.output.get("findings")
+        if isinstance(rows, list):
+            # Keep individually valid rows even if the envelope is malformed.
+            # A local ID is allowed here but never makes a provider verdict valid.
+            for row in rows:
+                try:
+                    captured.append(_validate_finding_payload(row))
+                except ValueError:
+                    continue
     return tuple(captured)
 
 
@@ -513,9 +520,9 @@ def _static_block(config, request, route):
     return None
 
 
-def _attempt_fingerprint(result, disconnected, partial, intermediate, reviewer):
+def _attempt_fingerprint(result, disconnected, partial, intermediate, reviewer, context=None):
     payload = [
-        asdict(result) if result is not None else None, bool(disconnected), partial,
+        asdict(result) if result is not None else None, bool(disconnected), partial, context,
         sorted((str(key), value) for key, value in (intermediate or {}).items()), reviewer,
     ]
     return hashlib.sha256(
@@ -851,6 +858,7 @@ class ReviewRecovery:
         recorded_at,
         reset_at=None,
         blocked_observed_at=None,
+        attempt_key=None,
     ):
         if not route_name:
             return
@@ -860,6 +868,7 @@ class ReviewRecovery:
         prev_reset = existing.get("reset_at") if existing else None
         self._route_blocks[route_name] = {
             "status": status,
+            "attempt_key": attempt_key,
             "recorded_at": recorded_at,
             "blocked_observed_at": blocked_observed_at,
             "revision": self.revision,
@@ -1115,13 +1124,32 @@ class ReviewRecovery:
         digest = _attempt_fingerprint(
             result_or_outcome, disconnected, validated_partial_arg, intermediate_findings, reviewer_identity
         )
+        # A dispatch ID identifies one immutable verdict. A redelivery may
+        # supply a missing reset, but cannot silently change its authorization
+        # or close additional findings after the review has been recorded.
+        resolved_ids = tuple(resolved_ids)
+        evidence = _attempt_fingerprint(
+            None, False, (), None, None,
+            context=[chosen_policy, plan.to_dict() if plan else None, sorted(resolved_ids)],
+        )
         prefix = json.dumps(self.request_id()) + ":"
         fingerprint = prefix + ("id:" + attempt_id if attempt_id else "fp:" + digest)
         cached = self._recorded_attempts.get(fingerprint)
         if cached is not None:
-            if cached["digest"] != digest:
-                raise ValueError("attempt_id conflicts with recorded evidence")
+            if cached["digest"] != digest or cached["evidence"] != evidence:
+                raise ValueError("attempt conflicts with recorded evidence")
             fields = copy.deepcopy(cached["assessment"])
+            block = self._route_blocks.get(fields["route"])
+            if block and block.get("attempt_key") == fingerprint:
+                additions = {"reset_at": reset_at, "blocked_observed_at": blocked_observed_at}
+                for key, value in additions.items():
+                    if value is not None and block.get(key) not in (None, value):
+                        raise ValueError("conflicting replay " + key)
+                for key, value in additions.items():
+                    if value is not None:
+                        block[key] = value
+                if block["recorded_at"] is None:
+                    block["recorded_at"] = observed_at
             fields["replayed"] = True
             fields["findings"] = tuple(fields["findings"])
             return AttemptAssessment(**fields)
@@ -1183,7 +1211,7 @@ class ReviewRecovery:
                     "pre_invocation": True,
                 }
             )
-            self._recorded_attempts[fingerprint] = dict(digest=digest, assessment=assessment.to_dict())
+            self._recorded_attempts[fingerprint] = dict(digest=digest, evidence=evidence, assessment=assessment.to_dict())
             return assessment
 
         pol = config.policies[chosen_policy]
@@ -1226,9 +1254,15 @@ class ReviewRecovery:
             ):
                 rejection = "reassignment_not_authorized"
             if rejection:
+                # Reject the verdict, but retain independently observable defects
+                # as unconfirmed evidence. Never trust a rejected resolution.
+                retained = assessment.findings
+                if assessment.is_complete and final_partial_arg:
+                    retained = _extract_partial_findings(outcome, final_partial_arg)
                 assessment = replace(
-                    assessment, verdict_state="no_verdict", reason=rejection,
-                    is_complete=False, is_clean=False, operator_stop=True, findings=(),
+                    assessment, verdict_state="partial_findings" if retained else "no_verdict",
+                    reason=rejection, is_complete=False, is_clean=False, operator_stop=True,
+                    findings=retained,
                 )
 
         # A cancelled selection can retain a quota failure or a late result.
@@ -1353,6 +1387,7 @@ class ReviewRecovery:
                     observed_at,
                     reset_at=reset_at,
                     blocked_observed_at=blocked_observed_at,
+                    attempt_key=fingerprint,
                 )
 
         self._history.append(
@@ -1368,7 +1403,7 @@ class ReviewRecovery:
                 "findings_added": len(assessment.findings),
             }
         )
-        self._recorded_attempts[fingerprint] = dict(digest=digest, assessment=assessment.to_dict())
+        self._recorded_attempts[fingerprint] = dict(digest=digest, evidence=evidence, assessment=assessment.to_dict())
         return assessment
 
     def clear_operator_stop(self, route=None):
@@ -1740,7 +1775,13 @@ class ReviewRecovery:
                     "reset_at": info["reset_at"],
                 }
             )
-            if info["reset_at"] is not None:
+            # Quota timers cannot repair authentication or client failures.
+            # An alternative also needs policy permission for its observed cause.
+            if (
+                info["reset_at"] is not None
+                and fallback_cause in ("quota_exhausted", "quota_unavailable")
+                and (index == 0 or fallback_cause in pol.fallback_on)
+            ):
                 needs_refresh = now is not None and info["reset_at"] <= now
                 resume_candidates.append(
                     {
@@ -1835,12 +1876,15 @@ class ReviewRecovery:
         required_units=1,
         max_observation_age=None,
         cancel_at=None,
+        disconnected=False,
         policy=None,
         reviewer_identity=None,
         resolved_ids=(),
         attempt_id=None,
     ):
         """Plan recovery and invoke a client only when a route and reviewer identity are permitted now."""
+        if not isinstance(disconnected, bool):
+            raise ValueError("disconnected must be a boolean")
         chosen_policy = self._policy if policy is None else _nonempty_str(policy, "policy")
         plan = self.plan_recovery(
             config,
@@ -1908,6 +1952,7 @@ class ReviewRecovery:
             attempt_id=attempt_id,
             observations=observations,
             _captured_outcomes=captured,
+            disconnected=disconnected,
         )
         return plan, result, assessment
 
@@ -2188,9 +2233,10 @@ class ReviewRecovery:
             raise ValueError("recorded_attempts must be an object")
         for fp, record in data["recorded_attempts"].items():
             _nonempty_str(fp, "recorded_attempts key")
-            if not isinstance(record, dict) or set(record) != {"digest", "assessment"}:
+            if not isinstance(record, dict) or set(record) != {"digest", "evidence", "assessment"}:
                 raise ValueError("invalid replay record")
             _nonempty_str(record["digest"], "digest")
+            _nonempty_str(record["evidence"], "evidence")
             item = record["assessment"]
             if (
                 not isinstance(item, dict) or set(item) != set(AttemptAssessment.__dataclass_fields__)

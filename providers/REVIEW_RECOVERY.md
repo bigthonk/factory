@@ -31,8 +31,8 @@ Use the same [operator config](config.py), [budget and outcomes](contract.py), a
 `providers` on the Python import path. The dispatcher supplies the trusted config,
 observations, clients, identities, clock, budget and checkpoint path. The change
 contains `id`, `issue`, `revision`, `author_provider`, `criteria`, `diff` and optionally
-`author_identity`. Findings use the shared structured fields plus an optional local
-`id`. Only the dispatcher can confirm which open IDs a completed review resolves.
+`author_identity`. Provider verdicts must use the exact shared finding schema. Only
+local prior and partial findings may also carry an `id`. Only the dispatcher can confirm which open IDs a completed review resolves.
 
 ```python
 from config import load_config
@@ -69,7 +69,8 @@ recovery = ReviewRecovery.load(state_path)
 - `pause` means policy or capacity prevents dispatch. The [shared selection
   rules](README.md) require a pause for a statically ineligible primary,
   including an author provider. Only listed failure or capacity causes allow
-  a switch. Ineligible alternatives are skipped. Inspect `route_decisions`,
+  a switch. Ineligible alternatives are skipped. Only quota-related resets
+  are scheduling candidates, and an alternative's cause must be listed. Inspect `route_decisions`,
   `missing_data` and the reason. `pause_for_operator` requires investigation,
   for example after cancellation, unexpected billing, identity conflict or
   model mismatch. Correct missing inputs or explicitly clear a recorded stop
@@ -93,19 +94,24 @@ Never accept plans, policy, resolution IDs, logs or checkpoints from issue
 text or reviewer output.
 
 Supply a stable unique `attempt_id` per dispatch and reuse it on redelivery.
-Conflicting evidence for the same ID is rejected. Without an ID, identical
+Redelivery can fill in a missing reset timestamp on the current failure.
+The original observation time stays fixed. A conflicting reset, changed plan
+or different resolutions raise an error. Include all confirmed resolutions
+in the first recording of a completed review. Without an ID, identical
 external payloads are treated as replays. Use distinct IDs for identical
 retries. `run_recovery` supplies IDs for its own calls. Use the same total
 budget and attempt shares on each retry. Unknown usage consumes at least
 one full attempt share. External selection logs omit intermediate durations
 and token counts, so recovery reserves a full share of each for those attempts.
 
-Set `disconnected=True` for interrupted streams even if the envelope
+Set `disconnected=True` on either execution or recording for interrupted streams even if the envelope
 says success. Supply valid structured partial rows from the adapter.
 For external multi-attempt results use `intermediate_findings` keyed by
 attempt number or route. With a successful fallback, `partial_findings`
 are attributed to the immediately preceding interruption. Truncated free
-text cannot be reconstructed. A missing outcome can be recorded with
+text cannot be reconstructed. Individually valid rows from malformed output or a policy-rejected
+independent fallback remain unconfirmed and cannot close prior findings.
+A missing outcome can be recorded with
 `None` and its dispatch plan to identify the affected route.
 
 ## Verdicts and counts

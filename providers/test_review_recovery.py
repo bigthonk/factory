@@ -1137,6 +1137,74 @@ class RecoveryRegressionTests(unittest.TestCase):
         self.assertEqual(self.review.to_dict()["budget_usage"]["head_seconds_used"], 20)
 
 
+    def test_only_permitted_quota_resets_contribute_to_resume(self):
+        for primary_reset in (None, 400):
+            for state in ("auth_required", "quota_unavailable"):
+                obs = {
+                    "gemini-plan": dict(self.available, state="quota_exhausted", reset_at=primary_reset),
+                    "claude-plan": dict(self.available, state=state, reset_at=200),
+                }
+                plan = self.review.plan_recovery(self.config, obs, now=100)
+                self.assertEqual(plan.action, "pause" if primary_reset is None else "wait_for_resume")
+                self.assertEqual(plan.earliest_resume_at, primary_reset)
+                self.assertNotIn("claude-plan", [c["route"] for c in plan.resume_candidates])
+
+    def test_replay_can_supply_missing_reset_without_overwriting_a_later_attempt(self):
+        outcome = self.outcome("quota_exhausted")
+        self.review.record_attempt(outcome, self.config, attempt_id="one", observed_at=100)
+        review = ReviewRecovery.from_dict(self.review.to_dict())
+        replay = review.record_attempt(outcome, self.config, attempt_id="one", reset_at=400)
+        self.assertTrue(replay.replayed)
+        self.assertEqual(review.plan_recovery(make_config(), {}, now=110).earliest_resume_at, 400)
+        self.assertEqual(review.counts["interrupted_attempts"], 1)
+        with self.assertRaises(ValueError):
+            review.record_attempt(outcome, self.config, attempt_id="one", reset_at=900)
+        review.record_attempt(outcome, self.config, attempt_id="two", observed_at=405, reset_at=600)
+        review.record_attempt(outcome, self.config, attempt_id="one", reset_at=400)
+        self.assertEqual(review.plan_recovery(make_config(), {}, now=410).earliest_resume_at, 600)
+
+    def test_replay_cannot_silently_change_resolutions_or_plan(self):
+        outcome = self.outcome()
+        plan = self.review.plan_recovery(self.config, self.obs)
+        self.review.record_attempt(outcome, self.config, attempt_id="one", plan=plan)
+        before = self.review.to_dict()
+        for changed in (dict(plan=plan, resolved_ids=["B-1"]), dict(plan=None)):
+            with self.assertRaisesRegex(ValueError, "conflicts with recorded evidence"):
+                self.review.record_attempt(outcome, self.config, attempt_id="one", **changed)
+        self.assertEqual(before, self.review.to_dict())
+
+    def test_rejected_final_route_can_raise_but_never_resolve_blockers(self):
+        from selection import run
+        row = blocker("B-2", line=9)
+        del row["id"]
+        clients = fake_clients(self.config, {
+            "gemini-plan": [RESPONSES["gemini_quota_exhausted"]],
+            "claude-plan": [claude_findings([row])],
+        })
+        result = run(self.config, self.review.request(BUDGET), self.obs, clients)
+        for policy in ({}, {"alternatives": ["claude-plan"]}):
+            review = ReviewRecovery(make_change(), [blocker()])
+            assessment = review.record_attempt(result, make_config(policy), resolved_ids=["B-1"])
+            self.assertTrue(assessment.operator_stop)
+            self.assertEqual(assessment.verdict_state, "partial_findings")
+            self.assertEqual(review.counts["completed_reviews"], 0)
+            self.assertEqual(review.counts["unresolved_blockers"], 2)
+            self.assertEqual(review.counts["partial_findings_preserved"], 1)
+            self.assertFalse(review.is_target_clear)
+
+    def test_run_can_record_disconnect_and_malformed_output_keeps_valid_rows(self):
+        clients = fake_clients(self.config, {"gemini-plan": [gemini_success([])]})
+        _, _, assessment = self.review.run_recovery(
+            self.config, self.obs, clients, budget=BUDGET, disconnected=True, resolved_ids=["B-1"],
+        )
+        self.assertEqual(assessment.reason, "disconnected")
+        self.assertFalse(assessment.is_complete)
+        bad = self.outcome(output={"findings": [blocker("B-2", line=10), {}]})
+        partial = self.review.record_attempt(bad, self.config)
+        self.assertEqual((partial.reason, partial.verdict_state), ("malformed", "partial_findings"))
+        self.assertEqual(self.review.counts["unresolved_blockers"], 2)
+
+
 class AccessBoundaryAndCheckpointTests(unittest.TestCase):
     def test_checkpoint_round_trip_in_isolated_home_and_blind_withholding(self):
         config = make_config()
