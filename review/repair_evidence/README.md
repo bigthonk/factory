@@ -5,6 +5,8 @@ The [Git verifier](../repair_scope/README.md) can veto a supplied scope
 statement. This wrapper accepts a history **without** that statement. It
 derives it from the verifier's whole-tree inspection and an independent
 review record, then replays the history through the unchanged held router.
+Invoke the wrapper directly for this step. Running the raw router alone
+still trusts a caller's scope claim.
 
 ## Run from the Factory root
 
@@ -65,19 +67,21 @@ check, a verdict or a disposition from a matching patch.
 | Field | Meaning |
 | --- | --- |
 | `diff_scope` | Actual Git comparison against the plan, declared changes and reviewed snapshot |
-| `review_binding` | The record's event, actor, revision and per-finding path links |
+| `review_binding` | The record's event, actor, revision and per-finding path links, including presence of a reviewed pin. Git validates the pin in `diff_scope`. |
 | `scope_only` | Value derived in memory for a submitted verification |
 
 Only two true observations establish scope. A known mismatch gives false.
 Otherwise missing or inconclusive evidence gives null. Neither can clear a
 hold. Missing verification can still yield `verify`, missing ordinary checks
 can yield `check`, and a failed test can yield `escalate` even with true scope.
-Exit 0 returns a next step, 1 returns `escalate`, and 2 means an input or
+Use `reason` and `escalation_owner` for handoff. Exit 0 returns a next
+step, 1 returns `escalate`, and 2 means an input or
 access error with no report. Keep the hold on errors. No result approves,
 merges, runs event commands or writes evidence. Zero review rounds remain.
 
 Use small, authorized exports and a trusted full repository in one access
-boundary. Keep the output there too, since unresolved IDs remain visible.
+boundary. Keep the output there too, since finding IDs remain visible in
+the reason and unresolved list.
 Any nested `authorized` or `authenticated` flag other than true refuses input.
 Duplicate JSON keys and caller `scope_only` or `coverage` fields are invalid.
 The [verifier's limits](../repair_scope/README.md#limits) apply, including

@@ -53,7 +53,8 @@ def review_binding(review, events, row, plan):
                 if verification and "verifier" in verification else None)
     if reviewer in authors or verifier in authors or (reviewer and verifier and reviewer != verifier):
         return False
-    if not reviewer or not verifier or pins.keys() - review.keys() or "changes" not in review:
+    if (not reviewer or not verifier or not review.get("reviewed")
+            or pins.keys() - review.keys() or "changes" not in review):
         return None
     return True
 
@@ -87,7 +88,7 @@ def recommend(repo, held, repaired, events, review=None):
     replay = [dict(e, scope_only=scope) if e["kind"] == "verification" else e for e in events]
     result = route.route(replay, held_head=repaired)
     final, = result["issues"].values()
-    return dict(mode=result["mode"], recommendation=final["recommendation"],
+    return dict(mode=result["mode"], recommendation=final["recommendation"], reason=final["reason"],
                 escalation_owner=final["escalation_owner"],
                 review_rounds_remaining=final["review_rounds_remaining"],
                 unresolved=[item["id"] for item in final["unresolved"]],

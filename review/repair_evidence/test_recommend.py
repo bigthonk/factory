@@ -60,14 +60,20 @@ class EvidenceTests(unittest.TestCase):
     def run_case(self):
         return recommend(self.repo, self.held, self.tip, self.events, self.review)
 
-    def cli(self, code, review=True):
+    def cli(self, code, review=True, duplicate=None):
         history = self.home / "events.jsonl"
-        history.write_text("".join(json.dumps(e) + "\n" for e in self.events))
+        lines = [json.dumps(e) for e in self.events]
+        if duplicate == "history":
+            lines[8] = '{"id":"other",' + lines[8][1:]
+        history.write_text("\n".join(lines) + "\n")
         args = [sys.executable, "-m", "review.repair_evidence.recommend", "--repo",
                 str(self.repo), "--held", self.held, "--repaired", self.tip, str(history)]
         if review:
             record = self.home / "review.json"
-            record.write_text(json.dumps(self.review))
+            body = json.dumps(self.review)
+            if duplicate == "review":
+                body = '{"reviewer":"other",' + body[1:]
+            record.write_text(body)
             args.extend(["--review", str(record)])
         result = subprocess.run(args, cwd=ROOT, env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -185,6 +191,10 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(result["scope_only"])
         self.assertIsNone(result["review_binding"])
         self.assertIsNone(result["diff_scope"])
+        del self.review["reviewed"]
+        result = self.cli(1)
+        self.assertIsNone(result["review_binding"])
+        self.assertIsNone(result["scope_only"])
         for pin in (None, "0" * len(self.tip), self.tip[:10], self.commit("wrong base", self.tip)):
             self.review["reviewed"] = pin
             result = self.run_case()
@@ -202,6 +212,7 @@ class EvidenceTests(unittest.TestCase):
             result = self.run_case()
             self.assertIs(result["scope_only"], True)
             self.assertEqual(result["recommendation"], "escalate")
+            self.assertIn("verification failed for lost", result["reason"])
         with patch.dict(self.events[8], findings=[dict(id="new", severity="blocker",
                                                      scope="in", claim="regression")]):
             self.assertEqual(self.run_case()["unresolved"], ["lost", "new"])
@@ -222,6 +233,12 @@ class EvidenceTests(unittest.TestCase):
                             self.run_case()
             inspect.assert_not_called()
         self.events[8].update(authorized=False, verifier="withheld")
+        self.cli(2)
+
+    def test_reject_ambiguous_json_and_unexpected_review_fields(self):
+        self.cli(2, duplicate="history")
+        self.cli(2, duplicate="review")
+        self.review["note"] = "withheld"
         self.cli(2)
 
     def test_cli_keeps_source_and_commands_private(self):
