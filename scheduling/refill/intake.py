@@ -1,7 +1,7 @@
 """Opt-in local refill of idle slots from a single authorized observation."""
 from dataclasses import dataclass
 from itertools import chain
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from dispatcher import plan
 from integrations.queue_export.export import export
@@ -17,6 +17,14 @@ class Snapshot:
     backlog: Optional[tuple[Claim, ...]]
     build_slots: Optional[int]
     review_slots: Optional[int]
+
+
+class _Prepared(NamedTuple):
+    data: dict
+    audit: dict
+    projects: dict
+    slots: dict
+    gaps: dict
 
 
 def _validate(snapshot, projects):
@@ -48,13 +56,16 @@ def _validate(snapshot, projects):
             raise ValueError("backlog requires distinct new build proposals")
 
 
+def _leases(audit, issue):
+    # A dispatcher claim or open change alone cannot identify a lease.
+    return [row["id"] for row in audit["claims"].get(issue, ())
+            if row["source"] == "assignments"]
+
+
 def _pause(claim, source, audit, stock, dispatcher, proposed):
     issue = claim.work.key
     if source == "resume":
-        # A dispatcher claim or open change alone cannot identify a lease.
-        leases = [row["id"] for row in audit["claims"].get(issue, ())
-                  if row["source"] == "assignments"]
-        return None if leases == [claim.attempt_id] else "ownership_mismatch"
+        return None if _leases(audit, issue) == [claim.attempt_id] else "ownership_mismatch"
 
     if issue not in stock["ready_issues"]:
         exclusion = stock["excluded"].get(issue)
@@ -71,10 +82,8 @@ def _pause(claim, source, audit, stock, dispatcher, proposed):
     return None
 
 
-def refill(snapshot, minute, check, *, gate=None, recoveries=(), limit=None):
-    """Try resumes then backlog in supplied order. None for gate means cold per row."""
-    if limit is not None:
-        plan.integer(limit, "scan limit")
+def _prepare(snapshot, minute):
+    """Validate the entire export and candidate list, including any skipped prefix."""
     data, audit = export(snapshot.bundle, minute)
     projects = preview(data, minute)["projects"]
     _validate(snapshot, audit["projects"])
@@ -89,10 +98,28 @@ def refill(snapshot, minute, check, *, gate=None, recoveries=(), limit=None):
         gaps["observed"] = "missing_or_out_of_date"
     if snapshot.resumes is None or snapshot.backlog is None:
         gaps["candidates"] = "missing"
+    return _Prepared(data, audit, projects, slots, gaps)
 
+
+def refill(snapshot, minute, check, *, gate=None, recoveries=(), limit=None):
+    """Try resumes then backlog in supplied order. None for gate means cold per row."""
+    if limit is not None:
+        plan.integer(limit, "scan limit")
+    prepared = _prepare(snapshot, minute)
     if gate is not None:
         # Advance the clock and apply notices even when no lookup is needed.
         gate.scan(minute, (), check, recoveries=recoveries)
+    return _scan(prepared, _candidates(snapshot), minute, check, gate, limit)
+
+
+def _candidates(snapshot):
+    for source, rows in (("resume", snapshot.resumes), ("backlog", snapshot.backlog)):
+        for claim in rows or ():
+            yield source, claim
+
+
+def _scan(prepared, candidates, minute, check, gate, limit):
+    data, audit, projects, slots, gaps = prepared
     if gaps:
         return dict(stop="unknown", gaps=gaps, decisions=[], checks=0, skipped_checks=0,
                     build=None, review=None)
@@ -102,8 +129,6 @@ def refill(snapshot, minute, check, *, gate=None, recoveries=(), limit=None):
     decisions = []
     checks = skipped = 0
     stop = "end"
-    groups = (("resume", snapshot.resumes), ("backlog", snapshot.backlog))
-    candidates = ((source, claim) for source, rows in groups for claim in rows)
     for source, claim in candidates:
         if not any(left.values()):
             break
