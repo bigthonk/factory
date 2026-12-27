@@ -13,8 +13,11 @@ between processes in memory.
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s scheduling/resume_gate
   python3 -m scheduling.resume_gate.replay
+  python3 -m scheduling.resume_gate.unclaimed_replay
 )
 ```
+
+For work without an attempt, see [unclaimed offers](#unclaimed-offers).
 
 ## What the replay measures
 
@@ -123,3 +126,79 @@ availability from missing state. The caller owns authentication, durable
 publication, rollback protection and clock consistency. The example has
 no concurrent writers, live polling, crash recovery or production adapter.
 No shared schema changes are required.
+
+## Unclaimed offers
+
+Use [UnclaimedGate](unclaimed.py) for an optional quota preflight before
+building [refill backlog proposals](../refill/README.md#refill-idle-slots-during-a-quota-hold).
+Refill can already share holds while checking proposals. This path works
+before any attempt or proposal ID exists and invalidates holds on route
+rule changes. Keep existing attempts on the resume path.
+
+1. From a current, complete [queue export](../../integrations/queue_export/),
+   check each exact repository and issue pair against assignments, open
+   changes and dispatcher claims. Reconcile expired leases and outstanding
+   workspaces first. Set `unclaimed=True` only for verified absence.
+   Use `False` for owned work and `None` for incomplete evidence.
+2. Supply ordered `Candidate` rows with the original Work, Scope and Offer.
+   Recompute `authorized` for each issue and exact pin on every scan,
+   including model, access, included billing and disabled overages. Apply
+   the review independence check described above. Use `None` for missing
+   inputs. Use one gate per serialized reader and access boundary. Never
+   pool repositories, observations or results across that boundary.
+3. Pass a trusted, nonempty `policy_revision` covering all relevant route
+   rules. Change it whenever any rule changes, even if some offers still
+   pass. A change clears all holds before the scan. Missing policy gives
+   `unknown` and clears state. Use the same clock, canonical Scope labels
+   and whole-scope Reading contract as above. Freeze local observations
+   for the duration of the scan. Only a confirmed refusal can be shared.
+
+```python
+from scheduling.resume_gate.gate import Reading
+from scheduling.resume_gate.unclaimed import UnclaimedGate
+from scheduling.resume_gate.unclaimed_replay import HEALTHY, LIMITED, queue
+
+gate = UnclaimedGate()
+readings = {LIMITED: Reading(LIMITED, 0, "quota_exhausted", True, reset=5),
+            HEALTHY: Reading(HEALTHY, 0, "available", True)}
+rows = gate.scan(0, queue(0), readings.get, policy_revision="first")
+assert sum(row.saved for row in rows) == 34
+assert rows[-1].reason == "eligible"
+```
+
+By default each scan starts cold and shares refusals within that batch.
+To retain a hold between scans, include its Scope in `unchanged` only
+when a trusted feed confirms continuous, unchanged quota evidence since
+the previous scan. **Omit the scope on recovery**, changed reset,
+conflict or loss of evidence, even within the same minute. If feed
+coverage is uncertain, omit the argument. This invalidates prior holds
+even on an empty scan. A fresh check still has to establish availability.
+The gate cannot detect a false continuity assertion. Reuse stops at
+`retry_at` (at most five minutes), and process restart starts cold.
+
+Each result retains its input. `claimed` excludes owned work and
+`scope_mismatch` rejects a conflicting provider or role. The route and
+quota reasons above apply, including `unknown` for missing observations
+and `held` for confirmed exhaustion. Only `eligible` may proceed to
+normal planning. Recheck ownership, dependencies, paths, budget, capacity
+and numeric demand before dispatch. This preflight never chooses another
+route, creates claims, reserves slots or spends quota.
+
+### Synthetic comparison
+
+The [replay](unclaimed_replay.py) checks 18 issues in each of two
+repositories. Only Berry issue 18 uses the healthy account. Cold admission
+starts a new gate per row. Both paths match on ordered candidates,
+reasons and retry minutes. The healthy account gets one check every scan.
+
+| Minute | Event | Held | Denied | Eligible | Cold checks | Bulk checks |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | Refusal until 5 | 35 | 0 | 1 | 36 | 2 |
+| 1 | Unchanged scope | 35 | 0 | 1 | 36 | 1 |
+| 2 | Rule denies Apple issue 1 | 34 | 1 | 1 | 35 | 2 |
+| 3 | Early recovery | 0 | 1 | 35 | 35 | 35 |
+
+The comparison counts calls to the local reading lookup, **142 cold
+and 40 bulk**. Both paths still apply 144 per-issue checks. Collecting
+evidence and tracking changes are outside the count. There are zero
+provider calls. No production timing or cost savings were measured.
