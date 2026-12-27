@@ -1,17 +1,21 @@
 """Offline failure injection at the CLI boundary. No installed Exograph needed."""
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from experiments.proposal_intake.__main__ import OFFER, POLICY, SOURCES
 
 from examples.exograph_retry_executor import executor
-from examples.exograph_retry_executor.executor import Approval, READ_FIRST, RETRY, run
+from examples.exograph_retry_executor.executor import Approval, READ_FIRST, RETRY, recover, run
 
 
 IDENTITY = json.loads(OFFER)["request"]["id"]
@@ -211,3 +215,209 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(result["reason"], "timeout")
         self.assertEqual([call.kwargs["timeout"] for call in self.command.call_args_list], [59, 8])
         self.assertFalse(self.fixture.home.exists())
+
+
+class DeadlineTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "attempt"
+        self.fixture = Fixture()
+        commands = patch.object(subprocess, "run", side_effect=self.fixture.command)
+        self.command = commands.start()
+        self.addCleanup(commands.stop)
+        self.history = []
+        self.args = dict(offer=OFFER, current=SOURCES, approval=Approval(POLICY, RETRY),
+                         fixture=self.path)
+
+    def submit(self):
+        return run(**self.args, binary=sys.executable, history=self.history)
+
+    def expire_at_snapshot(self, stage):
+        snapshot = executor.snapshot
+        with patch.object(executor, "monotonic", return_value=0) as clock:
+            def observe(home, identity):
+                text, writes = snapshot(home, identity)
+                if stage == ("rebuilt" if self.fixture.synced else len(writes)):
+                    clock.return_value = 60
+                return text, writes
+
+            with patch.object(executor, "snapshot", observe):
+                return self.submit()
+
+    def assert_timeout(self, result, stage, possible):
+        self.assertEqual(result["status"], "outage")
+        self.assertEqual(result["reason"], "timeout")
+        self.assertEqual(result["diagnostic"], dict(last_confirmed=stage,
+                                                    may_have_executed=possible))
+        self.assertTrue({"copies", "observation", "outcome"}.isdisjoint(result))
+        self.assertEqual([t.outcome for t in self.history], ["outage"])
+        calls = self.command.call_count
+        self.assertEqual(self.submit(), {"status": "review"})
+        self.assertEqual(self.command.call_count, calls)
+        self.assertEqual(len(self.history), 1)
+
+    def test_before_first_process(self):
+        with patch.object(executor, "monotonic", side_effect=[0, 60]):
+            result = self.submit()
+        self.assert_timeout(result, "attempt_charged", False)
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.command.assert_not_called()
+
+    def test_cli_omits_private_diagnostics(self):
+        with patch.object(sys, "argv", ["compare", "--binary", sys.executable]), \
+                patch.object(sys, "stdout", new_callable=StringIO) as output, \
+                patch.object(executor, "monotonic", side_effect=[0, 60, 0, 60]), \
+                self.assertRaises(SystemExit) as stopped:
+            runpy.run_module("examples.exograph_retry_executor", run_name="__main__")
+        self.assertEqual(stopped.exception.code, 1)
+        report = json.loads(output.getvalue())
+        for name in ("retry", "read_first"):
+            self.assertEqual(report[name]["status"], "outage")
+            self.assertNotIn("diagnostic", report[name])
+        self.command.assert_not_called()
+
+    def test_last_confirmation_before_interrupted_command_or_snapshot(self):
+        snapshot = executor.snapshot
+        for stop, expected, possible in (
+                ("init", "version_checked", False),
+                ("append_1", "initialized", False),
+                ("snapshot_2", "append_returned", True),
+                ("append_3", "refresh_verified", True),
+                ("snapshot_3", "retry_returned", True),
+                ("sync", "pre_rebuild_verified", True)):
+            with self.subTest(stop=stop):
+                fixture = Fixture()
+
+                def command(argv, **kwargs):
+                    step = argv[1]
+                    if argv[-2] == "note_append":
+                        step = f"append_{len(fixture.appends) + 1}"
+                    if step == stop:
+                        raise subprocess.TimeoutExpired(argv, 1)
+                    return fixture.command(argv, **kwargs)
+
+                def observe(home, identity):
+                    if stop == f"snapshot_{len(fixture.appends)}":
+                        raise TimeoutError
+                    return snapshot(home, identity)
+
+                self.command.side_effect = command
+                with patch.object(executor, "snapshot", observe):
+                    result = run(OFFER, binary=sys.executable, current=SOURCES,
+                                 approval=Approval(POLICY, RETRY), history=[])
+                self.assertEqual(result["reason"], "timeout")
+                self.assertEqual(result["diagnostic"], dict(last_confirmed=expected,
+                                                            may_have_executed=possible))
+                if stop == "append_3":
+                    self.assertNotIn("retry", result["evidence"])
+
+    def test_deadline_before_decision_launch(self):
+        result = self.expire_at_snapshot(1)
+        self.assert_timeout(result, "seed_verified", False)
+        self.assertEqual(len(self.fixture.appends), 1)  # Only setup.
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+
+    def test_append_landed_but_process_timed_out(self):
+        def lose_reply(argv, **kwargs):
+            result = self.fixture.command(argv, **kwargs)
+            if len(self.fixture.appends) == 2:
+                raise subprocess.TimeoutExpired(argv, 1)
+            return result
+
+        self.command.side_effect = lose_reply
+        result = self.submit()
+        self.assert_timeout(result, "seed_verified", True)
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.assertNotIn("writes", result["evidence"])
+        self.assertEqual(len(self.fixture.appends), 2)
+        self.assertEqual(self.command.call_count, 4)
+
+    def test_after_confirmed_append_before_refresh(self):
+        result = self.expire_at_snapshot(2)
+        self.assert_timeout(result, "append_verified", True)
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.assertEqual(len(self.fixture.appends), 2)
+        self.assertEqual(self.fixture.reads, 0)
+
+    def test_late_verification_cannot_create_completion(self):
+        result = self.expire_at_snapshot("rebuilt")
+        self.assert_timeout(result, "sync_verified", True)
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.assertNotIn("rebuilt_checksum", result["evidence"])
+        self.assertEqual(len(self.fixture.appends), 3)
+
+    def test_verified_before_deadline_reply_lost_during_cleanup(self):
+        with patch.object(executor, "monotonic", return_value=0) as clock:
+            @contextmanager
+            def slow_cleanup():
+                with TemporaryDirectory() as home:
+                    yield home
+                    clock.return_value = 60
+
+            with patch.object(executor, "TemporaryDirectory", slow_cleanup):
+                result = self.submit()
+        self.assert_timeout(result, "rebuild_verified", True)
+        self.assertFalse(self.fixture.home.exists())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        original = self.path.read_bytes()
+        self.command.reset_mock()
+        for _ in range(2):
+            self.assertEqual(recover(**self.args), dict(status="measured", request_id=IDENTITY,
+                                                        executor_id=RETRY, copies=2,
+                                                        observation="duplicate_save"))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(len(self.fixture.appends), 3)  # Seed, decision, approved retry.
+        self.assertEqual([t.outcome for t in self.history], ["outage"])
+        self.assertEqual(self.submit(), {"status": "review"})
+        self.command.assert_not_called()
+
+    def test_recovery_rechecks_authority_and_fixture_binding(self):
+        self.args["approval"] = Approval(POLICY, READ_FIRST)
+        self.assertEqual(self.submit()["status"], "measured")
+        self.command.reset_mock()
+        self.assertEqual(recover(**self.args)["observation"], "single_save")
+        limited = replace(POLICY, granted_projects=frozenset())
+        changed = (replace(SOURCES[0], revision="r2"),) + SOURCES[1:]
+        with patch.object(Path, "read_bytes", side_effect=AssertionError):
+            for changes, status in ((dict(approval=None), "denied"),
+                                    (dict(approval=Approval(limited, READ_FIRST)), "denied"),
+                                    (dict(current=changed), "changed"),
+                                    (dict(current=SOURCES[:-1]), "incomplete"),
+                                    (dict(offer=OFFER.replace(IDENTITY, "other")), "changed")):
+                self.assertEqual(recover(**dict(self.args, **changes)), {"status": status})
+        self.assertEqual(recover(**dict(self.args, approval=Approval(POLICY, RETRY))),
+                         {"status": "incomplete"})
+        self.assertEqual(len(self.fixture.appends), 2)
+        self.command.assert_not_called()
+
+    def test_missing_damaged_or_exposed_fixture_is_incomplete(self):
+        self.assertEqual(self.submit()["status"], "measured")
+        self.command.reset_mock()
+        data = self.path.read_bytes()
+        other = self.path.with_name("other")
+        other.write_bytes(data)
+        other.chmod(0o600)
+        self.assertEqual(recover(**dict(self.args, fixture=other)), {"status": "incomplete"})
+        for damaged in (data[:-1], data.replace(IDENTITY.encode(), b"changed"), b"\xff"):
+            self.path.write_bytes(damaged)
+            self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.path.write_bytes(data)
+        self.path.chmod(0o644)
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.path.unlink()
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.path.symlink_to(other)
+        self.assertEqual(recover(**self.args), {"status": "incomplete"})
+        self.command.assert_not_called()
+
+    def test_never_overwrite_or_launch_into_an_unsafe_fixture(self):
+        self.path.write_bytes(b"existing")
+        self.assertEqual(self.submit(), {"status": "invalid_fixture"})
+        self.assertEqual(self.path.read_bytes(), b"existing")
+        self.path.unlink()
+        self.path.parent.chmod(0o755)
+        self.assertEqual(self.submit(), {"status": "invalid_fixture"})
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.history, [])
+        self.command.assert_not_called()

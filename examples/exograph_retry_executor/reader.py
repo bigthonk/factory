@@ -22,16 +22,32 @@ def checksum(data):
     return "sha256:" + sha256(data).hexdigest()
 
 
-def snapshot(home, identity):
-    """Count whole attributed lines. Check each file prefix against its write."""
-    vault = home / "store/vaults/org"
-    data = (vault / DESTINATION["note"]).read_bytes()
-    text = data.decode("utf-8")
+def parse_note(text, identity):
+    """Validate the entire note, including setup, and identify each attributed line."""
     header = re.match(HEADER, text)
     require(header and text.endswith("\n"))
     lines = text[header.end():-1].split("\n")
     require(1 <= len(lines) <= 3)
 
+    parsed = []
+    prefix = header.group()
+    for order, line in enumerate(lines, 1):
+        expected = SEED if order == 1 else identity
+        match = re.fullmatch(
+            r"- \[decision\] " + re.escape(expected)
+            + r" #stated \(by:tester@([0-9a-f]{8}) " + DATE
+            + r"\) \(unsourced - owner fiat, " + REASON + r"\) \(" + DATE + r"\)", line)
+        require(match)
+        prefix += line + "\n"
+        parsed.append((line, match[1], checksum(prefix.encode()), prefix.count("\n")))
+    return parsed
+
+
+def snapshot(home, identity):
+    """Count whole attributed lines. Check each file prefix against its write."""
+    vault = home / "store/vaults/org"
+    text = (vault / DESTINATION["note"]).read_bytes().decode("utf-8")
+    lines = parse_note(text, identity)
     records = {}
     for path in (vault / ".exograph/writes").glob("*/*.jsonl"):
         for raw in path.read_bytes().splitlines(keepends=True):
@@ -43,24 +59,15 @@ def snapshot(home, identity):
     require(len(records) == len(lines))
 
     writes = []
-    prefix = header.group()
     before = None
-    for order, line in enumerate(lines, 1):
-        expected = SEED if order == 1 else identity
-        match = re.fullmatch(
-            r"- \[decision\] " + re.escape(expected)
-            + r" #stated \(by:tester@([0-9a-f]{8}) " + DATE
-            + r"\) \(unsourced - owner fiat, " + REASON + r"\) \(" + DATE + r"\)", line)
-        require(match)
-        prefix += line + "\n"
-        after = checksum(prefix.encode())
+    for order, (line, author, after, number) in enumerate(lines, 1):
         row = records[order]
         require(row["vault"] == DESTINATION["vault"] and row["note"] == DESTINATION["note"]
-                and row["author"] == match[1] and row["lines"] == [line]
+                and row["author"] == author and row["lines"] == [line]
                 and row["before"] == before and row["after"] == after
                 and re.fullmatch(r"[0-9a-f]{12}\.[1-9][0-9]*", row["id"]))
         writes.append(dict(write_id=row["id"], before=before, after=after, line=line,
-                           number=prefix.count("\n")))
+                           number=number))
         before = after
     require(len({w["write_id"] for w in writes}) == len(writes))
     return text, writes
