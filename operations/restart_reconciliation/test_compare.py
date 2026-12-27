@@ -68,6 +68,7 @@ class ComparisonTest(unittest.TestCase):
         self.claim.update(pulls=None, proposal="hold", reasons=["missing_associations"])
         row = self.widgets()["claims"]["10"]
         self.assertIsNone(row["latest_pulls"])
+        self.assertEqual(row["reasons"], ["missing_associations"])
         self.assertEqual(row["stale"], "possible")
         del self.project["claims"]["10"]
         row = self.widgets()["claims"]["10"]

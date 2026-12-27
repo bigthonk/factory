@@ -116,8 +116,8 @@ changes are needed.
 Save each reconciliation's JSON stdout in the same private directory with
 `umask 077`. Before sizing the queue, pass one final report per restart to
 `--compare`. Use only reports authorized for the same reader, producer and
-repository boundary. Keep all earlier holds in the history even when the
-latest snapshot omits them. The comparison reads only these private files
+repository boundary. Include earlier reports even when the latest report
+omits a hold. The comparison reads only these private files
 and prints an advisory snapshot as of the last report minute.
 
 To run the offline checks and replay two synthetic restarts from the
@@ -148,7 +148,7 @@ The [example](example.py) calls the original reconciler for generations
 Widgets 9 has a running worker and Widgets 10 has the only confirmed
 exit. Parts 10 uses the same attempt label but lacks the east shard.
 
-| Repository | Claim observations | Unique issues | Stale ownership range | Quota-held unclaimed |
+| Repository | `observations` | `unique_issues` | `stale` range | `quota_unclaimed` |
 | --- | ---: | ---: | ---: | --- |
 | example/widgets | 6 | 3 | 1–1 | issue 11 |
 | example/parts | 2 | 1 | 0–1 | none |

@@ -74,7 +74,8 @@ def check_claim(issue, claim, shards, minute):
     reasons = set(plan.names(claim["reasons"], "reasons"))
     pulls = claim["pulls"]
     if pulls is None:
-        reasons.add("unknown_links")
+        if "missing_issue" not in reasons:
+            reasons.add("missing_associations")
     else:
         if not isinstance(pulls, list):
             raise ValueError("expected pull list")
