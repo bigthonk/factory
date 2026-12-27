@@ -16,7 +16,7 @@ from workers.leases import LEASE_MINUTES
 REF = "evidence-921"
 
 
-class Recovery(ResumeFixture):
+class AccessFixture(ResumeFixture):
     def setUp(self):
         super().setUp()
         self.history = []
@@ -45,6 +45,8 @@ class Recovery(ResumeFixture):
                     grants={REF: self.proof})
         return resume(self.root, self.attempt, **dict(args, **changes))
 
+
+class Recovery(AccessFixture):
     def assert_withheld(self, brief):
         self.assertEqual(brief, dict(
             current=self.base, status="assessed",

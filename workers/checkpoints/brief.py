@@ -1,7 +1,7 @@
 """Read-only projection of a same-issue checkpoint onto a pinned local base."""
 
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -9,7 +9,7 @@ import sqlite3
 
 from experiments.proposal_intake.release import Access, Approval, Result, release
 
-from . import _cites_result, _latest, _private, _restricted
+from . import _cites_result, _latest, _owner, _private, _restricted
 from .tree import _git, changed_paths, observe, valid_revision
 
 
@@ -144,6 +144,14 @@ def _brief(workspace, record, tree, current, *, attempt, recipient, destination,
 def resume(root: Path, attempt: str, *, current: str, base="main",
            recipient=None, destination=None, grants=None):
     """Read without initializing lease state or entering an expired workspace."""
+    with _resuming(root, attempt, current=current, base=base, recipient=recipient,
+                   destination=destination, grants=grants) as brief:
+        return brief
+
+
+@contextmanager
+def _resuming(root, attempt, *, current, base, recipient, destination, grants, issue=None):
+    """Fence the entire projection, including any assignment rendering."""
     if not valid_revision(current):
         raise ValueError("expected full commit ID")
     root = Path(root).resolve()
@@ -155,6 +163,8 @@ def resume(root: Path, attempt: str, *, current: str, base="main",
         # Release the read lock during Git I/O, then fence expiry and new saves.
         with db:
             db.execute("BEGIN")
+            if issue is not None and _owner(db, attempt) != issue:
+                raise PermissionError("assignment issue does not match lease")
             record = _latest(db, root, attempt)
             # _latest requires a live lease against this same clock snapshot.
             now, = db.execute("SELECT minute FROM clock").fetchone()
@@ -162,10 +172,11 @@ def resume(root: Path, attempt: str, *, current: str, base="main",
         brief = _brief(workspace, record, observe(workspace, base), current,
                        attempt=attempt, recipient=recipient, destination=destination,
                        grants=grants, now=now)
+        yield brief
         with db:
             db.execute("BEGIN")
             if record != _latest(db, root, attempt):
                 raise ValueError("checkpoint changed during resume")
-            if "released" in brief and db.execute("SELECT minute FROM clock").fetchone() != (now,):
+            if (issue is not None or "released" in brief) and db.execute(
+                    "SELECT minute FROM clock").fetchone() != (now,):
                 raise ValueError("release tick changed during resume")
-            return brief
