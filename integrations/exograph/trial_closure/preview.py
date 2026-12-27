@@ -1,6 +1,5 @@
 """Prepare local JSON for the published Exograph retry register. No writer."""
 from dataclasses import asdict, dataclass
-from hashlib import sha256
 import json
 import re
 
@@ -13,6 +12,8 @@ from experiments.repeat_guard.guard import Proposal
 from providers.contract import is_count
 from scheduling.exploration.candidate import parse
 
+from .register import Register, reference, resolve, statement
+
 
 @dataclass(frozen=True)
 class Handoff:
@@ -22,20 +23,18 @@ class Handoff:
     receipt: str
 
 
-def _reference(project, category, body):
-    # #1194 hashes the dated statement without its Markdown bullet.
-    line = f"[{category}] {body} #stated (2026-03-20)"
-    return f"org/exploration/{project}.md#^{sha256(line.encode()).hexdigest()[:12]}"
-
-
 # Only the three original public sample lines, in a1, b1, c1 order.
-FINDINGS = tuple(_reference(source.project, "finding", f"{seq} retry_after_ack_loss duplicate_save")
-                 for seq, source in enumerate(PREMISE.sources, 1))
+SAMPLE_DAY = "2026-03-20"
+FINDINGS = tuple(
+    reference("org", source.project,
+              f"- [finding] {seq} retry_after_ack_loss duplicate_save #stated ({SAMPLE_DAY})")
+    for seq, source in enumerate(PREMISE.sources, 1))
+INVALID = (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError)
 
 
 def _available(closures, attempt_id, result_ref, request_id, closed_seq):
     """Check the complete raw [closed] snapshot, including manual closures."""
-    if not isinstance(closures, (tuple, list)) or not is_count(closed_seq, 4):
+    if not isinstance(closures, (tuple, list)) or not is_count(closed_seq):
         return False
     attempts, requests, outputs = {attempt_id}, {request_id}, {result_ref}
     for row in closures:
@@ -58,7 +57,31 @@ def _available(closures, attempt_id, result_ref, request_id, closed_seq):
 
 def preview(handoff=None, *, result=None, current=None, now=None, history=None,
             fixture=None, report=None, findings=None, closures=None, closed_seq=None):
-    """Revalidate the private measurement for an authorized local exporter."""
+    """Compatibility entry point for the explicit dated #342 fixture only."""
+    if findings != FINDINGS or not is_count(closed_seq, 4):
+        return {"status": "withheld"}
+    request = json.loads(OFFER)["request"]
+    request["evidence_refs"] = list(FINDINGS)
+    request_ref = reference("org", "history", statement("request", request, SAMPLE_DAY))
+    register = Register(request, request_ref, closures, closed_seq, "org", PROJECT, SAMPLE_DAY)
+    response = _preview(handoff, result, current, now, history, fixture, report, register)
+    response.pop("lines", None)
+    return response
+
+
+def preview_register(handoff=None, *, result=None, current=None, now=None, history=None,
+                     fixture=None, report=None, profile=None, grant=None, records=None,
+                     reader=None):
+    """Preview two new statements for a verified, already scheduled request."""
+    try:
+        register = resolve(profile, grant, records, reader, handoff,
+                           current, now, json.loads(OFFER)["request"])
+        return _preview(handoff, result, current, now, history, fixture, report, register)
+    except INVALID:
+        return {"status": "withheld"}
+
+
+def _preview(handoff, result, current, now, history, fixture, report, register):
     withheld = {"status": "withheld"}
     if not isinstance(handoff, Handoff):
         return withheld
@@ -70,7 +93,7 @@ def preview(handoff=None, *, result=None, current=None, now=None, history=None,
         output = decision["result_ref"]
         attempt = handoff.attempt_id
         if (not all(re.fullmatch("[0-9a-f]{32}", v) for v in (attempt, output))
-                or approval.premise != PREMISE or findings != FINDINGS
+                or approval.premise != PREMISE
                 or not isinstance(history, list) or result.trial not in history):
             return withheld
 
@@ -81,7 +104,8 @@ def preview(handoff=None, *, result=None, current=None, now=None, history=None,
                             executor.RETRY, {s.ref: s.revision for s in PREMISE.sources})
         candidate = parse(proposal.candidate)
         if (proposal != expected
-                or not _available(closures, attempt, output, candidate.identity, closed_seq)):
+                or not _available(register.closures, attempt, output, candidate.identity,
+                                  register.closed_seq)):
             return withheld
 
         measured = reconcile(OFFER, current=current.readable,
@@ -101,16 +125,16 @@ def preview(handoff=None, *, result=None, current=None, now=None, history=None,
                 or writes[-1]["after"] != evidence["rebuilt_checksum"]):
             return withheld
         counts = [1, len(writes), measured["copies"]]
-        request = json.loads(OFFER)["request"]
-        request["evidence_refs"] = list(findings)
-        receipt = dict(request_ref=_reference("history", "request", json.dumps(request)),
+        receipt = dict(request_ref=register.request_ref,
                        attempt=dict(id=attempt, ref=output, error=None, counts=counts))
-        closed = dict(closed_seq=closed_seq,
-                      receipt_ref=_reference(PROJECT, "receipt", json.dumps(receipt)),
+        line = statement("receipt", receipt, register.day)
+        closed = dict(closed_seq=register.closed_seq,
+                      receipt_ref=reference(register.vault, register.destination, line),
                       result=dict(version=1, request_id=candidate.identity, attempt_id=attempt,
                                   result_refs=[output], outcome=measured["outcome"],
                                   limitations=["Synthetic local note and discarded reply only."]))
         return dict(status="preview", scope=dict(report["scope"]), budget=asdict(candidate.budget),
-                    request=request, receipt=receipt, closed=closed)
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+                    request=register.request, receipt=receipt, closed=closed,
+                    lines=dict(receipt=line, closed=statement("closed", closed, register.day)))
+    except INVALID:
         return withheld
