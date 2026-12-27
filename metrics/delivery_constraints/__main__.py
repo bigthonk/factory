@@ -92,6 +92,8 @@ def main(argv=None):
             )
         payload = aggregate(result) if args.aggregate else result
         output = {"json": to_json, "markdown": to_markdown}[args.format](payload)
+    except AssertionError:
+        parser.error("metric reconciliation failed")
     except ConstraintError as error:
         parser.error(str(error))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):

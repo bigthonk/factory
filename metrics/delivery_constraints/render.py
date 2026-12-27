@@ -11,6 +11,24 @@ def to_json(report):
     return json.dumps(report, indent=2, sort_keys=True) + "\n"
 
 
+def fmt_value(value):
+    if value is None:
+        return "unknown"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
+def reset_coverage(summary):
+    resets = summary["late_blocker_ci_resets"]
+    if resets["complete_coverage"]:
+        return "Observed resets: %d." % resets["count"]
+    return (
+        "Observed resets: %d. Cohort total unknown. Issues with incomplete review or check coverage: %d."
+        % (resets["observed_count"], resets["missing_coverage_issues"])
+    )
+
+
 def fmt_min(ms):
     if ms is None:
         return "unknown"
@@ -203,7 +221,9 @@ def to_markdown(report):
             eb_text = eb["blocker"]["category"]
             if eb["blocker"].get("at_ms") is not None:
                 eb_text += " @ " + fmt_min(eb["blocker"]["at_ms"]) + "m"
-            if eb["may_be_earlier_unobserved"]:
+            if wc and wc["granularity"] == "timeline_critical_path_only":
+                eb_text += " (summary only, earlier waits possible)"
+            elif eb["may_be_earlier_unobserved"]:
                 eb_text += " (gap/untimed)"
         else:
             eb_text = eb["status"]
@@ -260,29 +280,21 @@ def to_markdown(report):
                     "`%s`" % r["trigger_revision"],
                     ", ".join(r["finding_ids"]),
                     "`%s`" % r["reset_revision"],
-                    "q=%s r=%s" % (r["obsolete_ci_queue_s"], r["obsolete_ci_runner_s"]),
-                    "q=%s r=%s" % (r["reset_ci_queue_s"], r["reset_ci_runner_s"]),
+                    "q=%s r=%s" % (fmt_value(r["obsolete_ci_queue_s"]), fmt_value(r["obsolete_ci_runner_s"])),
+                    "q=%s r=%s" % (fmt_value(r["reset_ci_queue_s"]), fmt_value(r["reset_ci_runner_s"])),
                     fmt_min(r["reset_ci_wall_ms"]),
                 ]
                 for r in report["late_blocker_resets"]
             ],
         )
-    resets = summary["late_blocker_ci_resets"]
-    if not resets["complete_coverage"]:
-        lines += [
-            "Observed resets: %d. Cohort total unknown because %d issue(s) lack complete review or check coverage."
-            % (resets["observed_count"], resets["missing_coverage_issues"]),
-            "",
-        ]
-    elif not report["late_blocker_resets"]:
-        lines += ["None observed.", ""]
+    lines += [reset_coverage(summary), ""]
 
     lines += [
         "## Coverage and reconciliation",
         "",
         "- Wall-clock reconciled: %s (accepted %sm + censored active %sm + post-abandonment %sm = %sm vs timeline %sm; post-timeline-to-censor %sm)."
         % (
-            rec["wall_clock_reconciled"],
+            fmt_value(rec["wall_clock_reconciled"]),
             fmt_min(rec["accepted_elapsed_ms"]),
             fmt_min(rec["censored_active_elapsed_ms"]),
             fmt_min(rec["post_abandonment_ms"]),
@@ -292,11 +304,11 @@ def to_markdown(report):
         ),
         "- Accepted counts reconciled: %s (cohort %d accepted issues delivered by %d landed PRs; verified=%s, timeline=%s)."
         % (
-            rec["accepted_counts_reconciled"],
+            fmt_value(rec["accepted_counts_reconciled"]),
             rec["cohort_accepted_issues"],
             rec["delivered_pulls_for_accepted_issues"],
-            rec["verified_accepted_issues_in_cohort"],
-            rec["timeline_accepted_issues_in_cohort"],
+            fmt_value(rec["verified_accepted_issues_in_cohort"]),
+            fmt_value(rec["timeline_accepted_issues_in_cohort"]),
         ),
         "- Confidence levels: high=%d, medium=%d, low=%d, insufficient=%d."
         % tuple(summary["confidence"]["issue_levels"][k] for k in ("high", "medium", "low", "insufficient")),
@@ -322,7 +334,7 @@ def to_markdown(report):
         for source, records in unmapped.items():
             for record in records:
                 if isinstance(record, dict):
-                    record = ", ".join("%s=%s" % (key, value) for key, value in record.items())
+                    record = ", ".join("%s=%s" % (key, fmt_value(value)) for key, value in record.items())
                 rows.append([source, "`%s`" % record])
         lines += table(["Source", "Unmapped key"], rows)
     return "\n".join(lines).rstrip("\n") + "\n"
@@ -350,8 +362,9 @@ def _aggregate_markdown(report):
         ),
         _fmt_wall_equation("Accepted", acc_wc),
         _fmt_wall_equation("Censored", cen_wc),
+        "- " + reset_coverage(summary),
         "- Wall-clock reconciled: %s. Accepted counts reconciled: %s. Discrepancies: %d."
-        % (rec["wall_clock_reconciled"], rec["accepted_counts_reconciled"], rec["discrepancy_count"]),
+        % (fmt_value(rec["wall_clock_reconciled"]), fmt_value(rec["accepted_counts_reconciled"]), rec["discrepancy_count"]),
         "",
     ]
     return "\n".join(lines).rstrip("\n") + "\n"

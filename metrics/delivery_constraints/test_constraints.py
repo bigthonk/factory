@@ -447,9 +447,9 @@ class EdgeCasesAndBoundariesTests(unittest.TestCase):
         with self.assertRaises(ConstraintError):
             join_outputs(bad_path)
 
-    def test_rejects_interval_after_abandonment(self):
+    def test_clips_completed_interval_at_abandonment(self):
         manifest = dict(
-            cohort_id="bad-abandon",
+            cohort_id="dated-abandon",
             origin="2026-01-12T00:00:00Z",
             as_of="2026-01-12T00:30:00Z",
             issues=[
@@ -466,8 +466,10 @@ class EdgeCasesAndBoundariesTests(unittest.TestCase):
             dict(id="e2", minute=15, issue="x", kind="stopped", attempt="a1"),
         ]
         tl_spans = [dict(kind="span", id="s1", issue="x", stage="inference", start_ms=0, end_ms=15 * M)]
-        with self.assertRaises(ConstraintError):
-            build_from_inputs(manifest, tl_events=tl_events, tl_spans=tl_spans)
+        report = build_from_inputs(manifest, tl_events=tl_events, tl_spans=tl_spans)
+        self.assertTrue(report["reconciliation"]["wall_clock_reconciled"])
+        self.assertEqual(report["issues"][0]["wall_clock"]["sole_work_ms"], 10 * M)
+        self.assertEqual(report["issues"][0]["post_abandonment_ms"], 20 * M)
 
     def test_cli_exits_2_on_invalid_input_without_partial_stdout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -534,9 +536,47 @@ class JoinRegressionTests(unittest.TestCase):
             self.assertIsNone(report["summary"]["cohort_wall_clock"]["gross_by_stage"]["ci_execution"])
             md = to_markdown(report)
             self.assertIn("Cohort total unknown", md)
+            self.assertIn("Cohort total unknown", to_markdown(aggregate(report)))
             self.assertNotIn("Censored durations are lower bounds", md)
             self.assertTrue(md.endswith("\n"))
             self.assertFalse(md.endswith("\n\n"))
+
+    def test_abandoned_ci_clips_running_and_completed_spans_equally(self):
+        self.inputs["tl_spans"].append(dict(
+            kind="span", id="after", issue="abandoned-4", stage="quota_wait", start_ms=50*M, end_ms=55*M
+        ))
+        for end in ({"end_ms": 50*M}, {}):
+            crossing = dict(kind="span", id="crossing", issue="abandoned-4", stage="ci_execution",
+                            start_ms=40*M, **end)
+            inputs = dict(self.inputs, tl_spans=self.inputs["tl_spans"] + [crossing])
+            report = build_from_inputs(**inputs)
+            row = report["issues"][3]
+            self.assertEqual(row["wall_clock"]["elapsed_ms"], 45*M)
+            self.assertEqual(row["wall_clock"]["sole_work_ms"], 27*M)
+            self.assertEqual(row["wall_clock"]["unrecorded_ms"], 0)
+            self.assertEqual(row["wall_clock"]["gross_by_stage"]["quota_wait"], 0)
+            self.assertTrue(report["reconciliation"]["wall_clock_reconciled"])
+            self.assertTrue(all(b["at_ms"] <= 45*M for b in row["earliest_blocker"]["all_timed_blockers"]))
+
+    def test_markdown_names_uncertainty_without_python_literals(self):
+        md = to_markdown(join_outputs(self.manifest, timeline_report=self.tl))
+        self.assertIn("summary only, earlier waits possible", md)
+        self.assertIn("Accepted counts reconciled: unknown", md)
+        self.assertNotIn("None", md)
+
+    def test_cli_reconciliation_failure_is_static_and_has_no_stdout(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from metrics.delivery_constraints import __main__ as cli
+
+        out, err = StringIO(), StringIO()
+        with patch.object(cli, "build_from_inputs", side_effect=AssertionError("internal detail")):
+            with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+                cli.main([])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("reconciliation failed", err.getvalue())
+        self.assertNotIn("internal detail", err.getvalue())
 
     def test_unmapped_delivered_pull_prevents_acceptance_reconciliation(self):
         ver = verified.build(self.inputs["ver_outcomes"], self.inputs["ver_log"], as_of=self.manifest["as_of"])

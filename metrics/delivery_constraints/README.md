@@ -66,8 +66,12 @@ correction. Optional fields are `running`, `revision`, `pr`, `attempt` and
 
 Supply the **whole** placed interval set. The join checks the union for
 each stage and the unrecorded time against the original timeline before
-clipping to abandonment. Matching totals cannot prove individual placements
-are correct. Native mode uses the same filenames as the fixtures and derives
+clipping to abandonment. Running and completed spans crossing the
+abandonment date contribute only through that instant. Later spans count
+toward full timeline validation and contribute no active time. Job seconds
+and review counts describe the cohort export through its cutoff. Matching
+totals cannot prove individual placements are correct. Native mode uses
+the same filenames as the fixtures and derives
 these intervals directly. Missing sources can be omitted. Check jobs and
 checks must be paired, as must verified outcomes and log.
 
@@ -198,7 +202,9 @@ lack complete timing metadata. Confirm their windows at export time.
   until the next parallel chain or downstream queue becomes binding.
 - **Precomputed summary mode**: Without raw spans or `--intervals`, `timeline`
   output exposes only its critical path and per-stage unions. Exclusive wait,
-  binding time and exact overlap are unknown. `stage_overlap_excess_ms`
+  binding time and exact overlap are unknown. Wait candidates for earliest
+  blocker use the critical path alone in this mode. An earlier wait off
+  that path can be missed. `stage_overlap_excess_ms`
   measures excess stage time, which can exceed parallel wall time. When
   clipping a summary, only the critical steps can be placed. The remaining
   time is treated as unrecorded for that slice, and stage unions are unknown.

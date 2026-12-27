@@ -1295,17 +1295,8 @@ def join_outputs(
 
             if norm_intervals is not None:
                 raw_issue_iv = intervals_by_tl_issue.get(tl_name, [])
-                if censor_reason == "abandoned" and spec["abandoned_ms"] is not None:
-                    for iv in raw_issue_iv:
-                        require(
-                            iv["start_ms"] <= effective_close_ms,
-                            "interval starts after issue abandoned_at",
-                        )
-                        if not iv["running"]:
-                            require(
-                                iv["end_ms"] <= effective_close_ms,
-                                "completed interval extends past issue abandoned_at",
-                            )
+                # Jobs can finish after abandonment. Keep their full placement
+                # for reconciliation, but attribute only the in-window portion.
                 issue_intervals = [
                     dict(iv, start_ms=max(claim_ms, iv["start_ms"]), end_ms=min(effective_close_ms, iv["end_ms"]))
                     for iv in tag_issue_intervals(spec, raw_issue_iv)
