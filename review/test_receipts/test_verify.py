@@ -648,6 +648,27 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertIn("suite_absent", data["reasons"])
         self.assertIn("case_absent", data["reasons"])
 
+    def test_failed_unexpected_shard_is_not_a_regression(self):
+        for replacement in (True, False):
+            with self.subTest(replacement=replacement):
+                suites = dict(self.after["suites"])
+                if replacement:
+                    del suites["cargo:parser"]
+                suites["cargo:parser:shard-2"] = suite_entry(
+                    {"parse::small": "passed", "parse::large": "failed"},
+                    state="finished" if replacement else "failed",
+                )
+                after = make_receipt("run-12", "rev-b", "linux-x64", suites)
+                data = self.assert_verdict("unverified", after=after)
+                expected = ["wrong_shard"] if replacement else ["inconsistent_suite_count", "wrong_shard"]
+                self.assertEqual(data["reasons"], expected)
+                self.assertTrue(data["missing_data"])
+                self.assertFalse(data["negative_result"])
+                self.assertEqual(data["regressions"], {"cases": [], "suites": []})
+                self.assertIsNone(data["route_evidence"]["check_kind"])
+                self.assertIsNone(data["route_evidence"]["held_verification_results"])
+                self.assertEqual(data["route_evidence"]["review_fixed"], [])
+
     def test_different_revision_environment_and_run_bindings(self):
         # Wrong revision in subsequent receipt (even if failing!) -> missing data, NOT negative result.
         wrong_rev = make_receipt("run-12", "rev-other", "linux-x64", {
@@ -1041,6 +1062,34 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertTrue(data["missing_data"])
         self.assertEqual(data["reasons"], ["case_failed", "case_filtered"])
         self.assertIsNone(data["route_evidence"]["held_verification_results"])
+
+    def test_invalid_binding_preserves_other_failing_case_evidence(self):
+        # Only parse::large failed before the repair. The pay binding is invalid.
+        self.repair["findings"].append({
+            "id": "checkout-pay", "command": "browser test checkout",
+            "cases": [{"suite": "browser:checkout", "case": "pay"}],
+        })
+        for status, verdict in (("filtered", "unverified"), ("failed", "failed")):
+            with self.subTest(status=status):
+                after = make_receipt("run-12", "rev-b", "linux-x64", {
+                    "cargo:parser": suite_entry(
+                        {"parse::small": "passed", "parse::large": status},
+                        selection=["parse::small"] if status == "filtered" else "all",
+                    ),
+                    "browser:checkout": self.after["suites"]["browser:checkout"],
+                })
+                data = self.assert_verdict(verdict, after=after)
+                invalid = "case_not_failed_in_failing_receipt"
+                self.assertEqual(data["reasons"], [f"case_{status}", invalid])
+                valid_row, invalid_row = data["findings"]
+                self.assertEqual(valid_row["cases"][0]["reasons"], [f"case_{status}"])
+                self.assertEqual(valid_row["status"], verdict)
+                self.assertEqual(invalid_row["cases"][0]["reasons"], [invalid])
+                self.assertEqual(invalid_row["status"], "unverified")
+                self.assertTrue(data["missing_data"])
+                self.assertEqual(data["negative_result"], status == "failed")
+                self.assertIsNone(data["route_evidence"]["held_verification_results"])
+                self.assertEqual(data["route_evidence"]["review_fixed"], [])
 
     def test_inconsistent_suite_count_and_binding_completeness(self):
         # Dropped non-target suite (2 suites -> 1 suite).

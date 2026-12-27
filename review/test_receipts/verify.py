@@ -448,11 +448,7 @@ def verify_repair(repair_path, before_path, after_path=None):
         global_reasons.add("missing_failing_end_time")
         missing_data = True
 
-    all_bound_failed_in_before = all(
-        (before["suites"].get(s) or {}).get("checks", {}).get(c) == "failed"
-        for s, c in bound_cases
-    )
-    baseline_ready = before_binding_ok and ordering_established and all_bound_failed_in_before
+    baseline_ready = before_binding_ok and ordering_established
 
     stale_suites = set()
     if before_latest_ref is not None:
@@ -569,7 +565,7 @@ def verify_repair(repair_path, before_path, after_path=None):
                 if not on_target_context:
                     c_reasons.extend(context_reasons)
                     c_missing = True
-                elif not is_stale and baseline_ready:
+                elif not is_stale and baseline_ready and b_status == "failed":
                     if a_status is None:
                         if mapping is None and unexpected_by_suite.get(s):
                             reasons.add("unmapped_rename")
@@ -649,10 +645,11 @@ def verify_repair(repair_path, before_path, after_path=None):
 
     regression_cases = []
     regression_suites = []
-    if on_target_context and baseline_ready:
-        for suite_id, suite_row in sorted(after["suites"].items()):
-            if suite_id in stale_suites:
-                continue
+    # Only attribute unrelated failures when all bindings are valid and
+    # the suite belongs to the pinned inventory.
+    if on_target_context and baseline_ready and bound_cases <= before_failed_cases:
+        for suite_id in sorted((before_suites & after_suites) - stale_suites):
+            suite_row = after["suites"][suite_id]
             if suite_row["state"] == "failed" and suite_id not in bound_suites:
                 regression_suites.append(suite_id)
             for case_id, status in sorted(suite_row["checks"].items()):

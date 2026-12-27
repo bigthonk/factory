@@ -140,17 +140,22 @@ those files to `verify.py`.
    - **Negative result (`verdict: "failed"`, exit 1, `negative_result: true`):**
      an explicit failure occurred on the matching `reviewed_revision` and
      `environment` (bound case failed, target suite failed, or a regression
-     occurred in another case or suite). Record `route_evidence.check_kind`
+     occurred in a suite from the pinned inventory). A failure
+     confined to an unexpected shard does not count as a regression.
+     Record `route_evidence.check_kind`
      (`"failed"`), keep `review_fixed` empty, and in `--held` mode pass
      `route_evidence.held_verification_results` when present so the router
      escalates with the failed finding.
    - **Missing data / withheld (`verdict: "unverified"`, exit 1,
      `missing_data: true`, `negative_result: false`):** verification is
-     withheld for a missing subsequent receipt, filtered/ignored/skipped/
-     cancelled/absent case, cancelled/absent suite, renamed case without
-     explicit mapping, wrong shard, different revision, different environment,
-     reused run ID, stale timestamp, unbound failing case, or inconsistent
-     suite/case count. Leave `review_fixed` empty, withhold the `--held`
+     withheld if a bound failing case was filtered, ignored, skipped,
+     cancelled or absent, or if its suite was cancelled or absent. A targeted
+     rerun may leave unrelated cases or suites unexecuted as long as they
+     remain in the receipt inventory. Other reasons to withhold verification
+     include a missing subsequent receipt, a rename without explicit mapping,
+     wrong shard, different revision or environment, reused run ID, stale
+     timestamp, unbound failing case or inconsistent suite/case count.
+     Leave `review_fixed` empty, withhold the `--held`
      `verification` event (so the router stays at `verify` rather than falsely
      escalating as a failure), and do not emit a `passed` or `failed` check
      event.
