@@ -53,7 +53,7 @@ class GuardedTests(unittest.TestCase):
                 steps.append(args["note"])
         return steps, len(sessions)
 
-    def run_case(self, name, initial, final, before, after):
+    def run_case(self, name, initial, final, before, after, *, profile=False):
         popen, send, trial = subprocess.Popen, recheck.send, demo.trial
         messages = []
         forbidden = [*self.server.tokens.values(), self.server.url, demo.VAULT, demo.READER,
@@ -87,7 +87,7 @@ class GuardedTests(unittest.TestCase):
                 patch.object(subprocess, "Popen", side_effect=isolated) as launch, \
                 patch.object(recheck, "send", side_effect=inspect), \
                 redirect_stdout(out), redirect_stderr(out):
-            row = demo.exercise(self.server, name)
+            row = demo.exercise(self.server, name, profile=profile)
         self.assertTrue(out.getvalue() == "")
         self.assertEqual(launch.call_count, 1)
         self.assertEqual(len({pid for pid, _ in messages}), 1)
@@ -140,6 +140,38 @@ class GuardedTests(unittest.TestCase):
 
     def test_missing_index_is_unknown(self):
         self.run_case("missing", "ok", "indeterminate", READY, ["status", demo.PLAIN])
+
+    def test_profile_checks_changed_source_against_the_original_receipt(self):
+        row = self.run_case("changed_source", "ok", "protocol", READY, READY[:-3], profile=True)
+        self.assertIn("compact-80", self.memory.notes[demo.NOTE][-1])
+        self.assertEqual(self.memory.notes[demo.PLAIN], [demo.RECORD])
+        self.assertEqual(self.calls()[1], 5)
+        self.assertNotIn("release", row["observed"]["action"]["by_purpose"])
+
+    def test_profile_loses_connection_before_action_session_opens(self):
+        row = self.run_case("dropped", "ok", "indeterminate", READY, [], profile=True)
+        self.assertEqual(self.calls()[1], 3)
+        self.assertEqual(row["observed"]["action"], dict(
+            open_attempts=1, by_purpose={"screen": []}, status=0, reads=0))
+
+    def test_profile_rechecks_policy_after_the_last_action_read(self):
+        read = self.memory.tool_read
+        indexes = 0
+
+        def change(worker, args):
+            nonlocal indexes
+            if args["note"] == demo.PLAIN:
+                indexes += 1
+                if indexes == 4:
+                    self.memory.writable = True
+            return read(worker, args)
+
+        self.memory.tool_read = change
+        row = self.run_case("scoped", "ok", "policy_mismatch", READY, READY, profile=True)
+        self.assertEqual(self.calls()[1], 6)
+        self.assertEqual(row["candidate"]["possible_status_savings"], 2)
+        self.assertEqual(row["observed"]["action"]["by_purpose"]["release"],
+                         ["status", "index", "status"])
 
     def test_authority_change_during_stamped_reads_blocks_release(self):
         read = self.memory.tool_read
