@@ -6,6 +6,7 @@ when the change is on the default branch. Each row answers three separate
 questions. Read `withdrawn` alongside them before relying on a build.
 For a feature that needs several changes together, use the
 [capability report](#verify-a-capability-across-releases).
+For an interrupted worker write, see [append recovery](#verify-append-recovery).
 
 ## Reproduce the example
 
@@ -21,6 +22,7 @@ default path, run
   python3 -m unittest discover -s metrics/release_coverage -v
   python3 -m metrics.release_coverage.demo
   python3 -m metrics.release_coverage.capability_demo
+  python3 -m metrics.release_coverage.recovery_demo
 )
 ```
 
@@ -190,6 +192,80 @@ platform on a receipt leaves that row needing a matching observation.
 `least_missing_tag` picks the first tag with the fewest missing items
 among those without failures, or null if all have failures. This counts
 distinct evidence items, without estimating the work to collect them.
+
+## Verify append recovery
+
+The [offline replay](recovery_demo.py) models the two 0.2.0 clients from
+[#336](https://github.com/bigthonk/factory/pull/336). All tags, digests,
+preflight results and release metadata are synthetic. The tags deliberately
+contain the same accepted revision to isolate the installed checks.
+
+| Tag | Installed observations | Verified |
+| --- | --- | --- |
+| limited | `call` help passes, `reconcile-append` explicitly unsupported, no trials | false |
+| complete | Both commands and all three trials pass | true |
+| substituted | Passing trials belong to a different executable digest | null |
+
+Use the [adapter](recovery.py) with the single-change query above. Set
+`probe` to `reconcile-append`. Use the exact case-sensitive preflight
+`system-machine` as the platform (for example `Linux-aarch64`, with only
+letters, digits and underscores in each part). Use release assets for
+the executable bytes. An archive digest cannot identify the executable.
+
+Keep one approved [preflight report](../../integrations/exograph/preflight/README.md)
+and the [cross-check](../../integrations/exograph/reconciliation/README.md#cross-check-an-interrupted-local-append)
+`run` rows obtained on that same checked copy together. Supply one
+observation per installed tag. Omit unobserved tags from the mapping.
+With the approved inputs in memory, run
+
+```python
+from metrics.release_coverage import recovery
+
+observations = {tag: recovery.Observation(preflight_report, tuple(trial_rows))}
+result = recovery.report(repo, query, releases, observations)
+spec, receipts = recovery.evidence(query, observations)
+```
+
+`report` passes the generated spec and receipts to the unchanged capability
+checker. You can also save those two values privately as the JSON inputs
+to `--capability` and `--receipts` above. Keep the originals for audit.
+The caller verifies the binding to the tag, project, accepted revision and
+client context. Never combine trials from separate copies or infer support
+from version, status, a successful read or another platform.
+
+To collect a fresh observation **only for an authorized disposable trial**,
+use `recovery.observe(assigned_path, approved=build)` in place of the
+`Observation(...)` above. Supply an absolute `Path` and an independently
+approved preflight `Build(sha256, system, machine)`. This opt-in helper
+checks both commands and gives only the private executable copy to
+`cross_check.run`. Each case uses a new temporary home and the existing
+synthetic team, access checks and deadlines. Re-enter for every assignment.
+Replacement requires a fresh digest check. The replay and report never
+launch an installed client.
+
+Both help probes and all three cases below are required, in order.
+Each trial must have one rebuilt citation and distinct write per physical
+row, including the seed.
+
+| Case | Worker | CLI | Decision | Sends after seed | Rows | Distinct line IDs |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| lost_reply | already_recorded | matched | already_recorded | 1 | 2 | 2 |
+| prior_identical | hold | matched | hold | 1 | 2 | 1 |
+| dropped | retry_original | unchanged | retry_original | 0 | 1 | 1 |
+
+The duplicate is unmarked. Holding on ambiguity is required even with a
+CLI match. A complete contradictory outcome fails that case. Explicit
+command rejection fails its help row. The preflight recognizer accepts
+only its documented help formats. An inconclusive probe or the short
+zero-send `cli=unavailable` hold leaves evidence missing. Collection stops
+on that hold or an exception. The current runner raises on unexpected
+decisions as well as access failures, so an abort without a complete row
+stays unknown. Inspect `failed` and `missing` for the exact requirements.
+
+Use trusted local binaries and private temporary storage under the preflight
+assumptions. Check authority before collection and again before use. Keep
+reports private. Nothing installs a client, verifies hosted connectivity,
+authorizes a retry or tests concurrent writers or real network loss.
 
 ## Read the evidence
 
