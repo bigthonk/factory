@@ -37,12 +37,29 @@ class SupersededTests(unittest.TestCase):
         self.assertEqual(result["potentially_freed_runner_minutes"], 6)
         self.assertEqual([(r["id"], r["freed_s"]) for r in result["reductions"]], [(1, 360)])
         first, independent = result["heads"]
-        self.assertEqual(first["wait_saved_s"], 240)
+        # The queued replacement runs 4–8 before the PR gets a slot at 8.
+        self.assertEqual([(move["id"], move["replay_start"][11:16], move["replay_end"][11:16])
+                          for move in result["advances"]],
+                         [(5, "00:04", "00:08"), (4, "00:08", "00:12")])
+        self.assertEqual(first["wait_saved_s"], 120)
         build, lint = first["checks"]
-        self.assertEqual((build["observed_queue_s"], build["replay_queue_s"]), (480, 240))
+        self.assertEqual((build["observed_queue_s"], build["replay_queue_s"]), (480, 360))
         self.assertEqual(lint["replay_queue_s"], 0)
         self.assertEqual(independent["checks"][0]["replay_queue_s"], 60)
         self.assertEqual(independent["wait_saved_s"], 0)
+
+    def test_replacement_not_ready_until_its_observed_start(self):
+        self.jobs[5]["created_at"] = minute(8)
+        # Lint blocks the PR until 6 even though a slot opens at 4.
+        self.assertEqual(self.analyze()["heads"][0]["wait_saved_s"], 240)
+
+    def test_missing_competitor_dependencies_suppress_affected_wait_only(self):
+        del self.jobs[5]["needs"]
+        result = self.analyze()
+        self.assertEqual(result["unmodelled"][0]["id"], 5)
+        self.assertEqual(result["potentially_freed_runner_minutes"], 6)
+        self.assertIsNone(result["heads"][0]["wait_saved_s"])
+        self.assertEqual(result["heads"][1]["wait_saved_s"], 0)
 
     def test_same_pool_queue_improvement_can_leave_last_gate_unchanged(self):
         self.jobs[4]["needs"] = []
@@ -55,13 +72,16 @@ class SupersededTests(unittest.TestCase):
         self.assertEqual(first["wait_saved_s"], 0)
 
     def test_two_pr_jobs_cannot_spend_the_same_slot(self):
-        self.jobs[6].update(labels=["native"], started_at=minute(12), completed_at=minute(16))
+        self.jobs[5]["created_at"] = minute(8)
+        self.jobs[6].update(labels=["native"], created_at=minute(7),
+                            started_at=minute(12), completed_at=minute(16))
         first, second = self.analyze()["heads"]
         self.assertEqual(first["wait_saved_s"], 240)
-        # Minute 5–6 is too short. Only the slot returned at 10 can be used.
+        # The PR ready at 6 has the slot until 10.
         self.assertEqual(second["wait_saved_s"], 120)
 
     def test_queued_main_job_only_frees_actual_execution(self):
+        self.jobs[5]["created_at"] = minute(8)
         self.jobs[1]["started_at"] = minute(7)
         result = self.analyze()
         self.assertEqual(result["potentially_freed_runner_minutes"], 3)

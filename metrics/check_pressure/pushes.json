@@ -130,6 +130,7 @@
             {
               "id": 5,
               "name": "build",
+              "needs": [],
               "labels": ["native"],
               "created_at": "2025-01-01T00:04:00Z",
               "started_at": "2025-01-01T00:08:00Z",

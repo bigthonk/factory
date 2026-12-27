@@ -151,46 +151,55 @@ def observed_seconds(jobs, attempts, pools, warnings, exclude):
     return sum(durations) if durations else None
 
 
-def replay_heads(heads, jobs, needs, released, complete, exclude):
-    by_head = defaultdict(list)
-    for job in jobs.values():
-        by_head[job.head].append(job)
-    summaries = []
+def advance_queue(jobs, needs, released, fixed, exclude):
+    """Competing work gets the same access to released capacity as PRs."""
+    unknown = set()
     movable = []
-    for key, (sha, required) in sorted(heads.items()):
-        row, selected = head_report(key, sha, required, by_head[key], complete)
-        summary = dict(repository=key[0], pr=key[1], head_sha=sha, status=row["status"],
-                       observed_last=row.get("last_completion"), replay_last=None,
-                       wait_saved_s=None, checks=row["checks"])
-        summaries.append(summary)
-        if not selected:
+    for job in jobs.values():
+        if (job.pool not in released or not job.runner_s or not job.queue_s
+                or job.result == "cancelled" or attempt(job) in fixed):
             continue
-        floors = {}
-        for job in selected:
-            if job.result != "skipped":
-                floor = dependency_floor(job, needs, jobs)
-                if floor is None:
-                    exclude(job, "missing or inconsistent dependencies")
-                    summary["status"] = "unknown"
-                else:
-                    floors[job.key] = floor
-        if summary["status"] == "observed":
-            for job in selected:
-                if job.runner_s:
-                    movable.append((job, floors[job.key]))
+        ready = dependency_floor(job, needs, jobs)
+        if ready is None:
+            exclude(job, "missing or inconsistent dependencies")
+            unknown.add(job.pool)
+        else:
+            movable.append((ready, job.start, job.key))
 
     # Each move returns the original reservation and consumes the new one.
     # Nonnegative released capacity keeps replay concurrency <= observed at all times.
     finishes = {key: job.end for key, job in jobs.items()}
-    for job, ready in sorted(movable, key=lambda pair: (pair[0].start, pair[0].key)):
+    advances = []
+    for ready, _, key in sorted(movable):
+        job = jobs[key]
+        if job.pool in unknown:
+            continue
         slots = released[job.pool]
         start = earliest(job, ready, slots)
         if start < job.start:
             finish = start + (job.end - job.start)
             reserve(slots, job.start, job.end, 1)
             reserve(slots, start, finish, -1)
-            finishes[job.key] = finish
-    for head in summaries:
+            finishes[key] = finish
+            advances.append(dict(repository=job.repository, id=job.id,
+                                 observed_start=job.start.isoformat(), replay_start=start.isoformat(),
+                                 observed_end=job.end.isoformat(), replay_end=finish.isoformat()))
+    return finishes, unknown, advances
+
+
+def replay_heads(heads, jobs, finishes, unknown, complete):
+    by_head = defaultdict(list)
+    for job in jobs.values():
+        by_head[job.head].append(job)
+    summaries = []
+    for key, (sha, required) in sorted(heads.items()):
+        row, selected = head_report(key, sha, required, by_head[key], complete)
+        head = dict(repository=key[0], pr=key[1], head_sha=sha, status=row["status"],
+                    observed_last=row.get("last_completion"), replay_last=None,
+                    wait_saved_s=None, checks=row["checks"])
+        summaries.append(head)
+        if any(j.pool in unknown and j.queue_s for j in selected):
+            head["status"] = "unknown"
         if head["status"] != "observed":
             continue
         for check in head["checks"]:
@@ -235,12 +244,14 @@ def report(data, config):
                 reductions.append(dict(repository=job.repository, id=job.id,
                                        cutoff=cutoff.isoformat(), freed_s=seconds))
     freed = sum(r["freed_s"] for r in reductions)
-    summaries = replay_heads(heads, jobs, needs, released, not warnings, exclude)
+    fixed = set(cuts) | {key for key, run in attempts.items() if run.conclusion == "cancelled"}
+    finishes, unknown, advances = advance_queue(jobs, needs, released, fixed, exclude)
+    summaries = replay_heads(heads, jobs, finishes, unknown, not warnings)
     return dict(warnings=sorted(warnings), unmodelled=unmodelled,
                 observed_known_runner_minutes=None if observed is None else observed / 60,
                 replay_runner_minutes=None if warnings else (observed - freed) / 60,
                 potentially_freed_runner_minutes=None if warnings else freed / 60,
-                reductions=reductions, heads=summaries)
+                reductions=reductions, advances=advances, heads=summaries)
 
 
 def main():
