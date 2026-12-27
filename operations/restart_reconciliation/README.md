@@ -294,16 +294,21 @@ Identical copies collapse. Conflicting first records or a first receipt
 shared across bindings or ordinals yield `conflicting_acknowledgements`.
 Later actions alone leave the first receipt missing. Multiple
 different final reports yield `conflicting_reports`. If both conflict, the
-first status takes precedence and both counts remain visible. Neither
-conflicting side supplies a choice. Check `receipt` for an explicit
-`no_batch`, a submission, missing evidence, conflict or unverified evidence.
-An incomplete observation can give `unverified_receipt`. A terminal report
-without a known choice gives `unknown_answer` when paired with verified
-evidence.
+first status takes precedence and both counts remain visible. A conflict
+suppresses the choice on that side only.
 
-A missing report leaves the submission unresolved. A missing receipt
-cannot establish that nothing was sent. An assignment with neither record
-is invisible. Compare against the trusted roster separately. Even
+- For `pending_report`, check `receipt`. The observer may have confirmed
+  a batch (`submitted`) or explicit restraint (`no_batch`). The terminal
+  report is missing in both cases.
+- For `missing_receipt`, check `acknowledgements`. Zero means no first
+  record survived in this inventory. One can mean a batch observation
+  lacks its target receipt. Neither establishes that nothing was sent.
+- An incomplete observation such as an unknown observer can give
+  `unverified_receipt`. A terminal report without a known choice gives
+  `unknown_answer` when paired with verified evidence.
+
+An assignment with neither record is invisible. Compare against the
+trusted roster separately. Even
 `concordant_completion` means only that the two choices agree. The reader
 cannot prove correctness, timing of a recheck, worker exit or safe replay.
 It does no capture or [scoring](../../metrics/decision_gain/) and cannot

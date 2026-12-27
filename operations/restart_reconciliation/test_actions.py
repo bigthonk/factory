@@ -68,6 +68,7 @@ class ActionTest(unittest.TestCase):
                     self.assertEqual(row["acknowledgements"], 2)
                     self.assertIsNone(row["observed"])
                     self.assertEqual(row["reports"], len(answers))
+                    self.assertEqual(row["answer"], "blue" if len(answers) == 1 else None)
         row, = self.compare([self.action], reports)
         self.assertEqual(row["status"], "conflicting_reports")
         self.assertIsNone(row["answer"])
@@ -86,15 +87,18 @@ class ActionTest(unittest.TestCase):
 
     def test_never_substitute_a_retry_or_infer_restraint(self):
         later = dict(self.action, ordinal=2, target_receipt="2" * 64)
-        for actions in ([], [later], [dict(self.action, target_receipt=None)]):
+        for actions, count in (([], 0), ([later], 0), ([dict(self.action, target_receipt=None)], 1)):
             row, = self.compare(actions, [self.report])
             self.assertEqual(row["status"], "missing_receipt")
+            self.assertEqual(row["acknowledgements"], count)
         stale = dict(self.action, observed="amber", checked_before_dispatch=False)
         row, = self.compare([later, stale], [self.report])
         self.assertEqual(row["status"], "confirmed_mismatch")
         abstain = dict(self.report, answer="abstain")
         self.assertEqual(self.compare([], [abstain])[0]["status"], "missing_receipt")
         no_batch = dict(self.action, observed="abstain", no_batch=True, target_receipt=None)
+        row, = self.compare([no_batch], [])
+        self.assertEqual((row["receipt"], row["status"]), ("no_batch", "pending_report"))
         row, = self.compare([no_batch], [abstain])
         self.assertEqual((row["receipt"], row["status"]), ("no_batch", "concordant_completion"))
         for change in (dict(no_batch=None), dict(independent=False), dict(observer_id=None),
@@ -152,6 +156,9 @@ class ActionTest(unittest.TestCase):
             path.chmod(0o644)
             inspect(error=True)
             path.chmod(0o600)
+            malformed = dict(self.action, target_receipt="synthetic-detail")
+            path.write_text(json.dumps(dict(acknowledgements=[malformed], reports=[self.report])))
+            inspect(error=True)
             path.write_text('{"synthetic-detail":1,"synthetic-detail":2}')
             inspect(error=True)
             path.unlink()
