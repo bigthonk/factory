@@ -24,7 +24,7 @@ def _outcome(row, wait, gains, incomplete, tested):
 
 
 def marginal(snapshot):
-    """Consume a fresh --explain result, keeping access and policy with the planner."""
+    """Take an outstanding input snapshot and compare the planner's explained trials."""
     plan = preview(snapshot, explain=True)
     capacity = plan["capacity"]
     result = dict(snapshot=plan["snapshot"], minute=plan["minute"],
@@ -51,9 +51,9 @@ def marginal(snapshot):
     gains = {issue: [] for issue in waits}
     for trial in capacity["trials"]:
         change = trial["change"]
-        if change["field"] == "limit":
-            continue  # Never relax the batch limit.
-        name = SCENARIOS[change["field"]]
+        name = SCENARIOS.get(change["field"])
+        if name is None:
+            continue  # Ignore changes outside this comparison, including the batch limit.
         target = change["owner"] if change["field"] == "state" else change["provider"]
         scenarios[name][target] = dict(
             value=change["value"], covered=trial["proposed"], net=trial["additional"],

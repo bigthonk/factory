@@ -188,17 +188,19 @@ changes no scheduling decisions.
 
 ## Which held cases would gain a reviewer?
 
-Run the synthetic two-case example from the repository root, then compare
-the same single-case snapshot with the planner's explanation.
+Run the synthetic two-case example from the repository root. The first
+command uses the built-in pair. The following commands save that pair as
+a snapshot and compare both reports on the same input.
 
 ```sh
 (
   set -eu
   export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-  trap 'rmdir "$HOME"' EXIT
+  trap 'unlink "$HOME/batch.json" && rmdir "$HOME"' EXIT
   python3 -m metrics.review_capacity_cost --marginal
-  python3 -m scheduling.reviewer_reserve.outstanding --explain scheduling/reviewer_reserve/outstanding.json
-  python3 -m metrics.review_capacity_cost --marginal scheduling/reviewer_reserve/outstanding.json
+  python3 -c 'import json; from scheduling.reviewer_reserve.replay import contention_fixture; print(json.dumps(contention_fixture()))' > "$HOME/batch.json"
+  python3 -m scheduling.reviewer_reserve.outstanding --explain "$HOME/batch.json"
+  python3 -m metrics.review_capacity_cost --marginal "$HOME/batch.json"
   python3 -m unittest discover -s metrics/review_capacity_cost -p test_marginal.py
 )
 ```

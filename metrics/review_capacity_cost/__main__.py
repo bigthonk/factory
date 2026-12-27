@@ -4,11 +4,20 @@ import json
 from pathlib import Path
 
 from providers.contract import strict_json
-from review.disposition_state.state import AccessDenied
-from scheduling.reviewer_reserve.replay import contention_fixture
 from .compare import compare
-from .marginal import marginal
 from .report import ReceiptConflict, report
+
+
+def _marginal(data, parser):
+    from review.disposition_state.state import AccessDenied
+    from .marginal import marginal
+
+    try:
+        return marginal(data)
+    except AccessDenied:
+        parser.error("access unavailable")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        parser.error("invalid outstanding snapshot")
 
 
 def main():
@@ -19,12 +28,14 @@ def main():
                       help="compare single capacity changes on an outstanding snapshot")
     parser.add_argument("export", type=Path, nargs="?")
     args = parser.parse_args()
-    sample = "cohorts.json" if args.compare else "sample.json"
-    source = args.export or Path(__file__).with_name(sample)
     try:
         if args.marginal and args.export is None:
+            from scheduling.reviewer_reserve.replay import contention_fixture
+
             data = contention_fixture()
         else:
+            sample = "cohorts.json" if args.compare else "sample.json"
+            source = args.export or Path(__file__).with_name(sample)
             data = strict_json(source.read_text(encoding="utf-8"))
     except OSError:
         parser.error("cannot read review capacity export")
@@ -34,14 +45,12 @@ def main():
         parser.error("invalid JSON in review capacity export")
     try:
         if args.marginal:
-            result = marginal(data)
+            result = _marginal(data, parser)
         else:
             result = compare(data) if args.compare else report(data)
-    except AccessDenied:
-        parser.error("access unavailable")
     except ReceiptConflict:
         parser.error("conflicting job receipts in review capacity export")
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except ValueError:
         parser.error("invalid fields or timing in review capacity export")
     print(json.dumps(result, indent=2, sort_keys=True))
 
