@@ -125,6 +125,24 @@ class ReviewCost(unittest.TestCase):
         self.assertEqual(result["summary"]["observed_build_wait"], dict(observed=3, minutes=14))
         self.assertEqual(result["summary"]["waited"], dict(observed=3, builds=2))
 
+    def test_ready_at_horizon_is_waiting_with_zero_elapsed_minutes(self):
+        self.traces[PARTIAL] = dict(ready=12, events=[])
+        row = report(self.data)["builds"][PARTIAL]
+        self.assertIs(row["waiting_at_horizon"], True)
+        self.assertEqual(row["wait_minutes"], 0)
+
+    def test_validate_history_even_without_review_evidence(self):
+        trace = self.traces[A]
+        for observation, reviewer in ((None, "claude"), (trace, None)):
+            self.traces[A] = observation
+            self.a.update(reviewer=reviewer, route="claude-plan" if reviewer else None)
+            self.assertIsNone(report(self.data)["builds"][A]["exposed"])
+            for bad in ("bad", [dict(minute=99, base="blue")], [dict(minute=2, base="")]):
+                with self.subTest(bad=bad, reviewer=reviewer), self.assertRaises(ValueError):
+                    self.a["changes"] = bad
+                    report(self.data)
+            self.a["changes"] = []
+
     def test_missing_receipts_do_not_establish_zero(self):
         self.builds[B]["checks"] = None
         self.a["checks"]["complete"] = False
@@ -150,7 +168,9 @@ class ReviewCost(unittest.TestCase):
 
     def test_cli_distinguishes_failures_without_echoing_input(self):
         self.jobs[-1]["started"] = 7
+        invalid_text = UnicodeDecodeError("utf-8", bytes([255]), 0, 1, "private")
         for source, category in ((OSError("private"), "cannot read"),
+                                 (invalid_text, "must be UTF-8"),
                                  ('{"private":1,"private":2}', "invalid JSON"),
                                  (json.dumps(self.data), "conflicting job receipts"),
                                  ('{"private":1}', "invalid fields or timing")):

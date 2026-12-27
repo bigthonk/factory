@@ -83,9 +83,10 @@ fetch data, schedule work, approve changes or call a provider.
 
 - `observed` is the denominator for each sum or build count. Null means
   unavailable. A partial positive wait proves the build waited but cannot
-  establish its final status. A prefix ending at readiness without a start
-  before the horizon measures no interval and stays null. First-review
-  sums cover only observed starts.
+  establish its final status. Without a start, a log ending at readiness
+  before the horizon leaves the wait null. If readiness is at the horizon,
+  the build is still waiting with zero elapsed minutes. First-review sums
+  cover only observed starts.
   Review waits use half-open intervals grouped by provider and route for
   each union. Reported minutes include observed prefixes only. Time after
   refusal describes the queue and cannot establish outage duration or

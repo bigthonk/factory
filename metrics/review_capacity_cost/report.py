@@ -72,16 +72,20 @@ def _changes(build, service, through):
     """Only new base tips reached while this build was waiting qualify."""
     original = label(build["base"])
     changes = build["changes"]
+    if changes is None:
+        return None, False
+    history = []
+    for change in rows(changes):
+        fields(change, "change", ("minute", "base"))
+        history.append((_minute(change["minute"], 0, through), label(change["base"])))
+
     ready = service["ready"]
-    if changes is None or ready is None or build["reviewer"] is None:
+    if ready is None or build["reviewer"] is None:
         return None, False
     start = service["first_start"]
     tips = {}
     uncertain = set()
-    for change in rows(changes):
-        fields(change, "change", ("minute", "base"))
-        minute = _minute(change["minute"], 0, through)
-        base = label(change["base"])
+    for minute, base in history:
         if minute <= ready or base == original or (start is not None and minute >= start):
             continue
         if minute > service["observed_through"]:

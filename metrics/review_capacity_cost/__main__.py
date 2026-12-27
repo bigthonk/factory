@@ -15,6 +15,8 @@ def main():
         data = strict_json(args.export.read_text(encoding="utf-8"))
     except OSError:
         parser.error("cannot read review capacity export")
+    except UnicodeDecodeError:
+        parser.error("review capacity export must be UTF-8")
     except ValueError:
         parser.error("invalid JSON in review capacity export")
     try:
