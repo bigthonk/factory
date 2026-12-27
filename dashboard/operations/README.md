@@ -98,8 +98,9 @@ include other audiences' projects or shared slot counts they cannot see.
   coincide. Claims outside the queue still protect paths. Duplicate evidence
   counts once. Conflicting offer decisions cannot establish eligibility.
 - Only individually ready refill issues with explicit eligible backlog
-  decisions and no pending resume count. Missing approvals, readings or
-  decisions leave unresolved issues unknown. A positive partial count is
+  decisions and no pending resume count. Refill's explicit `ambiguous`
+  disposition is a policy hold. A null approval, unavailable reading or
+  missing decision leaves unresolved work unknown. A positive partial count is
   a lower bound. Missing eligibility always leaves depth unknown. Inventory
   uses refill's three-minute freshness limit. Incomplete, future or stale
   inventory prevents a readiness count. Eligibility and slot observations

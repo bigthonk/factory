@@ -129,6 +129,19 @@ class Readiness(unittest.TestCase):
         self.settings["projects"][BERRY]["bundle"] = "absent"
         self.assertIsNone(self.render()[0]["total"])
 
+    def test_ambiguous_hold_is_distinct_from_unknown_approval(self):
+        queue = self.source["queue"]["data"]
+        queue["work-24"] = "ambiguous"
+        project, page = self.render()
+        self.assertEqual(project["depth"], "0")
+        self.assertEqual(project["facets"]["Policy holds"], "1")
+        self.assertIn("work-24</bdi> · <strong>Excluded</strong> · Ambiguous", page)
+        queue["work-24"] = None
+        project, page = self.render()
+        self.assertEqual(project["depth"], "Unknown")
+        self.assertEqual(project["facets"]["Policy holds"], "Unknown")
+        self.assertIn("work-24</bdi> · <strong>Unknown</strong> · Approval unknown", page)
+
     def test_gaps_and_contradictory_duplicates(self):
         self.gate["backlog"].pop(0)
         self.gate["backlog"][0]["reason"] = "unknown"

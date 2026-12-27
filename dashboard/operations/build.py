@@ -86,7 +86,8 @@ def queue_view(name, data):
 <h3>Queue eligibility before slot limits</h3>
 <ul class="tiles">{tiles}</ul>
 <p>{summary}</p>
-<p class="about">Individual alternatives may compete for paths, budget and shared slots.
+<p class="about">Eligibility requires individual queue and provider checks.
+Alternatives may compete for paths, budget and shared slots.
 Free slots cover the whole refill pass. Never add them across projects.</p>
 {sources(data)}
 <table><caption>{escape(name)} · Overlapping reasons by issue</caption>
@@ -143,8 +144,8 @@ h3 {{ margin-top: 1rem; }}
 <nav aria-label="Projects"><ul>{''.join(links)}</ul></nav>
 </header>
 <main id="main" tabindex="-1">
-<p>Unclaimed eligible issues passed individual queue and provider checks.
-Runnable counts show dispatcher selections only. Check ownership and capacity before acting.</p>
+<p>Runnable counts show dispatcher selections with no known lease or review conflict.
+Check ownership and provider capacity before acting.</p>
 <h2>Provider capacity</h2>
 <p class="about">Separate allowance readings only. These grant no permission to spend or start work.</p>
 <ul>{readings}</ul>

@@ -21,6 +21,12 @@ async function verify() {
       const table = page.getByRole("table", { name: "demo/apple · Overlapping reasons by issue" });
       assert.equal(await table.getByRole("rowheader").count(), 5);
       assert.equal(await table.getByRole("row", { name: "Pending resumes 11" }).count(), 1);
+      for (const total of [
+        "11 observed = 0 confirmed eligible + 11 excluded + 0 unknown.",
+        "25 observed = 1 confirmed eligible + 24 excluded + 0 unknown.",
+      ]) {
+        assert.equal(await page.getByText(total, { exact: true }).isVisible(), true);
+      }
     } else {
       await press("Enter");
       assert.equal(await page.locator(":focus").getAttribute("id"), "project-0-0");
@@ -30,12 +36,10 @@ async function verify() {
     assert.equal(await first.locator("summary").evaluate(el => el === document.activeElement), true);
     await press("Space");
     assert.equal(await first.evaluate(el => el.open), true);
-    if (!queue) {
-      await press("Enter");
-      assert.equal(await first.evaluate(el => el.open), false);
-      await press("Shift+Tab");
-      assert.equal(await page.locator(":focus").getAttribute("href"), "#project-0-3");
-    }
+    await press("Enter");
+    assert.equal(await first.evaluate(el => el.open), false);
+    await press("Shift+Tab");
+    assert.equal(await page.locator(":focus").getAttribute("href"), queue ? "#project-1" : "#project-0-3");
     const links = page.locator("a");
     for (const link of await links.all()) {
       const target = await link.getAttribute("href");

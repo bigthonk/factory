@@ -5,7 +5,7 @@ from dispatcher.plan import fields, integer
 from integrations.queue_export.export import export
 from metrics.usage import usage
 from scheduling.refill.intake import refill
-from scheduling.refill.report import age, preview
+from scheduling.refill.report import HOLDS, age, preview
 from scheduling.resume_gate.gate import Gate
 
 from .report import REASONS, label, read, require
@@ -14,7 +14,6 @@ from .report import REASONS, label, read, require
 POLICY = {"denied", "inactive", "not_independent", "included_only", "provider_mismatch",
           "invalid_demand", "unsupported_role"}
 GATE = POLICY | {"held", "unknown", "eligible"}
-HOLDS = {"blocked", "approval_required", "umbrella", "decision_only"}
 FACETS = ("Ownership collisions", "Active PRs", "Pending resumes", "Policy holds",
           "Provider quota holds")
 
