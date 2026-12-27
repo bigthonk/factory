@@ -10,7 +10,7 @@ import unittest
 from integrations.github.rerun_comparison.compare import read
 from metrics.intervention_followup.report import analyze
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parent
 
 
 class FollowUpTests(unittest.TestCase):
@@ -27,6 +27,8 @@ class FollowUpTests(unittest.TestCase):
         result = analyze(self.data)
         before, after = result["before"], result["after"]
         self.assertEqual(before["affected_tasks"], [1, 3])
+        self.assertEqual(before["downstream"]["accepted"], 0)
+        self.assertEqual(before["downstream"]["no_acceptance_observed"], 2)
         self.assertEqual((before["executions"], before["failures"], before["reruns"]), (3, 3, 1))
         self.assertEqual(after["affected_tasks"], [2])
         self.assertEqual((after["expected"], after["executions"], after["failures"]), (7, 3, 1))
@@ -41,21 +43,31 @@ class FollowUpTests(unittest.TestCase):
         self.assertEqual(after["downstream"]["no_acceptance_observed"], 1)
 
     def test_exercise_synthetic_back_button_repair(self):
-        # A broken navigation replaces the list entry. Pushing the detail
-        # entry instead retains the list so that Back can return to it.
-        def back_visible(replace):
-            history = ["home", "list"]
-            if replace:
-                history[-1] = "detail"
-            else:
-                history.append("detail")
-            history.pop()
-            return history[-1] == "list"
+        # Replay the one-parent fixture's changes to navigation behavior.
+        def replace(history, redirected):
+            history[-1] = "detail"
 
-        for row in self.attempts[:4]:
-            visible = back_visible(replace=row["at"] < self.data["landed_at"])
-            result = "passed" if visible else "failed"
-            row["job"]["receipt"].update(case_result=result, assertion_result=result)
+        def push(history, redirected):
+            history.append("detail")
+
+        def regression(history, redirected):
+            (replace if redirected else push)(history, redirected)
+
+        changes = {"a" * 40: replace, self.data["repair"]: push, "1" * 40: regression}
+        for row in self.attempts[:7]:
+            job = row["job"]
+            if job["job_id"] == 15:  # No assertion executed.
+                continue
+            revision = job["tested_revision"]
+            while revision not in changes:
+                revision, = self.data["parents"][revision]
+            history = ["home", "list"]
+            changes[revision](history, job["job_id"] == 16)
+            history.pop()  # Back
+            result = "passed" if history[-1] == "list" else "failed"
+            self.assertEqual(job["receipt"]["assertion_result"], result)
+            job["receipt"].update(case_result=result, assertion_result=result)
+        self.assertEqual(analyze(self.data)["recurrence"], "observed")
         report = self.clean_window()
         self.assertEqual(report["before"]["failures"], 3)
         self.assertEqual(report["after"]["executions"], 1)
@@ -140,6 +152,11 @@ class FollowUpTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(self.data)
 
+    def test_walk_can_stop_at_baseline(self):
+        expected = analyze(self.data)
+        del self.data["parents"]["a" * 40]
+        self.assertEqual(analyze(self.data), expected)
+
     def test_half_open_windows(self):
         self.attempts[0]["at"] = self.data["start"]
         self.attempts[3]["at"] = self.data["landed_at"]
@@ -151,6 +168,7 @@ class FollowUpTests(unittest.TestCase):
 
     def test_redelivery_is_idempotent_and_order_independent(self):
         expected = analyze(self.data)
+        self.attempts.append(deepcopy(self.attempts[-1]))
         self.attempts.append(deepcopy(self.attempts[3]))
         self.attempts.reverse()
         self.assertEqual(analyze(self.data), expected)
@@ -232,6 +250,7 @@ class FollowUpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             def run(*args):
                 return subprocess.run([sys.executable, "-m", "metrics.intervention_followup", *args],
+                                      cwd=HERE.parents[1],
                                       env={"HOME": home, "PYTHONNOUSERSITE": "1",
                                            "PYTHONDONTWRITEBYTECODE": "1"},
                                       capture_output=True, text=True)

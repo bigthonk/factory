@@ -61,8 +61,10 @@ the named JSON file, contacts no services and makes no workflow changes.
    Supply the repair's ordered parents. Its first parent defines the
    baseline. Before landing, include that baseline and its descendants
    without the repair. After landing, require a strict descendant of the
-   repair. The repair itself is excluded. Include every parent on
-   traversed paths, using an empty list only for a known root. Either
+   repair. The repair itself is excluded. The walk can stop at the
+   baseline, whose own parents may be omitted. The sample makes it
+   a known root. Elsewhere supply every parent for each included
+   commit, using an empty list only for a known root. Either
    parent can prove descent. Omit unknown edges or source IDs.
 3. Build `attempts` from expected work independently of job results.
    For every opportunity supply the original issue number, intended
@@ -99,7 +101,9 @@ the named JSON file, contacts no services and makes no workflow changes.
   A missing earlier attempt cannot prove a rerun. Runs must retain one
   issue, head and checkout. `tasks` lists executed issues and
   `affected_tasks` the subset with failures. Redeliveries of the same
-  job count once. Supply each missing opportunity once.
+  job count once. With no physical job, one issue, intended checkout
+  and scheduled second identify a single missing opportunity. If those
+  fields cannot distinguish multiple omissions, mark the export incomplete.
 - A matching failure on both sides establishes observed recurrence even
   with gaps. `no_observed_recurrence` requires an observed baseline failure,
   complete inventory, at least one matching follow-up execution and no

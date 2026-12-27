@@ -91,6 +91,7 @@ def attempts(data, classes):
             or not isinstance(data["attempts"], list)):
         raise ValueError
     jobs, runs = {}, {}
+    missing = set()
     numbers = defaultdict(dict)
     windows = {"before": [], "after": []}
     excluded = Counter()
@@ -100,7 +101,12 @@ def attempts(data, classes):
         if not is_number(issue) or not is_time(at) or not git_id(checkout):
             raise ValueError
         row = dict(issue=issue, at=at, checkout=checkout, job_id=None)
-        if job is not None:
+        if job is None:
+            key = issue, checkout, at
+            if key in missing:
+                continue
+            missing.add(key)
+        else:
             if (not isinstance(job, dict) or not valid_metadata(job) or not git_id(job["revision"])
                     or not is_number(job["job_id"])):
                 raise ValueError
