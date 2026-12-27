@@ -74,7 +74,13 @@ class HistoryTests(unittest.TestCase):
         for child, reader in children:
             child.join(timeout=20)
             self.assertEqual(child.exitcode, {None: 0, "before": 21, "after": 22}[crash])
-        return [] if crash else [reader.recv() for child, reader in children]
+        if crash:
+            return []
+        statuses = []
+        for child, reader in children:
+            self.assertTrue(reader.poll(1), "missing process result")
+            statuses.append(reader.recv())
+        return statuses
 
     def executions(self):
         log = Path.home() / "executions"
@@ -133,6 +139,9 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(report["budget"], dict(attempt_seconds=60, total_seconds=360,
                                                 attempt_tokens=2, total_tokens=2, spend_cents=0))
         self.assertEqual(self.recover()["artifact"], report["artifact"])
+        reordered = replace(PREMISE, sources=SOURCES[::-1])
+        self.assertEqual(self.recover(premise=reordered), {"status": "review"})
+        self.assertEqual(self.recover(current=SOURCES[::-1])["status"], "verified")
         self.assertEqual(self.run_offer(), {"status": "equivalent"})
 
     def test_recheck_access_and_current_sources_before_history(self):
@@ -196,12 +205,41 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.recover(), {"status": "pending"})
         self.assertEqual(self.run_offer(), {"status": "review"})
 
+    def test_failed_completion_append_preserves_private_recording(self):
+        write = history._write
+
+        def fail_completion(stream, data):
+            if "artifact" in json.loads(data.partition(b" ")[2]):
+                raise OSError
+            write(stream, data)
+
+        with patch.object(history, "_write", fail_completion):
+            report = self.run_offer()
+        self.assertEqual(set(report), {"status", "recording"})
+        self.assertEqual(report["status"], "review")
+        self.assertEqual(self.run_offer(), {"status": "review"})
+        self.assertEqual(self.recover(), {"status": "pending"})
+        result = self.recover(recording=report["recording"])
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(self.run_offer(), {"status": "equivalent"})
+
+    def test_failed_completion_sync_can_leave_a_readable_completion(self):
+        with patch.object(os, "fsync", side_effect=[None, OSError, OSError]):
+            report = self.run_offer()
+            self.assertEqual(report["status"], "review")
+            self.assertEqual(self.recover(), {"status": "review"})
+        result = self.recover()
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["artifact"], report["recording"])
+        self.assertEqual(self.run_offer(), {"status": "equivalent"})
+
     def test_exclusive_initialization_and_private_storage(self):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         with self.assertRaises(FileExistsError):
             history.initialize(self.path)
-        self.path.chmod(0o644)
-        self.assertEqual(self.run_offer(), {"status": "review"})
+        for mode in (0o644, 0o400):
+            self.path.chmod(mode)
+            self.assertEqual(self.run_offer(), {"status": "review"})
         self.path.chmod(0o600)
         target = self.path.rename(self.path.with_name("target"))
         self.path.symlink_to(target)

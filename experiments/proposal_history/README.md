@@ -37,7 +37,9 @@ separately retained recording to reconcile.
 
 1. Provision one absolute path in a stable, owner-only local directory
    outside the checkout. Call `initialize(path)` **once** for known empty
-   history. Keep the same private file for every contender and restart.
+   history. Provisioning raises on an unsafe path or any creation error,
+   including an existing file. Keep the same mode-0600 file for every
+   contender and restart.
    Never initialize on a missing file, migrate by silently discarding
    prior trials or mix these calls with a separate in-memory dispatcher.
 2. Follow [intake](../proposal_intake) for the trusted reviewed `Premise`,
@@ -69,7 +71,9 @@ record = recover(path, **inputs)
    decision revision requires review.
 4. Keep reports, history and recovery inside the original authorized
    audience. Only `recover` with status `verified` supplies the reconstructed
-   `trial` and `artifact` for the exact original premise. The trial contains
+   `trial` and `artifact` for the exact original premise, including its
+   raw proposal text and ordered source bindings. The fresh `current`
+   snapshot may use any order. The trial contains
    the candidate envelope and the file-specific outcome. Use the separate
    [release checks](../proposal_intake/README.md#before-returning-a-measurement)
    before sharing even a result reference.
@@ -87,9 +91,13 @@ the saved IDs with `reuse` against `FILE_CREATE`. A single save refutes
 duplication only in that scope. Two saves support it.
 
 An outage or interrupted call can leave a `pending` claim. Stop and check
-the actual attempt. If a trusted dispatcher independently retained its
-exact recording, call `recover(path, **inputs, recording=artifact)` with
-fresh authority to verify and append it once. Without evidence, keep the
+the actual attempt. If completion storage fails after measurement,
+`run` returns `review` with a private `recording` for reconciliation.
+Retain it and call `recover(path, **inputs)` first. A failed sync can
+leave a readable completion, which recovery verifies and syncs again.
+Only for `pending`, pass that recording or an independently retained
+trusted copy to `recover(path, **inputs, recording=artifact)` with fresh
+authority to verify and append it once. Without evidence, keep the
 claim held indefinitely. There is no timeout, takeover or retry on restart.
 Missing inputs, access denial, damaged history and unverified recordings
 give no verdict. Never infer a negative result from silence.

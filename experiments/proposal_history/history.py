@@ -33,7 +33,7 @@ def _locked(path, *, create=False):
     with os.fdopen(fd, "a+b") as stream:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
             raise ValueError("expected a private regular file")
         fcntl.flock(fd, fcntl.LOCK_EX)
         stream.seek(0)
@@ -144,6 +144,7 @@ def _intake(offer, premise, current, policy):
 
 def run(path, offer, *, premise, current, policy, approval=None):
     """Commission only with a separate, exact approved Premise for this offer."""
+    recording = None
     try:
         candidate, withheld = _intake(offer, premise, current, policy)
         if withheld:
@@ -171,9 +172,14 @@ def run(path, offer, *, premise, current, policy, approval=None):
             completed = _complete(entry, report["artifact"], policy)
             if history != [e.trial for e in entries] + [completed.trial]:
                 raise ValueError("executor history mismatch")
-            _write(stream, _line(dict(artifact=completed.artifact)))
+            recording = completed.artifact
+            _write(stream, _line(dict(artifact=recording)))
             return report
     except _ERRORS:
+        # The fixture has discarded its temporary file. Preserve the only
+        # copy for reconciliation even if append, sync or close failed.
+        if recording is not None:
+            return {"status": "review", "recording": recording}
         return {"status": "review"}
 
 
@@ -193,6 +199,9 @@ def recover(path, *, premise, current, policy, recording=None):
                 _write(stream, _line(dict(artifact=entry.artifact)))
             if entry.artifact is None:
                 return {"status": "pending"}
+            # A previous sync error may have left a readable completion.
+            if recording is None:
+                os.fsync(stream.fileno())
             return dict(status="verified", trial=entry.trial, artifact=entry.artifact)
     except _ERRORS:
         return {"status": "review"}
