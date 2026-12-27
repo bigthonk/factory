@@ -62,7 +62,7 @@ partial coverage and reconcile in a later process.
    mode 0700, as above. The reader locks the directory and atomically
    replaces only its own private `claims.json` (0600). This retains
    producer and time watermarks, project names and exact held issue IDs,
-   including claims outside the queue. It saves no scopes, task details,
+   including claims outside the queue. By default it saves no scopes, task details,
    history or worker records. Omitted projects remain cached and are
    omitted from output. A missing state file starts without history.
    Protect it from deletion and rollback.
@@ -99,3 +99,102 @@ producer identity, completeness and local directory are trusted. The
 observer cannot detect false attestations, aliases, hidden assignments
 or changes after collection. It never contacts hosts, installs services,
 releases leases, starts workers or changes shared state.
+
+## Preserve attempts for restart reconciliation
+
+Opt in with `--roster-source` during normal observation, **before** a
+restart. Use the same trusted access boundary and private directory as
+above. This offline example runs export and recovery in separate processes
+from the repository root.
+
+```sh
+(
+  set -eu
+  umask 077
+  export HOME="$(mktemp -d)"
+  mkdir -m 700 "$HOME/state"
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s operations/dispatch_observer
+  python3 -m unittest discover -s operations/restart_reconciliation
+  for sample in queue source restart; do
+    python3 -m operations.dispatch_observer.roster_example "$sample" > "$HOME/$sample"
+  done
+  python3 -m operations.dispatch_observer "$HOME/queue" --state-dir "$HOME/state" --minute 60 --heartbeat operations/dispatch_observer/heartbeat.json --roster-source "$HOME/source"
+  python3 -m operations.dispatch_observer.recover "$HOME/state/claims.json" "$HOME/restart" --minute 66
+  rm "$HOME/queue" "$HOME/source" "$HOME/restart" "$HOME/state/claims.json"
+  rmdir "$HOME/state" "$HOME"
+)
+```
+
+Widgets 8 has a late PR and stays held. Widgets 9 resumes attempt b.
+Widgets 10 gets `release_review` for attempt c, while Parts 10 stays
+held because its east shard is missing after restart. The tests replace
+attempt c on the same issue, interrupt a refresh before rename and replay
+a legacy file. Each uncertain match yields `hold`.
+
+### Capture one coherent inventory
+
+Have the authorized producer project all outstanding attempts, including
+retries, from the same snapshot as the heartbeat and queue export. The
+[example](roster_example.py) builds the queue with the existing exporter.
+The queue alone loses attempt identity. Supply a private source like
+
+```json
+{"projects":{"example/widgets":{
+  "expected":["east","west"],
+  "shards":{
+    "east":{"producer":"stream-a","generation":1,"observed":60,"complete":true,
+            "data":[{"issue":"9","attempt_id":"b"}]},
+    "west":{"producer":"stream-a","generation":1,"observed":60,"complete":true,"data":[]}
+  }
+}}}
+```
+
+Get the nonempty `expected` list independently of shard responses. Each
+shard must match the exact heartbeat stamp. Use `complete: false` or
+null data for gaps and `[]` only for verified absence. Project only
+`issue` and `attempt_id` per active row. Never infer exit from expiry.
+Include each attempt once per repository. Use opaque issue, attempt
+and shard IDs of 1–64 ASCII letters, digits, underscores or hyphens.
+Exclude worker text, paths and secrets at collection time. Keep the
+source, saved snapshot, new evidence and reports private. The first
+three must be caller-owned regular files without group or other access.
+
+Opting in wraps the unchanged version 1 state under `claims` in a local
+version 2 `claims.json`. A single locked atomic replacement pairs it with
+`roster_status` and `last_complete`. An interruption before replacement
+leaves the prior file intact. The roster saves only the previous producer
+stamp and per-repository `expected` and issue-to-attempt lists (`attempts`).
+The directory stays in this mode on subsequent observations.
+
+| `roster_status` | Meaning |
+| --- | --- |
+| `complete` | All cached and supplied projects reconcile, every expected shard is complete, and the bound issues exactly match the holds. |
+| `confirmed_empty` | The same checks passed with no holds and no attempts anywhere. |
+| `missing` | Legacy snapshot, omitted source after opt-in or JSON null. |
+| `incomplete_generation` | Coverage, epoch, ownership or binding checks failed. |
+
+Missing or incomplete observations can add holds but cannot clear them.
+They keep the prior roster for inspection only. A missing project or a
+PR-only hold without a binding blocks the entire refresh. Malformed
+inputs or inaccessible files can exit 2. After any failed or interrupted
+write, verify that the surviving snapshot is still authoritative before use.
+
+### Import before advancing the heartbeat
+
+Preserve a private copy of the pre-restart snapshot before observing
+the new generation. Run `.recover` as above with the new
+[restart evidence](../restart_reconciliation/#prepare-the-two-files).
+Supply only `generation` and `projects`, with `shards` and `github` per
+project. The adapter supplies `previous`, `expected` and `attempts`
+automatically and rejects overrides. It prints the roster status to
+standard error and the existing reconciler's report to standard output.
+Use this adapter for version 2. The original two-file command still
+accepts version 1 with independently supplied bindings.
+
+Missing or incomplete rosters leave every known claim held, even with
+exit evidence. A confirmed empty roster describes only the saved minute.
+No proposal releases a lease or authorizes dispatch. The reader cannot
+detect rollback, omissions from an attested inventory, mispaired inputs,
+disguised secrets in IDs or changes after collection. Recheck with the
+owner before acting.
