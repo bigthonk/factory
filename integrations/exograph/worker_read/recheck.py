@@ -73,7 +73,7 @@ def select(client, call, evidence):
     source = read_note(client, call, NOTE, first)
     require(not journal.superseded and marker.note == JOURNAL and marker.vault == VAULT
             and len(first.lines) == len(marker.lines) == 1)
-    lines = journal.text.splitlines()
+    lines = journal.text.split("\n")
     start = marker.lines[0].line
     require(0 < start <= len(lines) and re.fullmatch(
         re.escape("- [observation] " + MARKER) + ATTRIBUTION, lines[start - 1]))
@@ -120,7 +120,7 @@ def lookup(original, evidence, config, broker, supervisor):
         state = "review" if report.reason in ("protocol", "partial", "stale") else "unavailable"
         return Selection(state, report.reason)
     if report.reason == "no_hits":
-        return Selection("review", "no_hits")
+        return Selection("no_hits", "no_hits")
     if (prepared.request is original or evidence.review.expires_at <= time.time()
             or ISSUED.found_in(report.text)):
         return Selection("review", "inconsistent")
@@ -163,7 +163,7 @@ def trial(name, config, broker, evidence, after_delivery):
             request = json.loads(child.stdout.readline(8192))
             check(request == dict(recheck=receipt, unchecked=assigned["assigned"]))
             final = lookup(original, current, config, broker, supervisor)
-            reply = dict(recheck=receipt, state=final.state)
+            reply = dict(recheck=receipt, state=final.state, reason=final.reason)
             if final.request:
                 fields = dict(final.request.untrusted)
                 reply.update(memory_brief=fields["memory_brief"], memory_review=fields["memory_review"])

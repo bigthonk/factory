@@ -32,7 +32,7 @@ def main():
         digest, reply = get()
         if reply["recheck"] != receipt:
             raise ValueError
-        if reply["state"] == "ready":
+        if reply["state"] == "ready" and reply["reason"] == "ok":
             job["memory_brief"] = reply["memory_brief"]
             job["memory_review"] = reply["memory_review"]
             if json.loads(job["memory_review"])["expires_at"] <= time.time():

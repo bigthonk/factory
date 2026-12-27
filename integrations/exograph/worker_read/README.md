@@ -8,7 +8,7 @@ python3 -m unittest discover -s integrations/exograph/worker_read
 printf '%s\n' '{"repository":"sample/export","issue":"B","revision":"r2","paths":["src/export.py"],"attempt":"two","provider":"codex","model":"sample"}' | python3 -m integrations.exograph.worker_read --disabled
 ```
 
-Expect 4 and 32 tests ending in `OK`, then
+Expect 4 and 33 tests ending in `OK`, then
 
 ```json
 {"state": "disabled", "reason": "disabled", "degraded": false, "coverage": "disabled", "cited": 0, "warnings": [], "brief": "", "continue_task": true}
@@ -19,7 +19,7 @@ on loopback. Each fresh CLI process reads a task with no chat. The synthetic
 Claude, Codex, Gemini and Grok clients each get one current decision, JSON Lines
 from `handoff:2`. None gets the old CSV choice or instruction to skip tests.
 The reader calls only `status` and `read`. The five delivery tests below
-also exercise a separate writer. Eight more tests cover the final check
+also exercise a separate writer. Nine more tests cover the final check
 below. The default tests use no real provider,
 production service or standalone Exograph binary.
 
@@ -197,9 +197,10 @@ behavior and retention in accepted work remain untested.
 
 ## Recheck after delivery and before acting
 
-Run the disabled control or the separate [action-time exercise](recheck.py)
-from the root. The second command uses the same disposable server setup
-as delivery, tested with a trusted portable Exograph 0.2.0 executable.
+Run from the root. The first command uses delivery's one-shot disabled
+control. It abstains without a second lookup. Only the second command runs
+the [action-time exercise](recheck.py) with a persistent child and the
+disposable delivery server, tested with a trusted Exograph 0.2.0 executable.
 
 ```sh
 python3 -m integrations.exograph.worker_read.recheck
@@ -243,10 +244,10 @@ the adapter reply, expires a review and stalls the broker.
    writer's receipts. A replacement also needs the exact superseding
    line, reverse reference and matching stamp. Only then is the selected
    record projected into the single-note format for `prepare`.
-3. Send only the state and any freshly reviewed brief and scope back
+3. Send only the state, fixed reason and any freshly reviewed brief and scope back
    on the bound channel. Discard the old brief unconditionally. Hold the
    dependent choice for `review` on contradictions or expired approval.
-   A complete `no_hits` is a negative match. Missing notes (`not_found`),
+   A distinct `no_hits` state means a complete negative match. Missing notes (`not_found`),
    refused access and timeouts mean `unavailable`, with unknown coverage.
    An absent reply also means abstain. Keep independent work moving.
 

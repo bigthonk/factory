@@ -49,11 +49,11 @@ class RecheckTests(unittest.TestCase):
     def broker(self, reference):
         return Secret(self.reader, time.time() + 300)
 
-    def seed(self):
+    def seed(self, title="Pool corrections"):
         first = action.save(self.server)
         marker = action.append(self.server, action.JOURNAL, [
             Observation("observation", action.MARKER, "stated", unsourced="Synthetic calibration")
-        ], title="Pool corrections")
+        ], title=title)
         return action.Evidence(first, marker, action.reviewed(first, 2))
 
     def correct(self, old):
@@ -87,8 +87,9 @@ class RecheckTests(unittest.TestCase):
             initial, built, reply = messages[start:start + 3]
             self.assertEqual((initial[0], built[0]), (reply[0], reply[0]))
             self.assertEqual(built[1], "built")
+            self.assertEqual(reply[1]["reason"], rows[initial[1]["id"]]["reason"])
             if reply[1]["state"] != "ready":
-                self.assertEqual(set(reply[1]), {"recheck", "state"})
+                self.assertEqual(set(reply[1]), {"recheck", "state", "reason"})
         self.assertEqual(self.memory.writes, 3)
         changed = rows["changed"]
         self.assertTrue(changed["same_checksum"])
@@ -160,10 +161,14 @@ class RecheckTests(unittest.TestCase):
                     self.memory.tool_read = mutate
                     self.assertEqual(self.lookup(current), action.Selection("review", "protocol"))
 
+    def test_unicode_separator_does_not_renumber_receipt_lines(self):
+        current = self.correct(self.seed("Pool\u2028corrections"))
+        self.assertEqual(self.lookup(current).state, "ready")
+
     def test_no_matching_record_is_distinct_from_missing_note(self):
         old = self.seed()
         with patch.object(action, "QUERY", replace(action.QUERY, paths=())):
-            self.assertEqual(self.lookup(old), action.Selection("review", "no_hits"))
+            self.assertEqual(self.lookup(old), action.Selection("no_hits", "no_hits"))
         del self.memory.notes[action.JOURNAL]
         self.assertEqual(self.lookup(old), action.Selection("unavailable", "not_found"))
 
