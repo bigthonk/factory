@@ -121,6 +121,27 @@ class CandidateTests(unittest.TestCase):
         moved = self.save("moved fix", None, current, self.repaired, moved=FIX)
         self.assertEqual(self.location(moved, "preserved", current_base=current)["state"], "moved")
 
+    def test_proposed_anchor_survives_uncertain_reverse_mapping(self):
+        before = b"# pad\n# pad\n" + BASE.split(b"\n\n")[0] + b"\n# pad\n"
+        after = before.replace(b"True", b"cursor.rowcount == 1")
+        original = self.save("original", before)
+        held = self.save("held", before, original, notes=b"proposal\n")
+        repaired = self.save("repair", after, held, notes=b"proposal\n")
+        current = self.save("current", before, original, notes=b"unrelated\n")
+        candidate = self.save("candidate", after, current, repaired)
+        pins = dict(held=held, reviewed=repaired, repaired=repaired,
+                    reviewed_base=original, current_base=current)
+        anchor = dict(ROW, start=4, end=4)
+        plan = dict(PLAN, locations=[anchor])
+        row, = self.report(candidate, plan=plan, **pins)["locations"]
+        self.assertEqual(row["base_comparison"]["counterpart"]["reason"], "uncertain_boundaries")
+        self.assertEqual(row["base_comparison"]["required_review"], "reconstruct_location")
+        self.assertEqual(row["status"], "preserved")
+        self.assertEqual(row["required_review"], "recheck_finding")
+        self.assertEqual(row["reviewed_location"], dict(path=PATH, start=4, end=4))
+        reverse = dict(PLAN, locations=[dict(anchor, side="reviewed_base")])
+        self.location(candidate, "unlocatable", plan=reverse, **pins)
+
     def test_ambiguous_copy_or_boundaries(self):
         duplicate = self.location(self.merge(FIX, moved=FIX), "unlocatable")
         self.assertEqual(duplicate["reason"], "multiple_matches")
@@ -183,16 +204,18 @@ class CandidateTests(unittest.TestCase):
         command = [sys.executable, "-m", "review.merge_candidate.check", "--repo", str(self.repo),
                    "--held", self.held, "--reviewed", self.reviewed, "--repaired", self.repaired,
                    "--reviewed-base", self.held, "--current-base", self.base,
-                   "--candidate", self.clean, "--path", PATH, str(plan)]
+                   "--candidate", self.clean, "--path", PATH, "--path", MOVE, str(plan)]
         for data in (json.dumps(PLAN), json.dumps(dict(PLAN, repair_checks={})),
-                     json.dumps(dict(PLAN, locations=[dict(ROW, path=MOVE)])),
+                     json.dumps(dict(PLAN, locations=[dict(ROW, path="notes")])),
                      json.dumps(dict(PLAN, candidate_checks=["touch marker"])), '{"a":1,"a":2}'):
             plan.write_text(data, encoding="utf-8")
             run = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True)
             if data == json.dumps(PLAN):
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertFalse(json.loads(run.stdout)["approval"])
-                for value in ("rowcount", MOVE, "unrelated", "dirty"):
+                report = json.loads(run.stdout)
+                self.assertFalse(report["approval"])
+                self.assertEqual(report["paths"], sorted([PATH, MOVE]))
+                for value in ("rowcount", "notes", "unrelated", "dirty"):
                     self.assertNotIn(value, run.stdout)
             else:
                 self.assertEqual(run.returncode, 2)

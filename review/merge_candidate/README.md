@@ -61,8 +61,11 @@ Never invent a review reference from the author's head.
   readable snapshots. See `unavailable` for missing pins, missing objects or
   unsupported snapshots. A mismatch or gap blocks all location conclusions.
   A null comparison differs from an observed empty list.
-- Inspect `locations` individually. Each includes the recomputed
-  `base_comparison` and both base and candidate `required_review` steps.
+- Inspect each entry in `locations`. Follow `base_comparison.required_review`
+  for the recomputed base comparison and `required_review` for the candidate.
+  A directly supplied proposed range can survive even if repeated neighbours
+  prevent mapping it back to the original base. The base review still stands.
+  Competing base locations can block a match.
   `preserved` means unique exact text and matching file mode within the search
   area. Check `moved` and `adjacent_changed` for context changes.
   `altered` indicates a bounded replacement, deletion in scope or mode change.
@@ -109,3 +112,8 @@ synthetic commits and no accounts.
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s review/merge_candidate -v
 ```
+
+On Python 3.12.3 and Git 2.43.0 the example run passed 4 replay tests and
+12 candidate tests. The unrelated base edit and unique move preserved the
+targeted line. Silent loss and a changed resolution were altered. A competing
+copy was unlocatable. Every candidate report withheld approval.

@@ -91,8 +91,6 @@ def projected(mapping):
 
 
 def postimage(row):
-    if row["counterpart"]["state"] == "insufficient":
-        return None
     finding = row["finding"]
     if finding["side"] == "proposed":
         return span(finding["path"], finding["start"], finding["end"])
@@ -113,7 +111,9 @@ def assess(row, origin, edits, files, file_modes):
     hit = projected(direct)
     for key in ("from_proposed", "from_reviewed_base"):
         mapping = row[key]
-        if mapping and mapping["state"] == "insufficient":
+        # Uncertain flanks in an older snapshot cannot invalidate a directly
+        # supplied post-image. Keep the base review step, but veto competing hits.
+        if mapping and mapping["state"] == "insufficient" and mapping["candidates"]:
             return unknown("uncertain_base_location", [hit])
         current = projected(mapping)
         if current and current != origin:
