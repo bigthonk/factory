@@ -126,11 +126,15 @@ class ExportTests(unittest.TestCase):
             "reviewers[1].round (conflict)", "reviewers[2].revision (conflict)",
             "reviewers[4].verdict_complete (conflict)"])
         self.assertFalse(replay)
-        for events in (self.history[:-1], self.history + [dict(self.history[-1], id="r6", fixed=[])]):
+        sixth = dict(self.history[-1], id="r6", fixed=[],
+                     findings=[dict(self.history[-1]["findings"][0], id="late")])
+        for events in (self.history[:-1], self.history + [sixth]):
             with self.subTest(count=len(events)):
                 facts, replay = prepare(events, json.loads(METADATA.read_text(encoding="utf-8")))
                 self.assertIn("expected exactly five review events", facts["missing_or_conflicting"])
                 self.assertFalse(replay)
+                if facts["review_rounds"] == 6:
+                    self.assertEqual(facts["held"], ledger(self.history, True)["issues"][facts["issue"]])
 
     def test_canonical_alias_retest_and_negative_report(self):
         # Without ledger filtering, the raw router would accept this unrelated retest.
@@ -210,11 +214,14 @@ class ExportTests(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_boundaries_malformed_input_and_existing_file(self):
-        for access in (None, dict(source="local", target="public-synthetic", redacted=True),
+        for access in (None, dict(self.metadata["access_boundary"], redacted=0),
+                       dict(source="local", target="local", redacted=1),
+                       dict(source="local", target="public-synthetic", redacted=True),
                        dict(source="local", target="local", redacted=False)):
             with self.assertRaises(ValueError):
                 prepare(self.history, dict(self.metadata, access_boundary=access))
         for edit in (dict(authorized=False), dict(issue="other"), dict(access_boundary={}),
+                     dict(access_boundary=dict(self.metadata["access_boundary"], redacted=0)),
                      dict(kind="landed"), dict(minute=-1)):
             with self.assertRaises(ValueError):
                 prepare(self.history[:-1] + [dict(self.history[-1], **edit)], self.metadata)

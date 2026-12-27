@@ -15,6 +15,7 @@ def boundary(metadata, events):
     if access not in (dict(source="public-synthetic", target="public-synthetic", redacted=False),
                       dict(source="local", target="local", redacted=True)):
         raise ValueError("expected one access boundary")
+    # JSON numbers 0 and 1 compare equal to Python booleans, even in dicts.
     if type(access["redacted"]) is not bool:
         raise ValueError("invalid redaction flag")
 
@@ -24,7 +25,8 @@ def boundary(metadata, events):
                 check(child)
         if not isinstance(record, dict):
             return
-        if (record.get("access_boundary", access) != access
+        declared = record.get("access_boundary", access)
+        if (declared != access or declared["redacted"] is not access["redacted"]
                 or record.get("authorized", True) is not True
                 or record.get("authenticated", True) is not True):
             raise ValueError("untrusted or mixed history")
@@ -110,8 +112,9 @@ def prepare(events, metadata):
                         gaps.append(f"{key}.{field}")
                 if last["complete"]:
                     event["verdict"] = "complete"
-            # Freeze the unresolved facts before any proposed disposition.
-            held = state.summary(brief=True)
+            # Even a refused sixth review must not replace the held snapshot.
+            if last["round"] <= 5:
+                held = state.summary(brief=True)
     if not reviewers:
         held = state.summary(brief=True)
     if len(reviewers) != 5:
