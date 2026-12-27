@@ -29,32 +29,38 @@ QUERY = Query("sample/pools", "batch", "r2", (TABLE,))
 NOTE = note_path(QUERY.repository)
 TITLE = "Pool measurements"
 CATALOG = {f"compact-{n}": Claim("anchor", "compact-units", str(n)) for n in (64, 80)}
-STAMP = re.compile(
-    r"- \[observation\] (factory-v1 .+) #stated \(by:" + re.escape(WRITER.split(":")[1])
+ATTRIBUTION = (
+    r" #stated \(by:" + re.escape(WRITER.split(":")[1])
     + r"@[0-9a-f]{8} \d{4}-\d\d-\d\d\) \(unsourced - owner fiat, Synthetic calibration\)"
     r" \(\d{4}-\d\d-\d\d\)")
+STAMP = re.compile(r"- \[observation\] (factory-v1 .+)" + ATTRIBUTION)
 
 
-def save(server, previous=None):
-    """Create the first measurement or atomically correct it and retire its exact line."""
+def append(server, note, observations, **options):
+    """Check the fixture writer and retain the receipt outside the receiver."""
     config = ClientConfig(enabled=True, endpoint=server.url, allow_loopback_http=True)
     with HostedClient(config, lambda: server.tokens[WRITER]) as writer:
         info = writer.status()
         check(info.identity_trust == "credential" and info.chain == (WRITER,)
               and VAULT in info.write_vaults)
-        record, units, line = (7, 64, 2) if previous is None else (8, 80, 3)
-        text = f"factory-v1 {record} calibration r2 {TABLE} compact-{units} {line}"
-        observations = [Observation("observation", text, "stated", unsourced="Synthetic calibration")]
-        options = dict(title=TITLE)
-        if previous is not None:
-            target = f"[[{TITLE}#^{previous.lines[0].line_id}]]"
-            observations.append(Observation("supersedes", target + " corrected", "stated",
-                                            unsourced="Synthetic calibration"))
-            options = dict(expected_checksum=previous.checksum)
-        receipt = writer.note_append(NOTE, vault=VAULT, observations=observations, **options)
-        check(receipt.note == NOTE and receipt.vault == VAULT and not receipt.unresolved
+        receipt = writer.note_append(note, vault=VAULT, observations=observations, **options)
+        check(receipt.note == note and receipt.vault == VAULT and not receipt.unresolved
               and len(receipt.lines) == len(observations) and all(r.line_id for r in receipt.lines))
         return receipt
+
+
+def save(server, previous=None, *, destination=None):
+    """Create the first measurement or atomically correct it and retire its exact line."""
+    record, units, line = (7, 64, 2) if previous is None else (8, 80, 3)
+    text = f"factory-v1 {record} calibration r2 {TABLE} compact-{units} {line}"
+    observations = [Observation("observation", text, "stated", unsourced="Synthetic calibration")]
+    if previous is None:
+        return append(server, NOTE, observations, title=TITLE)
+    target = f"[[{TITLE}#^{previous.lines[0].line_id}]]"
+    observations.append(Observation("supersedes", target + " corrected", "stated",
+                                    unsourced="Synthetic calibration"))
+    destination = destination or previous
+    return append(server, destination.note, observations, expected_checksum=destination.checksum)
 
 
 def reviewed(receipt, line):
@@ -188,8 +194,8 @@ def exercise(server, revoke_reader=revoke):
         secret.clear()
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def run(argv, description, exercise):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("--exograph", type=Path, metavar="PATH", help="trusted portable executable")
     options = parser.parse_args(argv)
     try:
@@ -209,6 +215,10 @@ def main(argv=None):
         return 1
     print(json.dumps(report))
     return 0
+
+
+def main(argv=None):
+    return run(argv, __doc__, exercise)
 
 
 if __name__ == "__main__":

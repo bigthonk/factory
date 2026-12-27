@@ -1,6 +1,7 @@
 """Factory-managed, read-only Exograph handoff. Never launch a provider here."""
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from integrations.exograph.client.hosted import ClientConfig, HostedClient
@@ -51,7 +52,9 @@ def _task(row):
     return Attempt(row["attempt"], row["issue"], row["revision"], row["provider"], row["model"])
 
 
-def _read(call, config, broker, query, catalog, skipped_paths, project):
+@contextmanager
+def _authorized(call, config, broker):
+    """Keep credential resolution and status checks inside the reader."""
     try:
         secret = resolve_secret(config, broker, time.time, ISSUED)
     except Problem:
@@ -68,13 +71,18 @@ def _read(call, config, broker, query, catalog, skipped_paths, project):
             if (info.identity_trust != "credential" or info.chain != (config.identity,)
                     or config.vault not in info.vaults):
                 raise PermissionError
-            with call.io():
-                document = client.read(note=note_path(query.repository), vault=config.vault,
-                                       cancel=call.cancellation)
+            yield client, info
         finally:
             client.close()
     finally:
         secret.clear()
+
+
+def _read(call, config, broker, query, catalog, skipped_paths, project):
+    with _authorized(call, config, broker) as (client, info):
+        with call.io():
+            document = client.read(note=note_path(query.repository), vault=config.vault,
+                                   cancel=call.cancellation)
 
     if project is not None:
         text = project(info, document)
