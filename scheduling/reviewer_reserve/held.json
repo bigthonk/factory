@@ -1,0 +1,34 @@
+{
+  "minute": 20,
+  "observed": 20,
+  "limit": 4,
+  "windows": {
+    "codex": {"idle": 2, "remaining": 3, "observed": 19, "reset": 30},
+    "gemini": {"idle": 1, "remaining": 1, "observed": 20, "reset": 25},
+    "grok": {"idle": 1, "remaining": 1, "observed": 20, "reset": null}
+  },
+  "review_reserve": {"codex": 1, "gemini": 0, "grok": 0},
+  "roster": {
+    "ash": {"provider": "grok", "state": "refused"},
+    "cedar": {"provider": "codex", "state": "available"},
+    "elm": {"provider": "codex", "state": "available"},
+    "pine": {"provider": "gemini", "state": "available"},
+    "sage": {"provider": "human", "state": "available"}
+  },
+  "holds": [
+    {"issue": "orchard#1", "revision": "a1", "ready": 6, "verified": true,
+     "human_only": false, "owners": ["writer", "claude"], "eligible": ["cedar", "pine"]},
+    {"issue": "grove#2", "revision": "b1", "ready": 8, "verified": true,
+     "human_only": false, "owners": ["writer", "claude"], "eligible": ["cedar"]},
+    {"issue": "grove#2", "revision": "b1", "ready": 8, "verified": true,
+     "human_only": false, "owners": ["writer", "claude"], "eligible": ["cedar"]},
+    {"issue": "grove#3", "revision": "c1", "ready": 10, "verified": true,
+     "human_only": true, "owners": ["writer", "claude"], "eligible": ["elm", "sage"]},
+    {"issue": "grove#4", "revision": "d1", "ready": 11, "verified": true,
+     "human_only": false, "owners": ["cedar", "gemini"], "eligible": ["cedar", "pine"]},
+    {"issue": "grove#5", "revision": "e1", "ready": 12, "verified": true,
+     "human_only": false, "owners": ["writer", "claude"], "eligible": ["ash"]},
+    {"issue": "grove#6", "revision": "f1", "ready": 1, "verified": false,
+     "human_only": false, "owners": ["writer", "claude"], "eligible": ["elm"]}
+  ]
+}

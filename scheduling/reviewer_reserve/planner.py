@@ -6,8 +6,8 @@ from scheduling.pressure.gate import Decision, Gate
 from .snapshot import parse
 
 
-def match(options, free):
-    """Augment in age order, moving earlier reviews only to another free seat."""
+def match(options, free, *, limit=None):
+    """Augment in priority order, moving earlier jobs only to another free seat."""
     owners = defaultdict(list)
 
     def place(name, visited):
@@ -25,8 +25,12 @@ def match(options, free):
                     return True
         return False
 
+    placed = 0
     for name in options:
-        place(name, set())
+        if placed == limit:
+            break
+        if place(name, set()):
+            placed += 1
     return {name: provider for provider, names in owners.items() for name in names}
 
 

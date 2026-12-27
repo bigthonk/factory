@@ -7,6 +7,7 @@ python3 -m scheduling.reviewer_reserve
 python3 -m scheduling.reviewer_reserve --example mixed-repository
 python3 -m scheduling.reviewer_reserve --replay
 python3 -m scheduling.reviewer_reserve --audit
+python3 -m scheduling.reviewer_reserve --held
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s scheduling/reviewer_reserve
 ```
@@ -197,3 +198,88 @@ observation provenance. No event grants access or triggers a fallback.
 Both previews use exactly the same later observations. They cannot predict
 how a different dispatch would change service, detect unreported competing
 work or verify approval. Completion here records only review service.
+
+## Find reviewers for final-round holds
+
+Run the synthetic [held snapshot](held.json) from the repository root.
+Omitting the file runs the same example.
+
+```sh
+python3 -m scheduling.reviewer_reserve --held scheduling/reviewer_reserve/held.json
+```
+
+At minute 20, seven entries describe six outstanding decisions. Three fit
+in the batch. Orchard moves to Pine so Cedar can take Grove's less flexible
+case. Sage takes the mandatory human decision. One Codex slot remains
+protected for ordinary review.
+
+| Issue | Age in minutes | Proposal or reason to wait |
+| --- | ---: | --- |
+| orchard#1 | 14 | pine |
+| grove#2 | 12 | cedar, counting the repeated hold once |
+| grove#3 | 10 | sage |
+| grove#4 | 9 | one owner and one provider conflict |
+| grove#5 | 8 | ash refused |
+| grove#6 | 19 | Cedar took the only unreserved start in Elm's pool |
+
+### Prepare one authorized snapshot
+
+1. Start with the [held router](../../review/README.md#finish-a-held-change)
+   on a pinned head. Export only outstanding `adjudicate` recommendations
+   after checking for existing claims and decisions. Keep missing verdicts
+   and ambiguous histories with the operator. Supply one current PR per
+   `issue` (`repository#key`), its exact `revision` and the `ready` minute
+   when it began waiting. Set `verified` to true only when independent
+   evidence confirms the decision is blocking otherwise verified work.
+   False and null (unknown) retain their values and get no priority boost.
+2. In `owners` include **all** authors, prior reviewers, verifiers and
+   excluded providers across revisions. Every held change has an author,
+   so an empty list also signals missing history. Resolve aliases upstream. Supply
+   `human_only` from trusted policy. Use true for the
+   [human disposition workflow](../../review/disposition_state/README.md).
+   In `eligible` list only individually reviewed owner IDs allowed to read
+   and adjudicate this case at this revision. For automated candidates use
+   only current, independently selected subscription routes from
+   [eligible_routes](../../providers/README.md) with read-only access,
+   included usage and overages disabled. Never copy fallback lists. Remove
+   case-specific refusals before export.
+3. The `roster` maps each distinct reviewer ID to one named `provider` or
+   `human` and a state of `available`, `busy`, `reserved`, `refused` or null.
+   Mark people held for ordinary reviews as reserved. Apply outstanding
+   provider refusals to every affected owner. Each owner supplies at most
+   one start across repositories. The local matcher supports up to 128
+   owners. Issue and owner matching ignores case and surrounding spaces.
+   Equivalent holds collapse. Conflicting versions of an issue, duplicate
+   roster identities or malformed structure stop the preview with exit 2.
+4. Set `minute` to now and `observed` to the common time of the queue,
+   policy and roster export. Set `limit` to the maximum starts allowed
+   after fleet pressure, ordinary reviews and other commitments. Use the
+   same [windows](#try-a-snapshot) as Reserve, net of existing commitments.
+   Each automated start uses one idle worker and one included turn. Set
+   `review_reserve` per provider to the number of additional ordinary starts
+   to protect in both balances, explicitly zero if none. Never subtract
+   the same commitment twice. Human availability comes from the roster.
+
+Only `action: propose` selects a reviewer. Verified holds come first,
+then oldest within each group, then issue ID. The matcher tries owners in
+sorted order and can move an earlier case to another listed owner while
+keeping it covered. `available` shows individual options before contention.
+Inspect `excluded` for known restrictions and `unknown` for missing evidence.
+If confirmed options lose out to shared capacity or the batch limit,
+that constraint explains the wait even when another option is unknown.
+With no confirmed options, refresh missing evidence or revisit eligibility
+with the operator. The tool never invents a substitute.
+
+Use `holds: []` for a confirmed empty queue and `holds: null` for missing
+data. Missing holds or a null, future or more than five minute old
+observation give null totals. Use `eligible: []` for no authorized options
+and null for missing eligibility, owner history or human policy. Missing
+roster entries, windows or reserve counts cannot provide capacity. A zero
+balance is a known constraint. A reset without confirmed refill is unknown.
+
+Use only de-identified inputs within one access boundary. Keep real files
+outside the checkout and protect stdout like the source. The preview
+cannot authenticate identities, permissions, personhood or evidence, detect
+omitted commitments or reserve capacity between runs. Recheck the head,
+ownership and quotas before any handoff. It neither starts another review
+round nor records a decision, approval or landing.
