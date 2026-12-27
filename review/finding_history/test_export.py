@@ -32,11 +32,17 @@ class ExportTests(unittest.TestCase):
         self.repaired = json.loads(REPAIRED.read_text(encoding="utf-8"))
 
     def cli(self, *args, status=0, module="review.finding_history.export"):
+        # Use only the checkout and standard library, independent of user settings.
         result = subprocess.run([sys.executable, "-m", module, *args], text=True,
                                 capture_output=True, env={"HOME": str(self.home)},
                                 cwd=SAMPLE.resolve().parents[2])
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         return result
+
+    def follow_path(self, events):
+        path = self.home / "follow.jsonl"
+        path.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+        return path
 
     def run_case(self, follow, metadata):
         facts, replay = prepare(self.history + follow, metadata)
@@ -144,9 +150,13 @@ class ExportTests(unittest.TestCase):
     def test_independence_and_unsupported_adjudication_fix(self):
         decision = self.follow[0]
         for actor in ("worker-1", " REVIEWER-1 "):
-            row = self.run_case([dict(decision, adjudicator=actor)], self.metadata)
-            self.assertEqual(row["recommendation"], "escalate")
-            self.assertEqual([f["id"] for f in row["unresolved"]], PENDING)
+            follow = self.follow_path([dict(decision, adjudicator=actor)])
+            result = self.cli(HISTORY, METADATA, "--follow-up", follow, status=1)
+            facts, report = map(json.loads, result.stdout.splitlines())
+            self.assertEqual(facts["missing_or_conflicting"], [])
+            self.assertEqual(report["recommendation"], "escalate")
+            self.assertEqual(report["unresolved"], PENDING)
+            self.assertEqual(report["review_rounds_remaining"], 0)
         decision["decisions"][0]["decision"] = "fixed"
         facts, replay = prepare(self.history + [decision], self.metadata)
         self.assertIn("adj-1.decisions (unsupported fix)", facts["missing_or_conflicting"])
@@ -174,7 +184,7 @@ class ExportTests(unittest.TestCase):
         meta = self.home / "metadata"
         meta.write_text(json.dumps(self.repaired), encoding="utf-8")
         output = self.home / "held"
-        result = self.cli(HISTORY, meta, "--follow-up", VERIFIED, "--output", output)
+        result = self.cli(HISTORY, meta, "--follow-up", self.follow_path(self.follow), "--output", output)
         self.assertIn("operator decision", result.stdout)
         _, replay = prepare(self.history + self.follow, self.repaired)
         self.assertEqual(route.load(output), replay)
@@ -188,6 +198,16 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(self.run_case(follow, self.repaired)["recommendation"], "escalate")
         self.follow[2]["results"][0]["evidence"]["command"] = "another test"
         self.assertEqual(self.run_case(self.follow, self.repaired)["recommendation"], "escalate")
+
+    def test_late_router_error_has_facts_only_and_no_file(self):
+        self.follow[2]["revision"] = "unknown"
+        output = self.home / "held"
+        result = self.cli(HISTORY, REPAIRED, "--follow-up", self.follow_path(self.follow),
+                          "--output", output, status=2)
+        facts = json.loads(result.stdout)
+        self.assertEqual(facts["head"], "rev-6")
+        self.assertNotIn("recommendation", facts)
+        self.assertFalse(output.exists())
 
     def test_boundaries_malformed_input_and_existing_file(self):
         for access in (None, dict(source="local", target="public-synthetic", redacted=True),

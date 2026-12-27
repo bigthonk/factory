@@ -133,14 +133,17 @@ approval, command execution or additional review is involved.
    add `--output FILE` with a new local filename. Redacted commands and paths
    are comparison labels only. Consult the authorized originals for repairs.
    Exit 0 reports a recommendation, 1 holds for gaps or escalation, and 2
-   means invalid or inaccessible inputs or output. Keep the hold on errors.
+   means invalid or inaccessible inputs or output. Check the exit status
+   even if the initial facts were printed. A later router or output error
+   can leave only that line. Discard any output file on exit 2.
 5. Add actual subsequent events with `--follow-up FILE`. Supply one
    independent disposition tied to the fifth event and held revision,
    with a reason and evidence per open blocking ID. Include paths and
    command per upheld repair. Use canonical IDs throughout the repair
    and verification. Update the revision pins and head after a repair.
    The router checks the repair, verification and head checks. Missing
-   checks and failed checks remain distinct.
+   checks and failed checks remain distinct. A negative scope check is
+   present, so it escalates without appearing in the missing inputs.
 
 ### Replay the journal hold
 
