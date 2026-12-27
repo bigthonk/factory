@@ -203,6 +203,9 @@ def classify_revision(run):
     fallback_trigger = None
     ref_pr = None
     if event == "push":
+        if ref is not None and head_branch is not None and ref != f"refs/heads/{head_branch}":
+            return dict(status="mismatched", path_route=None, fallback_trigger=None,
+                        holdout="mismatched_push_ref")
         if ref is not None:
             if ref != "refs/heads/main":
                 fallback_trigger = "non_main_push"
@@ -212,9 +215,10 @@ def classify_revision(run):
         if ref is not None:
             match = PR_REF_PATTERN.fullmatch(ref) if isinstance(ref, str) else None
             if match is None:
-                fallback_trigger = "unexpected_pr_ref"
-            else:
-                ref_pr = int(match.group(1))
+                return dict(status="mismatched", path_route=None,
+                            fallback_trigger=fallback_trigger,
+                            holdout="invalid_pr_ref")
+            ref_pr = int(match.group(1))
     else:
         fallback_trigger = f"event:{event}"
 
@@ -242,7 +246,7 @@ def classify_revision(run):
             return dict(status="mismatched", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="mismatched_revision_pr")
-        if rev_pr != run_pr:
+        if type(rev_pr) is not int or rev_pr != run_pr:
             return dict(status="mismatched", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="mismatched_revision_pr")
@@ -269,7 +273,8 @@ def classify_revision(run):
 
     base_sha = revision.get("base_sha")
     if not is_valid_sha(head_sha):
-        fallback_trigger = fallback_trigger or "invalid_head_sha"
+        return dict(status="partial", path_route=None, fallback_trigger=fallback_trigger,
+                    holdout="invalid_head_sha")
 
     if event == "pull_request":
         merge_parents = revision.get("merge_parents")
@@ -277,6 +282,10 @@ def classify_revision(run):
             return dict(status="partial", path_route=None,
                         fallback_trigger=fallback_trigger,
                         holdout="unverified_pr_merge_snapshot")
+        if ref is None:
+            return dict(status="partial", path_route=None,
+                        fallback_trigger=fallback_trigger,
+                        holdout="missing_pr_ref")
         if not is_valid_sha(base_sha):
             return dict(status="partial", path_route=None,
                         fallback_trigger=fallback_trigger,
@@ -291,6 +300,11 @@ def classify_revision(run):
                         holdout="mismatched_merge_parent")
         if merge_parents[0] != base_sha:
             fallback_trigger = fallback_trigger or "stale_pr_base"
+    elif event == "push" and fallback_trigger is None:
+        if not is_valid_sha(base_sha):
+            return dict(status="partial", path_route=None,
+                        fallback_trigger=fallback_trigger,
+                        holdout="missing_or_invalid_push_base")
     elif base_sha is not None and not is_valid_sha(base_sha):
         fallback_trigger = fallback_trigger or "invalid_base_sha"
 
@@ -315,6 +329,10 @@ def classify_revision(run):
         return dict(status="partial", path_route=None,
                     fallback_trigger=fallback_trigger,
                     holdout=rename_holdout)
+    if event == "push" and fallback_trigger is None and base_sha == head_sha and paths:
+        return dict(status="mismatched", path_route=None,
+                    fallback_trigger=fallback_trigger,
+                    holdout="contradictory_push_range")
     if not paths:
         return dict(status="complete", path_route="full",
                     fallback_trigger=fallback_trigger or "empty_diff",
@@ -496,6 +514,16 @@ def detect_run_regime(job_names, run_attempt=1, first_attempt_regime=None):
     return "unknown"
 
 
+def out_of_order(by_name, prerequisite, dependent):
+    """Only compare executed jobs. Missing intervals are excluded by ci_usage."""
+    first, second = by_name.get(prerequisite), by_name.get(dependent)
+    if not first or not second or "skipped" in (first["conclusion"], second["conclusion"]):
+        return False
+    end = parse_ts(first.get("completed_at"))
+    start = parse_ts(second.get("started_at"))
+    return end is not None and start is not None and end > start
+
+
 def analyze_routed_jobs(unpacked):
     """Derive observed route, skip reasons, renamed jobs, and matrix cancellations."""
     by_name = unpacked["by_name"]
@@ -608,6 +636,11 @@ def analyze_routed_jobs(unpacked):
     for name, job in by_name.items():
         if job.get("conclusion") != "skipped":
             continue
+        started, finished = parse_ts(job.get("started_at")), parse_ts(job.get("completed_at"))
+        if started and finished and started < finished:
+            skip_reasons[name] = "unexpected_skip"
+            holdouts.append("execution_on_skipped_job")
+            continue
         if name in spec.scoped_skipped:
             skip_reasons[name] = "scoped_skip"
         elif route == "full" and name == DEMO_JOB and rust_stopped:
@@ -615,6 +648,13 @@ def analyze_routed_jobs(unpacked):
         else:
             skip_reasons[name] = "unexpected_skip"
             holdouts.append("unexpected_skip")
+
+    scope_dependents = ((FULL_ONLY_JOBS - {DEMO_JOB}) | {CONTENT_JOB, EDITORIAL_CHECKS_JOB}
+                        | ROUTED_WEB_MATRIX_JOBS)
+    if (any(out_of_order(by_name, CLASSIFIER_JOB, name) for name in scope_dependents)
+            or out_of_order(by_name, RUST_JOB, DEMO_JOB)
+            or any(out_of_order(by_name, name, AGGREGATE_JOB) for name in names - {AGGREGATE_JOB})):
+        holdouts.append("impossible_job_timeline")
 
     return dict(
         observed_route=route,
@@ -673,8 +713,8 @@ def baseline_pair_key(run, head_sha):
     return None
 
 
-def deduplicate_raw_runs(runs, default_workflow_id, label_kind):
-    """Globally validate run/attempt identity and deduplicate replays before pairing."""
+def deduplicate_raw_runs(runs, expected_workflow_id, label_kind):
+    """Globally validate workflow/run/attempt identity and deduplicate replays before pairing."""
     run_identities = {}
     attempts = {}
     order = []
@@ -686,9 +726,16 @@ def deduplicate_raw_runs(runs, default_workflow_id, label_kind):
         sha = ci_usage.label(run["head_sha"])
         req_dt = ci_usage.timestamp(run["requested_at"])
         wf_id = run.get("workflow_id")
-        workflow = str(ci_usage.number(wf_id)) if wf_id is not None else default_workflow_id
-        if workflow is None:
-            workflow = ci_usage.label(run.get("workflow", label_kind))
+        if "workflow_id" in run:
+            workflow = str(ci_usage.number(wf_id))
+        elif run.get("workflow") is not None:
+            workflow = ci_usage.label(run["workflow"])
+        elif expected_workflow_id is not None:
+            workflow = expected_workflow_id
+        else:
+            workflow = ci_usage.label(label_kind)
+        if expected_workflow_id is not None and workflow != expected_workflow_id:
+            raise CollectionError(f"{label_kind} run workflow_id does not match declared workflow")
         pr_val = run.get("pr")
         if pr_val is not None:
             ci_usage.number(pr_val)
@@ -725,9 +772,12 @@ def annotate_export(raw, expected_regime=None):
     """Transform a raw exograph#924 export into the merged #180 comparison format."""
     if not isinstance(raw, dict):
         raise CollectionError("expected JSON object export")
+    if raw.get("format", RAW_FORMAT) != RAW_FORMAT:
+        raise CollectionError("unsupported raw export format")
     start, end = ci_usage.window(raw)
     repository = ci_usage.label(raw["repository"])
     ci_runs = raw.get("ci_runs")
+    web_runs_present = "web_runs" in raw
     web_runs = raw.get("web_runs", [])
     if not isinstance(ci_runs, list) or not isinstance(web_runs, list):
         raise CollectionError("expected ci_runs and web_runs lists")
@@ -750,11 +800,20 @@ def annotate_export(raw, expected_regime=None):
     if isinstance(web_wf, dict) and web_wf.get("id") is not None:
         default_web_workflow_id = str(ci_usage.number(web_wf["id"]))
 
+    if (default_workflow_id is not None
+            and default_web_workflow_id is not None
+            and default_workflow_id == default_web_workflow_id):
+        raise CollectionError("conflicting CI and Web workflow IDs")
+
     # Globally validate & deduplicate CI and Web attempts BEFORE pairing indexes.
     parsed_ci_runs = deduplicate_raw_runs(ci_runs, default_workflow_id, "CI")
     parsed_web_runs = deduplicate_raw_runs(web_runs, default_web_workflow_id, "Web")
     if {rec[2] for rec in parsed_ci_runs} & {rec[2] for rec in parsed_web_runs}:
         raise CollectionError("conflicting run_id across CI and Web runs")
+    ci_ids = {rec[1] for rec in parsed_ci_runs}
+    web_ids = {rec[1] for rec in parsed_web_runs}
+    if (ci_ids & web_ids or default_workflow_id in web_ids or default_web_workflow_id in ci_ids):
+        raise CollectionError("conflicting CI and Web workflow IDs")
 
     # Determine first-attempt regimes first so partial retries can inherit them cleanly.
     first_attempt_regimes = {}
@@ -919,6 +978,8 @@ def annotate_export(raw, expected_regime=None):
                                 merged_web_attempts.add((web_id, web_att))
                                 if unpacked["predates_request"] or web_unpacked["predates_request"]:
                                     holdouts.append("job_predates_source_request")
+                                if out_of_order(unpacked["by_name"], RUST_JOB, DEMO_JOB):
+                                    holdouts.append("impossible_job_timeline")
                                 if not web_unpacked["complete"]:
                                     holdouts.append("incomplete_companion_web_jobs")
                                 if web_unpacked["duplicate_names"] or unpacked["duplicate_names"]:
@@ -1034,6 +1095,13 @@ def annotate_export(raw, expected_regime=None):
             "pages": wunpacked["pages"],
         })
 
+    web_status = raw.get("web_inventory_status")
+    effective_complete = raw.get("complete") is True
+    if not web_runs_present and web_status in (None, "resolved"):
+        web_status = "missing"
+    if not web_runs_present or ("web_inventory_status" in raw and web_status != "resolved"):
+        effective_complete = False
+
     collector_info = {
         "format": RAW_FORMAT,
         "workflow_version": WORKFLOW_VERSION,
@@ -1044,14 +1112,16 @@ def annotate_export(raw, expected_regime=None):
         "standalone_web_attempts": standalone_web_attempts,
         "runs": audit_runs,
     }
-    for key in ("inventory_scope", "retry_lookback_hours", "web_inventory_status"):
+    for key in ("inventory_scope", "retry_lookback_hours"):
         if key in raw:
             collector_info[key] = raw[key]
+    if web_status is not None:
+        collector_info["web_inventory_status"] = web_status
 
     return {
         "start": raw["start"],
         "end": raw["end"],
-        "complete": raw.get("complete") is True,
+        "complete": effective_complete,
         "pull_requests": pull_requests,
         "attempts": attempts,
         "collector": collector_info,
@@ -1095,7 +1165,7 @@ def paginate_list(base_endpoint, list_key, runner=subprocess.run, max_pages=20):
     items = []
     pages = []
     reported_totals = set()
-    distinct_ids = set()
+    seen_by_id = {}
     missing_total = False
     truncated = False
 
@@ -1122,9 +1192,12 @@ def paginate_list(base_endpoint, list_key, runner=subprocess.run, max_pages=20):
                           list_key: batch})
             for entry in batch:
                 if isinstance(entry, dict) and entry.get("id") is not None:
-                    if entry["id"] in distinct_ids:
+                    eid = entry["id"]
+                    if eid in seen_by_id:
+                        if seen_by_id[eid] != entry:
+                            raise CollectionError("conflicting paginated record")
                         continue
-                    distinct_ids.add(entry["id"])
+                    seen_by_id[eid] = entry
                 items.append(entry)
             expected = min(reported_totals) if len(reported_totals) == 1 and not missing_total else None
             if not batch or len(batch) < 100 or (expected is not None and len(items) >= expected):
@@ -1138,7 +1211,7 @@ def paginate_list(base_endpoint, list_key, runner=subprocess.run, max_pages=20):
             truncated = True
         else:
             reported_total = next(iter(reported_totals))
-            observed_count = len(distinct_ids) if distinct_ids else len(items)
+            observed_count = len(seen_by_id) if seen_by_id else len(items)
             if observed_count != reported_total or reported_total > GITHUB_RUN_SEARCH_CAP:
                 truncated = True
     return items, pages, reported_total, truncated
@@ -1191,52 +1264,72 @@ def attempt_max_job_dt(pages):
     return latest
 
 
-def resolve_attempt_requested_at(attempt_num, att_meta, prev_state, pages):
-    """Resolve defensible retry request timestamp against prior-attempt evidence."""
+def resolve_attempt_requested_at(attempt_num, att_meta, prev_state, pages, listed_at):
+    """Resolve retry request timestamp strictly after prior attempt; flag uncertain bounds."""
     created_str = att_meta.get("created_at")
     created_dt = parse_ts(created_str)
     run_started_str = att_meta.get("run_started_at")
     run_started_dt = parse_ts(run_started_str)
 
-    if attempt_num == 1 or prev_state is None or created_dt is None:
-        return created_str, False
+    if attempt_num == 1:
+        # Use the same clock as the created= filter and PushEvent matching.
+        return listed_at, False
 
     prev_created_dt, prev_started_dt, prev_max_dt = prev_state
-    job_starts = []
+    job_created = []
+    job_started = []
     for page in pages:
         for job in page.get("jobs", []):
-            for field in ("created_at", "started_at"):
-                ts_str = job.get(field)
-                ts_dt = parse_ts(ts_str)
-                if ts_dt is not None:
-                    job_starts.append((ts_dt, ts_str))
-    job_starts.sort(key=lambda pair: pair[0])
-    min_job_dt, min_job_str = job_starts[0] if job_starts else (None, None)
+            c_str = job.get("created_at")
+            c_dt = parse_ts(c_str)
+            if c_dt is not None:
+                job_created.append((c_dt, c_str))
+            s_str = job.get("started_at")
+            s_dt = parse_ts(s_str)
+            if s_dt is not None:
+                job_started.append((s_dt, s_str))
+    job_created.sort(key=lambda pair: pair[0])
+    job_started.sort(key=lambda pair: pair[0])
+    min_created_dt, min_created_str = job_created[0] if job_created else (None, None)
+    min_started_dt, min_started_str = job_started[0] if job_started else (None, None)
+    all_job_dts = [dt for dt in (min_created_dt, min_started_dt) if dt is not None]
+    min_any_job_dt = min(all_job_dts) if all_job_dts else None
 
     def after_prev(dt):
-        if dt is None or dt <= prev_created_dt:
+        if dt is None or prev_created_dt is None or dt <= prev_created_dt:
             return False
         if prev_started_dt is not None and dt <= prev_started_dt:
             return False
-        if prev_max_dt is not None and dt < prev_max_dt:
+        if prev_max_dt is not None and dt <= prev_max_dt:
             return False
         return True
 
-    # Case 1: attempt-specific created_at advanced past previous attempt.
+    # Case 1: attempt-specific workflow created_at strictly advanced past prior attempt.
     if after_prev(created_dt):
-        if min_job_dt is not None and min_job_dt < created_dt:
+        if ((min_any_job_dt is not None and min_any_job_dt < created_dt)
+                or (after_prev(run_started_dt) and run_started_dt < created_dt)):
             return created_str, True
         return created_str, False
 
-    # Case 2: created_at stayed on the prior attempt; require retry-specific
-    # run_started_at or job timestamp strictly after prior attempt start/finish.
-    if after_prev(run_started_dt):
-        if min_job_dt is not None and min_job_dt < run_started_dt:
+    # Case 2: workflow created_at was retained from attempt 1.
+    # Job creation timestamps are request-side evidence; execution starts are not.
+    if after_prev(min_created_dt):
+        if min_started_dt is not None and min_started_dt < min_created_dt:
+            return min_created_str, True
+        if after_prev(run_started_dt) and run_started_dt < min_created_dt:
             return run_started_str, True
-        return run_started_str, False
+        return min_created_str, False
 
-    if after_prev(min_job_dt):
-        return min_job_str, False
+    # Only execution-start evidence (run_started_at or job started_at) exists; a queued
+    # retry could have been requested before a window boundary, so mark uncertain.
+    exec_candidates = []
+    if after_prev(run_started_dt):
+        exec_candidates.append((run_started_dt, run_started_str))
+    if after_prev(min_started_dt):
+        exec_candidates.append((min_started_dt, min_started_str))
+    if exec_candidates:
+        exec_candidates.sort(key=lambda pair: pair[0])
+        return exec_candidates[0][1], True
 
     return created_str, True
 
@@ -1245,15 +1338,17 @@ def fetch_push_events_gh(repo, runner=subprocess.run):
     """Fetch recent public PushEvents on refs/heads/main for direct before/head evidence."""
     events, _, _, _ = paginate_list(f"repos/{repo}/events", None, runner=runner, max_pages=3)
     records = []
-    seen_event_ids = set()
+    seen_event_ids = {}
     for idx, item in enumerate(events):
         if not isinstance(item, dict) or item.get("type") != "PushEvent":
             continue
         ev_id = item.get("id")
         if ev_id is not None:
             if ev_id in seen_event_ids:
+                if seen_event_ids[ev_id] != item:
+                    raise CollectionError("conflicting paginated event")
                 continue
-            seen_event_ids.add(ev_id)
+            seen_event_ids[ev_id] = item
         else:
             ev_id = f"idx-{idx}"
         payload = item.get("payload")
@@ -1421,11 +1516,24 @@ def resolve_web_workflow_gh(repo, web_workflow, runner):
     return None, "unavailable"
 
 
+def validate_attempt(run, attempt, attempt_num, workflow_id):
+    """Reject identity conflicts before reducing API responses to accounting fields."""
+    if run.get("workflow_id", workflow_id) != workflow_id:
+        raise CollectionError("unexpected workflow in run listing")
+    expected = {"id": run["id"], "run_attempt": attempt_num,
+                "workflow_id": workflow_id, "head_sha": run["head_sha"]}
+    if any(key in attempt and attempt[key] != value for key, value in expected.items()):
+        raise CollectionError("attempt does not match listed run")
+
+
 def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                web_workflow="web.yml", event=None, branch=None,
                retry_lookback_hours=0, allow_private=False, runner=subprocess.run):
     """Opt-in read-only GitHub Actions collector for one bounded UTC window."""
     validate_repo(repo)
+    for name in (ci_workflow, web_workflow):
+        if name in (".", "..") or "/" in name or "\\" in name:
+            raise CollectionError("expected a workflow filename or ID")
     start_dt, end_dt = ci_usage.window({"start": start_str, "end": end_str})
     if regime not in ("auto", "baseline", "routed"):
         raise CollectionError("expected regime to be auto, baseline, or routed")
@@ -1476,13 +1584,40 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                     and (updated is None or updated >= start_dt)):
                 lookback_runs.append(r)
 
-    main_push_runs = []
+    main_push_runs = {}
     for run in ci_list:
         created = ci_usage.timestamp(run["created_at"])
         if start_dt <= created < end_dt and run.get("event") == "push" and run.get("head_branch") == "main":
-            main_push_runs.append((ci_usage.number(run["id"]), run["head_sha"], created))
-    push_events = fetch_push_events_gh(repo, runner=runner) if main_push_runs else []
-    unique_push_befores = match_push_events_bidirectional(main_push_runs, push_events)
+            rid = ci_usage.number(run["id"])
+            main_push_runs[rid] = (rid, run["head_sha"], created)
+
+    push_ctx_truncated = False
+    if main_push_runs:
+        # A matching event can be 120s outside the window. A competing run can
+        # be another 120s beyond the event, on either side of the window.
+        margin = timedelta(seconds=2 * PUSH_EVENT_MATCH_WINDOW_S)
+        m_start = format_utc(start_dt - margin)
+        m_end = format_utc(end_dt + margin)
+        boundary_runs, _, _, push_ctx_truncated = paginate_list(
+            f"repos/{repo}/actions/workflows/{ci_wf_meta['id']}/runs"
+            f"?created={quote(f'{m_start}..{m_end}', safe=':.-')}&event=push&branch=main",
+            "workflow_runs", runner=runner, max_pages=10,
+        )
+        context = {}
+        for run in boundary_runs:
+            rid = ci_usage.number(run["id"])
+            context[rid] = (rid, ci_usage.label(run["head_sha"]), ci_usage.timestamp(run["created_at"]))
+        if any(context.get(rid) != record for rid, record in main_push_runs.items()):
+            push_ctx_truncated = True
+        if push_ctx_truncated:
+            unique_push_befores = {}
+        else:
+            push_events = fetch_push_events_gh(repo, runner=runner)
+            unique_push_befores = match_push_events_bidirectional(
+                list(context.values()), push_events
+            )
+    else:
+        unique_push_befores = {}
 
     pr_cache = {}
     raw_ci_runs = []
@@ -1524,6 +1659,7 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
             att_meta = gh_api_get(
                 f"repos/{repo}/actions/runs/{rid}/attempts/{attempt_num}", runner=runner
             )
+            validate_attempt(run, att_meta, attempt_num, ci_wf_meta["id"])
             _, job_pages, _, jobs_truncated = paginate_list(
                 f"repos/{repo}/actions/runs/{rid}/attempts/{attempt_num}/jobs",
                 "jobs", runner=runner, max_pages=10,
@@ -1535,7 +1671,7 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
             if jobs_truncated and pages:
                 pages[-1]["total_count"] = None
             att_req, retry_uncertain = resolve_attempt_requested_at(
-                attempt_num, att_meta, prev_state, pages
+                attempt_num, att_meta, prev_state, pages, run["created_at"]
             )
             if retry_uncertain:
                 uncertain_retry = True
@@ -1613,6 +1749,7 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                 att_meta = gh_api_get(
                     f"repos/{repo}/actions/runs/{wid}/attempts/{attempt_num}", runner=runner
                 )
+                validate_attempt(wrun, att_meta, attempt_num, web_wf_meta["id"])
                 _, job_pages, _, jobs_truncated = paginate_list(
                     f"repos/{repo}/actions/runs/{wid}/attempts/{attempt_num}/jobs",
                     "jobs", runner=runner, max_pages=10,
@@ -1624,7 +1761,7 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
                 if jobs_truncated and pages:
                     pages[-1]["total_count"] = None
                 att_req, retry_uncertain = resolve_attempt_requested_at(
-                    attempt_num, att_meta, w_prev_state, pages
+                    attempt_num, att_meta, w_prev_state, pages, wrun["created_at"]
                 )
                 if retry_uncertain:
                     uncertain_retry = True
@@ -1657,6 +1794,7 @@ def collect_gh(repo, start_str, end_str, regime="auto", ci_workflow="ci.yml",
     )
     complete = not (
         ci_truncated
+        or push_ctx_truncated
         or lookback_truncated
         or web_truncated
         or uncertain_retry
@@ -1695,6 +1833,8 @@ def print_collector_summary(label_name, annotated):
     source = "SYNTHETIC FIXTURE (not observed savings)" if info["synthetic"] else "collected window"
     print(f"{label_name} collector [{info['effective_regime']}, {source}]: "
           f"{len(info['runs'])} CI attempts in [{annotated['start']}, {annotated['end']})")
+    if not annotated["complete"]:
+        print("  Incomplete inventory. All attempts excluded from modeled savings.")
     if info.get("inventory_scope"):
         print(f"  Inventory scope: {info['inventory_scope']} "
               f"(web_inventory={info.get('web_inventory_status', 'unknown')}; "
