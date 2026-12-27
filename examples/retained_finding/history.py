@@ -55,7 +55,8 @@ def verified_prefix(root, revisions):
                 headers = raw.split(b"\n", 2)
                 if len(headers) < 2 or not headers[0].startswith(b"tree "):
                     break
-                require(headers[1] == b"parent " + parent.encode("ascii"))
+                if headers[1] != b"parent " + parent.encode("ascii"):
+                    raise ValueError("unexpected first parent")
                 count += 1
         except (OSError, subprocess.SubprocessError):
             pass

@@ -74,10 +74,10 @@ def follow(root, plan, snapshots, *, project, repository, vault):
                   replacements=decisions)
     replay(window, **scope)
     original, status = _sample(root, rows[start], rules[start], None)
+    count = verified_prefix(root, revisions)
     samples = []
     current = "unknown"
     if status == "match":
-        count = verified_prefix(root, revisions)
         active = None
         for revision in revisions[1:count]:
             if revision == correction_at:

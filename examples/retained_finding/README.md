@@ -77,9 +77,10 @@ python3 -m examples.retained_finding --project p0 --repository sample/pools \
 
 Only a verified match at landing opens a window. A mismatch there is
 `reverted_at_landing` and cannot count as a later reversal. An unavailable
-original is unknown. Each later child must name the previous commit as
-its first parent. A contradictory edge rejects the range. A missing or
-unreadable commit leaves that slot and the unprovable suffix unknown.
+original is unknown. Even when no window opens, the range check verifies
+each later child's first parent against the previous ID. A contradictory
+edge rejects the range. The check stops at the first missing or unreadable
+child, leaving that slot and the unprovable suffix unknown.
 An unavailable field or trial leaves just that checkpoint unknown.
 
 Before the next assignment, use `current` and the [window and gaps](../../metrics/retention_window/README.md#read-the-history).

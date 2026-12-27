@@ -102,8 +102,13 @@ class FindingTests(unittest.TestCase):
     def test_unavailable_commit_breaks_the_chain_without_erasing_history(self):
         for slot in (4, 3, 1):
             oid = self.revisions[slot - 1]
-            (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
-            result = self.check(*inputs(self.revisions))
+            path = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+            saved = self.home / "saved"
+            path.rename(saved)
+            try:
+                result = self.check(*inputs(self.revisions))
+            finally:
+                saved.rename(path)
             self.assertEqual(result["current"], "unknown")
             self.assertIsNone(result["review_request"])
             if slot == 1:
@@ -113,6 +118,13 @@ class FindingTests(unittest.TestCase):
                 window = result["report"]["window"]
                 self.assertEqual(window["gaps"], list(range(slot, 5)))
                 self.assertEqual(window["first"]["reversal"], 2)
+
+    def test_contradictory_edge_rejected_even_without_an_open_window(self):
+        reverted = self.revisions[1]
+        unknown = self.example.commit(None)
+        for start in (reverted, unknown):
+            with self.subTest(start=start), self.assertRaisesRegex(ValueError, "first parent"):
+                self.check(*inputs([start, self.example.proposal]))
 
     def test_skips_second_parents_and_unbounded_ranges_rejected(self):
         start, revert, repair, _ = self.revisions

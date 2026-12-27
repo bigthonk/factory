@@ -15,7 +15,8 @@ class Example:
         self.repo = home / algorithm
         self.repo.mkdir()
         self.env = dict(HOME=str(home), PATH=os.defpath, PYTHONNOUSERSITE="1",
-                        GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="")
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_ALLOW_PROTOCOL="")
         self.git("init", "-q", "--template=", "-b", "main", "--object-format=" + algorithm)
         self.git("config", "user.name", "fixture")
         self.git("config", "user.email", "fixture@example.invalid")
@@ -72,6 +73,10 @@ def inputs(revisions):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         example = Example(Path(directory).resolve())
-        for end in range(1, len(example.revisions) + 1):
+        states = ("retained", "reversal", "restoration", "replacement")
+        for end, expected in enumerate(states, 1):
             result = follow(example.repo, *inputs(example.revisions[:end]), **SCOPE)
+            review = dict(claim=1, slot=2) if end == 2 else None
+            if result["current"] != expected or result["review_request"] != review:
+                raise SystemExit("Unexpected synthetic result")
             print(json.dumps(result))
