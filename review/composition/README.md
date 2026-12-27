@@ -61,6 +61,63 @@ the result and pinned revisions as evidence for [review](../README.md).
 A passing observation covers only this order, base and check. It grants no
 approval and triggers no workflow action.
 
+## Check the final review's test citations
+
+Before using a verdict to advise on composition, compare it with the
+[case receipt](../test_receipts/README.md) for **one branch at a time**.
+This separate, read-only step never runs the branch check. Try the synthetic
+two-case example from the Factory root with Python 3.9+ and the standard library.
+
+```sh
+d=review/composition/fixtures
+scratch=$(mktemp -d)
+python3 -m review.test_receipts.receipt "$d/inventory.json" "$d/report.json" > "$scratch/receipt.json"
+python3 -m review.composition.evidence "$d/history.jsonl" "$d/inventory.json" "$scratch/receipt.json" --issue grid --head grid-b
+```
+
+Both `empty` and `wide` were cited and passed on `grid-b`. Omit the receipt
+argument to see `missing_current_receipt` with empty observations.
+
+1. Pin the full immutable head and the mandatory [inventory](fixtures/inventory.json)
+   independently of the reviewer and discovery. Use a fresh run ID on each
+   rerun. Generate a receipt even for incomplete or failed runs. The producer
+   exits 1 for those and still emits evidence.
+2. Use the same complete, ordered JSON Lines export as the
+   [disposition check](../disposition_state/README.md). The last `review`
+   for the issue must be among its independent current reviews and have
+   explicit findings and a verdict. No earlier review can substitute.
+   The only local extension is `test_refs` on that [review](fixtures/history.jsonl).
+   Each entry gives `run_id`, `platform`, `suite`, `case` and the cited
+   `outcome` from the receipt's `checks`. It inherits the review revision.
+   An explicit `revision` must agree. Always qualify cases by suite, even
+   when names look unique. Prose and aggregate checks cannot supply citations.
+3. Supply all copies of that run's receipt as separate arguments. Check each
+   platform and run separately. Identical copies agree. Different copies or
+   a stale run, head or platform require investigation. The tool checks each
+   copy against the whole inventory and excludes stale observations.
+
+| Exit | Report | Meaning |
+| --- | --- | --- |
+| 0 | `matched` | Every required case was cited as passed and observed passing in a finished suite, with no discrepancies. |
+| 1 | `attention` | Inspect both the top-level and per-case `problems` before relying on the evidence. |
+| 2 | No report | Input, access or format error. Obtain a valid authorized export. |
+
+Empty `cited` or `observed` lists mean missing evidence. An explicit `absent`,
+`filtered`, `skipped`, `ignored` or `cancelled` result cannot establish
+execution. A `failed` result records a negative observation. Conflicting
+claims and results remain visible together. A match can accompany a request
+for changes. It leaves the verdict, holds, repair comparisons and routing
+untouched and grants no approval. Recheck if any pin moves. Branch receipts
+cannot establish that the combined tree works.
+
+Use only small, trusted, de-identified exports for one PR within a single
+access boundary. Keep the output there too. It includes IDs and results.
+Any `authorized` field other than true refuses the entire input. The caller
+must authenticate the sources, reviewers and pins, ensure complete history
+and inventory, and enforce access. This comparison cannot detect fabricated
+reports or omitted runs. It opens only the named files and never executes
+evidence, contacts a service or writes events.
+
 ## Isolation and limits
 
 - The tool pins local tips and streams their reachable history into a
