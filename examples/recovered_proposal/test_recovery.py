@@ -1,20 +1,26 @@
 """Offline tests with synthetic evidence, including real local process launches."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from examples.exograph_retry_executor import executor
 from examples.exograph_retry_executor.test_executor import Fixture, HEADER
-from examples.recovered_proposal.recovery import receipt_for, reconcile
+from examples.proposal_roundtrip.roundtrip import PROJECT
+from examples.recovered_proposal.recovery import DeliveryReceipt, deliver, receipt_for, reconcile
 from examples.recovered_proposal.verify import LostReply, verify
-from experiments.proposal_intake.__main__ import OFFER, POLICY, SOURCES
-from experiments.repeat_guard.guard import Trial, assess
+from experiments.proposal_intake.__main__ import OFFER, POLICY, PREMISE, SOURCES
+from experiments.proposal_intake.intake import check
+from experiments.proposal_intake.release import Access, Approval
+from experiments.repeat_guard.guard import Proposal, Trial, assess
 
 
 # Run the existing fake CLI in separate interpreters. Only its disposable
@@ -38,14 +44,19 @@ sys.stdout.buffer.write(result.stdout or b"")
 """
 
 
+def synthetic_binary(directory):
+    binary = Path(directory).absolute() / "synthetic"
+    root = Path(__file__).resolve().parents[2]
+    prefix = f"#!{sys.executable} -B\nimport sys\nsys.path.insert(0, {str(root)!r})\n"
+    binary.write_text(prefix + CLI)
+    binary.chmod(0o700)
+    return binary
+
+
 class HandoffTests(unittest.TestCase):
     def test_separate_processes(self):
         with TemporaryDirectory() as directory:
-            binary = Path(directory).absolute() / "synthetic"
-            root = Path(__file__).resolve().parents[2]
-            prefix = f"#!{sys.executable} -B\nimport sys\nsys.path.insert(0, {str(root)!r})\n"
-            binary.write_text(prefix + CLI)
-            binary.chmod(0o700)
+            binary = synthetic_binary(directory)
             self.assertEqual(verify(binary), dict(
                 status="equivalent", replay="equivalent", original_launches=8,
                 recovery_launches=0, stage="rebuild_verified", history=["outage", "supported"],
@@ -53,6 +64,113 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(verify(binary, expire=True), dict(
                 status="incomplete", replay="review", original_launches=8,
                 recovery_launches=0, stage="sync_verified", history=["outage"]))
+
+
+WITHHELD = b'{"status": "withheld"}'
+RELEASED = b'{"status": "released", "result_ref": "record-1"}'
+
+
+class DeliveryTests(unittest.TestCase):
+    def setUp(self):
+        home = TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        environment = patch.dict(os.environ, HOME=home.name)
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.fixture = Path(home.name).absolute() / "attempt"
+        commands = patch.object(subprocess, "Popen", wraps=subprocess.Popen)
+        self.commands = commands.start()
+        self.addCleanup(commands.stop)
+
+    def interrupt(self, arm=executor.RETRY):
+        candidate = check(OFFER, policy=POLICY, premise=PREMISE, current=SOURCES).candidate
+        proposal = Proposal(PROJECT, candidate.envelope, "duplicate-after-retry", "model-1",
+                            arm, {s.ref: s.revision for s in SOURCES})
+        original = Approval("approval-1", "reader", proposal, PREMISE, POLICY, "record-1", 15)
+        approval = executor.Approval(POLICY, arm)
+        self.history = []
+        output = StringIO()
+        with patch.object(executor, "TemporaryDirectory", LostReply), \
+                redirect_stdout(output), redirect_stderr(output):
+            report = executor.run(OFFER, current=SOURCES, approval=approval,
+                                  binary=synthetic_binary(self.fixture.parent),
+                                  fixture=self.fixture, history=self.history)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(report["diagnostic"]["last_confirmed"], "rebuild_verified")
+        self.assertEqual(self.history, [Trial(proposal, "outage")])
+        self.count = 8 if arm == executor.RETRY else 7
+        self.assertEqual(self.commands.call_count, self.count)
+        self.receipt = DeliveryReceipt(original, receipt_for(approval, self.fixture, report))
+        self.args = dict(offer=OFFER, current=SOURCES, approval=approval, history=self.history,
+                         fixture=self.fixture, report=report, receipt=self.receipt)
+        self.access = Access("approval-1", "reader", PROJECT, POLICY, SOURCES, 10, 14)
+
+    def recipient(self, expected, access, tick=10, **changes):
+        output = StringIO()
+        args = dict(self.args, read_access=lambda: access, clock=lambda: tick)
+        with redirect_stdout(output), redirect_stderr(output):
+            response = deliver(**dict(args, **changes))
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(json.dumps(response).encode(), expected)
+        self.assertEqual(self.commands.call_count, self.count)
+
+    def test_revoke_before_recovery_then_reinstate(self):
+        self.interrupt()
+        charge, = self.history
+        note = self.fixture.read_bytes()
+        revoked = replace(POLICY, granted_projects=POLICY.granted_projects - {"Atlas"})
+
+        def read_access():
+            self.assertEqual(self.history, [charge, Trial(charge.proposal, "supported")])
+            return replace(self.access, policy=revoked)
+
+        reader = Mock(side_effect=read_access)
+        self.recipient(WITHHELD, None, read_access=reader)
+        reader.assert_called_once_with()
+        self.assertEqual(self.history, [charge, Trial(charge.proposal, "supported")])
+        completion = self.history[1]
+        self.assertEqual(assess(PROJECT, charge.proposal, self.history).status, "equivalent")
+
+        renewed = replace(self.access, observed_at=11)
+        self.recipient(RELEASED, renewed, tick=11)
+        self.recipient(WITHHELD, renewed, tick=12)
+        self.recipient(WITHHELD, replace(renewed, observed_at=12, destination="Atlas"), tick=12)
+        self.assertEqual(self.history, [charge, completion])
+        self.assertIs(self.history[1], completion)
+        self.assertEqual(self.fixture.read_bytes(), note)
+
+    def test_only_current_matching_grant_can_release(self):
+        self.interrupt()
+        for change in (dict(recipient="other"), dict(approval_id="other"),
+                       dict(readable=SOURCES[:-1]), dict(expires_at=10),
+                       dict(observed_at=9), dict(policy=None)):
+            with self.subTest(change=change):
+                self.recipient(WITHHELD, replace(self.access, **change))
+        self.recipient(WITHHELD, None)
+        for name, error in (("read_access", TimeoutError), ("read_access", RuntimeError),
+                            ("clock", ValueError), ("clock", TypeError)):
+            with self.subTest(callback=name, error=error):
+                failed = Mock(side_effect=error("private diagnostic"))
+                self.recipient(WITHHELD, self.access, **{name: failed})
+                failed.assert_called_once_with()
+        self.recipient(WITHHELD, self.access, clock=None)
+        self.recipient(WITHHELD, replace(self.access, observed_at=15, expires_at=16), tick=15)
+        original = self.receipt.original
+        other = replace(original, proposal=replace(original.proposal, fixture_revision="other"))
+        self.recipient(WITHHELD, self.access, receipt=replace(self.receipt, original=other))
+        self.assertEqual([t.outcome for t in self.history], ["outage", "supported"])
+
+    def test_missing_evidence_cannot_release_even_after_a_verified_negative(self):
+        self.interrupt(executor.READ_FIRST)
+        self.recipient(WITHHELD, self.access, receipt=None)
+        self.recipient(WITHHELD, self.access, report=None)
+        self.recipient(WITHHELD, self.access, current=SOURCES[:-1])
+        self.assertEqual([t.outcome for t in self.history], ["outage"])
+        self.recipient(RELEASED, self.access)
+        self.assertEqual([t.outcome for t in self.history], ["outage", "refuted"])
+        self.fixture.unlink()
+        self.recipient(WITHHELD, self.access)
+        self.assertEqual([t.outcome for t in self.history], ["outage", "refuted"])
 
 
 class RecoveryTests(unittest.TestCase):
