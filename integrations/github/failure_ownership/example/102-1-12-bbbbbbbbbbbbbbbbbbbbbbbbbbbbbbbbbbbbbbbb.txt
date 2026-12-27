@@ -1,0 +1,5 @@
+2025-01-01T08:00:05.000Z 1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search
+2025-01-01T08:00:05.000Z     Error: expect(locator).toBeVisible() failed
+2025-01-01T08:00:05.000Z     Locator: getByRole('button', { name: 'Back' })
+2025-01-01T08:00:05.000Z     Expected: visible
+2025-01-01T08:00:05.000Z     at tests/home.spec.ts:24:9
