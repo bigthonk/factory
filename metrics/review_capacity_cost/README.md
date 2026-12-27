@@ -59,8 +59,9 @@ fetch data, schedule work, approve changes or call a provider.
    the contiguous prefix through that minute. Stop before the first gap.
    A completion without a matching start cannot establish the wait.
 3. Pin `base` to the base tip at readiness. For each attempt supply
-   `changes` on that repository and target branch with the minute and new
-   base tip, `[]` for no changes or null for incomplete history. Use one
+   `changes` on that repository and target branch through the full horizon,
+   even if review observations end early. Give each minute and new base
+   tip, `[]` for no changes or null for incomplete history. Use one
    immutable head throughout. Start a separate attempt if the head moves.
    A distinct tip other than the original counts once, strictly after
    readiness and before first start, or through the last observed minute
@@ -74,21 +75,26 @@ fetch data, schedule work, approve changes or call a provider.
    missing endpoints. Use executed jobs only. Include all relevant pages
    and attempts through the horizon. Set `complete` to false for gaps or
    unresolved bindings and omit ambiguous jobs. Use null for unavailable
-   checks. Conflicting job IDs or reuse across attempts in a repository
+   checks. A job on another head is excluded and marks coverage partial.
+   Conflicting job IDs or reuse across attempts in a repository
    reject the input. These additions are local to this report.
 
 ## Accounting and limits
 
 - `observed` is the denominator for each sum or build count. Null means
   unavailable. A partial positive wait proves the build waited but cannot
-  establish its final status. First-review sums cover only observed starts.
+  establish its final status. A prefix ending at readiness without a start
+  before the horizon measures no interval and stays null. First-review
+  sums cover only observed starts.
   Review waits use half-open intervals grouped by provider and route for
   each union. Reported minutes include observed prefixes only. Time after
   refusal describes the queue and cannot establish outage duration or
   causation. There is no conversion to tokens or billed cost.
 - `predicted_exposure` counts builds with a new base during the observed
-  wait, assuming validation may be base-sensitive. A partial wait without
-  a known change leaves exposure unknown. A change alone proves no rerun.
+  wait, assuming validation may be base-sensitive. Even for a partial
+  wait, complete base history can rule out exposure. If a new tip appears
+  only after the review log cuts off, exposure stays unknown. A change
+  alone proves no rerun.
 - `measured` pairs a job finished by readiness on the original base with
   the first execution of the same workflow and name on each exposed tip
   for that head, starting at or after the change and by the horizon.
@@ -96,7 +102,7 @@ fetch data, schedule work, approve changes or call a provider.
   jobs add nothing. A start proves execution even without a finish.
   Inspect `reruns` for the paired IDs. The primary totals use only
   `reruns_complete` builds. Incomplete inventories, missing starts or
-  uncertain original completions, and truncated waits without a start
+  uncertain original completions, and new tips in a review log gap
   give separate partial counts when comparable evidence exists. Zero
   partial pairs cannot rule out reruns. This measures repeated validation,
   regardless of outcome. It cannot show which checks policy required or

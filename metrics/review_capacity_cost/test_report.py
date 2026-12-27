@@ -1,9 +1,14 @@
 """Synthetic offline checks for review queue accounting."""
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+from metrics.review_capacity_cost.__main__ import main
 from metrics.review_capacity_cost.report import report
+from providers.contract import strict_json
 from scheduling.refusal_replay.example import fixture
 
 
@@ -12,7 +17,7 @@ A, B, CI, PARTIAL = "demo/grove#1", "demo/orchard#1", "demo/grove#2", "demo/orch
 
 class ReviewCost(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads(Path(__file__).with_name("sample.json").read_text(encoding="utf-8"))
+        self.data = strict_json(Path(__file__).with_name("sample.json").read_text(encoding="utf-8"))
         self.builds = self.data["builds"]
         self.traces = self.data["observations"]
         self.a = self.builds[A]
@@ -94,10 +99,31 @@ class ReviewCost(unittest.TestCase):
         self.assertIsNone(row["exposed"])
         self.assertFalse(row["reruns_complete"])
         self.traces[A]["observed_through"] = 5
+        self.a["changes"].append(dict(minute=6, base="purple"))
         row = report(self.data)["builds"][A]
         self.assertTrue(row["exposed"])
         self.assertEqual(len(row["reruns"]), 1)
         self.assertFalse(row["reruns_complete"])
+
+    def test_complete_base_history_can_rule_out_exposure_on_partial_wait(self):
+        build = self.builds[PARTIAL]
+        build["checks"] = dict(complete=True, jobs=[])
+        for changes in ([], [dict(minute=4, base="amber")], [dict(minute=9, base="red")]):
+            with self.subTest(changes=changes):
+                build["changes"] = changes
+                result = report(self.data)
+                row = result["builds"][PARTIAL]
+                self.assertIs(row["exposed"], False)
+                self.assertIsNone(row["waiting_at_horizon"])
+                self.assertTrue(row["reruns_complete"])
+                self.assertEqual(result["summary"]["predicted_exposure"], dict(observed=4, builds=2))
+
+    def test_log_ending_at_readiness_does_not_measure_a_wait(self):
+        self.traces[PARTIAL]["observed_through"] = 5
+        result = report(self.data)
+        self.assertIsNone(result["builds"][PARTIAL]["wait_minutes"])
+        self.assertEqual(result["summary"]["observed_build_wait"], dict(observed=3, minutes=14))
+        self.assertEqual(result["summary"]["waited"], dict(observed=3, builds=2))
 
     def test_missing_receipts_do_not_establish_zero(self):
         self.builds[B]["checks"] = None
@@ -120,6 +146,23 @@ class ReviewCost(unittest.TestCase):
         row = report(self.data)["builds"][A]
         self.assertEqual(row["observed_changes"], {"blue": 5})
         self.assertEqual(row["reruns"], [])
+        self.assertFalse(row["reruns_complete"])
+
+    def test_cli_distinguishes_failures_without_echoing_input(self):
+        self.jobs[-1]["started"] = 7
+        for source, category in ((OSError("private"), "cannot read"),
+                                 ('{"private":1,"private":2}', "invalid JSON"),
+                                 (json.dumps(self.data), "conflicting job receipts"),
+                                 ('{"private":1}', "invalid fields or timing")):
+            output = StringIO()
+            with self.subTest(category=category), patch("sys.argv", ["report"]), redirect_stderr(output):
+                with patch.object(Path, "read_text", return_value=source,
+                                  side_effect=source if isinstance(source, Exception) else None):
+                    with self.assertRaises(SystemExit) as error:
+                        main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(category, output.getvalue())
+                self.assertNotIn("private", output.getvalue())
 
     def test_multiple_tips_and_retries_count_once_per_check_and_tip(self):
         self.a["changes"] += [dict(minute=5, base="blue"), dict(minute=6, base="purple")]

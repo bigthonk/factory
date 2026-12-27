@@ -7,6 +7,10 @@ from providers.contract import PROVIDERS
 from scheduling.reviewer_reserve.snapshot import rows
 
 
+class ReceiptConflict(ValueError):
+    """The same repository and job ID have incompatible bindings."""
+
+
 def _minute(value, low, high):
     if integer(value, "minute", low) > high:
         raise ValueError("outside observation window")
@@ -57,7 +61,8 @@ def _service(build, trace, through):
         if kind == "completed":
             raise ValueError("missing review start")
     if reviewer is not None and result["first_start"] is None:
-        result["wait_minutes"] = end - ready
+        if end > ready or end == through:
+            result["wait_minutes"] = end - ready
         if end == through:
             result["waiting_at_horizon"] = True
     return result
@@ -67,19 +72,24 @@ def _changes(build, service, through):
     """Only new base tips reached while this build was waiting qualify."""
     original = label(build["base"])
     changes = build["changes"]
-    if changes is None or service["wait_minutes"] is None:
-        return None
     ready = service["ready"]
+    if changes is None or ready is None or build["reviewer"] is None:
+        return None, False
     start = service["first_start"]
     tips = {}
+    uncertain = set()
     for change in rows(changes):
         fields(change, "change", ("minute", "base"))
         minute = _minute(change["minute"], 0, through)
         base = label(change["base"])
-        if (ready < minute <= service["observed_through"]
-                and (start is None or minute < start) and base != original):
+        if minute <= ready or base == original or (start is not None and minute >= start):
+            continue
+        if minute > service["observed_through"]:
+            uncertain.add(base)
+        else:
             tips[base] = min(minute, tips.get(base, minute))
-    return tips
+    # A missing service tail matters only if a new tip could fall within it.
+    return tips, uncertain.issubset(tips)
 
 
 def _jobs(build, issue, seen, through):
@@ -105,10 +115,8 @@ def _jobs(build, issue, seen, through):
         if job["completed"] is not None:
             _minute(job["completed"], started or 0, through)
         if seen.setdefault(key, (issue, job)) != (issue, job):
-            raise ValueError("conflicting receipt")
-        if job["head_sha"] != build["head_sha"]:
-            continue
-        if started is None:
+            raise ReceiptConflict("conflicting receipt")
+        if job["head_sha"] != build["head_sha"] or started is None:
             complete = False
         else:
             jobs[key] = job
@@ -116,9 +124,8 @@ def _jobs(build, issue, seen, through):
 
 
 def _validation(build, service, jobs, complete, through):
-    tips = _changes(build, service, through)
-    known_wait = service["waiting_at_horizon"] is not None
-    exposed = None if tips is None or (not tips and not known_wait) else bool(tips)
+    tips, all_tips_known = _changes(build, service, through)
+    exposed = bool(tips) if tips or all_tips_known else None
     result = dict(exposed=exposed, observed_changes=tips, reruns=None, reruns_complete=False)
     if tips is None or build["checks"] is None:
         return result
@@ -140,7 +147,7 @@ def _validation(build, service, jobs, complete, through):
               and (base, check) not in counted):
             counted.add((base, check))
             repeats.append(dict(original=original[check], repeated=job["id"], base=base))
-    result.update(reruns=repeats, reruns_complete=complete and known_wait)
+    result.update(reruns=repeats, reruns_complete=complete and all_tips_known)
     return result
 
 
@@ -197,8 +204,7 @@ def report(data):
     summary = dict(
         completed=len(builds),
         waiting_at_horizon=_count(r["waiting_at_horizon"] for r in cohort),
-        waited=_count(bool(r["wait_minutes"]) for r in cohort
-                      if r["wait_minutes"] or r["waiting_at_horizon"] is not None),
+        waited=_count(r["wait_minutes"] > 0 for r in cohort if r["wait_minutes"] is not None),
         first_review_from_completion=_sum(r["from_completion"] for r in cohort),
         first_review_from_ready=_sum(r["wait_minutes"] for r in cohort if r["first_start"] is not None),
         observed_build_wait=_sum(r["wait_minutes"] for r in cohort),
