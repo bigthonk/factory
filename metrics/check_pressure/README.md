@@ -150,8 +150,8 @@ to this replay and leave the shared format unchanged.
   queued jobs, with no protected work or retained consumers depending on it.
   Use false for protected runs. Leave unknown policy absent.
 * For **all queued jobs**, including competitors and replacement builds, give
-  `needs`, a complete list of direct
-  prerequisite job IDs within that attempt. Use `[]` only for known independent
+  `needs`, a complete list of direct prerequisite job IDs within that attempt.
+  Use `[]` only for known independent
   jobs. Omit it for unknown dependencies or unsupported external constraints.
   Keep `created_at` and all measured timestamps unchanged.
 
@@ -161,28 +161,29 @@ Only first-attempt, non-PR `push` runs on `refs/heads/main` can supersede
 one another. The earliest strictly later request with a different SHA in the
 same repository and workflow sets the cutoff. Only explicitly cancellable
 completed successes or failures qualify for removal. Runs with retries in the
-window or any cancellation are excluded from removal. `reductions` counts only actual
-execution after the cutoff, assuming immediate cancellation.
+window or any cancellation are excluded from removal. `reductions` counts
+only actual execution after the cutoff, assuming immediate cancellation.
 
 All queued work outside the cut runs competes for released slots, including
 replacement builds and optional jobs. Cancelled jobs and explicitly cancelled
 attempts keep their measured intervals. Readiness is the later of job creation
-and the last **observed** prerequisite finish. In readiness order (ties by
+and the last **replayed** prerequisite finish. A prerequisite that advances
+can put its successor ahead of other waiting jobs. In readiness order (ties by
 observed start, repository and job ID), the replay advances each eligible job
 at most once, preserving duration. See `advances` for both intervals.
-Only continuously available time
-released in that exact pool can cover an earlier start. Moving a job returns
+Only continuously available time released in that exact pool can cover an
+earlier start. Moving a job returns
 its old reservation, so concurrent use never exceeds observation at any
-instant. This scenario uses neither already idle slots nor earlier dependency
-finishes. It does not guarantee a minimum benefit. Changing priorities, shared runners, cancellation latency, and
-unobserved work can invalidate the estimate.
+instant. This scenario ignores already idle slots and never moves a job before
+creation. It does not guarantee a minimum benefit. Changing priorities, shared
+runners, cancellation latency and unobserved work can invalidate the estimate.
 
 `observed_known_runner_minutes` sums measured occupancy, possibly partial.
 Incomplete inventory, unknown runner intervals, missing pool or supersession
 evidence, and capacity contradictions suppress scenario totals and wait
 estimates. Inspect `warnings` and `unmodelled` for reasons and job IDs.
-Missing dependencies for a competing job freeze the affected pool and leave
-wait savings null for heads queued there.
+Missing dependencies for a competing job freeze the affected pool and any
+dependent replay pools, leaving wait savings null for heads queued there.
 Missing policy or unresolved checks also leave PR savings unknown. A numeric
 zero is a modelled result. `wait_saved_s` compares the last required finishes
 for one head. Per-check queue seconds include dependency waits. Do not sum

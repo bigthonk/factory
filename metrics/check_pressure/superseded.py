@@ -4,6 +4,8 @@ import argparse
 import json
 from collections import Counter, defaultdict
 from datetime import datetime
+from graphlib import TopologicalSorter
+from heapq import heappop, heappush
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -108,20 +110,20 @@ def earliest(job, ready, released):
     return candidate if free > 0 else job.start
 
 
-def dependency_floor(job, needs, jobs):
+def dependencies(job, needs, jobs):
     ids = needs[job.key]
     if ids is None:
         return None
     if not isinstance(ids, list):
         raise ExportError("expected a job dependency array")
-    ready = job.created
+    parents = set()
     for jid in ids:
         parent = jobs.get((job.repository, number(jid)))
         if (not parent or parent is job or attempt(parent) != attempt(job)
                 or parent.end is None or parent.end > job.start):
             return None
-        ready = max(ready, parent.end)
-    return ready
+        parents.add(parent.key)
+    return parents
 
 
 def observed_seconds(jobs, attempts, pools, warnings, exclude):
@@ -154,23 +156,44 @@ def observed_seconds(jobs, attempts, pools, warnings, exclude):
 def advance_queue(jobs, needs, released, fixed, exclude):
     """Competing work gets the same access to released capacity as PRs."""
     unknown = set()
-    movable = []
+    parents = {}
+    downstream = defaultdict(set)
     for job in jobs.values():
         if (job.pool not in released or not job.runner_s or not job.queue_s
                 or job.result == "cancelled" or attempt(job) in fixed):
             continue
-        ready = dependency_floor(job, needs, jobs)
-        if ready is None:
+        prerequisites = dependencies(job, needs, jobs)
+        if prerequisites is None:
             exclude(job, "missing or inconsistent dependencies")
             unknown.add(job.pool)
         else:
-            movable.append((ready, job.start, job.key))
+            parents[job.key] = prerequisites
+            for key in prerequisites:
+                downstream[jobs[key].pool].add(job.pool)
+
+    # A missing schedule in one pool can change readiness in another.
+    pending = list(unknown)
+    while pending:
+        for pool in downstream[pending.pop()] - unknown:
+            unknown.add(pool)
+            pending.append(pool)
+
+    # Positive durations and validated observed order rule out dependency cycles.
+    # Only enqueue a child when its parents' replay finishes are known.
+    order = TopologicalSorter({key: deps & parents.keys() for key, deps in parents.items()})
+    order.prepare()
+    queue = []
 
     # Each move returns the original reservation and consumes the new one.
     # Nonnegative released capacity keeps replay concurrency <= observed at all times.
     finishes = {key: job.end for key, job in jobs.items()}
     advances = []
-    for ready, _, key in sorted(movable):
+    while order.is_active():
+        for key in order.get_ready():
+            ready = max([jobs[key].created] + [finishes[p] for p in parents[key]])
+            heappush(queue, (ready, jobs[key].start, key))
+        ready, _, key = heappop(queue)
+        order.done(key)
         job = jobs[key]
         if job.pool in unknown:
             continue
@@ -246,11 +269,14 @@ def report(data, config):
     freed = sum(r["freed_s"] for r in reductions)
     fixed = set(cuts) | {key for key, run in attempts.items() if run.conclusion == "cancelled"}
     finishes, unknown, advances = advance_queue(jobs, needs, released, fixed, exclude)
-    summaries = replay_heads(heads, jobs, finishes, unknown, not warnings)
+    complete = not warnings
+    summaries = replay_heads(heads, jobs, finishes, unknown, complete)
+    if unknown:
+        warnings.add("incomplete dependencies in replay pools")
     return dict(warnings=sorted(warnings), unmodelled=unmodelled,
                 observed_known_runner_minutes=None if observed is None else observed / 60,
-                replay_runner_minutes=None if warnings else (observed - freed) / 60,
-                potentially_freed_runner_minutes=None if warnings else freed / 60,
+                replay_runner_minutes=(observed - freed) / 60 if complete else None,
+                potentially_freed_runner_minutes=freed / 60 if complete else None,
                 reductions=reductions, advances=advances, heads=summaries)
 
 

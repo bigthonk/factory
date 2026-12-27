@@ -53,13 +53,43 @@ class SupersededTests(unittest.TestCase):
         # Lint blocks the PR until 6 even though a slot opens at 4.
         self.assertEqual(self.analyze()["heads"][0]["wait_saved_s"], 240)
 
+    def test_advanced_parent_changes_competitor_readiness(self):
+        page = self.new["pages"][0]
+        page["total_count"] += 1
+        page["jobs"].append(dict(self.jobs[5], id=7, name="prepare", completed_at=minute(9)))
+        self.jobs[5].update(needs=[7], started_at=minute(10), completed_at=minute(14))
+        result = self.analyze()
+        # Preparation moves to 4–5. The replacement now wins the slot at 5.
+        # At 8 the topic job ends and preparation's old slot is also free.
+        self.assertEqual([(move["id"], move["replay_start"][11:16], move["replay_end"][11:16])
+                          for move in result["advances"]],
+                         [(7, "00:04", "00:05"), (5, "00:05", "00:09"), (4, "00:08", "00:12")])
+        self.assertEqual(result["heads"][0]["wait_saved_s"], 120)
+
     def test_missing_competitor_dependencies_suppress_affected_wait_only(self):
         del self.jobs[5]["needs"]
         result = self.analyze()
         self.assertEqual(result["unmodelled"][0]["id"], 5)
+        self.assertIn("incomplete dependencies in replay pools", result["warnings"])
         self.assertEqual(result["potentially_freed_runner_minutes"], 6)
         self.assertIsNone(result["heads"][0]["wait_saved_s"])
         self.assertEqual(result["heads"][1]["wait_saved_s"], 0)
+
+    def test_dependency_across_two_pools_with_released_time(self):
+        page = self.old["pages"][0]
+        page["total_count"] += 1
+        page["jobs"].append(dict(self.jobs[1], id=7, name="docs", labels=["general"],
+                                 completed_at=minute(8)))
+        self.config["pools"][1]["slots"] = 2
+        self.jobs[3].update(started_at=minute(5), completed_at=minute(9))
+        self.jobs[6].update(started_at=minute(8), completed_at=minute(13))
+        # Lint shifts to 4–8 on general. Build can then use native at 8.
+        self.assertEqual(self.analyze()["heads"][0]["wait_saved_s"], 120)
+        del self.jobs[3]["needs"]
+        result = self.analyze()
+        self.assertIsNone(result["heads"][0]["wait_saved_s"])
+        self.assertIsNone(result["heads"][1]["wait_saved_s"])
+        self.assertEqual(result["advances"], [])
 
     def test_same_pool_queue_improvement_can_leave_last_gate_unchanged(self):
         self.jobs[4]["needs"] = []
