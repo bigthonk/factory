@@ -25,7 +25,8 @@ def _format_text(report: Dict[str, Any]) -> str:
     lines.append(
         f"Process scan: {ps['status']} (scope={ps['scope']}, "
         f"inspected={ps['inspected_process_count']}, "
-        f"other_uid_uninspected={ps['other_uid_uninspected_count']})"
+        f"other_uid_uninspected={ps['other_uid_uninspected_count']}, "
+        f"kernel_threads_partial={ps['kernel_thread_partial_count']})"
     )
     lines.append("")
 

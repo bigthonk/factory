@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Dict, Iterable, Set, Tuple
 
@@ -962,6 +964,63 @@ class WorktreeInventoryTests(unittest.TestCase):
             self.assertEqual(compiler.returncode, 0)
             self.assertGreater((wt / "build/live.o").stat().st_size, 0)
 
+    def test_cli_uses_real_process_files_with_controlled_pid_list(self):
+        """Use actual Linux descriptors/maps for both the positive and negative CLI case."""
+        from workers.worktree_inventory.__main__ import main
+        wt, leases = self._clean_fixture()
+        artifact = wt / "build/app.o"
+
+        def run_cli():
+            output = io.StringIO()
+            # Only PID enumeration is controlled. A restricted system may also
+            # list unrelated users whose descriptors are inaccessible.
+            with patch("workers.worktree_inventory.proc_inspect._process_ids",
+                       return_value=[str(os.getpid())]), redirect_stdout(output):
+                rc = main(["--worktree", str(wt), "--lease-export", str(leases),
+                           "--base-ref", "origin/main", "--json"])
+            self.assertEqual(rc, 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["process_scan"]["status"], "observed_all")
+            self.assertEqual(report["process_scan"]["inspected_process_count"], 1)
+            return report["worktrees"][0]
+
+        clean = run_cli()
+        self.assertEqual(clean["reclaim_estimate"]["status"], "reclaim_estimate_eligible")
+        self.assertEqual(clean["reclaim_estimate"]["reclaim_estimate_bytes"],
+                         artifact.stat().st_blocks * 512)
+        with artifact.open("rb"):
+            live = run_cli()
+        self.assertIn("open_fd", live["process_references"]["reference_kinds"])
+        self.assertEqual(live["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+
+    def test_git_lookup_ignores_executable_in_checkout(self):
+        wt, leases = self._clean_fixture()
+        fake_git = wt / "git"
+        fake_git.write_text("#!/bin/sh\ntouch unexpected-execution\nexit 1\n")
+        fake_git.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(wt)}), patch.object(os, "defpath", ":/bin"):
+            entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertFalse((wt / "unexpected-execution").exists())
+        self.assertEqual(entry["git"]["status"], "ok")
+        self.assertIn("git", entry["git"]["dirty_paths_sample"])
+
+    def test_linked_branch_history_and_case_insensitive_artifact_suffix(self):
+        wt, leases = self._clean_fixture()
+        artifact = wt / "build/app.o"
+        artifact.rename(wt / "build/app.O")
+        entry = self._inventory([wt], lease_exports=[leases], build_suffixes=[".O"])["worktrees"][0]
+        self.assertGreater(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+        linked = self.root / "linked"
+        _git(wt, self.home, "worktree", "add", "-b", "linked", str(linked), "main")
+        _git(wt, self.home, "commit", "--allow-empty", "-m", "local work")
+        _write_bytes(linked / "build/app.o", 4096)
+        leases = self._write_json_leases("linked.json", {
+            "leases": [{"worktree": str(linked), "state": "completed"}]
+        })
+        entry = self._inventory([linked], lease_exports=[leases])["worktrees"][0]
+        self.assertEqual(entry["git"]["other_local_branches_unpushed"], ["main"])
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+
     def test_absent_kernel_thread_links_are_distinct_from_denied_access(self):
         wt, leases = self._clean_fixture()
         pid = self.proc / "2"
@@ -976,6 +1035,34 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.assertIn("open_fd", entry["process_references"]["reference_kinds"])
         self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
         (pid / "fd/4").unlink()
+        # Simulate kernel-only inaccessible descriptor and maps paths.
+        from workers.worktree_inventory import proc_inspect
+        original_open = proc_inspect.open_directory
+        original_file = proc_inspect.open_path_nofollow
+
+        def denied_dir(path):
+            if path == str(pid / "fd"):
+                raise PermissionError()
+            return original_open(path)
+
+        def denied_maps(path, **kwargs):
+            if path == str(pid / "maps"):
+                raise PermissionError()
+            return original_file(path, **kwargs)
+
+        with patch.object(proc_inspect, "open_directory", side_effect=denied_dir), \
+                patch.object(proc_inspect, "open_path_nofollow", side_effect=denied_maps):
+            result = self._inventory([wt], lease_exports=[leases])
+            self.assertEqual(result["process_scan"]["kernel_thread_partial_count"], 1)
+            self.assertGreater(result["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+            (pid / "stat").write_text("2 (ordinary) S 0 0 0 0 0 0")
+            (pid / "cwd").symlink_to(self.home)
+            (pid / "exe").symlink_to(self.home / "compiler")
+            result = self._inventory([wt], lease_exports=[leases])
+            self.assertEqual(result["process_scan"]["status"], "partial_visibility")
+            self.assertEqual(result["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+        (pid / "cwd").unlink()
+        (pid / "exe").unlink()
         with patch("workers.worktree_inventory.proc_inspect.os.readlink", side_effect=PermissionError):
             denied = self._inventory([wt], lease_exports=[leases])
         self.assertEqual(denied["reconciliation"]["total_reclaim_estimate_bytes"], 0)

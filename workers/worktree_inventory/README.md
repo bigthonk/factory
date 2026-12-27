@@ -16,7 +16,9 @@ python3 -m unittest discover -s workers/worktree_inventory -v
 The tests create synthetic remotes, isolated Git homes and disposable worktrees.
 They exercise a real compiler waiting on input and a simulated writer with an
 open file outside its working directory. Tests requiring complete process
-visibility use a synthetic process tree. A separate check compares the
+visibility use a synthetic process tree or a controlled PID list with real
+Linux process files. The CLI also runs against the full visible process table.
+A separate check compares the
 inventory against an independent count of allocated blocks.
 
 ## Observe an existing workflow
@@ -31,6 +33,11 @@ python3 -B -m workers.worktree_inventory \
   --worktree "$WORKTREE" --lease-export "$LEASE_ROOT/leases.sqlite" \
   --base-ref origin/main --json
 ```
+
+Expect a **zero estimate** when access controls hide any visible user process's
+descriptors or maps. On a shared or restricted host this is common, even for a
+clean, landed branch. The report still provides attribution and ownership.
+Keep the existing access boundaries.
 
 Repeat either path option for multiple inputs. Omit `--json` for a text
 summary. The CLI prints the report and exits 1 for inaccessible roots,
@@ -62,7 +69,7 @@ for manual review. No issue status or heartbeat alone makes a path eligible.
 | --- | --- | --- |
 | Lease | Explicit `completed`, `cancelled` or `released` history | Active or expired lease, missing export or record, conflicting data, unresolved alias, export changing during the scan |
 | Git | Clean index and checkout, landed HEAD and no observed unpushed commits | Local changes, stash, locks, main checkout hosting linked worktrees, missing remote evidence, unsupported Git layout |
-| Processes | `none_observed` across all visible processes | Active reference, unreadable PID or descriptor, partial visibility, unavailable or skipped scan |
+| Processes | `none_observed` across visible userspace processes | Active reference, unreadable PID or descriptor, partial visibility, unavailable or skipped scan |
 | Files | Complete traversal with no unknown inodes or observed mutations | Unknown files including zero-byte drafts, nested mounts or repositories, symlinks and special files |
 
 A missing owner observation has `has_active_owner: null`. An explicit inactive
@@ -114,9 +121,12 @@ totals satisfy these identities for a stable, fully readable snapshot.
   Hidden processes, other namespaces and path aliases may be invisible.
   For a missing working directory or executable, the observer checks the
   kernel-thread flag and single-threaded zombie state in the PID stat record.
-  Missing links are expected in those two cases. Permission failures still
-  block estimates, including on restricted single-user hosts.
-- Git is looked up on the system default search path plus `/usr/local/bin`.
+  Missing links are expected in those two cases. Only positively identified
+  kernel threads are outside the userspace scan. Their readable references
+  remain exclusions, and incomplete kernel observations are counted separately
+  as kernel_thread_partial_count. Inaccessible userspace processes and tasks
+  whose kind cannot be established still block estimates on any read failure.
+- Git is resolved by absolute path in /usr/bin, /bin and `/usr/local/bin`.
   A warning from a successful Git query is treated as uncertain because Git
   can warn and omit unreadable entries while exiting successfully.
 - The observer rechecks all entries and lease exports. Filesystem, Git and

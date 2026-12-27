@@ -138,7 +138,7 @@ def _is_recognized_build_output(
 ) -> bool:
     return (
         _is_recognized_build_dir_path(os.path.dirname(relpath), build_dir_names)
-        and any(relpath.endswith(suffix) for suffix in build_suffixes)
+        and any(suffix and relpath.lower().endswith(suffix) for suffix in build_suffixes)
     )
 
 

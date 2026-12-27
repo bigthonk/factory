@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .path_safety import open_directory, open_path_nofollow, read_file_nofollow
 
+SYSTEM_PATH = "/usr/bin:/bin:/usr/local/bin"
 MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024  # 16 MiB bounded output
 GIT_TIMEOUT_SECONDS = 15
 MAX_UNPUSHED_COMMITS_REPORTED = 20
@@ -67,9 +69,17 @@ class GitObservation:
         }
 
 
+def _git_binary() -> str:
+    # Resolve before setting cwd and never search the checkout or inherited PATH.
+    binary = shutil.which("git", path=SYSTEM_PATH)
+    if not binary or not os.path.isabs(binary):
+        raise ValueError("system Git is unavailable")
+    return binary
+
+
 def _git_env() -> Dict[str, str]:
     return {
-        "PATH": os.defpath + os.pathsep + "/usr/local/bin",
+        "PATH": SYSTEM_PATH,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_ALLOW_PROTOCOL": "",
@@ -90,7 +100,7 @@ def _run_git(
     allow_nonzero: bool = False,
 ) -> Tuple[int, bytes]:
     cmd = [
-        "git",
+        _git_binary(),
         f"--git-dir={git_dir}",
         f"--work-tree={worktree}",
         "-c",
@@ -215,7 +225,7 @@ def _validate_config(path: str) -> None:
     # any Git operation that would trust includes, filters or external paths.
     content = read_file_nofollow(path, 1024 * 1024)
     result = subprocess.run(
-        ["git", "config", "--no-includes", "--file", "-", "--name-only", "-z", "--list"],
+        [_git_binary(), "config", "--no-includes", "--file", "-", "--name-only", "-z", "--list"],
         cwd="/", env=_git_env(), input=content, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS,
     )
@@ -514,17 +524,16 @@ def inspect_git_worktree(
                 "count": count, "reference": "refs/remotes/*", "commits": commits,
                 "truncated": truncated,
             }
-            if worktree_kind == "standalone":
-                _, branches = _run_git(worktree, git_dir, "for-each-ref",
-                                       "--format=%(refname)", "refs/heads/")
-                for local in os.fsdecode(branches).splitlines():
-                    name = local[len("refs/heads/"):]
-                    if name == branch:
-                        continue
-                    _, out = _run_git(worktree, git_dir, "rev-list", "--max-count=1",
-                                      local, "--not", "--remotes")
-                    if out:
-                        other_unpushed.append(name)
+            _, branches = _run_git(worktree, git_dir, "for-each-ref",
+                                   "--format=%(refname)", "refs/heads/")
+            for local in os.fsdecode(branches).splitlines():
+                name = local[len("refs/heads/"):]
+                if name == branch:
+                    continue
+                _, out = _run_git(worktree, git_dir, "rev-list", "--max-count=1",
+                                  local, "--not", "--remotes")
+                if out:
+                    other_unpushed.append(name)
 
         return GitObservation(
             status="ok",

@@ -47,16 +47,25 @@ def _check_pid_liveness(pid: int) -> str:
         return "uncertain"
 
 
-def _can_lack_process_links(proc_dir: str) -> bool:
-    """Recognize absent Linux cwd/exe links only for kernel threads or final zombies."""
+def _process_kind(proc_dir: str) -> str:
+    """Only a positive Linux PF_KTHREAD flag identifies a kernel thread."""
     try:
         raw = read_file_nofollow(os.path.join(proc_dir, "stat"), 8192)
         # The parenthesized comm field can itself contain spaces and parentheses.
         fields = raw.rsplit(b") ", 1)[1].split()
-        flags = int(fields[6])  # stat field 9, PF_KTHREAD
-        return bool(flags & 0x00200000) or (fields[0] == b"Z" and int(fields[17]) == 1)
+        flags = int(fields[6])  # stat field 9
+        if flags & 0x00200000:
+            return "kernel"
+        if fields[0] == b"Z" and int(fields[17]) == 1:
+            return "zombie"
     except (OSError, ValueError, IndexError):
-        return False
+        pass
+    return "userspace"
+
+
+def _process_ids(proc_root: str):
+    with open_directory(proc_root) as fd:
+        return [name for name in os.listdir(fd) if name.isdigit()]
 
 
 def inspect_process_references(
@@ -71,7 +80,8 @@ def inspect_process_references(
     Inspects all processes including the calling process, streams memory maps without
     truncation and never reads environments or command lines. Explicit lease PIDs
     are probed with os.kill(pid, 0), which checks existence without delivering a
-    signal. Unreadable processes and file descriptors fail closed.
+    signal. Unreadable userspace processes and file descriptors fail closed.
+    Observable kernel-thread matches are also retained as positive evidence.
     """
     per_wt: Dict[str, Dict[str, Any]] = {
         wt: {
@@ -108,21 +118,21 @@ def inspect_process_references(
                 "same_uid_unreadable_count": 0,
                 "other_uid_uninspected_count": 0,
                 "fd_unreadable_count": 0,
+                "kernel_thread_count": 0,
+                "kernel_thread_partial_count": 0,
             },
             "by_worktree": _finalize_per_wt(per_wt, scan_complete=False),
         }
 
     my_uid = os.getuid()
     inspected = same_uid_unreadable = other_uid_uninspected = fd_unreadable = 0
+    kernel_threads = kernel_partial = 0
     try:
-        with open_directory(proc_root) as fd:
-            entries = os.listdir(fd)
+        entries = _process_ids(proc_root)
     except (OSError, ValueError):
         entries = []
 
     for name in entries:
-        if not name.isdigit():
-            continue
         proc_dir = os.path.join(proc_root, name)
         matched = set()
 
@@ -141,9 +151,12 @@ def inspect_process_references(
 
         unreadable = False
         same_uid = False
+        process_kind = "userspace"
+        unreadable_fds = 0
         try:
             with open_directory(proc_dir) as pid_fd:
                 same_uid = os.fstat(pid_fd).st_uid == my_uid
+                process_kind = _process_kind(proc_dir)
                 missing_link = False
                 for kind in ("cwd", "exe"):
                     try:
@@ -152,7 +165,7 @@ def inspect_process_references(
                         missing_link = True
                     except OSError:
                         unreadable = True
-                if missing_link and not _can_lack_process_links(proc_dir):
+                if missing_link and process_kind == "userspace":
                     unreadable = True
                 try:
                     with open_directory(os.path.join(proc_dir, "fd")) as fd_dir:
@@ -163,7 +176,7 @@ def inspect_process_references(
                                 # A descriptor can close between listdir and readlink.
                                 if exc.errno not in (errno.ENOENT, errno.ESRCH):
                                     unreadable = True
-                                    fd_unreadable += 1
+                                    unreadable_fds += 1
                 except OSError:
                     unreadable = True
 
@@ -186,6 +199,13 @@ def inspect_process_references(
 
         for wt in matched:
             per_wt[wt]["matched_process_count"] += 1
+        # Kernel threads have no userspace process to audit. Record the
+        # visibility boundary separately, without suppressing positive matches.
+        if process_kind == "kernel":
+            kernel_threads += 1
+            kernel_partial += int(unreadable)
+            continue
+        fd_unreadable += unreadable_fds
         if unreadable:
             if same_uid:
                 same_uid_unreadable += 1
@@ -205,7 +225,7 @@ def inspect_process_references(
         scan_ok = False
     else:
         status = "observed_all"
-        scope = "all_visible_processes"
+        scope = "visible_userspace_processes"
         scan_ok = True
 
     return {
@@ -216,6 +236,8 @@ def inspect_process_references(
             "same_uid_unreadable_count": same_uid_unreadable,
             "other_uid_uninspected_count": other_uid_uninspected,
             "fd_unreadable_count": fd_unreadable,
+            "kernel_thread_count": kernel_threads,
+            "kernel_thread_partial_count": kernel_partial,
         },
         "by_worktree": _finalize_per_wt(per_wt, scan_complete=scan_ok),
     }
