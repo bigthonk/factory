@@ -16,7 +16,7 @@ def stamp(path, minute):
     os.utime(path, ns=(ns, ns))
 
 
-class Worktree(unittest.TestCase):
+class Worktree:
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -60,7 +60,7 @@ class Worktree(unittest.TestCase):
         temp.replace(self.owner)
 
 
-class ObserveTests(Worktree):
+class ObserveTests(Worktree, unittest.TestCase):
     def cli(self, minute=20, extra=(), invalid=False):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "operations.worker_progress.observe",

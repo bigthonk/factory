@@ -60,8 +60,10 @@ Use one-based roster line numbers to look up workers privately. Read the
   from stage entry. Investigate long empty stages too.
 - `missing` contains unrankable observations, including changed owners,
   missing coverage, invalid inputs, exhausted limits or unavailable readers.
-  Subsequent usable observations of the same bound workspace are flagged
-  as duplicates. Check individual reports for other gaps such as missing
+  Repeated observations of a bound workspace are flagged as duplicates.
+  Keep one per device and inode, preferring a dated event, then verified
+  empty coverage, then a running check with known job over one without.
+  Ties retain the first line. Check reports for other gaps such as missing
   heartbeats even when the progress time is known.
 - `shared_ci` lists groups of at least two lines with a fresh running
   observation matching repository, HEAD, run ID, run attempt and job ID
@@ -86,7 +88,7 @@ integers). Deadlines use elapsed monotonic time. Late observations are
 discarded. An in-flight filesystem call can linger until the command exits.
 These are collection deadlines, excluding interpreter startup, scheduling
 delays, formatting and output. Use the one-shot CLI with trusted local
-filesystems. A report exits 0 even when incomplete. An unavailable, empty
+filesystems. A report exits 0 even when incomplete. An unavailable, blank
 or oversized roster or invalid command arguments exit 2 without a report.
 
 Run the [offline tests](README.md#replay) with Git 2.28+ on the default

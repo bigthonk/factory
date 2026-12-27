@@ -250,7 +250,7 @@ def observe(workspace, owner, attempt, generation, now, common=None, *, batch_ke
     report = diagnose(row, now)
     # Only after both owner fences and the existing run, HEAD and freshness
     # checks. Keep private grouping keys out of the single-worker CLI.
-    if batch_keys and (row["evidence"] is not None or report["ci"] == "running"):
+    if batch_keys:
         report["_workspace"] = (export["workspace"]["device"], export["workspace"]["inode"])
     if batch_keys and report["ci"] == "running" and "job" in export["ci"]:
         ci = export["ci"]

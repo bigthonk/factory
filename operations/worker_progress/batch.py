@@ -18,10 +18,14 @@ class AccessLimit(Exception):
     """Do not let the observer downgrade a budget stop to partial evidence."""
 
 
+class DeadlineExpired(Exception):
+    """Unlike TimeoutError, this bypasses the observer's OSError handlers."""
+
+
 def roster(path):
     raw, _ = observe.read(path, private=True, binary=True)
     lines = raw.removesuffix(b"\n").split(b"\n")
-    if not raw or len(lines) > MAX_ENTRIES:
+    if not raw.strip() or len(lines) > MAX_ENTRIES:
         raise ValueError("invalid roster size")
     return lines
 
@@ -56,7 +60,9 @@ class Read(Thread):
                 self.result = dict(status="reader_unavailable")
 
     def check(self):
-        if not self.remaining or monotonic() >= self.deadline:
+        if monotonic() >= self.deadline:
+            raise DeadlineExpired
+        if not self.remaining:
             raise AccessLimit
         self.remaining -= 1
 
@@ -64,6 +70,8 @@ class Read(Thread):
         observe.before_access.set(self.check)
         try:
             result = self.function(*self.args)
+        except DeadlineExpired:
+            return  # finish() reports timeout for any unpublished result.
         except AccessLimit:
             result = dict(status="read_limit")
         except (ValueError, TypeError, OSError, RecursionError, OverflowError):
@@ -75,6 +83,26 @@ class Read(Thread):
         if self.ident is not None:
             self.join(max(0, self.deadline - monotonic()))
         return self.result or dict(status="timeout")
+
+
+def distinct(reports):
+    """Prefer confirmed progress coverage to a partial read of the same workspace."""
+    def coverage(report):
+        return (report.get("last_progress") is not None, report.get("evidence") == "empty",
+                report.get("ci") == "running", "_job" in report)
+
+    best = {}
+    for report in reports:
+        workspace = report.get("_workspace")
+        if workspace is not None and (
+                workspace not in best or coverage(report) > coverage(best[workspace])):
+            best[workspace] = report
+    for report in reports:
+        workspace = report.pop("_workspace", None)
+        if workspace is not None and best[workspace] is not report:
+            yield dict(status="duplicate_workspace")
+        else:
+            yield report
 
 
 def batch(path, now, entry_ms=ENTRY_MS, total_ms=TOTAL_MS):
@@ -91,16 +119,9 @@ def batch(path, now, entry_ms=ENTRY_MS, total_ms=TOTAL_MS):
              for line in lines]
     ranked, empty, missing = [], [], []
     waits, unidentified = {}, []
-    seen = set()
-    for number, read in enumerate(reads, 1):
-        report = read.finish()
-        workspace = report.pop("_workspace", None)
+    reports = [read.finish() for read in reads]
+    for number, report in enumerate(distinct(reports), 1):
         job = report.pop("_job", None)
-        if workspace is not None:
-            if workspace in seen:
-                missing.append(dict(line=number, status="duplicate_workspace"))
-                continue
-            seen.add(workspace)
         if job is not None:
             waits.setdefault(job, []).append(number)
         elif report.get("ci") == "running":

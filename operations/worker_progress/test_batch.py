@@ -6,12 +6,13 @@ import subprocess
 import sys
 from threading import Event
 from time import monotonic
+import unittest
 from unittest.mock import patch
 
 from operations.worker_progress import batch, observe, test_observe
 
 
-class BatchTests(test_observe.Worktree):
+class BatchTests(test_observe.Worktree, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.roster = self.home / "roster"
@@ -50,7 +51,7 @@ class BatchTests(test_observe.Worktree):
              "--roster", str(self.roster), "--minute", "20", *args],
             env=self.env, capture_output=True, text=True, timeout=10)
         for value in (str(self.home), self.oid, "src/output", "attempt-", "build-run",
-                      "project-one", "123456", "hidden-text", "run-1"):
+                      "project-one", "123456", "hidden-text", "run-1", '"_job"', '"_workspace"'):
             self.assertNotIn(value, proc.stdout + proc.stderr)
         self.assertEqual(proc.returncode, 2 if invalid else 0, proc.stderr)
         if invalid:
@@ -149,6 +150,17 @@ class BatchTests(test_observe.Worktree):
         self.assertEqual([r["status"] for r in result["missing"]],
                          ["unknown_snapshot", "duplicate_workspace"])
 
+    def test_duplicate_missing_coverage_does_not_hide_better_read(self):
+        incomplete = self.add(11, artifacts=None)
+        complete = self.add(15)
+        unauthorized = dict(complete)
+        del unauthorized["common"]
+        self.write(incomplete, incomplete, unauthorized, complete)
+        result = self.cli()
+        self.assertEqual([r["line"] for r in result["ranked"]], [4])
+        self.assertEqual([r["status"] for r in result["missing"]],
+                         ["unknown_progress", "duplicate_workspace", "duplicate_workspace"])
+
     def test_bad_records_do_not_hide_neighbors(self):
         good = self.add(19)
         bad = self.add(4, task="hidden-text")
@@ -171,7 +183,7 @@ class BatchTests(test_observe.Worktree):
         self.roster.chmod(0o644)
         self.cli(invalid=True)
         self.roster.chmod(0o600)
-        for data in (b"", b"{}" * 33000, b"{}\n" * 33):
+        for data in (b"", b"\n", b"{}" * 33000, b"{}\n" * 33):
             self.roster.write_bytes(data)
             self.cli(invalid=True)
 
@@ -182,6 +194,19 @@ class BatchTests(test_observe.Worktree):
         self.assertLess(stat.call_count, 256)
         self.assertEqual(result["missing"], [dict(line=1, status="read_limit")])
         self.assertEqual(result["ranked"][0]["last_progress"], 4)
+
+    def test_deadline_between_accesses_is_not_a_read_limit(self):
+        def cross_deadline():
+            observe.before_access.get()()
+            clock.return_value = 10
+            observe.before_access.get()()
+
+        with patch.object(batch, "monotonic", return_value=0) as clock:
+            read = batch.Read(10, cross_deadline)
+            read.join(2)
+            self.assertFalse(read.is_alive())
+            self.assertEqual(read.remaining, batch.MAX_ACCESSES - 1)
+            self.assertEqual(read.finish(), dict(status="timeout"))
 
     def test_entry_and_total_deadlines_preserve_healthy_peer(self):
         slow, good = self.add(12), self.add(17)
