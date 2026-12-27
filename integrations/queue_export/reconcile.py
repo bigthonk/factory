@@ -438,9 +438,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         specs_by_key, spec_ambiguous, valid_specs,
     )
 
-    # Collect all known attempts. An expired assignment with no receipt records can only be
-    # omitted when specs, launches, and entries all verify absence at or after both the
-    # assignments snapshot minute and the lease expiry minute.
+    # Collect all known attempts and compute expiry cutoffs for EVERY expired assignment.
+    # An expired assignment with no receipt records can only be omitted when specs, launches,
+    # and entries all verify absence at or after max(assignments.observed, lease expires).
     attempt_keys = (
         set(active_assignments)
         | set(specs_by_key)
@@ -449,15 +449,17 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     )
     expired_cutoffs = {}
     omitted_expired = False
+    assign_obs = observed.get("assignments")
     for key, rows in expired_assignments.items():
+        if assign_obs is not None and not problems.get("assignments"):
+            expired_cutoffs[key] = max(assign_obs, *(r["expires"] for r in rows))
         if key in attempt_keys or key in trusted_explicit_replacements:
             attempt_keys.add(key)
             continue
-        assign_obs = observed.get("assignments")
-        cutoff = max([*(r["expires"] for r in rows), *([assign_obs] if assign_obs is not None else [])])
-        expired_cutoffs[key] = cutoff
+        cutoff = expired_cutoffs.get(key)
         verified_empty = (
-            not problems.get("assignments")
+            cutoff is not None
+            and not problems.get("assignments")
             and all(
                 _can_trust_absence(feed, observed, problems, after_feed="assignments", min_minute=cutoff)
                 for feed in ("specs", "launches", "entries")
@@ -472,40 +474,54 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     for issue, attempt in sorted(attempt_keys):
         attempts_by_issue[issue].append(attempt)
 
-    # Determine replacements per (issue, attempt): valid explicit edges first, then acyclic implicit edges.
+    # Determine replacements per (issue, attempt):
+    # 1. Authoritative explicit `replaces` edges from valid specs.
+    # 2. Implicit succession ONLY when an inactive attempt is superseded by a currently
+    #    active lease in a valid assignments snapshot (never from Spec.rendered_at alone).
     replaced_map = {}
+    explicit_replaced_keys = set()
     for issue, attempt_list in attempts_by_issue.items():
         for attempt in attempt_list:
             key = (issue, attempt)
             explicit = sorted(trusted_explicit_replacements.get(key, ()))
             if explicit:
                 replaced_map[key] = explicit[-1]
+                explicit_replaced_keys.add(key)
 
-    for issue, attempt_list in attempts_by_issue.items():
-        for attempt in attempt_list:
-            key = (issue, attempt)
-            if key in replaced_map or key in active_assignments:
-                continue
-            my_spec = valid_specs.get(key)
-            my_rendered = None if my_spec is None else my_spec.rendered_at
-            candidates = []
-            for other in attempt_list:
-                if other == attempt:
+    if not problems.get("assignments"):
+        for issue, attempt_list in attempts_by_issue.items():
+            for attempt in attempt_list:
+                key = (issue, attempt)
+                if key in replaced_map or key in active_assignments:
                     continue
-                other_key = (issue, other)
-                other_spec = valid_specs.get(other_key)
-                other_rendered = None if other_spec is None else other_spec.rendered_at
-                if my_rendered is not None and other_rendered is not None:
-                    if other_rendered <= my_rendered:
-                        continue
-                elif other_key not in active_assignments:
-                    continue
-                if _creates_replacement_cycle(replaced_map, issue, attempt, other):
-                    continue
-                candidates.append((other_rendered if other_rendered is not None else -1, other))
-            if candidates:
-                candidates.sort()
-                replaced_map[key] = candidates[-1][1]
+                candidates = [
+                    other for other in attempt_list
+                    if other != attempt
+                    and (issue, other) in active_assignments
+                    and not _creates_replacement_cycle(replaced_map, issue, attempt, other)
+                ]
+                if candidates:
+                    replaced_map[key] = candidates[-1]
+
+    # Index all non-future launch IDs per attempt so collision checks are order-independent
+    # even when launch or entry records are ambiguous.
+    all_launch_ids_by_key = defaultdict(set)
+    if not launches_future:
+        for row in r_data["launches"]:
+            if row.launch_id is not None:
+                all_launch_ids_by_key[(row.issue, row.attempt)].add(row.launch_id)
+    if not entries_future:
+        for row in r_data["entries"]:
+            if row.launch_id is not None:
+                all_launch_ids_by_key[(row.issue, row.attempt)].add(row.launch_id)
+
+    prs_future = "future" in problems.get("prs", ())
+    prs_absence_verified = not problems.get("prs")
+
+    def _has_open_pr(issue):
+        if not prs_future and issue in open_pr_issues:
+            return True
+        return False if prs_absence_verified else None
 
     # Classify each attempt and decide whether it preserves a hold.
     attempt_rows = []
@@ -560,16 +576,12 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             reasons.append("ambiguous_launch")
         elif launch_row is not None:
             launch_id = launch_row.launch_id
-        elif entry_row is not None and entry_row.launch_id is not None:
+        elif entry_row is not None and key not in entry_ambiguous and entry_row.launch_id is not None:
             launch_id = entry_row.launch_id
 
-        launch_collision = False
-        for candidate_id in {
-            None if launch_row is None else launch_row.launch_id,
-            None if entry_row is None else entry_row.launch_id,
-        }:
-            if candidate_id is not None and candidate_id in colliding_launches:
-                launch_collision = True
+        launch_collision = any(
+            lid in colliding_launches for lid in all_launch_ids_by_key.get(key, ())
+        )
         if launch_collision:
             reasons.append("launch_identity_collision")
 
@@ -578,23 +590,46 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 valid_specs[key], entry_row.entry, max_age=max_age,
             )
 
-        # An invalid or ambiguous spec record must not weaken observation-time requirements.
-        spec_anchor = "specs" if (key in specs_by_key and observed.get("specs") is not None) else None
+        # Preserve the spec anchor whenever a spec record exists (even if its observed time
+        # is missing or invalid) so _can_trust_absence rejects unanchored negative assertions.
+        spec_anchor = "specs" if key in specs_by_key else None
+        expired_untrusted = key in expired_assignments and bool(problems.get("assignments"))
         cutoff = expired_cutoffs.get(key)
-        launches_verified_absent = _can_trust_absence(
-            "launches", observed, problems, after_feed=spec_anchor, min_minute=cutoff,
+        launches_verified_absent = (
+            not expired_untrusted
+            and _can_trust_absence(
+                "launches", observed, problems, after_feed=spec_anchor, min_minute=cutoff,
+            )
         )
-        entries_verified_absent_after_spec = _can_trust_absence(
-            "entries", observed, problems, after_feed=spec_anchor, min_minute=cutoff,
+        entries_verified_absent_after_spec = (
+            not expired_untrusted
+            and _can_trust_absence(
+                "entries", observed, problems, after_feed=spec_anchor, min_minute=cutoff,
+            )
         )
-        entries_verified_absent_after_launch = _can_trust_absence(
-            "entries", observed, problems, after_feed="launches", min_minute=cutoff,
+        entries_verified_absent_after_launch = (
+            not expired_untrusted
+            and _can_trust_absence(
+                "entries", observed, problems, after_feed="launches", min_minute=cutoff,
+            )
         )
 
         # Classification decision tree.
         if replaced_by is not None:
             classification = "replaced_attempt"
             reasons.append("superseded_by_retry")
+            if launch_row is None and not launches_verified_absent:
+                missing_records.append("launch")
+            elif launch_row is not None and launch_row.status == "failed" and problems.get("launches"):
+                missing_records.append("launch")
+            if entry_row is None:
+                entry_ok = (
+                    entries_verified_absent_after_launch
+                    if launch_row is not None
+                    else entries_verified_absent_after_spec
+                )
+                if not entry_ok:
+                    missing_records.append("worker_entry")
         elif (
             key in spec_ambiguous
             or key in launch_ambiguous
@@ -672,13 +707,20 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                     missing_records.append("worker_entry")
 
         # Hold preservation: preserve until authoritative release.
-        # A replaced attempt may hand off its hold ONLY with complete, fresh, unambiguous,
-        # non-colliding evidence verifying that no child launched (or launch failed) AND no worker entered.
+        # A replaced attempt may hand off its hold ONLY with authoritative succession
+        # (explicit valid replacement or a currently active replacing lease) AND complete,
+        # fresh, unambiguous, non-colliding evidence verifying no launch/entry occurred.
+        authoritative_succession = (
+            key in explicit_replaced_keys
+            or (replaced_by is not None and (issue, replaced_by) in active_assignments)
+        )
         safe_replaced_handoff = (
             classification == "replaced_attempt"
+            and authoritative_succession
             and not problems.get("specs")
             and not problems.get("launches")
             and not problems.get("entries")
+            and not expired_untrusted
             and key not in spec_ambiguous
             and key not in launch_ambiguous
             and key not in entry_ambiguous
@@ -735,7 +777,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             attempt=attempt,
             classification=classification,
             launch_id=launch_id,
-            has_open_pr=issue in open_pr_issues,
+            has_open_pr=_has_open_pr(issue),
             replaced_by=replaced_by,
             released=released,
             hold_preserved=hold_preserved,
@@ -803,7 +845,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             in_queue=(issue in queue) if queue_known else None,
             held=issue in merged_evidence,
             hold_sources=hold_sources,
-            has_open_pr=issue in open_pr_issues,
+            has_open_pr=_has_open_pr(issue),
             missing_records=issue_missing,
         )
 
