@@ -132,11 +132,12 @@ def select(data):
     current = is_count(observed) and 0 <= now - observed <= 5
     roster = _roster(data["roster"])
     free, unknown, protected = _seats(data, roster)
-    if data["holds"] is None or not current:
-        reason = "missing_holds" if data["holds"] is None else "refresh_snapshot"
-        return dict(minute=now, pending=None, proposed=None, cases=None, reason=reason)
+    if data["holds"] is None:
+        return dict(minute=now, pending=None, proposed=None, cases=None, reason="missing_holds")
 
     cases = _cases(data["holds"], now)
+    if not current:
+        return dict(minute=now, pending=None, proposed=None, cases=None, reason="refresh_snapshot")
     results = []
     options = protected.copy()
     for case in cases:
@@ -153,12 +154,10 @@ def select(data):
         if reviewer:
             row.update(action="propose", reviewer=reviewer)
             proposed += 1
-        elif row["available"] and proposed == limit:
-            row["action"] = "batch_limit"
+        elif row["available"]:
+            row["action"] = "batch_limit" if proposed == limit else "shared_capacity"
         elif row["unknown"]:
             row["action"] = "refresh_evidence"
-        elif row["available"]:
-            row["action"] = "shared_capacity"
         else:
             row["action"] = "no_eligible_reviewer"
     return dict(minute=now, pending=len(cases), proposed=proposed, cases=results)

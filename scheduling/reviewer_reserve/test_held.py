@@ -120,6 +120,29 @@ class HeldTests(unittest.TestCase):
         self.holds[0]["eligible"] = []
         self.assertEqual(self.first()["action"], "no_eligible_reviewer")
 
+    def test_contention_with_an_unknown_alternative(self):
+        first = self.holds[1]
+        second = dict(first, issue="grove#8", ready=9, eligible=["cedar", "ghost"])
+        self.holds[:] = [first, second]
+        for limit, reason in [(4, "shared_capacity"), (1, "batch_limit")]:
+            self.data["limit"] = limit
+            assigned, waiting = select(self.data)["cases"]
+            self.assertEqual(assigned["reviewer"], "cedar")
+            self.assertIsNone(waiting["reviewer"])
+            self.assertEqual(waiting["action"], reason)
+            self.assertEqual(waiting["unknown"], {"ghost": "missing roster entry"})
+
+    def test_empty_owners_cannot_establish_independence(self):
+        self.holds[0]["owners"] = []
+        self.assertEqual(self.first()["action"], "refresh_evidence")
+        self.assertIsNone(self.first()["reviewer"])
+
+    def test_stale_snapshot_still_validates_holds(self):
+        self.holds[0]["human_only"] = "false"
+        for observed in (14, 21, None):
+            with self.assertRaises(ValueError):
+                select(dict(self.data, observed=observed))
+
     def test_reject_conflicts_and_invalid_structure(self):
         for change in (dict(revision="new"), dict(human_only=1), dict(ready=6.0),
                        dict(authorized=False), dict(verified=1), dict(ready=21)):

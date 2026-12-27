@@ -220,7 +220,7 @@ protected for ordinary review.
 | grove#3 | 10 | sage |
 | grove#4 | 9 | one owner and one provider conflict |
 | grove#5 | 8 | ash refused |
-| grove#6 | 19 | elm shares Cedar's pool and the older work lacks verification |
+| grove#6 | 19 | Cedar took the only unreserved start in Elm's pool |
 
 ### Prepare one authorized snapshot
 
@@ -233,7 +233,8 @@ protected for ordinary review.
    evidence confirms the decision is blocking otherwise verified work.
    False and null (unknown) retain their values and get no priority boost.
 2. In `owners` include **all** authors, prior reviewers, verifiers and
-   excluded providers across revisions. Resolve aliases upstream. Supply
+   excluded providers across revisions. Every held change has an author,
+   so an empty list also signals missing history. Resolve aliases upstream. Supply
    `human_only` from trusted policy. Use true for the
    [human disposition workflow](../../review/disposition_state/README.md).
    In `eligible` list only individually reviewed owner IDs allowed to read
@@ -264,9 +265,10 @@ then oldest within each group, then issue ID. The matcher tries owners in
 sorted order and can move an earlier case to another listed owner while
 keeping it covered. `available` shows individual options before contention.
 Inspect `excluded` for known restrictions and `unknown` for missing evidence.
-An independently confirmed option can still qualify. Otherwise refresh
-unknown evidence, wait for shared capacity or the batch limit, or revisit
-eligibility with the operator. The tool never invents a substitute.
+If confirmed options lose out to shared capacity or the batch limit,
+that constraint explains the wait even when another option is unknown.
+With no confirmed options, refresh missing evidence or revisit eligibility
+with the operator. The tool never invents a substitute.
 
 Use `holds: []` for a confirmed empty queue and `holds: null` for missing
 data. Missing holds or a null, future or more than five minute old
