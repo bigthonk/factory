@@ -100,6 +100,7 @@ class Scheduler:
                 raise ValueError("an included token pool and grant are required")
         self._history_explicit = history is not None
         self._trials = {}
+        self._request_owners = {}
         if history is not None:
             if not isinstance(history, Mapping):
                 raise ValueError("expected project history mapping")
@@ -108,7 +109,25 @@ class Scheduler:
                 if entries is None:
                     self._trials[project] = None
                 elif isinstance(entries, (list, tuple)):
-                    self._trials[project] = list(entries)
+                    scoped = []
+                    for entry in entries:
+                        if (isinstance(entry, Trial)
+                                and isinstance(entry.proposal, GuardProposal)):
+                            try:
+                                label(entry.proposal.project, "project")
+                            except (TypeError, ValueError):
+                                scoped.append(entry)
+                                continue
+                            if entry.proposal.project != project:
+                                continue
+                            req_id = self._candidate_request_id(entry.proposal.candidate)
+                            if req_id is not None:
+                                owner = self._request_owners.get(req_id)
+                                if owner is not None and owner != project:
+                                    raise ValueError("request ID used by multiple projects")
+                                self._request_owners[req_id] = project
+                        scoped.append(entry)
+                    self._trials[project] = scoped
                 else:
                     raise ValueError("expected list, tuple or None for project history")
         self.planner = Runway(pools, providers, project_slots)
@@ -163,6 +182,15 @@ class Scheduler:
             self.blocked = self.blocked or "priority demand"
             return (self.now + 1) * 60 - second if self.active else 0
 
+    @staticmethod
+    def _candidate_request_id(candidate_text):
+        if not isinstance(candidate_text, str):
+            return None
+        try:
+            return parse(candidate_text).identity
+        except ValueError:
+            return None
+
     def project_history(self, project):
         """Return a read-only snapshot of one project's local trial history."""
         label(project, "project")
@@ -181,14 +209,14 @@ class Scheduler:
             entries = self._project_trials(project)
             if entries is None:
                 raise ValueError("cannot append to unavailable project history")
-            request_id = None
-            if isinstance(trial.proposal.candidate, str):
-                try:
-                    request_id = parse(trial.proposal.candidate).identity
-                except ValueError:
-                    request_id = None
-            if request_id is not None and request_id in self.active:
-                raise ValueError("cannot record external trial for an active reservation")
+            request_id = self._candidate_request_id(trial.proposal.candidate)
+            if request_id is not None:
+                if request_id in self.active:
+                    raise ValueError("cannot record external trial for an active reservation")
+                owner = self._request_owners.get(request_id)
+                if owner is not None and owner != project:
+                    raise ValueError("request ID already used")
+                self._request_owners[request_id] = project
             entries.append(trial)
 
     def _project_trials(self, project):
@@ -299,10 +327,15 @@ class Scheduler:
                 prior_outcome = job.outcome
                 reason = "resuming checkpointed reservation"
             else:
-                if identity is not None and identity.request_id in self.jobs:
-                    return PlanDecision("request changed", "request_changed",
-                                        "request ID already used without guard metadata",
-                                        False, provider, identity)
+                if identity is not None:
+                    owner = self._request_owners.get(identity.request_id)
+                    if owner is not None and owner != project:
+                        return PlanDecision("request changed", "request_changed",
+                                            "request ID already used", False, provider, identity)
+                    if identity.request_id in self.jobs:
+                        return PlanDecision("request changed", "request_changed",
+                                            "request ID already used without guard metadata",
+                                            False, provider, identity)
                 history = self._project_trials(project)
                 admit, status, disposition, reason, identity = evaluate_proposal(
                     project, proposal, history, replication=replication, approval=approval,
@@ -326,6 +359,7 @@ class Scheduler:
                                     prior_outcome=prior_outcome)
 
             key = identity.request_id
+            self._request_owners[key] = project
             if existing is None:
                 self._guarded[key] = _GuardedState(
                     project=project,
@@ -369,6 +403,9 @@ class Scheduler:
             key = candidate.identity
             if key in self._guarded:
                 return "request changed"
+            owner = self._request_owners.get(key)
+            if owner is not None and owner != project:
+                return "request changed"
             job = self.jobs.get(key, Investigation(route, candidate))
             if job.route != route or job.candidate != candidate:
                 return "request changed"
@@ -377,6 +414,8 @@ class Scheduler:
             if job.outcome in ("refuted", "supported"):
                 return "completed"
             status, _ = self._reserve_locked(now, route, candidate, job, limit)
+            if status == "started":
+                self._request_owners[key] = project
             return status
 
     def _reserve_locked(self, now, route, candidate, job, limit):

@@ -56,13 +56,14 @@ class ExperimentIdentity:
 
 @dataclass(frozen=True)
 class ReplicationApproval:
-    """Operator authorization scoped to one independent replication proposal."""
+    """Operator authorization scoped to one exact independent replication proposal."""
     project: str
     request_id: str
     hypothesis_id: str
     model_version: str
     fixture_revision: str
     evidence_revisions: Mapping[str, str]
+    candidate: str
 
     def __post_init__(self):
         label(self.project, "project")
@@ -70,8 +71,17 @@ class ReplicationApproval:
             raise ValueError("expected request_id")
         for field_name in ("hypothesis_id", "model_version", "fixture_revision"):
             label(getattr(self, field_name), field_name)
-        object.__setattr__(self, "evidence_revisions",
-                           _freeze_revisions(self.evidence_revisions))
+        frozen = _freeze_revisions(self.evidence_revisions)
+        if not isinstance(self.candidate, str):
+            raise ValueError("expected candidate JSON text")
+        parsed = parse(self.candidate)
+        if parsed.identity != self.request_id:
+            raise ValueError("approval request_id must match candidate")
+        refs = json.loads(parsed.envelope)["request"]["evidence_refs"]
+        if len(set(refs)) != len(refs) or set(refs) != set(frozen):
+            raise ValueError("approval evidence_revisions must match candidate evidence_refs")
+        object.__setattr__(self, "evidence_revisions", frozen)
+        object.__setattr__(self, "candidate", parsed.envelope)
 
     @classmethod
     def for_proposal(cls, proposal):
@@ -86,17 +96,24 @@ class ReplicationApproval:
             model_version=proposal.model_version,
             fixture_revision=proposal.fixture_revision,
             evidence_revisions=proposal.evidence_revisions,
+            candidate=candidate.envelope,
         )
 
     def matches(self, proposal, request_id):
+        if not isinstance(proposal, Proposal) or not isinstance(proposal.candidate, str):
+            return False
+        try:
+            envelope = parse(proposal.candidate).envelope
+        except ValueError:
+            return False
         return (
-            isinstance(proposal, Proposal)
-            and self.project == proposal.project
+            self.project == proposal.project
             and self.request_id == request_id
             and self.hypothesis_id == proposal.hypothesis_id
             and self.model_version == proposal.model_version
             and self.fixture_revision == proposal.fixture_revision
             and dict(self.evidence_revisions) == dict(proposal.evidence_revisions)
+            and self.candidate == envelope
         )
 
 

@@ -252,17 +252,18 @@ class GuardedExploration(unittest.TestCase):
         self.assertEqual(collision.status, "request changed")
         self.assertIsNone(collision.commission_disposition)
 
-        # Cross-project approval is rejected.
+        # Cross-project approval is rejected with review (not replication_review).
         blue_rep = make_proposal("blue-rep", project="blue")
         red_approval = ReplicationApproval(
             "red", "blue-rep", blue_rep.hypothesis_id,
             blue_rep.model_version, blue_rep.fixture_revision,
-            blue_rep.evidence_revisions,
+            blue_rep.evidence_revisions, blue_rep.candidate,
         )
         bad_approval = trial.plan(299, "blue", "codex", blue_rep,
                                   replication=True, approval=red_approval)
         self.assertFalse(bad_approval.reserved)
         self.assertEqual(bad_approval.status, "review")
+        self.assertEqual(bad_approval.disposition, "review")
         self.assertIn("approval", bad_approval.reason)
 
         # record_trial enforces project boundaries.
@@ -297,12 +298,44 @@ class GuardedExploration(unittest.TestCase):
         self.assertEqual(blocked.disposition, "missing_evidence")
         self.assertEqual(blocked.reason, "history unavailable")
 
-        # Foreign project entries in blue's history are ignored by the guard.
+        # Foreign project entries are filtered on ingestion and never leak via project_history.
         foreign_trial = Trial(make_proposal("r-old", project="red"), "refuted")
         isolated = self.ready(cap=4, allocations=allocs, history={"blue": [foreign_trial]})
+        self.assertEqual(isolated.project_history("blue"), ())
         admitted = isolated.plan(297, "blue", "codex", make_proposal("b-3", project="blue"))
         self.assertTrue(admitted.reserved)
         self.assertEqual(admitted.disposition, "new")
+
+        # Imported history and record_trial enforce global request-ID uniqueness across projects.
+        shared_hist = self.ready(
+            cap=4, allocations=allocs,
+            history={"blue": [Trial(BASE, "refuted")], "red": []},
+        )
+        red_collide = shared_hist.plan(297, "red", "gemini", make_proposal("retry-1", project="red"))
+        self.assertFalse(red_collide.reserved)
+        self.assertEqual(red_collide.status, "request changed")
+        self.assertEqual(red_collide.disposition, "request_changed")
+        self.assertIsNone(red_collide.commission_disposition)
+        self.assertEqual(shared_hist.claim(297, "red", "gemini", make_candidate("retry-1")),
+                         "request changed")
+
+        shared_hist.record_trial("blue", Trial(make_proposal("ext-only", project="blue"), "outage"))
+        red_ext_collide = shared_hist.plan(
+            297, "red", "gemini", make_proposal("ext-only", project="red"),
+        )
+        self.assertFalse(red_ext_collide.reserved)
+        self.assertEqual(red_ext_collide.status, "request changed")
+        self.assertIsNone(red_ext_collide.commission_disposition)
+        with self.assertRaisesRegex(ValueError, "request ID already used"):
+            shared_hist.record_trial("red", Trial(make_proposal("ext-only", project="red"), "outage"))
+        with self.assertRaisesRegex(ValueError, "multiple projects"):
+            self.make(
+                allocations=allocs,
+                history={
+                    "blue": [Trial(BASE, "refuted")],
+                    "red": [Trial(make_proposal("retry-1", project="red"), "refuted")],
+                },
+            )
 
     def test_interrupted_resume_preserves_identity_and_rejects_tampering(self):
         trial = self.ready(cap=3)
@@ -561,7 +594,41 @@ class GuardedExploration(unittest.TestCase):
                             replication=True, approval=reused_approval)
         self.assertFalse(reused.reserved)
         self.assertEqual(reused.status, "review")
+        self.assertEqual(reused.disposition, "review")
         self.assertIn("fresh request ID", reused.reason)
+
+        # Approval is bound to the exact canonical candidate (including limits and stop condition).
+        bound_trial = self.ready(history={"blue": [Trial(BASE, "refuted")]})
+        approved = make_proposal("rep-bound", max_attempts=1)
+        bound_approval = ReplicationApproval.for_proposal(approved)
+        for altered in (
+            make_proposal("rep-bound", max_attempts=2),
+            make_proposal("rep-bound", question="Modified wording after approval?"),
+            replace(
+                approved,
+                candidate=approved.candidate.replace('"seconds": 120', '"seconds": 180'),
+            ),
+        ):
+            rejected = bound_trial.plan(
+                297, PROJECT, PROVIDER, altered,
+                replication=True, approval=bound_approval,
+            )
+            self.assertFalse(rejected.reserved)
+            self.assertEqual(rejected.status, "review")
+            self.assertEqual(rejected.disposition, "review")
+            self.assertIn("approval", rejected.reason)
+
+        # Identical canonical candidate with different JSON formatting matches the approval.
+        reformatted = replace(
+            approved,
+            candidate=json.dumps(json.loads(approved.candidate), indent=2),
+        )
+        matched = bound_trial.plan(
+            297, PROJECT, PROVIDER, reformatted,
+            replication=True, approval=bound_approval,
+        )
+        self.assertTrue(matched.reserved)
+        self.assertEqual(matched.disposition, "independent_replication")
 
         # Replication with approval on empty history or invalid flag combinations fails closed.
         fresh = self.ready()
@@ -610,6 +677,19 @@ class GuardedExploration(unittest.TestCase):
         guarded_after_raw = raw_first.plan(298, PROJECT, PROVIDER, BASE)
         self.assertFalse(guarded_after_raw.reserved)
         self.assertEqual(guarded_after_raw.status, "request changed")
+
+        # Switching from raw claim to guarded plan requires backfilling measured history.
+        self.assertEqual(raw_first.claim(298, *ROUTE, CANDIDATE), "started")
+        observe(raw_first, 299)
+        for row in raw_first.history:
+            raw_first.record_trial(PROJECT, Trial(BASE, row["outcome"]))
+        renamed = make_proposal("renamed-after-raw", question="Reworded after raw claim?")
+        blocked = raw_first.plan(299, PROJECT, PROVIDER, renamed)
+        self.assertFalse(blocked.reserved)
+        self.assertEqual(blocked.status, "equivalent")
+        self.assertEqual(blocked.disposition, "equivalent")
+        self.assertEqual(raw_first.ledger.summary()["grants"]["plan"]["committed"], 3)
+
         self.assertIsInstance(ExperimentIdentity(
             PROJECT, "retry-1", "h1", "m1", "f1", {"report-a": "r1"},
         ), ExperimentIdentity)
