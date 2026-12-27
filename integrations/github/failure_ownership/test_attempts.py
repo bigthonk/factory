@@ -84,6 +84,127 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(second["owner"], "example/site#1072")
         self.assertNotIn("issue_url", first)
 
+    def test_chronology_uses_attempt_numbers_and_first_block_in_file_order(self):
+        # Put the mobile failure first, ahead of the lexical signature order.
+        back, image = self.first.read_bytes().split(b"2) ")
+        self.first.write_bytes(b"2) " + image + back)
+        self.jobs[0]["log_sha256"] = hashlib.sha256(self.first.read_bytes()).hexdigest()
+        self.jobs.append(dict(self.jobs[-1], job_id=3, run_attempt=3))
+        report = self.report()
+        timeline = report["chronology"]
+        self.assertEqual((timeline["coverage"], timeline["failed_jobs"]), ("complete", 2))
+        history, other = timeline["histories"]
+        self.assertEqual((history["run_id"], history["tested_revision"]), (101, "a" * 40))
+        self.assertEqual((history["first_failure_job_id"], history["latest_job_id"],
+                          history["latest_outcome"]), (11, 3, "success"))
+        rows = history["attempts"]
+        self.assertEqual([j["job_id"] for j in rows], [11, 20, 3])
+        self.assertEqual([j["outcome"] for j in rows], ["failure", "success", "success"])
+        for number, row in enumerate(rows, 1):
+            self.assertEqual(row["job_url"], f"{SITE}/actions/runs/101/job/{row['job_id']}")
+            self.assertEqual(row["attempt_url"], f"{SITE}/actions/runs/101/attempts/{number}")
+        self.assertEqual(rows[0]["first_assertion"], report["single_revision"][0]["signature"])
+        self.assertEqual(rows[0]["first_assertion"]["line"], 38)
+        self.assertEqual(other["first_failure_job_id"], 12)
+        successes = report["candidates"][0]["failed_jobs"][0]["later_successes"]
+        self.assertEqual([j["job_id"] for j in successes], [20, 3])
+        self.assertEqual(report["flakiness"], "unknown")
+        self.jobs.extend(self.jobs)
+        self.jobs.reverse()
+        self.assertEqual(json.dumps(self.report()), json.dumps(report))
+
+    def test_first_failure_survives_success_then_another_failure(self):
+        later = dict(self.jobs[0], job_id=4, run_attempt=3, log_sha256=self.jobs[1]["log_sha256"])
+        self.second.rename(self.directory / ("101-3-4-" + "a" * 40 + ".txt"))
+        self.data["jobs"] = [later, self.jobs[-1], self.jobs[0]]
+        timeline = self.report()["chronology"]
+        self.assertEqual(timeline["failed_jobs"], 2)
+        history, = timeline["histories"]
+        self.assertEqual((history["first_failure_job_id"], history["latest_job_id"],
+                          history["latest_outcome"]), (11, 4, "failure"))
+        self.assertEqual([j["job_id"] for j in history["attempts"]], [11, 20, 4])
+
+    def test_missing_first_and_middle_attempts_leave_success_unknown(self):
+        self.data["jobs"] = [dict(self.jobs[-1], run_attempt=10**12, job_id=5), self.jobs[-1]]
+        report = self.report()
+        self.assertFalse(report["inventory_complete"])
+        self.assertEqual(report["shared_failure"], "unknown")
+        gap, = report["gaps"]
+        self.assertEqual(gap["reason"], "missing_run_attempt")
+        self.assertEqual(gap["missing_attempt_ranges"], [[1, 1], [3, 10**12 - 1]])
+        history, = report["chronology"]["histories"]
+        self.assertEqual(history["missing_attempt_ranges"], gap["missing_attempt_ranges"])
+        self.assertEqual((history["coverage"], history["latest_outcome"]), ("unknown", "success"))
+        self.assertIsNone(history["first_failure_job_id"])
+
+    def test_truncated_and_complete_green_inventories_are_distinct(self):
+        self.data["jobs"] = [dict(self.jobs[-1], run_attempt=1)]
+        timeline = attempts.analyze(self.data, self.directory)["chronology"]
+        self.assertEqual((timeline["coverage"], timeline["failed_jobs"]), ("complete", 0))
+        self.assertIsNone(timeline["histories"][0]["first_failure_job_id"])
+        for flag in (False, 1, None):
+            self.data["complete"] = flag
+            report = self.report()
+            self.assertEqual(report["gaps"][0]["reason"], "incomplete_inventory")
+            self.assertEqual(report["chronology"]["coverage"], "unknown")
+            self.assertEqual(report["chronology"]["histories"][0]["coverage"], "unknown")
+            self.assertEqual(report["shared_failure"], "unknown")
+        self.data["jobs"] = []
+        self.assertEqual(self.report()["chronology"]["coverage"], "unknown")
+
+    def test_another_job_or_checkout_cannot_supply_coverage(self):
+        for changes in (dict(name="Browser"), dict(name="browser [2]"),
+                        dict(tested_revision="c" * 40)):
+            with self.subTest(changes=changes):
+                self.data["jobs"] = [self.jobs[0], dict(self.jobs[-1], **changes)]
+                report = self.report()
+                self.assertTrue(report["inventory_complete"])
+                self.assertEqual(report["shared_failure"], "unknown")
+                timeline = report["chronology"]
+                self.assertEqual(timeline["coverage"], "unknown")
+                histories = {h["latest_job_id"]: h for h in timeline["histories"]}
+                self.assertEqual(histories[11]["missing_attempt_ranges"], [[2, 2]])
+                self.assertEqual(histories[11]["latest_outcome"], "failure")
+                self.assertEqual(histories[20]["missing_attempt_ranges"], [[1, 1]])
+                self.assertIsNone(histories[20]["first_failure_job_id"])
+                if "name" in changes:
+                    self.assertNotEqual(histories[11]["name_digest"], histories[20]["name_digest"])
+
+    def test_green_on_new_head_is_a_separate_run_even_for_same_checkout(self):
+        green = dict(self.jobs[-1], run_id=103, run_attempt=1, revision="c" * 40)
+        self.data["jobs"] = [green, self.jobs[0]]
+        report = self.report()
+        failed, passed = report["chronology"]["histories"]
+        self.assertEqual((failed["latest_outcome"], passed["latest_outcome"]), ("failure", "success"))
+        self.assertEqual(passed["attempts"][0]["head_sha"], "c" * 40)
+        self.assertEqual(passed["attempts"][0]["job_url"], f"{SITE}/actions/runs/103/job/20")
+        for group in report["single_revision"]:
+            self.assertEqual(group["failed_jobs"][0]["later_successes"], [])
+
+    def test_gaps_preserve_original_outcome_without_promoting_a_later_assertion(self):
+        self.first.write_bytes(b"1) [incomplete]\n" + self.first.read_bytes())
+        self.jobs[0]["log_sha256"] = hashlib.sha256(self.first.read_bytes()).hexdigest()
+        self.jobs[-1]["conclusion"] = "SYNTHETIC_UNKNOWN"
+        for complete in (True, False):
+            self.jobs[0]["log_complete"] = complete
+            report = self.report()
+            self.assertNotIn("SYNTHETIC_UNKNOWN", json.dumps(report))
+            history, other = report["chronology"]["histories"]
+            self.assertEqual((history["coverage"], other["coverage"]), ("unknown", "complete"))
+            self.assertEqual(history["latest_outcome"], "unknown")
+            self.assertEqual(history["first_failure_job_id"], 11)
+            self.assertIsNone(history["attempts"][0]["first_assertion"])
+            self.assertEqual(history["attempts"][0]["job_url"], f"{SITE}/actions/runs/101/job/11")
+
+    def test_aggregate_only_and_out_of_scope_jobs_supply_no_history(self):
+        self.data["jobs"] = [self.jobs[2]]
+        for extra in ([], [dict(self.jobs[0], repository="example/other")]):
+            self.data["jobs"].extend(extra)
+            report = self.report()
+            self.assertEqual(report["chronology"], dict(coverage="unknown", histories=[], failed_jobs=0))
+            self.assertEqual(report["shared_failure"], "unknown")
+            self.assertEqual([g["job_id"] for g in report["aggregate_failures"]], [19])
+
     def test_missing_unreviewed_or_wrong_scope_registry(self):
         result = self.cli()
         self.assertEqual(json.loads(result.stdout)["ownership_gaps"], ["missing_registry"])
