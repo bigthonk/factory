@@ -1,8 +1,9 @@
 """Pass a single verified disposition to the existing five-round router."""
 from review import route
+from review.disposition_state.policy import check_policy
 
 
-def handoff(events, issue, assessment, humans):
+def handoff(events, issue, assessment, humans, policy=None):
     """Use the exact canonical events already examined by the disposition report."""
     summary = assessment.summary()
     findings = summary["findings"]
@@ -42,7 +43,7 @@ def handoff(events, issue, assessment, humans):
 
     decisions = [e for e in events if e["kind"] == "adjudication"]
     if not decisions:
-        return stop("missing human disposition", "missing")
+        return stop("missing held disposition", "missing")
     if len(decisions) != 1:
         return stop("multiple dispositions")
     decision, = decisions
@@ -50,9 +51,16 @@ def handoff(events, issue, assessment, humans):
         return stop("ineligible or stale disposition")
     if "disposition" not in decision:
         return stop("missing held disposition", "missing")
-    if route.identity(decision, "adjudicator") not in {
-            route.identity({"name": name}, "name") for name in humans}:
-        return stop("missing human confirmation", "missing")
+    human = route.identity(decision, "adjudicator") in {
+        route.identity({"name": name}, "name") for name in humans}
+    if policy is None:
+        if not human:
+            return stop("missing human confirmation or scoped policy", "missing")
+    else:
+        hold = check_policy(policy, events, final, decision, human)
+        if hold:
+            return stop(*hold)
+        result["policy"] = {key: policy[key] for key in ("id", "decision_class", "human_only", "kind")}
 
     items = decision["decisions"]
     if {item["id"] for item in items} != pending:
