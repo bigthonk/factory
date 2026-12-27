@@ -143,6 +143,7 @@ class RotationRehearsal:
         self.validations: list[dict] = []
         self.refusal_evidence: list[dict] = []
         self._seen_citations: set[str] = set()
+        self._prior_citations: set[str] = set()
         self._issued_digests: set[bytes] = set()
         self._retire_probes: dict[int, int] = {}
         self._receipts: list[dict] = []
@@ -165,7 +166,7 @@ class RotationRehearsal:
         # Store raw credential only in a non-serializable Secret container and
         # retain only its SHA-256 digest to block reuse across generations.
         self._broker_vault[1] = Secret(server.tokens["worker-b"], time.time() + 3600)
-        self._issued_digests.add(_token_digest(server.tokens["worker-b"]))
+        self._issued_digests.update(_token_digest(value) for value in server.tokens.values())
         self._record_receipt(1, "issued", expires, at=starts)
         self.active_id = 1
         self.config = self._config_for(baseline)
@@ -212,7 +213,9 @@ class RotationRehearsal:
 
     def _snapshot(self, grant_ids=None) -> dict:
         if grant_ids is None:
-            grants = [g for g in self._grants.values() if g.actionable]
+            # Keep confirmed revocations visible, but a former reader can no
+            # longer extend the launcher's coverage after a switch.
+            grants = [g for g in self._grants.values() if g.actionable or g.revoked is not None]
             wanted = {g.id for g in grants}
         else:
             wanted = set(grant_ids)
@@ -321,8 +324,8 @@ class RotationRehearsal:
         starts = self.now if starts is None else starts
         expires = self.now + 510 if expires is None else expires
         target_project = self.project if project is None else project
-        principal = principal or f"staged-reader-{gen_id}"
-        identity = identity or f"agent:staged-reader-{gen_id}"
+        principal = f"staged-reader-{gen_id}" if principal is None else principal
+        identity = f"agent:staged-reader-{gen_id}" if identity is None else identity
         secret_ref = f"secret://sample/reader-{gen_id}"
 
         def record(state: str, reason: str, citation: Optional[str] = None) -> dict:
@@ -331,11 +334,14 @@ class RotationRehearsal:
                 "at": self.now,
                 "state": state,
                 "reason": reason,
-                "project": target_project,
+                "project": self.project if target_project == self.project else None,
                 "citation": citation,
             }
             self.validations.append(entry)
             return entry
+
+        if self.pending_cutover is not None:
+            return record("failed", "cutover_pending")
 
         # Controlled-clock lifetime check before touching the server.
         if (type(starts) is not int or type(expires) is not int
@@ -354,20 +360,29 @@ class RotationRehearsal:
             return record("failed", "wrong_access")
 
         # Never overwrite an existing principal or reuse a prior generation's identity.
-        if (principal in self.principals or principal in self.server.tokens
+        if (not isinstance(principal, str) or not principal.strip()
+                or principal in WORKERS or principal in self.principals or principal in self.server.tokens
+                or identity in WORKERS.values()
                 or any(g.identity == identity for g in self._grants.values())):
+            return record("failed", "wrong_access")
+        try:
+            # Check the launcher's settings contract before accepting a
+            # candidate. The fixture can echo an unusable identity on status.
+            replace(self.config, identity=identity, secret_ref=secret_ref)
+        except ValueError:
             return record("failed", "wrong_access")
 
         raw_token = ("fixture-" + secrets.token_hex(16)) if token is None else token
         try:
-            secret = Secret(raw_token if raw_token else "fixture-missing-token", time.time() + 300)
+            secret = Secret(raw_token, time.time() + 300)
         except ValueError:
             return record("failed", "credential_ineligible")
 
         # Never allow a previously issued or revoked credential to be reintroduced.
-        if raw_token and _token_digest(raw_token) in self._issued_digests:
+        if _token_digest(raw_token) in self._issued_digests:
             secret.clear()
             return record("failed", "credential_reused")
+        self._issued_digests.add(_token_digest(raw_token))
 
         # Provision the candidate on the disposable loopback server only.
         self.principals[principal] = {
@@ -377,8 +392,7 @@ class RotationRehearsal:
             "write_vaults": list(write_vaults),
             "version": version,
         }
-        if raw_token:
-            self.server.tokens[principal] = raw_token
+        self.server.tokens[principal] = raw_token
 
         client_config = ClientConfig(
             enabled=True, endpoint=self.server.url, timeout=1, allow_loopback_http=True
@@ -413,7 +427,7 @@ class RotationRehearsal:
                 fail_state, fail_reason = "unknown", "validation_unavailable"
         except ClientError as error:
             if error.kind == "not_found":
-                fail_state, fail_reason = "failed", "note_missing"
+                fail_state, fail_reason = "unknown", "note_missing"
             elif error.kind == "denied":
                 fail_state, fail_reason = "failed", "wrong_access"
             else:
@@ -434,36 +448,26 @@ class RotationRehearsal:
             brief = Snapshot(doc, query, self.vault, self.catalog).brief(query, self.catalog)
         except ClientError:
             cleanup()
-            return record("failed", "lookup_unverified")
+            return record("unknown", "lookup_unverified")
 
         if brief.status is Status.NO_HITS:
             cleanup()
             return record("failed", "no_hits")
-        if brief.status is not Status.OK or brief.warnings:
+        if (brief.status is not Status.OK or brief.warnings
+                or len(brief.text.splitlines()) != 1):
             cleanup()
-            return record("failed", "lookup_unverified")
+            return record("unknown", "lookup_unverified")
 
-        fresh_citation = None
-        saw_only_prior = False
+        row = json.loads(brief.text)
+        fresh_citation = row["source"]
         expected_source = f"handoff:{expected_citation}" if expected_citation is not None else None
-        for line in brief.text.splitlines():
-            row = json.loads(line)
-            source = row.get("source")
-            if row.get("revision") != "current" or not isinstance(source, str):
-                continue
-            if expected_source is not None and source != expected_source:
-                if source in self._seen_citations:
-                    saw_only_prior = True
-                continue
-            if source in self._seen_citations:
-                saw_only_prior = True
-                continue
-            fresh_citation = source
-            break
-
-        if fresh_citation is None:
+        if fresh_citation in self._seen_citations:
             cleanup()
-            return record("failed", "stale_citation" if saw_only_prior else "citation_missing")
+            return record("failed", "stale_citation")
+        if (row["revision"] != "current"
+                or expected_source is not None and fresh_citation != expected_source):
+            cleanup()
+            return record("failed", "citation_missing")
 
         grant = Grant(
             id=gen_id,
@@ -478,7 +482,6 @@ class RotationRehearsal:
         )
         self._grants[gen_id] = grant
         self._broker_vault[gen_id] = Secret(raw_token, time.time() + 3600)
-        self._issued_digests.add(_token_digest(raw_token))
         self._seen_citations.add(fresh_citation)
         self._record_receipt(gen_id, "issued", expires)
         self.pending_cutover = gen_id
@@ -543,6 +546,8 @@ class RotationRehearsal:
 
         self.pending_cutover = None
         previous = self.active_id
+        self._grants[previous].actionable = False
+        self._prior_citations = self._seen_citations.difference({candidate.verified_citation})
         self.active_id = candidate_id
         self.config = self._config_for(candidate)
         self._invalidate_cache()
@@ -580,8 +585,9 @@ class RotationRehearsal:
         once MAX_RETIRE_PROBES is reached. Inconclusive outage probes may be
         retried within that bound until explicit refusal is established.
         """
-        if grant_id == self.active_id:
-            raise ValueError("cannot retire the active reader before cutover")
+        if not any(event["state"] == "activated" and event["from_generation"] == grant_id
+                   for event in self.cutovers):
+            raise ValueError("only a former active reader can be retired")
         grant = self._grants[grant_id]
         holder = self._broker_vault.get(grant_id)
         if holder is None:
@@ -707,10 +713,15 @@ class RotationRehearsal:
             self._record_receipt(self.active_id, "refused", None)
 
         if result.reason == "ok" and result.coverage == "complete" and result.brief:
-            for line in result.brief.splitlines():
-                source = json.loads(line).get("source")
-                if isinstance(source, str):
-                    self._seen_citations.add(source)
+            # This worker consumes exactly one format decision. Do not cache
+            # competing answers or replay pre-cutover evidence on a new grant.
+            lines = result.brief.splitlines()
+            if len(lines) != 1:
+                return cache, age, Result("degraded", "ambiguous", "partial")
+            source = json.loads(lines[0])["source"]
+            if source in self._prior_citations:
+                return cache, age, Result("degraded", "stale_citation", "partial")
+            self._seen_citations.add(source)
             auth = self._grant_authorization(self.active_id)
             if (self.ttl > 0
                     and auth["state"] in ("covered", "warning")
@@ -789,38 +800,37 @@ class RotationRehearsal:
             row["renewal"] = self.monitor()["state"]
             return row
 
-        # Re-check cache TTL and authorization window after the final ownership check.
+        # The read itself or the final lease check may cross a deadline.
         if result.brief:
             age_at_launch = self.now - checked
-            grant = self._grants.get(self.active_id)
-            explicitly_revoked = (
-                grant is not None and grant.revoked is not None and self.now >= grant.revoked
+            grant = self._grants[self.active_id]
+            auth_now = self._grant_authorization(self.active_id)
+            # An immediate online read can stand on its own if skew is
+            # unknown. It cannot authorize a cache hit or a later launch.
+            immediate = (
+                result.reason == "ok" and self.now == row["second"]
+                and self.skew is None and grant.starts <= self.now < grant.expires - MIN_SECRET_SECONDS
+                and grant.revoked is None
             )
-            if age_at_launch < 0:
+            authorized = (
+                auth_now["state"] in ("covered", "warning")
+                and auth_now["loss_at"] is not None
+                and self.now < auth_now["loss_at"]
+                and (self.receipt is None or self.now < self.receipt.auth_until)
+            )
+            label = None
+            if (age_at_launch < 0 or self.now < row["second"]
+                    or auth_now.get("reason") == "clock_rollback"):
+                label = "invalid"
+            elif not (authorized or immediate):
+                label = self._auth_failure_label(self.active_id, auth_now)
+            elif age_at_launch > 0 and age_at_launch >= self.ttl:
+                label = "expired"
+            if label:
                 self._invalidate_cache()
-                row.update(second=self.now, age=None, cache="invalid", reason="invalid", coverage="unknown")
+                row.update(second=self.now, age=None if label == "invalid" else age_at_launch,
+                           cache=label, reason=label, coverage="unknown")
                 result = replace(result, brief="")
-            elif explicitly_revoked:
-                self._invalidate_cache()
-                row.update(second=self.now, age=age_at_launch, cache="revoked", reason="revoked", coverage="unknown")
-                result = replace(result, brief="")
-            elif result.reason == "cached" or age_at_launch > 0:
-                auth_now = self._grant_authorization(self.active_id)
-                auth_ok = (
-                    auth_now["state"] in ("covered", "warning")
-                    and auth_now["loss_at"] is not None
-                    and self.now < auth_now["loss_at"]
-                    and (self.receipt is None or self.now < self.receipt.auth_until)
-                )
-                if not auth_ok:
-                    self._invalidate_cache()
-                    label = self._auth_failure_label(self.active_id, auth_now)
-                    row.update(second=self.now, age=age_at_launch, cache=label, reason=label, coverage="unknown")
-                    result = replace(result, brief="")
-                elif age_at_launch >= self.ttl:
-                    self._invalidate_cache()
-                    row.update(second=self.now, age=age_at_launch, cache="expired", reason="expired", coverage="unknown")
-                    result = replace(result, brief="")
 
         request = Request(
             attempt,
@@ -847,15 +857,14 @@ class RotationRehearsal:
             renewal=self.monitor()["state"],
         )
         output = child.stdout.strip()
-        if output:
+        if output and result.brief and child.returncode == 0:
             try:
                 parsed = json.loads(output)
             except ValueError:
                 parsed = None
-            if (isinstance(parsed, dict)
-                    and isinstance(parsed.get("citation"), str)
-                    and parsed["citation"].startswith("handoff:")
-                    and parsed.get("decision") in ALLOWED_DECISIONS):
+            expected = json.loads(result.brief)
+            if (parsed == {"citation": expected["source"], "decision": expected["value"]}
+                    and expected["value"] in ALLOWED_DECISIONS):
                 row["citation"] = parsed["citation"]
                 row["decision"] = parsed["decision"]
         return row

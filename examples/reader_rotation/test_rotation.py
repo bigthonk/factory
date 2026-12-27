@@ -250,6 +250,64 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.launcher.launched[-1].untrusted, ())
         self.assertIsNone(self.launcher.receipt)
 
+    def test_online_read_crossing_authorization_deadline_drops_brief(self):
+        self.launcher.now = 399
+
+        def cross_deadline(handler, message):
+            if message and message.get("method") == "tools/call":
+                self.launcher.now = 400
+
+        self.server.intercept = cross_deadline
+        row = self.launcher.dispatch("late-read")
+        self.assertGreater(row["requests"], 0)
+        self.assertEqual((row["second"], row["reason"], row["brief"], row["launches"], row["build"]),
+                         (400, "auth_expired", False, 1, "pass"))
+        self.assertEqual(self.launcher.launched[-1].untrusted, ())
+        self.assertIsNone(self.launcher.receipt)
+
+    def test_unusable_identity_and_wrong_project_do_not_pollute_validation_evidence(self):
+        for identity in ("bad", "", WORKERS["worker-a"]):
+            self.assertEqual(self.launcher.stage(identity=identity)["reason"], "wrong_access")
+        unexpected = self.server.tokens["worker-b"]
+        self.assertEqual(self.launcher.stage(project=unexpected)["reason"], "wrong_project")
+        self.assertNotIn(unexpected, str(self.launcher.validations))
+        self.assertFalse(self.server.seen)
+        self.assertIsNone(self.launcher.pending_cutover)
+        row = self.launcher.dispatch("still-active")
+        self.assertEqual((row["generation"], row["launches"], row["build"]), (1, 1, "pass"))
+
+    def test_only_one_pending_reader_and_only_former_readers_can_retire(self):
+        self.server.memory.notes[NOTE] = [AFTER]
+        self.assertEqual(self.launcher.stage(expires=350)["state"], "verified")
+        with self.assertRaises(ValueError):
+            self.launcher.retire_prior(2)
+        self.assertFalse(self.launcher.refusal_evidence)
+        principals = set(self.server.tokens)
+        self.assertEqual(self.launcher.stage(expires=1200)["reason"], "cutover_pending")
+        self.assertEqual(set(self.server.tokens), principals)
+        self.assertEqual(self.launcher.pending_cutover, 2)
+        self.assertEqual(self.launcher.monitor()["loss_at"], 400)
+        row = self.launcher.dispatch("new-reader")
+        self.assertEqual((row["generation"], row["launches"], row["citation"]), (2, 1, "handoff:2"))
+        self.assertEqual(self.launcher.monitor()["loss_at"], 290)
+        self.assertEqual(self.launcher.retire_prior(1)["state"], "refused")
+
+    def test_competing_or_rolled_back_evidence_is_not_delivered_after_cutover(self):
+        self.launcher.dispatch("before")
+        self.server.memory.notes[NOTE] = [BEFORE, AFTER]
+        self.assertEqual(self.launcher.stage(expected_citation=2)["reason"], "lookup_unverified")
+        self.server.memory.notes[NOTE] = [AFTER]
+        self.assertEqual(self.launcher.stage(expected_citation=2)["state"], "verified")
+        for notes, reason in (([BEFORE], "stale_citation"), ([AFTER, RECOVERED], "ambiguous")):
+            self.server.memory.notes[NOTE] = notes
+            row = self.launcher.dispatch(reason)
+            self.assertEqual((row["reason"], row["brief"], row["launches"], row["build"]),
+                             (reason, False, 1, "pass"))
+            self.assertIsNone(self.launcher.receipt)
+        self.server.memory.notes[NOTE] = [AFTER]
+        recovered = self.launcher.dispatch("after")
+        self.assertEqual((recovered["citation"], recovered["launches"]), ("handoff:2", 1))
+
     def test_failed_validations_and_full_recovery(self):
         # Start with baseline, then revoke reader 1 early on the server so workers fall back.
         self.launcher.dispatch("base")
@@ -567,7 +625,7 @@ class RotationTests(unittest.TestCase):
         # Missing note -> staging fails with note_missing; worker sees coverage=unknown, reason=not_found.
         del self.server.memory.notes[NOTE]
         missing_stage = self.launcher.stage(starts=100, expires=600, expected_citation=2)
-        self.assertEqual((missing_stage["state"], missing_stage["reason"]), ("failed", "note_missing"))
+        self.assertEqual((missing_stage["state"], missing_stage["reason"]), ("unknown", "note_missing"))
         missing_row = self.launcher.dispatch("worker-missing")
         self.assertEqual((missing_row["coverage"], missing_row["reason"], missing_row["brief"],
                           missing_row["build"]),
@@ -585,7 +643,7 @@ class RotationTests(unittest.TestCase):
         # Partial note -> staging lookup_unverified; worker coverage=partial.
         self.server.memory.notes[NOTE] = [BEFORE, "- factory-v1 broken"]
         partial_stage = self.launcher.stage(starts=100, expires=600, expected_citation=1)
-        self.assertEqual((partial_stage["state"], partial_stage["reason"]), ("failed", "lookup_unverified"))
+        self.assertEqual((partial_stage["state"], partial_stage["reason"]), ("unknown", "lookup_unverified"))
         partial_row = self.launcher.dispatch("worker-partial")
         self.assertEqual((partial_row["coverage"], partial_row["reason"], partial_row["brief"],
                           partial_row["build"]),

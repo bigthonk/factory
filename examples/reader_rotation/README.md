@@ -59,9 +59,11 @@ real trusted launcher:
    credential value (tracked only by digest). Check `identity_trust == "credential"`,
    a distinct authenticated identity, `role == "reader"`, the exact target vault,
    empty `write_vaults`, the expected server release, the exact project note
-   path (`factory/<owner>/<project>/handoffs.md`), and a fresh current citation
-   that was not present in prior reads. Never reuse a warm cache or old
-   citation as proof of staging.
+   path (`factory/<owner>/<project>/handoffs.md`), and one current decision
+   with a fresh citation. This example gives each new decision a unique
+   handoff number. It rejects ambiguous notes and previously used citations.
+   A second staging request returns `cutover_pending` until the first
+   candidate activates or is discarded.
 3. **Cut over only at the assignment boundary.** Queue a verified replacement
    and apply it only before starting a new assignment, never mid-attempt:
    - re-check that the staged generation is still authorized under the renewal
@@ -69,7 +71,8 @@ real trusted launcher:
      abandon it and exclude it from actionable coverage if revoked, expired, or
      under unknown skew),
    - switch `MemoryConfig` to the new generation's `identity` and `secret_ref`,
-   - invalidate any cached brief from the prior generation, and
+   - invalidate the old cache, drop the former reader from future coverage,
+     and suppress old citations if the project note rolls back, and
    - call `supervisor.credentials_replaced()` so a latched refusal clears cleanly.
 4. **Retire and prove refusal of the old credential.** Only after cutover
    activates, withdraw the old grant and probe it in a fresh session. Retain
@@ -98,10 +101,13 @@ real trusted launcher:
   checked, auth_until, sha256(bytes))` privately inside the launcher. Warm hits
   are refused if `now >= auth_until`, if the generation is revoked, if clock
   skew is unknown, if the clock rolls back, if `age >= ttl`, or if a cutover
-  activated a new generation. Authorization and TTL are re-checked after the
-  final `owns(attempt)` lease check before launching the worker.
-- **Credential containment**: raw tokens are held only in `Secret` containers
-  in the trusted launcher/broker boundary. Worker subprocesses run with
+  activated a new generation. The launcher checks authorization again after
+  a fresh read and the final `owns(attempt)` lease check. With unknown skew,
+  a successful online read can serve only that same controlled second within
+  the broker lifetime. It cannot populate the cache.
+- **Credential containment**: the launcher uses `Secret` containers. The
+  disposable fixture holds raw synthetic credentials in memory, including
+  request headers. Never export its request log. Worker subprocesses run with
   `python3 -I -S`, an empty temporary `HOME`, and only `memory_brief` on stdin.
 - **One launch per assignment**: redelivered attempts return `duplicate` with
   zero launches; lost or unknown leases return `superseded` or
@@ -113,7 +119,7 @@ real trusted launcher:
 | --- | --- | --- |
 | Renewal monitor (`renewal.report`) | `state="unknown"` (`unknown_skew`, `missing_inventory`, `missing_receipt`, `stale_receipt`, `ambiguous_receipt`, `cached`, `unavailable`, `clock_rollback`) | `state="uncovered"` (confirmed `expiry`, `early_expiry`, `revocation`, or broker `refused`) |
 | Worker preflight (`worker_read`) | `coverage="unknown"` (`not_found`, `unavailable`, `timeout`, `credentials`, `denied`, `cached`) or `coverage="partial"` (`partial`, `stale`) | `coverage="complete"` with `reason="no_hits"` (authorized project note was read completely and contained no matching records) |
-| Staged verification (`stage`) | `state="unknown"` (`validation_unavailable` on HTTP 503 or transport failure) | `state="failed"` (`wrong_project`, `wrong_access`, `wrong_version`, `credential_reused`, `stale_citation`, `citation_missing`, `no_hits`, `note_missing`, `reader_refused`, `credential_ineligible`) |
+| Staged verification (`stage`) | `state="unknown"` for a missing note (`note_missing`), partial or ambiguous evidence (`lookup_unverified`), or outage (`validation_unavailable`) | `state="failed"` for a complete read with no match (`no_hits`), access or lifetime mismatch, refusal, or stale citation |
 | Prior refusal probe (`retire_prior`) | `state="unknown"` (`probe_incomplete` on HTTP 503 or transport failure; never treated as refused) | `state="refused"` (explicit HTTP 401 `credential_refused`) vs `state="still_accepted"` (old grant still returned HTTP 200) |
 
 ## Limitations and unverified conditions
