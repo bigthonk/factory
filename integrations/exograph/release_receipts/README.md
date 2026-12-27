@@ -79,6 +79,7 @@ at least one non-pass but can still include a passing selected workflow.
 
 These two JSON shapes are local to this adapter. Replace placeholders with
 full lowercase hex values (64 digits for SHA-256, 40 or 64 for Git).
+The driver checkout and release history can use different Git object formats.
 The installation record has this form.
 
 ```json
@@ -109,7 +110,7 @@ and `CHECKOUT` to the independently approved driver commit, run
 ```sh
 python3 -m integrations.exograph.release_receipts \
   --query "$PRIVATE/query.json" --installation "$PRIVATE/installation.json" \
-  --run "$PRIVATE/run.json" --checkout "$CHECKOUT" --matrix "$PRIVATE/matrix.json" \
+  --run "$PRIVATE/run.json" --checkout-commit "$CHECKOUT" --matrix "$PRIVATE/matrix.json" \
   > "$PRIVATE/receipt.json" &&
 python3 -m metrics.release_coverage --repo "$REPO" \
   --query "$PRIVATE/query.json" --releases "$PRIVATE/releases.json" \

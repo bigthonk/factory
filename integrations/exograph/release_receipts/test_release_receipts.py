@@ -155,13 +155,37 @@ class Receipts(unittest.TestCase):
                 self.replace(json.dumps([dict(entry, **change)]).encode())
                 self.observe()
 
+    def test_codex_pass_with_independent_git_object_formats(self):
+        self.select("codex-workflow")
+        matrix = json.loads(self.raw)
+        matrix[0]["results"] = [dict(workflow="codex-workflow", status="pass")]
+        self.run["exit_code"] = 0
+        for algorithm, width in (("sha256", 40), ("sha1", 64)):
+            with self.subTest(algorithm=algorithm):
+                repo = self.root / algorithm
+                query, releases, _ = example(repo, algorithm)
+                query["probe"] = self.run["probe"]
+                self.run["revision"] = query["revision"]
+                checkout = "c" * width
+                self.run["checkout_head"] = matrix[0]["checkout_head"] = checkout
+                self.replace(json.dumps(matrix).encode())
+                receipt = collect(query, self.install, self.run, checkout, self.raw)
+                row = report(repo, query, releases, receipt)[1]
+                self.assertEqual(row["installed_reason"], "probe_passed")
+
+    def test_checkout_must_be_a_full_commit_id(self):
+        for checkout in ("b" * 39, "b" * 41, "b" * 65, "z" * 40, None):
+            with self.subTest(checkout=checkout), self.assertRaises(ValueError):
+                run = dict(self.run, checkout_head=checkout)
+                collect(self.query, self.install, run, checkout, self.raw)
+
     def cli(self, module, *args):
         return subprocess.run([sys.executable, "-m", module, *args], capture_output=True,
                               timeout=15, env=dict(HOME=str(self.root), PATH=os.defpath,
                                                   PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1"))
 
     def collector(self):
-        args = ["--checkout", CHECKOUT, "--matrix", self.root / "matrix"]
+        args = ["--checkout-commit", CHECKOUT, "--matrix", self.root / "matrix"]
         for name, value in (("query", self.query), ("installation", self.install), ("run", self.run)):
             path = self.root / name
             path.write_text(json.dumps(value), encoding="ascii")

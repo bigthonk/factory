@@ -72,7 +72,7 @@ def collect(query, installation, run, checkout, matrix_bytes):
     _hex(run["binary_sha256"], 64)
     require(run["platform"] == query["platform"])
     require(run["checkout_clean"] is True and run["checkout_head"] == checkout)
-    _hex(checkout, len(query["revision"]))
+    require(isinstance(checkout, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", checkout))
     require(hashlib.sha256(matrix_bytes).hexdigest() == run["matrix_sha256"])
 
     # The receipt carries the installed package digest, not the executable hash.

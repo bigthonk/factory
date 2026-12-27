@@ -29,12 +29,12 @@ def main():
     parser.add_argument("--query", required=True, help="release coverage query with workflow as probe")
     parser.add_argument("--installation", required=True, help="independent package and binary identity")
     parser.add_argument("--run", required=True, help="scoped matrix capture record")
-    parser.add_argument("--checkout", required=True, help="approved full workflow checkout commit")
+    parser.add_argument("--checkout-commit", required=True, help="approved full workflow checkout ID")
     parser.add_argument("--matrix", required=True, help="unmodified single-binary matrix stdout")
     args = parser.parse_args()
     try:
         receipt = collect(decode(read(args.query)), decode(read(args.installation)),
-                          decode(read(args.run)), args.checkout, read(args.matrix))
+                          decode(read(args.run)), args.checkout_commit, read(args.matrix))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError):
         parser.error("invalid input")
     print(json.dumps(receipt, indent=2))
