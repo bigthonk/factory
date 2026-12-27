@@ -1,0 +1,228 @@
+"""Offline worker + SQLite trials. Only the Exograph subprocess is simulated."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+from integrations.exograph.reconciliation import cross_check as adapter
+from workers.append_recovery import Decision
+
+
+class Fixture:
+    """Two builds with the same version, synthetic detailed reads and lost replies."""
+
+    def __init__(self, home):
+        self.home = home
+        self.binary = home / "exograph"
+        self.binary.touch()
+        self.supported = True
+        self.calls = []
+        self.sent = []
+        self.before = home / "before"
+        self.author = dict(actor=adapter.WRITER, id="abcde123", chain=[adapter.WRITER],
+                           identity_trust="local", origin="record", kind="ai")
+        self.server = dict(version="0.2.0", chain=[adapter.WRITER], identity_trust="local",
+                           vaults=[adapter.VAULT], write_vaults=[adapter.VAULT])
+        self.values = [adapter.PLAIN]
+        self.capture = (0, b'{"status":"captured"}')
+        self.check = None
+        self.change = lambda page: None
+
+    def page(self):
+        text = "# Trial\n\n## Observations\n\n"
+        rows = []
+        for i, value in enumerate(self.values, 1):
+            line = (f"- [decision] {value} #stated (by:writer-a@abcde123 2026-01-01)"
+                    " (unsourced - owner fiat, Synthetic fixture) (2026-01-01)")
+            text += line + "\n"
+            number = text.count("\n")
+            loc = dict(adapter.PLACE, lines=[number, number],
+                       line_id=sha256(line[2:].encode()).hexdigest()[:12])
+            rows.append(dict(loc=loc, write_id=f"aaaa0000000{i}.1", author=self.author.copy(),
+                             category="decision", provenance="stated", sources=[],
+                             unsourced="Synthetic fixture"))
+        version = adapter.checksum(text.encode())
+        for row in rows:
+            row["loc"]["checksum"] = version
+        return dict(text=text, loc=dict(adapter.PLACE, checksum=version), lines=rows,
+                    drift=[], truncated=False, vaults=[adapter.VAULT])
+
+    def match(self, index=-1):
+        row = self.page()["lines"][index]
+        return dict(status="matched", line=row["loc"]["lines"][0],
+                    line_id=row["loc"]["line_id"], write_id=row["write_id"])
+
+    def run(self, argv, **options):
+        self.calls.append((argv, options))
+        code = 0
+        if argv[1] == "--version":
+            data = b"exograph 0.2.0"
+        elif argv[1:3] == ["reconcile-append", "--help"]:
+            code = 0 if self.supported else 2
+            data = b"exograph reconcile-append capture|check FILE" if self.supported else b""
+        elif argv[1:3] == ["reconcile-append", "capture"]:
+            self.before.touch(mode=0o600)
+            self.before.write_bytes(b"synthetic baseline")
+            code, data = self.capture
+        elif argv[1:3] == ["reconcile-append", "check"]:
+            if isinstance(self.check, Exception):
+                raise self.check
+            answer = self.match() if self.sent else {"status": "unchanged"}
+            code, data = self.check or (0, json.dumps(answer).encode())
+        elif argv[6] == "status":
+            data = json.dumps(dict(server=self.server, author=self.author)).encode()
+        elif argv[6] == "read":
+            page = self.page()
+            self.change(page)
+            data = json.dumps(page).encode()
+        elif argv[6] == "note_append":
+            self.sent.append(argv[7].encode())
+            self.values.append(json.loads(argv[7])["observations"][0]["text"])
+            data = None
+        else:
+            raise AssertionError
+        return subprocess.CompletedProcess(argv, code, data)
+
+
+class CrossCheckTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.cli = Fixture(self.home)
+        process = patch("subprocess.run", side_effect=self.cli.run)
+        process.start()
+        self.addCleanup(process.stop)
+        self.local = adapter.Local(self.cli.binary, self.home, monotonic() + 30,
+                                   adapter.Diagnostic())
+        self.trial = adapter.Trial(self.local, "lost_reply")
+        self.approvals = {adapter.ENTRY.attempt: adapter.Approval(adapter.DEST, adapter.ENTRY, True)}
+        self.client = adapter.CrossCheck(self.trial, self.approvals.get)
+
+    def interrupt(self, case="lost_reply"):
+        self.trial.case = case
+        self.assertEqual(self.client.capture(), "captured")
+        self.assertEqual(self.client.send_once(), "review")
+
+    def test_same_version_missing_capability_stops_before_seed(self):
+        version = self.local.command("--version")
+        self.assertTrue(adapter.supported(self.local))
+        self.cli.supported = False
+        self.assertEqual(self.local.command("--version"), version)
+        self.assertEqual(adapter.run(self.cli.binary, "lost_reply"),
+                         dict(case="lost_reply", decision="hold", cli="unavailable", sends=0))
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertFalse(any(argv[1] == "call" for argv, _ in self.cli.calls))
+
+    def test_capture_must_succeed_and_keep_private_file(self):
+        self.assertEqual(self.client.send_once(), "hold")
+        self.cli.capture = (1, b'{"status":"captured"}')
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertTrue(self.cli.before.exists())
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.assertEqual(self.cli.sent, [])
+
+    def test_changed_baseline_blocks_initial_send(self):
+        self.assertEqual(self.client.capture(), "captured")
+        self.cli.before.write_bytes(b"replacement")
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertEqual(self.cli.sent, [])
+
+    def test_lost_response_exact_scope_and_request_no_second_send(self):
+        self.interrupt()
+        self.assertEqual(self.client.recover(), adapter.Result(
+            "already_recorded", "matched", Decision("already_recorded")))
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertEqual(len(self.cli.sent), 1)
+        operations = []
+        for argv, options in self.cli.calls:
+            self.assertEqual(argv[0], self.cli.binary)
+            self.assertEqual(options["cwd"], self.home)
+            self.assertEqual(options["env"], dict(HOME=str(self.home), TMPDIR=str(self.home)))
+            self.assertTrue(0 < options["timeout"] <= 30)
+            scope = ["--root", "store", "--as", adapter.WRITER]
+            if argv[1] == "call":
+                self.assertEqual(argv[2:6], scope)
+                if argv[6] == "note_append":
+                    operations.append(argv[6])
+                    self.assertEqual(options["stdout"], subprocess.DEVNULL)
+            elif argv[2] != "--help":
+                operations.append(argv[2])
+                self.assertEqual(argv[3:], ["before", *scope])
+                self.assertEqual(options["input"], self.cli.sent[0])
+        self.assertEqual(operations, ["capture", "note_append", "check"])
+
+    def test_prior_identical_unmarked_observation_does_not_establish_worker_ids(self):
+        self.interrupt("prior_identical")
+        self.assertEqual(self.cli.match(0)["line_id"], self.cli.match()["line_id"])
+        self.assertNotEqual(self.cli.match(0)["write_id"], self.cli.match()["write_id"])
+        self.assertEqual(self.client.recover(), adapter.Result("hold", "matched"))
+        self.assertEqual(self.cli.values, [adapter.PLAIN, adapter.PLAIN])
+
+    def test_dropped_request_only_agreement_retains_original_condition(self):
+        self.interrupt("dropped")
+        self.assertEqual(self.client.recover(), adapter.Result(
+            "retry_original", "unchanged", Decision("retry_original", self.client.attempt.before.checksum)))
+        for result in [(0, json.dumps(self.cli.match()).encode()), (1, b'{"status":"unresolved"}'),
+                       (2, b'{"status":"unchanged"}'), (0, b'{"status":"unchanged","status":"unchanged"}'),
+                       (0, b""), FileNotFoundError(), subprocess.TimeoutExpired("check", 1)]:
+            with self.subTest(result=result):
+                self.cli.check = result
+                self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.assertEqual(self.cli.sent, [])
+
+    def test_disagreement_or_wrong_line_number_line_id_or_write_id(self):
+        self.interrupt()
+        old = self.cli.match(0)
+        for change in [dict(status="unchanged"), dict(line=old["line"]), dict(line=6.0),
+                       dict(line_id=old["line_id"]), dict(write_id=old["write_id"]), dict(write_id=None)]:
+            with self.subTest(change=change):
+                answer = dict(self.cli.match(), **change)
+                self.cli.check = (0, json.dumps(answer).encode())
+                self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.cli.check = (0, b'{"status":"unchanged"}')
+        self.assertEqual(self.client.recover(), adapter.Result("already_recorded", "unchanged"))
+        self.assertEqual(len(self.cli.sent), 1)
+
+    def test_incomplete_or_reattributed_worker_read_never_falls_back(self):
+        self.interrupt()
+        for change in [lambda page: page.update(truncated=True),
+                       lambda page: page["lines"].pop(),
+                       lambda page: page["lines"][0].update(write_id="123456abcdef.1"),
+                       lambda page: page["lines"][1].update(write_id=page["lines"][0]["write_id"]),
+                       lambda page: page["lines"][1]["author"].update(kind="person"),
+                       lambda page: page["lines"][1]["loc"].update(note="another.md"),
+                       lambda page: page["lines"][1].pop("write_id")]:
+            with self.subTest(change=change):
+                self.cli.change = change
+                self.assertEqual(self.client.recover(), adapter.Result("hold"))
+        self.assertFalse(any(argv[2] == "check" for argv, _ in self.cli.calls))
+        self.assertEqual(len(self.cli.sent), 1)
+
+    def test_changed_identity_access_or_approval_suppresses_retry(self):
+        self.interrupt("dropped")
+        original = deepcopy(self.cli.server)
+        for change in [dict(principal="other"), dict(write_vaults=[]), dict(vaults=[])]:
+            self.cli.server = dict(original, **change)
+            self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.cli.server = original
+        self.cli.author.update(harness="changed")
+        self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.cli.author.pop("harness")
+        self.approvals.clear()
+        self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.assertEqual(self.cli.sent, [])
+
+    def test_replaced_executable_is_not_launched(self):
+        self.interrupt()
+        self.cli.binary.write_bytes(b"replacement")
+        self.cli.calls.clear()
+        self.assertEqual(self.client.recover().decision, adapter.HOLD)
+        self.assertEqual(self.cli.calls, [])
