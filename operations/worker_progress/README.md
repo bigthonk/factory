@@ -5,6 +5,10 @@ library. This offline command reads one authorized attempt on standard
 input and prints advice. It never opens a workspace, reads task text,
 contacts CI, signals a process or changes a claim.
 
+For an active attempt without a prepared evidence projection, use the
+[local worktree adapter](observe.md). It collects Git and artifact metadata
+under explicit authorization and passes the result to the same classifier.
+
 ## Replay
 
 From the repository root run
