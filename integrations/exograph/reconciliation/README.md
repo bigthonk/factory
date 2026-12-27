@@ -105,6 +105,47 @@ serial append-only history and an intact in-memory attempt. It cannot distinguis
 another session reusing the same author and markers. It does not exercise a
 restart, real transport loss, concurrent writers, hosted access or the launcher.
 
+### Explain a hold privately
+
+In step 3, keep the result of the **one** recovery and inspect the same client
+in memory. On a capture or initial send failure, stop there and call only
+`client.explain()`. The offline test command above exercises both paths.
+
+```python
+result = client.recover()
+decision = result.decision
+detail = client.explain()
+```
+
+Use `result.worker`, `result.cli` and `result.exact_match` to see what the clients
+reported. Only `decision` controls the workflow. The frozen explanation uses
+fixed labels and makes no calls. Keep it with the authorized reviewer. It
+describes the latest check on this serial client, expires with the workflow
+and is omitted from the command output. Do not publish the client, request,
+exception, baseline or decision object.
+
+For the identical unmarked copy, the CLI matches the new write exactly but
+the worker holds. The explanation records `scope=matched` for the checked
+caller and destination, `condition=changed` for the checksum against capture,
+`occurrence=repeated_line_id` for one new write sharing a prior citation,
+and `attribution=unmarked`. The `reason` is `missing_markers`. The minimum
+missing evidence (`needed=attempt_and_evidence_for_write`) would bind the
+approved attempt and evidence to that specific write. Another copy of the
+text cannot establish that link.
+
+| Observation | What the reviewer still needs |
+| --- | --- |
+| Two new writes with the same markers (`ambiguous_writes`) | Independent evidence binding the attempt to a unique write. Picking either CLI match leaves the hold in place. |
+| `incomplete_match` or `occurrence_mismatch` | A complete CLI occurrence or agreement on the same new line and write, respectively. |
+| `capability_unavailable` or `stale_baseline` | Confirmed command support or the original private baseline. A new capture after sending cannot replace it. |
+| `access_unconfirmed` or `access_lost` | Evidence of the original caller's grants. Missing status differs from an explicit missing grant. Stop without an alternate reader. |
+
+`unknown` means the check lacks usable evidence. Only a complete authorized
+read can show `none_new` or `unchanged`. A failed scope recheck discards the
+read details. `needed` names the first evidence gap, which may be impossible
+to fill in this trial. It grants no permission to retry or override a hold.
+On agreement it is `None`, even when a retry would still require approval.
+
 ## Give a new worker the approved handoffs
 
 [worker_read](../worker_read/README.md) reads a note of its own that no writer fills yet. This reader takes the same task and returns the same fields, but reads the records that [worker_write](../worker_write/README.md) saved.

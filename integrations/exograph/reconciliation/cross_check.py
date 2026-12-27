@@ -1,6 +1,6 @@
 """Opt-in local cross-check of the disposable worker append recovery workflow."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory
 from time import monotonic
+from typing import Optional
 
 from examples.exograph_retry_executor.executor import Diagnostic, Local
 from examples.exograph_retry_executor.reader import checksum, require
@@ -21,6 +22,7 @@ from workers.append_recovery.__main__ import (
 
 
 HOLD = Decision("hold")
+WRITE_ID = re.compile(r"[0-9a-f]{12}\.[1-9][0-9]*")
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,15 @@ class Evidence:
     line: int
     line_id: str
     write_id: str
+
+    @staticmethod
+    def complete(answer):
+        return (set(answer) == {"status", "line", "line_id", "write_id"}
+                and type(answer["line"]) is int and answer["line"] > 0
+                and type(answer["line_id"]) is str
+                and re.fullmatch("[0-9a-f]{12}", answer["line_id"]) is not None
+                and type(answer["write_id"]) is str
+                and WRITE_ID.fullmatch(answer["write_id"]) is not None)
 
     def matches(self, answer):
         return (type(answer.get("line")) is int
@@ -43,6 +54,56 @@ class Result:
     exact_match: bool = False
 
 
+@dataclass(frozen=True)
+class Explanation:
+    """Private labels only. Never retain inputs, exceptions or a retry condition."""
+    reason: str
+    needed: Optional[str]
+    scope: str = "unknown"
+    attribution: str = "unknown"
+    occurrence: str = "unknown"
+    condition: str = "unknown"
+
+    def compared(self, result, answer):
+        """Describe the joint decision after it has been made."""
+        if result.decision != HOLD:
+            return replace(self, reason="agreement", needed=None)
+        if self.occurrence == "multiple_new":
+            return replace(self, reason="ambiguous_writes", needed="unique_attempt_to_write_binding")
+        if self.attribution == "unmarked":
+            return replace(self, reason="missing_markers", needed="attempt_and_evidence_for_write")
+        if result.cli == "unresolved":
+            return replace(self, reason="cli_unresolved", needed="conclusive_cli_check")
+        if result.cli == "matched" and not Evidence.complete(answer):
+            return replace(self, reason="incomplete_match", needed="complete_cli_occurrence")
+        if ((result.cli == "matched" and self.occurrence == "none_new")
+                or (result.cli == "unchanged" and self.condition == "changed")):
+            return replace(self, reason="condition_disagreement", needed="same_condition_observation")
+        if result.cli == "matched" and not result.exact_match:
+            return replace(self, reason="occurrence_mismatch", needed="same_new_line_and_write")
+        if result.worker == "hold":
+            return replace(self, reason="worker_hold", needed="worker_confirmation")
+        # A marked write cannot confirm an originally unmarked request.
+        return replace(self, reason="request_mismatch", needed="original_request_binding")
+
+
+def _observed(before, prior, snapshot, fresh):
+    additions = fresh[len(prior):]
+    if not additions:
+        occurrence, attribution = "none_new", "none_new"
+    else:
+        occurrence = "one_new"
+        if len(additions) > 1:
+            occurrence = "multiple_new"
+        elif any(item.line_id == additions[0].line_id for item in prior):
+            occurrence = "repeated_line_id"
+        marked = len(snapshot.records)  # Capture excludes any prior marked records.
+        attribution = ("unmarked", "one_marked", "multiple_marked")[min(marked, 2)]
+    condition = "unchanged" if snapshot.checksum == before.checksum else "changed"
+    return Explanation("cli_unavailable", "valid_cli_check", "matched",
+                       attribution, occurrence, condition)
+
+
 def _file_id(path):
     info = path.stat()
     return info.st_dev, info.st_ino, info.st_ctime_ns
@@ -55,15 +116,23 @@ def _launch(local):
             _file_id(root / "exograph.toml"))
 
 
+class _AccessLost(ValueError):
+    """An explicit missing grant, distinct from an unavailable status."""
+
+
 def _identity(trial):
     status = trial.call(WRITER, "status", verbosity="detailed")
     server, author = status["server"], status["author"]
     require("error" not in status and server["identity_trust"] == "local"
-            and server["chain"] == [WRITER] and VAULT in server["vaults"]
-            and VAULT in server["write_vaults"] and author["actor"] == WRITER
+            and server["chain"] == [WRITER] and author["actor"] == WRITER
             and author["origin"] == "record" and author["chain"] == [WRITER]
             and author["identity_trust"] == "local"
             and re.fullmatch("[0-9a-f]{8}", author["id"]))
+    for grants in (server["vaults"], server["write_vaults"]):
+        if VAULT not in grants:
+            if type(grants) is list and all(type(item) is str for item in grants):
+                raise _AccessLost
+            raise ValueError
     return server, author
 
 
@@ -127,7 +196,7 @@ def _read(trial, author):
         line_id = sha256(line[2:].encode()).hexdigest()[:12]
         write_id = row["write_id"]
         require(row["loc"] == dict(loc, lines=[number, number], line_id=line_id)
-                and re.fullmatch(r"[0-9a-f]{12}\.[1-9][0-9]*", write_id)
+                and WRITE_ID.fullmatch(write_id)
                 and actor == WRITER and stamp == author["id"] and row["author"] == author
                 and row["category"] == "decision" and row["provenance"] == "stated"
                 and row["unsourced"] == "Synthetic fixture" and row["sources"] == [])
@@ -148,15 +217,25 @@ class CrossCheck:
                                lookup, self, scope=SCOPE)
         self.ready = self.sent = False
         self.sends = 0
+        self._detail = Explanation("not_captured", "original_baseline")
+
+    def explain(self):
+        """Return the latest private summary without probing or retrying."""
+        return self._detail
 
     def capture(self):
         self.ready = False
         try:
-            require(not self.sent and supported(self.local))
+            require(not self.sent)
+            self._detail = Explanation("capability_unavailable", "capture_and_check_support")
+            require(supported(self.local))
+            self._detail = Explanation("approval_unconfirmed", "original_approval")
             approval = self.handoff.lookup(ENTRY.attempt)
             require(approval == Approval(DEST, ENTRY, True) and approval.approved is True)
+            self._detail = Explanation("scope_unconfirmed", "original_scope")
             self.launch = _launch(self.local)
             self.identity = _identity(self.trial)
+            self._detail = Explanation("baseline_unavailable", "complete_private_baseline")
             before, self.prior = _read(self.trial, self.identity[-1])
             require(not before.records)
             self.attempt = Attempt(SCOPE, before, ENTRY)
@@ -164,23 +243,52 @@ class CrossCheck:
             require(_reconcile(self.local, "capture", self.request) == {"status": "captured"})
             self.saved = _baseline(self.local.home)
             self.ready = True
+            self._detail = Explanation("captured", "delivery_outcome")
+        except _AccessLost:
+            self._detail = Explanation("access_denied", "same_caller_access")
+            return "hold"
         except Exception:
             # Diagnostics can contain restricted data. Never use a partial baseline.
             return "hold"
         return "captured"
 
     def _validate(self):
-        require(self.ready and self.trial.local is self.local
-                and _launch(self.local) == self.launch
-                and _request(self.trial.case, self.attempt.before) == self.request
-                and _baseline(self.local.home) == self.saved
-                and _identity(self.trial) == self.identity)
+        # The worker can consume an exception and return hold. Record only the
+        # failed check, discarding any previous observations if scope is lost.
+        failure = Explanation("scope_unconfirmed", "original_scope")
+        try:
+            require(self.ready)
+            if (self.trial.local is not self.local or _launch(self.local) != self.launch
+                    or _request(self.trial.case, self.attempt.before) != self.request):
+                failure = Explanation("scope_changed", "original_scope", "changed")
+                raise ValueError
+            failure = Explanation("baseline_unavailable", "original_private_baseline")
+            if _baseline(self.local.home) != self.saved:
+                failure = Explanation("stale_baseline", "original_private_baseline")
+                raise ValueError
+            failure = Explanation("access_unconfirmed", "same_caller_access")
+            if _identity(self.trial) != self.identity:
+                failure = Explanation("scope_changed", "original_scope", "changed")
+                raise ValueError
+        except _AccessLost:
+            self._detail = Explanation("access_lost", "same_caller_access", "changed")
+            raise
+        except Exception:
+            self._detail = failure
+            raise
 
     def read(self, destination):
         require(destination == DEST)
         self._validate()
+        self._detail = Explanation("read_unavailable", "complete_authorized_read")
         snapshot, evidence = _read(self.trial, self.identity[-1])
-        require(evidence[:len(self.prior)] == self.prior)
+        if evidence[:len(self.prior)] != self.prior:
+            self._detail = Explanation("prefix_changed", "intact_original_prefix")
+            raise ValueError
+        if self.sent:
+            self._detail = _observed(self.attempt.before, self.prior, snapshot, evidence)
+        else:
+            self._detail = Explanation("send_unconfirmed", "original_send_condition")
         self.fresh = evidence
         return snapshot
 
@@ -189,6 +297,7 @@ class CrossCheck:
                 and expected == self.attempt.before.checksum and self.fresh == self.prior)
         self._validate()
         self.sent = True
+        self._detail = Explanation("interrupted", "joint_recovery")
         if self.trial.case != "dropped":
             self.sends += 1
             self.local.command("call", "--root", "store", "--as", WRITER, "note_append",
@@ -198,6 +307,7 @@ class CrossCheck:
     def send_once(self):
         if not self.ready or self.sent:
             return "hold"
+        self._detail = Explanation("worker_unavailable", "authorized_worker_read")
         status = self.handoff.send_once(self.attempt)
         return status if self.sent else "hold"
 
@@ -205,6 +315,7 @@ class CrossCheck:
         if not self.sent:
             return Result()
         worker = "unavailable"
+        self._detail = Explanation("worker_unavailable", "authorized_worker_read")
         try:
             self.fresh = ()
             decision = self.handoff.recover(self.attempt)
@@ -226,7 +337,9 @@ class CrossCheck:
             else:
                 require(answer == {"status": "unresolved"})
                 agree = False
-            return Result(worker, answer["status"], decision if agree else HOLD, exact)
+            result = Result(worker, answer["status"], decision if agree else HOLD, exact)
+            self._detail = self._detail.compared(result, answer)
+            return result
         except Exception:
             return Result(worker)
 
