@@ -8,6 +8,7 @@ python3 -m scheduling.reviewer_reserve --example mixed-repository
 python3 -m scheduling.reviewer_reserve --replay
 python3 -m scheduling.reviewer_reserve --audit
 python3 -m scheduling.reviewer_reserve --held
+python3 -m scheduling.reviewer_reserve.outstanding scheduling/reviewer_reserve/outstanding.json
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s scheduling/reviewer_reserve
 ```
@@ -283,3 +284,85 @@ cannot authenticate identities, permissions, personhood or evidence, detect
 omitted commitments or reserve capacity between runs. Recheck the head,
 ownership and quotas before any handoff. It neither starts another review
 round nor records a decision, approval or landing.
+
+## Build the held batch from outstanding findings
+
+Run from the repository root with an isolated home.
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m scheduling.reviewer_reserve.outstanding scheduling/reviewer_reserve/outstanding.json
+  python3 -m unittest discover -s scheduling/reviewer_reserve -p test_outstanding.py
+)
+```
+
+The [sample](outstanding.json) uses the first five rounds of the
+[Grid history](../../review/disposition_state/events.jsonl) with explicit
+test references. The first blocker and the new should-fix still need one
+decision after five minutes. The held planner proposes `arbiter` once,
+excluding the previous reviewer and the automated candidate. The mixed
+snapshot test adds a duplicate, a verified clearance, a changed head and
+a partial run. Only the original case gets a proposal.
+
+### Export one authorized JSON object
+
+1. Use the [held snapshot](#prepare-one-authorized-snapshot) capacity fields
+   and one common clock. Give this export a fresh opaque `snapshot` ID.
+   Wrap the roster as `{"snapshot": "batch-7", "reviewers": {...}}` and
+   include the same ID in each case. Use stable, authenticated actor IDs
+   throughout. Confirm human status independently, including for past
+   adjudicators. Keep them on the roster even if unavailable.
+2. Replace `holds` with `cases`. Include one unclaimed PR per
+   `issue` (`repository#key`), its independent full current `revision`
+   and a unique `case` equal to the original `started` event ID. Embed
+   the ordered [disposition history](../../review/disposition_state/README.md)
+   as an `events` array. Every event must carry exactly that issue key.
+   Use distinct start IDs across repositories. The fifth review supplies
+   the wait start. Use short opaque disposition labels for snapshot, case,
+   issue key and revision. Use test receipt identifiers for repository
+   aliases and actors. Do not use display names.
+3. Supply `human_only` and `eligible` as above, `excluded` for additional
+   barred actors and providers, and `resolvers` for actors trusted to
+   verify fixes or resolve findings in the history. The converter adds
+   historical owners itself. Use `true` for the human disposition workflow.
+   Null eligibility, exclusions or policy prevents a proposal. Null
+   resolvers grants no authority to close findings.
+4. Embed the independently pinned [inventory and receipts](../../review/composition/README.md)
+   in each case as `inventory` and `receipts`. Use a distinct revision,
+   run ID and platform tuple per case. Include the final review's
+   `test_refs` and every copy of the matching run's receipt, including
+   incomplete or failed runs. Use `null` for a missing inventory and
+   `[]` for missing receipts or history. Never substitute a PR summary.
+
+### Read the result
+
+- `cases`, `pending` and `proposed` cover just the batch passed to
+  [the held planner](held.py). Each case has open canonical IDs, five
+  reviews, an independent complete fifth verdict on the current head,
+  no prior decision, matching passing evidence and no outstanding failed
+  head check. Only `action: propose` selects a slot.
+- `closed` records verified held clearances. This is finding closure only.
+  The router may still require checks. A disposition requires both a trusted
+  resolver and confirmation as human. Only accepted fixes drop out before
+  disposition. Never infer a decision from a pass.
+- Inspect `deferred` separately even when `pending` is zero. Changed
+  heads, incomplete histories, disputed or existing decisions and cases
+  without an open finding stay with the operator. Follow the held router
+  for required repairs or a final decision with no findings. For
+  `test_evidence`, inspect `evidence.problems` and each case's `observed`
+  list. Missing observations or `absent` differ from an observed `failed`.
+  Refresh the authorized export before planning again.
+
+Exit 0 means a report was produced. An unknown queue (`cases: null`) or
+stale observation yields null totals and lists. An observed empty queue
+uses `[]`. Identical repeated cases count once. Conflicting duplicates,
+mixed snapshot IDs, malformed required inputs or any nested `authorized`
+flag other than true stop the entire preview with exit 2 and no report.
+Keep inputs and output under the same permissions. The converter trusts
+the exporter to bind each repository, history, policy and test run to its
+case, authenticate pins and enforce access. It cannot detect omissions,
+forged labels or changes since export. No scanner, remote calls, file
+references inside records, evidence execution or queue writes are involved.
