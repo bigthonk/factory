@@ -1,0 +1,20 @@
+{
+  "queue": [
+    {"issue": "demo/product#1075", "requires": [], "priority": 1, "providers": ["oak"], "approved": true},
+    {"issue": "demo/product#1076", "requires": ["demo/product#1075"], "priority": 1, "providers": ["pine"], "approved": true},
+    {"issue": "demo/product#1077", "requires": ["demo/product#1076"], "priority": 0, "providers": ["oak", "elm"], "approved": true},
+    {"issue": "demo/product#1078", "requires": ["demo/product#1077"], "priority": 0, "providers": ["pine"], "approved": true},
+    {"issue": "demo/product#1079", "requires": ["demo/product#1077"], "priority": 2, "providers": ["oak"], "approved": true},
+    {"issue": "demo/product#1080", "requires": ["demo/product#1078", "demo/product#1079"], "priority": 1, "providers": ["elm", "pine"], "approved": true}
+  ],
+  "outcomes": {
+    "demo/product#1075": "open",
+    "demo/product#1076": "open",
+    "demo/product#1077": "open",
+    "demo/product#1078": "open",
+    "demo/product#1079": "open",
+    "demo/product#1080": "open"
+  },
+  "completed": [],
+  "held_providers": ["elm"]
+}
