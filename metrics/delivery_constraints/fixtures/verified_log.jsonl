@@ -1,0 +1,13 @@
+{"id":"v01","repository":"example/demo","kind":"passed","at":"2026-01-12T00:35:00Z","recorded_at":"2026-01-12T00:35:00Z","issue":1,"pull":101}
+{"id":"v02","repository":"example/demo","kind":"intervention","at":"2026-01-12T00:49:00Z","recorded_at":"2026-01-12T00:49:00Z","issue":1,"minutes":0}
+{"id":"v03","repository":"example/demo","kind":"accepted","at":"2026-01-12T00:50:00Z","recorded_at":"2026-01-12T00:50:00Z","issue":1,"pulls":[101],"evidence":"acceptance/demo-1"}
+{"id":"v04","repository":"example/demo","kind":"passed","at":"2026-01-12T00:10:00Z","recorded_at":"2026-01-12T00:10:00Z","issue":2,"pull":102}
+{"id":"v05","repository":"example/demo","kind":"intervention","at":"2026-01-12T01:24:00Z","recorded_at":"2026-01-12T01:24:00Z","issue":2,"minutes":0}
+{"id":"v06","repository":"example/demo","kind":"accepted","at":"2026-01-12T01:25:00Z","recorded_at":"2026-01-12T01:25:00Z","issue":2,"pulls":[102],"evidence":"acceptance/demo-2"}
+{"id":"v07","repository":"example/demo","kind":"passed","at":"2026-01-12T00:25:00Z","recorded_at":"2026-01-12T00:25:00Z","issue":3,"pull":103}
+{"id":"v08","repository":"example/demo","kind":"passed","at":"2026-01-12T00:48:00Z","recorded_at":"2026-01-12T00:48:00Z","issue":3,"pull":104}
+{"id":"v09","repository":"example/demo","kind":"intervention","at":"2026-01-12T00:59:00Z","recorded_at":"2026-01-12T00:59:00Z","issue":3,"minutes":0}
+{"id":"v10","repository":"example/demo","kind":"accepted","at":"2026-01-12T01:00:00Z","recorded_at":"2026-01-12T01:00:00Z","issue":3,"pulls":[103,104],"evidence":"acceptance/demo-3"}
+{"id":"v11","repository":"example/demo","kind":"failed","at":"2026-01-12T00:28:00Z","recorded_at":"2026-01-12T00:28:00Z","issue":4,"pull":105}
+{"id":"v12","repository":"example/demo","kind":"passed","at":"2026-01-12T00:50:00Z","recorded_at":"2026-01-12T00:50:00Z","issue":5,"pull":106}
+{"id":"v13","repository":"example/demo","kind":"watched","at":"2026-01-12T01:30:00Z","recorded_at":"2026-01-12T01:30:00Z"}
