@@ -14,6 +14,7 @@ from metrics.verified import report as verified
 
 MINUTE_MS = timeline.MINUTE
 STAMP_RE = re.compile(r"2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+ISO_UTC_RE = re.compile(r"2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|\+00:00)")
 OPAQUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/#:-]{0,79}")
 SHA_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 DISPOSITIONS = ("in_progress", "abandoned")
@@ -89,8 +90,18 @@ def parse_utc(value, field):
     return dt.replace(tzinfo=timezone.utc)
 
 
-def utc_to_ms(stamp, origin_dt, field):
-    dt = parse_utc(stamp, field)
+def parse_iso_utc(value, field):
+    """Accept Z or +00:00 whole-second UTC timestamps (as emitted by check_pressure)."""
+    require(
+        isinstance(value, str) and ISO_UTC_RE.fullmatch(value) is not None,
+        f"invalid ISO UTC timestamp in {field}",
+    )
+    normalized = value[:-6] + "Z" if value.endswith("+00:00") else value
+    return parse_utc(normalized, field)
+
+
+def utc_to_ms(stamp, origin_dt, field, *, allow_offset=False):
+    dt = parse_iso_utc(stamp, field) if allow_offset else parse_utc(stamp, field)
     delta = dt - origin_dt
     ms = int(delta.total_seconds()) * 1000
     require(ms >= 0, f"timestamp precedes cohort origin in {field}")
@@ -160,6 +171,7 @@ def validate_manifest(data):
     seen_github = set()
     seen_timeline = set()
     seen_pr_sha = set()
+    seen_reviews = set()
     for item in raw_issues:
         require(isinstance(item, dict), "each cohort issue must be a JSON object")
         require(set(item) <= ISSUE_FIELDS, "cohort issue contains unexpected fields")
@@ -236,6 +248,9 @@ def validate_manifest(data):
             rev_ry_issue = rev.get("review_issue", ry_issue)
             if rev_ry_issue is not None:
                 check_opaque(rev_ry_issue, "revision review_issue")
+                pair = (rev_ry_issue, rev_id)
+                require(pair not in seen_reviews, "duplicate review issue/revision across cohort")
+                seen_reviews.add(pair)
 
             span_ids = rev.get("span_ids", [])
             require(isinstance(span_ids, list), "span_ids must be a list")
@@ -306,12 +321,15 @@ def validate_intervals(rows):
         return None
     require(isinstance(rows, list), "intervals must be a list")
     normalized = []
+    seen_ids = set()
     for row in rows:
         require(isinstance(row, dict), "each interval must be a JSON object")
         require(set(row) <= INTERVAL_FIELDS, "interval contains unexpected fields")
         iid = row.get("id")
         if iid != timeline.FROM_EVENTS:
             check_opaque(iid, "interval.id")
+            require(iid not in seen_ids, "duplicate explicit interval id")
+            seen_ids.add(iid)
         issue = check_opaque(row.get("issue"), "interval.issue")
         stage = row.get("stage")
         require(isinstance(stage, str) and stage in timeline.STAGES, "invalid interval stage")
@@ -462,6 +480,57 @@ def extract_check_job_times(cp_jobs, cp_checks, origin_dt):
     return times
 
 
+def _validate_native_cutoff(manifest, effective_as_of, as_of_ms, cp_jobs, ry_events, tl_spans):
+    """Reject native inputs containing evidence beyond the requested cutoff."""
+    if effective_as_of is None:
+        return
+    as_of_dt = parse_utc(effective_as_of, "as_of")
+    as_of_minute = as_of_ms // MINUTE_MS
+
+    if cp_jobs is not None:
+        require(isinstance(cp_jobs, dict), "check_pressure jobs export must be a JSON object")
+        start_dt = parse_iso_utc(cp_jobs.get("start"), "check_pressure.start")
+        require(start_dt == manifest["origin_dt"], "check_pressure export start does not match origin")
+        end_dt = parse_iso_utc(cp_jobs.get("end"), "check_pressure.end")
+        require(end_dt == as_of_dt, "check_pressure export window end does not match cohort as_of")
+        for pr in cp_jobs.get("pull_requests", []):
+            if isinstance(pr, dict) and pr.get("merged_at") is not None:
+                merged_dt = parse_iso_utc(pr["merged_at"], "check_pressure.pull_requests.merged_at")
+                require(merged_dt <= as_of_dt, "check_pressure PR merge exceeds cohort as_of")
+        for attempt in cp_jobs.get("attempts", []):
+            if not isinstance(attempt, dict):
+                continue
+            req_dt = parse_iso_utc(attempt.get("requested_at"), "check_pressure.attempts.requested_at")
+            require(req_dt <= as_of_dt, "check_pressure attempt exceeds cohort as_of")
+            for page in attempt.get("pages", []):
+                if not isinstance(page, dict):
+                    continue
+                for job in page.get("jobs", []):
+                    if not isinstance(job, dict):
+                        continue
+                    for field in ("created_at", "started_at", "completed_at"):
+                        val = job.get(field)
+                        if val is not None:
+                            jdt = parse_iso_utc(val, f"check_pressure.job.{field}")
+                            require(jdt <= as_of_dt, f"check_pressure job {field} exceeds cohort as_of")
+
+    if ry_events is not None:
+        for event in ry_events:
+            if isinstance(event, dict) and is_int(event.get("minute")):
+                require(event["minute"] <= as_of_minute, "review_yield event exceeds cohort as_of")
+
+    if tl_spans:
+        spans, offsets = timeline.read_spans(tl_spans)
+        for span in spans:
+            offset = offsets.get(span["clock"]) if "clock" in span else 0
+            if offset is None:
+                continue
+            if "start_ms" in span:
+                require(span["start_ms"] - offset <= as_of_ms, "timeline span start exceeds cohort as_of")
+            if "end_ms" in span:
+                require(span["end_ms"] - offset <= as_of_ms, "timeline span end exceeds cohort as_of")
+
+
 def build_from_inputs(
     manifest_data,
     *,
@@ -479,12 +548,41 @@ def build_from_inputs(
     from .join import join_outputs
 
     manifest = validate_manifest(manifest_data)
-    effective_as_of = as_of or manifest["as_of"]
+    effective_as_of = as_of if as_of is not None else manifest["as_of"]
+    if effective_as_of is None and isinstance(cp_jobs, dict):
+        effective_as_of = parse_iso_utc(cp_jobs.get("end"), "check_pressure.end").strftime("%Y-%m-%dT%H:%M:%SZ")
+    ver_out = None
+    if ver_outcomes is not None or ver_log is not None:
+        require(ver_outcomes is not None and ver_log is not None,
+                "verified delivery requires both outcomes and log")
+        try:
+            ver_out = verified.build(ver_outcomes, ver_log, as_of=effective_as_of)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ConstraintError("invalid verified delivery input") from error
+
+    if effective_as_of is None and ver_out is not None:
+        effective_as_of = ver_out["as_of"]
+    if effective_as_of is None and tl_events:
+        try:
+            last = scorecard.build(tl_events)["as_of_minute"]
+            effective_as_of = ms_to_utc(last * MINUTE_MS, manifest["origin_dt"])
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as error:
+            raise ConstraintError("invalid timeline input") from error
+    require(not tl_spans or tl_events is not None, "timeline spans require events")
+    as_of_ms = None
     as_of_minute = None
     if effective_as_of is not None:
         as_of_ms = utc_to_ms(effective_as_of, manifest["origin_dt"], "as_of")
+        require(as_of_ms > 0, "cohort as_of must be after origin")
         require(as_of_ms % MINUTE_MS == 0, "as_of must fall on a whole minute for timeline alignment")
         as_of_minute = as_of_ms // MINUTE_MS
+
+    try:
+        _validate_native_cutoff(manifest, effective_as_of, as_of_ms, cp_jobs, ry_events, tl_spans)
+    except ConstraintError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ConstraintError("invalid input timestamp or cutoff") from error
 
     cp_out = None
     job_times = None
@@ -494,7 +592,7 @@ def build_from_inputs(
         try:
             cp_out = pressure.report(cp_jobs, cp_checks)
             job_times = extract_check_job_times(cp_jobs, cp_checks, manifest["origin_dt"])
-        except (ExportError, ValueError, KeyError, TypeError) as error:
+        except (ExportError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise ConstraintError("invalid check_pressure input") from error
 
     ry_out = None
@@ -503,7 +601,7 @@ def build_from_inputs(
         try:
             ry_out = review_yield.report(ry_events)
             review_times = extract_review_event_times(ry_events)
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise ConstraintError("invalid review_yield input") from error
 
     tl_out = None
@@ -512,17 +610,8 @@ def build_from_inputs(
         try:
             tl_out = timeline.build(tl_events, tl_spans, as_of=as_of_minute, tolerance_ms=tolerance_ms)
             intervals = extract_timeline_intervals(tl_events, tl_spans, as_of_minute=as_of_minute)
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise ConstraintError("invalid timeline input") from error
-
-    ver_out = None
-    if ver_outcomes is not None or ver_log is not None:
-        require(ver_outcomes is not None and ver_log is not None,
-                "verified delivery requires both outcomes and log")
-        try:
-            ver_out = verified.build(ver_outcomes, ver_log, as_of=effective_as_of)
-        except (ValueError, KeyError, TypeError) as error:
-            raise ConstraintError("invalid verified delivery input") from error
 
     return join_outputs(
         manifest_data,

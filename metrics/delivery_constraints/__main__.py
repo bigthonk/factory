@@ -30,7 +30,7 @@ def build_parser():
     parser.add_argument("--review-yield-output", type=Path, help="precomputed review_yield JSON output")
     parser.add_argument("--timeline-output", type=Path, help="precomputed timeline JSON output")
     parser.add_argument("--verified-output", type=Path, help="precomputed verified JSON output")
-    parser.add_argument("--intervals", type=Path, help="optional JSONL of pre-extracted timed intervals")
+    parser.add_argument("--intervals", type=Path, help="optional JSONL of pre-extracted timed intervals (precomputed mode only)")
     parser.add_argument("--as-of", help="override cohort observation cutoff (UTC ISO-8601)")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument(
@@ -55,6 +55,8 @@ def main(argv=None):
     )
     if precomputed and args.inputs_dir is not None:
         parser.error("use either --inputs-dir or precomputed --*-output flags, not both")
+    if args.intervals is not None and not precomputed:
+        parser.error("--intervals can only be used with precomputed --*-output flags")
 
     try:
         manifest_data = load_json(args.manifest)
@@ -88,11 +90,13 @@ def main(argv=None):
                 ver_log=load_jsonl(ver_log_p) if ver_log_p.exists() else None,
                 as_of=args.as_of,
             )
-    except (ConstraintError, OSError, ValueError) as error:
+        payload = aggregate(result) if args.aggregate else result
+        output = {"json": to_json, "markdown": to_markdown}[args.format](payload)
+    except ConstraintError as error:
         parser.error(str(error))
-
-    payload = aggregate(result) if args.aggregate else result
-    print({"json": to_json, "markdown": to_markdown}[args.format](payload), end="")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        parser.error("invalid metric input")
+    print(output, end="")
 
 
 if __name__ == "__main__":

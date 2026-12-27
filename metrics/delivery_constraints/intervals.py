@@ -25,7 +25,7 @@ def union_length(spans):
     return total
 
 
-def partition_window(window, spans):
+def partition_window(window, spans, *, multi_pr_possible=False, multi_revision_possible=False):
     """Partition [claim_ms, close_ms] into non-overlapping elementary segments.
 
     Every millisecond in [claim_ms, close_ms] belongs to exactly one category:
@@ -45,6 +45,9 @@ def partition_window(window, spans):
         end = min(span["end_ms"], close_ms)
         if end > start:
             clipped.append(dict(span, start_ms=start, end_ms=end))
+
+    unmapped_pr_intervals = sum(s.get("pr") is None for s in clipped)
+    unmapped_revision_intervals = sum(s.get("revision") is None for s in clipped)
 
     points = {claim_ms, close_ms}
     for span in clipped:
@@ -68,8 +71,8 @@ def partition_window(window, spans):
     parallel_work_wait_ms = 0
     parallel_work_work_ms = 0
     ci_and_review_ms = 0
-    multi_pr_overlap_ms = 0
-    multi_revision_overlap_ms = 0
+    observed_multi_pr_overlap_ms = 0
+    observed_multi_revision_overlap_ms = 0
     same_stage_parallel_ms = 0
     unrecorded_ms = 0
 
@@ -103,9 +106,9 @@ def partition_window(window, spans):
         prs = sorted({s["pr"] for s in active if s.get("pr") is not None})
         revs = sorted({s["revision"] for s in active if s.get("revision") is not None})
         if len(prs) >= 2:
-            multi_pr_overlap_ms += duration
+            observed_multi_pr_overlap_ms += duration
         if len(revs) >= 2:
-            multi_revision_overlap_ms += duration
+            observed_multi_revision_overlap_ms += duration
 
         stages = tuple(sorted(by_stage))
         if len(stages) == 1:
@@ -189,8 +192,7 @@ def partition_window(window, spans):
     raw_span_sum_ms = sum(s["end_ms"] - s["start_ms"] for s in clipped)
 
     # Binding attribution assigns each cross-stage overlap segment to its unique
-    # latest-ending stage (or leaves ties in parallel_tie_ms), providing a
-    # second reconciled view alongside exclusive waits.
+    # latest-ending stage (or leaves ties in binding_tie_ms).
     binding_wait_by_stage = dict(sole_wait_by_stage)
     binding_work_by_stage = dict(sole_work_by_stage)
     binding_tie_ms = 0
@@ -206,6 +208,9 @@ def partition_window(window, spans):
             binding_work_by_stage[owner] += dur
         for stage in seg["shadowed_stages"]:
             shadowed_by_stage[stage] += dur
+
+    multi_pr_complete = not (multi_pr_possible and unmapped_pr_intervals > 0)
+    multi_rev_complete = not (multi_revision_possible and unmapped_revision_intervals > 0)
 
     # Verify exact wall-clock reconciliation identities.
     assert sole_wait_ms + sole_work_ms + parallel_cross_stage_ms + unrecorded_ms == elapsed_ms
@@ -225,9 +230,13 @@ def partition_window(window, spans):
         sole_wait_ms=sole_wait_ms,
         sole_work_ms=sole_work_ms,
         parallel_cross_stage_ms=parallel_cross_stage_ms,
+        critical_wait_ms=None,
+        critical_work_ms=None,
         ambiguous_ms=0,
         sole_wait_by_stage=sole_wait_by_stage,
         sole_work_by_stage=sole_work_by_stage,
+        critical_wait_by_stage=None,
+        critical_work_by_stage=None,
         binding_wait_by_stage=binding_wait_by_stage,
         binding_work_by_stage=binding_work_by_stage,
         binding_tie_ms=binding_tie_ms,
@@ -236,7 +245,10 @@ def partition_window(window, spans):
         stage_overlap_excess_ms=naive_stage_sum_ms - covered_ms,
         raw_span_sum_ms=raw_span_sum_ms,
         sole_wait_intervals=sole_wait_intervals,
+        critical_wait_intervals=[],
         unrecorded_intervals=unrecorded_intervals,
+        unmapped_pr_intervals=unmapped_pr_intervals,
+        unmapped_revision_intervals=unmapped_revision_intervals,
         parallel_activity=dict(
             cross_stage_ms=parallel_cross_stage_ms,
             same_stage_ms=same_stage_parallel_ms,
@@ -244,8 +256,12 @@ def partition_window(window, spans):
             work_wait_ms=parallel_work_wait_ms,
             work_work_ms=parallel_work_work_ms,
             ci_and_review_ms=ci_and_review_ms,
-            multi_pr_overlap_ms=multi_pr_overlap_ms,
-            multi_revision_overlap_ms=multi_revision_overlap_ms,
+            multi_pr_overlap_ms=observed_multi_pr_overlap_ms if multi_pr_complete else None,
+            multi_pr_overlap_min_ms=observed_multi_pr_overlap_ms,
+            multi_pr_overlap_complete=multi_pr_complete,
+            multi_revision_overlap_ms=observed_multi_revision_overlap_ms if multi_rev_complete else None,
+            multi_revision_overlap_min_ms=observed_multi_revision_overlap_ms,
+            multi_revision_overlap_complete=multi_rev_complete,
             by_stage_combination=dict(sorted(parallel_by_stages.items())),
             same_stage_by_stage=dict(sorted(same_stage_parallel_by_stage.items())),
             shadowed_by_stage=dict(sorted(shadowed_by_stage.items())),
@@ -255,13 +271,17 @@ def partition_window(window, spans):
 
 
 def summarize_from_timeline_only(tl_issue, window):
-    """Fallback attribution when only precomputed timeline output (no raw spans) is supplied."""
+    """Summary-only attribution when only precomputed timeline output (no raw spans) is supplied.
+
+    Critical-path membership does NOT establish exclusivity; sole wait, sole work,
+    binding attribution, and exact parallel overlap are unknown (None) here.
+    """
     claim_ms, close_ms = window
     elapsed_ms = close_ms - claim_ms
     path = tl_issue.get("critical_path", [])
-    sole_wait_by_stage = {stage: 0 for stage in WAIT_STAGES}
-    sole_work_by_stage = {stage: 0 for stage in WORK_STAGES}
-    sole_wait_intervals = []
+    critical_wait_by_stage = {stage: 0 for stage in WAIT_STAGES}
+    critical_work_by_stage = {stage: 0 for stage in WORK_STAGES}
+    critical_wait_intervals = []
     covered_steps = []
 
     for step in path:
@@ -273,8 +293,8 @@ def summarize_from_timeline_only(tl_issue, window):
         dur = end - start
         covered_steps.append((start, end))
         if STAGES[stage] == "wait":
-            sole_wait_by_stage[stage] += dur
-            sole_wait_intervals.append(dict(
+            critical_wait_by_stage[stage] += dur
+            critical_wait_intervals.append(dict(
                 stage=stage,
                 start_ms=start,
                 end_ms=end,
@@ -283,11 +303,11 @@ def summarize_from_timeline_only(tl_issue, window):
                 prs=[],
             ))
         else:
-            sole_work_by_stage[stage] += dur
+            critical_work_by_stage[stage] += dur
 
-    # If the window was clipped (e.g. abandonment before timeline close_ms),
-    # clip stage gross/unrecorded conservatively and flag summary granularity.
-    tl_elapsed = tl_issue["elapsed_ms"]
+    critical_wait_ms = sum(critical_wait_by_stage.values())
+    critical_work_ms = sum(critical_work_by_stage.values())
+
     if close_ms == tl_issue["close_ms"] and claim_ms == tl_issue["claim_ms"]:
         unrecorded_ms = tl_issue["unrecorded_ms"]
         ambiguous_ms = tl_issue["ambiguous_ms"]
@@ -295,43 +315,46 @@ def summarize_from_timeline_only(tl_issue, window):
         gross_by_stage = {
             stage: (tl_issue["stages"][stage]["elapsed_ms"] or 0) for stage in STAGES
         }
+        naive_stage_sum_ms = sum(gross_by_stage.values())
+        stage_overlap_excess_ms = max(0, naive_stage_sum_ms - covered_ms)
     else:
         covered_ms = union_length(covered_steps)
         ambiguous_ms = 0
         unrecorded_ms = elapsed_ms - covered_ms
-        gross_by_stage = {
-            stage: sole_wait_by_stage.get(stage, sole_work_by_stage.get(stage, 0))
-            for stage in STAGES
-        }
-
-    sole_wait_ms = sum(sole_wait_by_stage.values())
-    sole_work_ms = sum(sole_work_by_stage.values())
-    naive_stage_sum_ms = sum(gross_by_stage.values())
-    stage_overlap_excess_ms = max(0, naive_stage_sum_ms - covered_ms)
+        gross_by_stage = None
+        naive_stage_sum_ms = None
+        stage_overlap_excess_ms = None
 
     # Reconcile: critical waits + critical work + ambiguous + unrecorded == elapsed.
-    assert sole_wait_ms + sole_work_ms + ambiguous_ms + unrecorded_ms == elapsed_ms
+    assert critical_wait_ms + critical_work_ms + ambiguous_ms + unrecorded_ms == elapsed_ms
 
     return dict(
         granularity="timeline_critical_path_only",
         elapsed_ms=elapsed_ms,
         covered_ms=covered_ms,
         unrecorded_ms=unrecorded_ms,
-        sole_wait_ms=sole_wait_ms,
-        sole_work_ms=sole_work_ms,
-        parallel_cross_stage_ms=0,
+        sole_wait_ms=None,
+        sole_work_ms=None,
+        parallel_cross_stage_ms=None,
+        critical_wait_ms=critical_wait_ms,
+        critical_work_ms=critical_work_ms,
         ambiguous_ms=ambiguous_ms,
-        sole_wait_by_stage=sole_wait_by_stage,
-        sole_work_by_stage=sole_work_by_stage,
-        binding_wait_by_stage=dict(sole_wait_by_stage),
-        binding_work_by_stage=dict(sole_work_by_stage),
-        binding_tie_ms=0,
+        sole_wait_by_stage={stage: None for stage in WAIT_STAGES},
+        sole_work_by_stage={stage: None for stage in WORK_STAGES},
+        critical_wait_by_stage=critical_wait_by_stage,
+        critical_work_by_stage=critical_work_by_stage,
+        binding_wait_by_stage={stage: None for stage in WAIT_STAGES},
+        binding_work_by_stage={stage: None for stage in WORK_STAGES},
+        binding_tie_ms=None,
         gross_by_stage=gross_by_stage,
         naive_stage_sum_ms=naive_stage_sum_ms,
         stage_overlap_excess_ms=stage_overlap_excess_ms,
         raw_span_sum_ms=None,
-        sole_wait_intervals=sole_wait_intervals,
+        sole_wait_intervals=[],
+        critical_wait_intervals=critical_wait_intervals,
         unrecorded_intervals=[],
+        unmapped_pr_intervals=None,
+        unmapped_revision_intervals=None,
         parallel_activity=dict(
             cross_stage_ms=None,
             same_stage_ms=None,
@@ -340,7 +363,11 @@ def summarize_from_timeline_only(tl_issue, window):
             work_work_ms=None,
             ci_and_review_ms=None,
             multi_pr_overlap_ms=None,
+            multi_pr_overlap_min_ms=None,
+            multi_pr_overlap_complete=False,
             multi_revision_overlap_ms=None,
+            multi_revision_overlap_min_ms=None,
+            multi_revision_overlap_complete=False,
             by_stage_combination={},
             same_stage_by_stage={},
             shadowed_by_stage={},

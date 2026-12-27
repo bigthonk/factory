@@ -13,14 +13,14 @@ def to_json(report):
 
 def fmt_min(ms):
     if ms is None:
-        return "missing"
+        return "unknown"
     text = "%.2f" % (ms / MINUTE_MS)
     return text.rstrip("0").rstrip(".")
 
 
 def fmt_pct(value):
     if value is None:
-        return "missing"
+        return "unknown"
     return "%.1f%%" % (value * 100.0)
 
 
@@ -32,6 +32,39 @@ def fmt_ci(bounds):
 
 def fmt_stage(name):
     return name.replace("_", " ").replace("ci ", "CI ")
+
+
+def _fmt_wall_equation(label, wc):
+    if wc["granularity"] == "exact_intervals":
+        return "- %s wall-clock (exact): %sm elapsed = %sm sole wait + %sm sole work + %sm parallel + %sm unrecorded." % (
+            label,
+            fmt_min(wc["elapsed_ms"]),
+            fmt_min(wc["sole_wait_ms"]),
+            fmt_min(wc["sole_work_ms"]),
+            fmt_min(wc["parallel_cross_stage_ms"]),
+            fmt_min(wc["unrecorded_ms"]),
+        )
+    if wc["granularity"] == "timeline_critical_path_only":
+        return (
+            "- %s wall-clock (summary-only; exclusive/parallel unknown): "
+            "%sm elapsed = %sm critical wait + %sm critical work + %sm ambiguous + %sm unrecorded."
+            % (
+                label,
+                fmt_min(wc["elapsed_ms"]),
+                fmt_min(wc["critical_wait_ms"]),
+                fmt_min(wc["critical_work_ms"]),
+                fmt_min(wc["ambiguous_ms"]),
+                fmt_min(wc["unrecorded_ms"]),
+            )
+        )
+    return "- %s wall-clock (%s): %sm elapsed (%sm covered, %sm ambiguous, %sm unrecorded)." % (
+        label,
+        wc["granularity"],
+        fmt_min(wc["elapsed_ms"]),
+        fmt_min(wc["covered_ms"]),
+        fmt_min(wc["ambiguous_ms"]),
+        fmt_min(wc["unrecorded_ms"]),
+    )
 
 
 def to_markdown(report):
@@ -101,11 +134,14 @@ def to_markdown(report):
     lines += table(
         [
             "Slice",
+            "Granularity",
             "Issues",
             "Elapsed",
             "Sole wait",
             "Sole work",
             "Parallel overlap",
+            "Critical wait",
+            "Critical work",
             "Ambiguous",
             "Unrecorded",
             "CI+review overlap",
@@ -116,11 +152,14 @@ def to_markdown(report):
         [
             [
                 label,
+                wc["granularity"],
                 wc["traced_issues"],
                 fmt_min(wc["elapsed_ms"]),
                 fmt_min(wc["sole_wait_ms"]),
                 fmt_min(wc["sole_work_ms"]),
                 fmt_min(wc["parallel_cross_stage_ms"]),
+                fmt_min(wc["critical_wait_ms"]),
+                fmt_min(wc["critical_work_ms"]),
                 fmt_min(wc["ambiguous_ms"]),
                 fmt_min(wc["unrecorded_ms"]),
                 fmt_min(wc["parallel_activity"]["ci_and_review_ms"]),
@@ -134,12 +173,20 @@ def to_markdown(report):
 
     lines += ["## Wait stage bounds (accepted issues)", ""]
     lines += table(
-        ["Wait stage", "Exclusive sole wait", "Binding wait (incl. overlap)", "Gross observed", "Max incl. unrecorded"],
+        [
+            "Wait stage",
+            "Exclusive sole wait",
+            "Binding wait (incl. overlap)",
+            "Critical path (summary)",
+            "Gross observed",
+            "Max incl. unrecorded",
+        ],
         [
             [
                 fmt_stage(stage),
                 fmt_min(acc_wc["wait_attribution_bounds"][stage]["exclusive_ms"]),
                 fmt_min(acc_wc["wait_attribution_bounds"][stage]["binding_ms"]),
+                fmt_min(acc_wc["wait_attribution_bounds"][stage]["critical_path_ms"]),
                 fmt_min(acc_wc["wait_attribution_bounds"][stage]["gross_observed_ms"]),
                 fmt_min(acc_wc["wait_attribution_bounds"][stage]["max_with_unrecorded_ms"]),
             ]
@@ -167,11 +214,11 @@ def to_markdown(report):
             "`%s`" % row["issue"],
             status,
             row["delivery"]["pull_count"],
-            fmt_min(wc["elapsed_ms"]) if wc else "missing",
-            fmt_min(wc["sole_wait_ms"]) if wc else "missing",
-            fmt_min(wc["sole_work_ms"]) if wc else "missing",
-            fmt_min(wc["parallel_cross_stage_ms"]) if wc else "missing",
-            fmt_min(wc["unrecorded_ms"]) if wc else "missing",
+            fmt_min(wc["elapsed_ms"]) if wc else "unknown",
+            fmt_min(wc["sole_wait_ms"]) if wc else "unknown",
+            fmt_min(wc["sole_work_ms"]) if wc else "unknown",
+            fmt_min(wc["parallel_cross_stage_ms"]) if wc else "unknown",
+            fmt_min(wc["unrecorded_ms"]) if wc else "unknown",
             eb_text,
             row["confidence"]["level"],
         ])
@@ -194,10 +241,21 @@ def to_markdown(report):
     lines += ["## Late blockers resetting CI", ""]
     if report["late_blocker_resets"]:
         lines += table(
-            ["Issue", "Round", "Trigger rev", "Findings", "Reset rev", "Obsolete CI (s)", "Reset CI (s)", "Reset CI wall (m)"],
+            [
+                "Issue",
+                "Attribution",
+                "Round",
+                "Trigger rev",
+                "Findings",
+                "Reset rev",
+                "Obsolete CI (s)",
+                "Reset CI (s)",
+                "Reset CI wall (m)",
+            ],
             [
                 [
                     "`%s`" % r["issue"],
+                    r["attribution"],
                     r["trigger_round"],
                     "`%s`" % r["trigger_revision"],
                     ", ".join(r["finding_ids"]),
@@ -210,12 +268,20 @@ def to_markdown(report):
             ],
         )
     else:
-        lines += ["None observed.", ""]
+        resets_summary = summary["late_blocker_ci_resets"]
+        if resets_summary["complete_coverage"]:
+            lines += ["None observed.", ""]
+        else:
+            lines += [
+                "None observed (%d cohort issues lack complete review or check coverage)."
+                % resets_summary["missing_coverage_issues"],
+                "",
+            ]
 
     lines += [
         "## Coverage and reconciliation",
         "",
-        "- Wall-clock reconciled: %s (accepted %sm + censored active %sm + post-abandonment %sm = %sm vs timeline %sm)."
+        "- Wall-clock reconciled: %s (accepted %sm + censored active %sm + post-abandonment %sm = %sm vs timeline %sm; post-timeline-to-censor %sm)."
         % (
             rec["wall_clock_reconciled"],
             fmt_min(rec["accepted_elapsed_ms"]),
@@ -223,6 +289,7 @@ def to_markdown(report):
             fmt_min(rec["post_abandonment_ms"]),
             fmt_min(rec["accepted_elapsed_ms"] + rec["censored_active_elapsed_ms"] + rec["post_abandonment_ms"]),
             fmt_min(rec["timeline_total_elapsed_ms"]),
+            fmt_min(rec["post_timeline_to_censor_ms"]),
         ),
         "- Accepted counts reconciled: %s (cohort %d accepted issues delivered by %d landed PRs; verified=%s, timeline=%s)."
         % (
@@ -266,22 +333,8 @@ def _aggregate_markdown(report):
             fmt_ci(known["ci_95"]),
             delivery["censored_issues"],
         ),
-        "- Accepted wall-clock: %sm elapsed = %sm sole wait + %sm sole work + %sm parallel + %sm unrecorded."
-        % (
-            fmt_min(acc_wc["elapsed_ms"]),
-            fmt_min(acc_wc["sole_wait_ms"]),
-            fmt_min(acc_wc["sole_work_ms"]),
-            fmt_min(acc_wc["parallel_cross_stage_ms"]),
-            fmt_min(acc_wc["unrecorded_ms"]),
-        ),
-        "- Censored wall-clock: %sm elapsed = %sm sole wait + %sm sole work + %sm parallel + %sm unrecorded."
-        % (
-            fmt_min(cen_wc["elapsed_ms"]),
-            fmt_min(cen_wc["sole_wait_ms"]),
-            fmt_min(cen_wc["sole_work_ms"]),
-            fmt_min(cen_wc["parallel_cross_stage_ms"]),
-            fmt_min(cen_wc["unrecorded_ms"]),
-        ),
+        _fmt_wall_equation("Accepted", acc_wc),
+        _fmt_wall_equation("Censored", cen_wc),
         "- Wall-clock reconciled: %s. Accepted counts reconciled: %s. Discrepancies: %d."
         % (rec["wall_clock_reconciled"], rec["accepted_counts_reconciled"], rec["discrepancy_count"]),
         "",

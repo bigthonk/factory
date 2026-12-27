@@ -53,6 +53,24 @@ uses `timeline`'s non-overlapping critical path and stage summaries
 accordingly. Passing native inputs (default / `--inputs-dir`) or `--intervals`
 enables exact sweep-line partitioning (`granularity: "exact_intervals"`).
 
+Use `--intervals` only with `--timeline-output`. Supply JSONL with one row
+per placed timeline span, including review waits derived from events. Use a
+unique `id` for each span (`(events)` may repeat), the timeline issue key,
+a timeline stage and integer milliseconds relative to the origin after clock
+correction. Optional fields are `running`, `revision`, `pr`, `attempt` and
+`change`. For example, the following row describes one of the fixture waits.
+
+```json
+{"id":"o1-ciq-lint","issue":"overlap-1","stage":"ci_queue","start_ms":600000,"end_ms":900000,"revision":"r1","pr":101}
+```
+
+Supply the **whole** placed interval set. The join checks the union for
+each stage and the unrecorded time against the original timeline before
+clipping to abandonment. Matching totals cannot prove individual placements
+are correct. Native mode uses the same filenames as the fixtures and derives
+these intervals directly. Missing sources can be omitted. Check jobs and
+checks must be paired, as must verified outcomes and log.
+
 ## Synthetic cohort worked by hand
 
 Origin `2026-01-12T00:00:00Z`, cutoff `as_of = 2026-01-12T01:30:00Z` (minute
@@ -96,7 +114,9 @@ Key reconciled results:
    - `cohort_id`: opaque label (no URLs, whitespace, or `..`)
    - `origin`: UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) matching minute
      `0` of `timeline` and `review_yield`
-   - `as_of`: optional cohort cutoff timestamp
+   - `as_of`: cohort cutoff in UTC, on a whole minute for native timelines.
+     Set it explicitly unless a check export end, verified report or timeline
+     supplies the cutoff. `--as-of` overrides the manifest.
    - `issues`: each cohort issue with its identifiers across the four tools
      (`repository`, `github_issue`, `timeline_issue`, `review_issue`),
      optional explicit `disposition` (`"in_progress"` or `"abandoned"`) and
@@ -108,6 +128,17 @@ Key reconciled results:
 4. Keep detailed per-issue JSON/Markdown under the same access controls as the
    underlying exports. Use `--aggregate` to strip identifiers before sharing
    cohort totals, and inspect small cells for disclosure risk before publishing.
+
+Use de-identified opaque labels throughout, including workflow and check
+names. The local adapter accepts letters, digits, dots, underscores, slashes,
+hash marks, colons and hyphens, starting with a letter or digit, up to 80
+characters. Do not put sensitive values into labels. Validation cannot tell
+whether a syntactically valid label is confidential. Native check exports
+must cover exactly the cohort window, with whole-second UTC timestamps
+(`Z` or `+00:00`). Freeze inputs before joining. Native review events,
+aligned spans and job timestamps are checked against the cutoff, and verified
+delivery applies its own as-of filter. Precomputed review and check outputs
+lack complete timing metadata. Confirm their windows at export time.
 
 ## Definitions and missing-data rules
 
@@ -121,7 +152,8 @@ Key reconciled results:
   bound (only that stage blocking), `binding_ms` adds overlap segments where
   that stage strictly ends latest (leaving exact ties in `binding_tie_ms`),
   `gross_observed_ms` is the stage's full union, and `max_with_unrecorded_ms`
-  adds unrecorded time.
+  adds unrecorded time. These describe recorded spans. An omitted parallel
+  stage can change exclusivity even when the whole window is covered.
 - **Authoritative acceptance**: `verified` determines whether an issue is
   accepted. A landing without standing acceptance evidence (`unverified`) is
   reported as censored (`unverified_landing`), even if `timeline` recorded an
@@ -131,6 +163,24 @@ Key reconciled results:
   (or `"missing"`/`"unknown"`), never `0` or `false`. When no blocker is
   observed on an issue with coverage gaps, `earliest_blocker.status` is
   `"unknown"` rather than `"none_observed"`.
+- **Earliest observable blocker**: Wait starts, pending checks, completed
+  failures, eligible review findings or change requests, and explicit
+  abandonment are candidates. A wait may overlap another stage. Equal
+  timestamps are reported together. Untimed candidates do not establish an
+  order. Check `may_be_earlier_unobserved` and `untimed_blockers` in JSON.
+- **Coverage**: `observed_*` subtotals retain incomplete observations.
+  A present review stream with no matching round records zero rounds for
+  that revision. A missing stream leaves the count unknown. Unmapped spans
+  can leave multi-PR or revision overlap unknown with an observed minimum.
+  An unverified issue that outlasts its timeline reports the remaining gap
+  under `post_timeline_to_censor_ms`, outside the measured window.
+- **Reset attribution**: An explicit trigger must match an earlier finding
+  and round, plus the review event when specified. Without an explicit
+  trigger, a following revision on the same PR with CI is labeled
+  `inferred_sequence`. Sequence alone cannot prove that a finding caused a
+  restart. Job seconds measure resource use separately from elapsed time.
+  One reset is observed in the fixtures. The complete cohort count is
+  unknown because `pending-5` lacks coverage.
 - **Access boundaries**: Opaque identifier validation refuses URLs, path
   traversal, and free-form text. Claims, commands, observed evidence prose,
   and author/reviewer identities are never copied into the output. Invalid
@@ -142,9 +192,11 @@ Key reconciled results:
   wall-clock time accumulated in one cohort; removing a constraint only helps
   until the next parallel chain or downstream queue becomes binding.
 - **Precomputed summary mode**: Without raw spans or `--intervals`, `timeline`
-  output exposes only its critical path and per-stage unions, so cross-stage
-  overlap is reported via `stage_overlap_excess_ms` and `ambiguous_ms` rather
-  than exact parallel segments.
+  output exposes only its critical path and per-stage unions. Exclusive wait,
+  binding time and exact overlap are unknown. `stage_overlap_excess_ms`
+  measures excess stage time, which can exceed parallel wall time. When
+  clipping a summary, only the critical steps can be placed. The remaining
+  time is treated as unrecorded for that slice, and stage unions are unknown.
 - **Explicit links required**: The joiner never infers issue-to-PR mappings,
   abandonment times, or finding aliases from free text. Unmapped upstream
   records and unmapped revisions are surfaced explicitly rather than guessed.

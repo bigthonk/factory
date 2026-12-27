@@ -19,6 +19,7 @@ from metrics.delivery_constraints import (
     to_markdown,
 )
 from metrics.delivery_constraints.intervals import partition_window
+from metrics.delivery_constraints.inputs import extract_timeline_intervals
 from metrics.review_yield import report as review_yield
 from metrics.timeline import timeline
 from metrics.verified import report as verified
@@ -399,6 +400,8 @@ class EdgeCasesAndBoundariesTests(unittest.TestCase):
         row = report["issues"][0]
         self.assertEqual(row["delivery"]["status"], "censored")
         self.assertEqual(row["delivery"]["censor_reason"], "unverified_landing")
+        self.assertEqual(row["window"]["post_timeline_to_censor_ms"], 8 * M)
+        self.assertEqual(row["coverage"]["sources"]["timeline"], "partial")
         self.assertIn("timeline_accepted_without_verified_acceptance", row["coverage"]["discrepancies"])
         self.assertFalse(report["reconciliation"]["accepted_counts_reconciled"])
         self.assertEqual(report["reconciliation"]["cohort_accepted_issues"], 0)
@@ -488,6 +491,139 @@ class EdgeCasesAndBoundariesTests(unittest.TestCase):
         report2 = build_from_inputs(**dict(inputs, manifest_data=dict(inputs["manifest_data"], issues=mod_issues)))
         l2 = next(r for r in report2["issues"] if r["issue"] == "late-reset-2")
         self.assertIn("unmapped_review_revisions", l2["coverage"]["discrepancies"])
+
+
+class JoinRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.inputs = load_fixture_inputs()
+        self.manifest = self.inputs["manifest_data"]
+        self.tl = timeline.build(self.inputs["tl_events"], self.inputs["tl_spans"], as_of=90)
+        self.ry = review_yield.report(self.inputs["ry_events"])
+        self.cp = pressure.report(self.inputs["cp_jobs"], self.inputs["cp_checks"])
+
+    def test_summary_cannot_establish_exclusive_wait_or_exact_overlap(self):
+        report = join_outputs(self.manifest, timeline_report=self.tl)
+        wc = report["issues"][0]["wall_clock"]
+        self.assertIsNone(wc["sole_wait_ms"])
+        self.assertIsNone(wc["binding_wait_by_stage"]["review"])
+        self.assertIsNone(wc["parallel_cross_stage_ms"])
+        self.assertEqual(wc["stage_overlap_excess_ms"], 25 * M)
+        self.assertEqual(wc["critical_wait_ms"] + wc["critical_work_ms"] +
+                         wc["ambiguous_ms"] + wc["unrecorded_ms"], 50 * M)
+        self.assertIsNone(report["reconciliation"]["accepted_counts_reconciled"])
+        self.assertIn("Critical wait", to_markdown(report))
+
+    def test_invalid_or_mismatched_cutoffs_fail_even_when_inferred(self):
+        with self.assertRaises(ConstraintError):
+            join_outputs(self.manifest, timeline_report=self.tl, as_of="2026-01-12T01:29:00Z")
+        with self.assertRaises(ConstraintError):
+            join_outputs(self.manifest, verified_report={"issues": [], "as_of": "2026-01-12T01:29:00Z"})
+        self.manifest.pop("as_of")
+        self.inputs["ry_events"][-1]["minute"] = 91
+        with self.assertRaises(ConstraintError):
+            build_from_inputs(**self.inputs)
+        self.inputs["ry_events"][-1]["minute"] = 85
+        job = self.inputs["cp_jobs"]["attempts"][0]["pages"][0]["jobs"][0]
+        job["completed_at"] = "2026-01-12T01:31:00Z"
+        with self.assertRaises(ConstraintError):
+            build_from_inputs(**self.inputs)
+
+    def test_partial_reviews_and_checks_preserve_observed_subtotals(self):
+        rnd = self.ry["issues"]["late-reset-2"]["rounds"][0]
+        del rnd["findings"], rnd["minutes"]
+        self.cp["jobs"][2]["runner_s"] = None
+        report = join_outputs(self.manifest, review_yield=self.ry, check_pressure=self.cp)
+        row = report["issues"][1]
+        self.assertIsNone(row["review_yield"]["new_verified"])
+        self.assertIsNone(row["review_yield"]["reviewer_minutes"])
+        self.assertEqual(row["review_yield"]["observed_reviewer_minutes"], 12)
+        self.assertIsNone(row["check_pressure"]["runner_s"])
+        self.assertGreater(row["check_pressure"]["observed_runner_s"], 0)
+        resets = report["summary"]["late_blocker_ci_resets"]
+        self.assertIsNone(resets["count"])
+        self.assertEqual(resets["observed_explicit_count"], 1)
+
+    def test_reset_must_match_explicit_event_and_finding(self):
+        rev = self.manifest["issues"][1]["revisions"][-1]
+        rev["triggered_by_review"]["event"] = "another-event"
+        report = build_from_inputs(**self.inputs)
+        self.assertEqual(report["late_blocker_resets"], [])
+        self.assertIn("unmatched_triggered_by_review", report["issues"][1]["coverage"]["discrepancies"])
+        del rev["triggered_by_review"]
+        inferred = build_from_inputs(**self.inputs)["late_blocker_resets"]
+        self.assertEqual([r["attribution"] for r in inferred], ["inferred_sequence"])
+
+    def test_ci_failure_is_observable_at_completion(self):
+        row = build_from_inputs(**self.inputs)["issues"][3]
+        failures = [b for b in row["earliest_blocker"]["all_timed_blockers"]
+                    if b["category"] == "ci_failure"]
+        self.assertEqual([b["at_ms"] for b in failures], [28 * M])
+        report = join_outputs(self.manifest, check_pressure=self.cp)
+        eb = report["issues"][0]["earliest_blocker"]
+        self.assertEqual(eb["status"], "untimed_only")
+        self.assertIsNone(eb["blocker"])
+        self.assertTrue(eb["untimed_blockers"])
+        aggregate(report)
+
+    def test_missing_check_is_not_failure_and_author_review_does_not_block(self):
+        self.cp["heads"][0]["checks"][0].update(result="missing", id=None)
+        self.cp["jobs"] = []
+        self.ry["issues"]["overlap-1"]["rounds"][0].update(by_author=True, verdict="changes-requested")
+        report = join_outputs(self.manifest, review_yield=self.ry, check_pressure=self.cp)
+        row = report["issues"][0]
+        self.assertEqual(row["check_pressure"]["missing_or_ambiguous_checks"], 1)
+        self.assertEqual(row["earliest_blocker"]["status"], "unknown")
+        self.assertEqual(row["earliest_blocker"]["untimed_blockers"], [])
+
+    def test_raw_interval_totals_and_tags_are_checked(self):
+        intervals = extract_timeline_intervals(self.inputs["tl_events"], self.inputs["tl_spans"], 90)
+        report = join_outputs(self.manifest, timeline_report=self.tl, intervals=intervals)
+        self.assertTrue(report["reconciliation"]["wall_clock_reconciled"])
+        intervals[0]["stage"] = "quota_wait"
+        report = join_outputs(self.manifest, timeline_report=self.tl, intervals=intervals)
+        self.assertFalse(report["reconciliation"]["wall_clock_reconciled"])
+        intervals[0]["revision"] = "unlisted"
+        with self.assertRaises(ConstraintError):
+            join_outputs(self.manifest, timeline_report=self.tl, intervals=intervals)
+        with self.assertRaises(ConstraintError):
+            join_outputs(self.manifest, intervals=intervals)
+
+    def test_unmapped_intervals_leave_multi_pr_overlap_unknown(self):
+        rev = self.manifest["issues"][2]["revisions"][1]
+        rev.pop("changes")
+        report = build_from_inputs(**self.inputs)
+        row = report["issues"][2]
+        parallel = row["wall_clock"]["parallel_activity"]
+        self.assertIsNone(parallel["multi_pr_overlap_ms"])
+        self.assertEqual(parallel["multi_pr_overlap_min_ms"], 20 * M)
+        self.assertEqual(row["coverage"]["unmapped_revision_intervals"], 1)
+        self.assertIn("unmapped_interval_pr_or_revision", row["confidence"]["reasons"])
+
+    def test_unmapped_heads_without_jobs_and_jobs_without_pr(self):
+        self.cp["heads"][0]["head_sha"] = "no-jobs"
+        self.cp["jobs"][0]["pr"] = None
+        report = join_outputs(self.manifest, check_pressure=self.cp)
+        unmapped = report["unmapped_upstream_records"]["check_pressure_revisions"]
+        self.assertEqual([r["pr"] for r in unmapped], [None, 101])
+
+    def test_reject_duplicate_review_links_and_unsafe_precomputed_labels(self):
+        self.ry["issues"]["late-reset-2"]["rounds"][2]["findings"][0]["id"] = "invalid\nlabel"
+        with self.assertRaises(ConstraintError):
+            join_outputs(self.manifest, review_yield=self.ry)
+        self.manifest["issues"][1]["revisions"][0]["review_issue"] = "overlap-1"
+        with self.assertRaises(ConstraintError):
+            join_outputs(self.manifest)
+
+    def test_cli_rejects_ignored_intervals_and_malformed_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text('{"issues": {"a": {"state": []}}, "as_of_ms": 1}', encoding="utf-8")
+            for flag in ("--intervals", "--timeline-output"):
+                proc = subprocess.run([sys.executable, "-m", "metrics.delivery_constraints", flag, str(bad)],
+                                      cwd=REPO_ROOT, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
+                self.assertNotIn("Traceback", proc.stderr)
 
 
 if __name__ == "__main__":
