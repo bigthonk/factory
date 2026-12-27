@@ -110,3 +110,99 @@ cannot detect rollback between calls, omissions in the supplied roster
 or bindings, false attestations, aliases, clock skew or changes after
 collection. The envelope is local to this directory. No shared interface
 changes are needed.
+
+## Compare successive restarts
+
+Save each reconciliation's JSON stdout in the same private directory with
+`umask 077`. Before sizing the queue, pass one final report per restart to
+`--compare`. Use only reports authorized for the same reader, producer and
+repository boundary. Include earlier reports even when the latest report
+omits a hold. The comparison reads only these private files
+and prints an advisory snapshot as of the last report minute.
+
+To run the offline checks and replay two synthetic restarts from the
+repository root, run the following. For the replay alone, omit the three
+`unittest` commands.
+
+```sh
+(
+  set -eu
+  umask 077
+  export HOME="$(mktemp -d)"
+  trap 'for sample in first second quota; do
+    if test -f "$HOME/$sample"; then unlink "$HOME/$sample"; fi
+  done
+  rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s operations/dispatch_observer
+  python3 -m unittest discover -s operations/restart_reconciliation
+  for sample in first second quota; do
+    python3 -m operations.restart_reconciliation.example "$sample" > "$HOME/$sample"
+  done
+  python3 -m operations.restart_reconciliation --compare "$HOME/first" "$HOME/second" --quota-unclaimed "$HOME/quota"
+)
+```
+
+The [example](example.py) calls the original reconciler for generations
+1 → 2 and 2 → 3. A late PR 20 from attempt a keeps Widgets 8 on hold.
+Widgets 9 has a running worker and Widgets 10 has the only confirmed
+exit. Parts 10 uses the same attempt label but lacks the east shard.
+
+| Repository | `observations` | `unique_issues` | `stale` range | `quota_unclaimed` |
+| --- | ---: | ---: | ---: | --- |
+| example/widgets | 6 | 3 | 1–1 | issue 11 |
+| example/parts | 2 | 1 | 0–1 | none |
+
+### Read the bounds
+
+`observations` counts one claim per repository, issue and report generation.
+`unique_issues` counts each issue once within its repository across the
+whole input. The `stale` bounds estimate how many of **these observed
+issues** may be waiting solely on stale ownership. They say nothing about
+unobserved issues, available worker slots, dependencies or provider capacity.
+
+- The lower bound counts `confirmed` issues. The latest report must support
+  `release_review` with complete coverage, inactive leases, explicit exits
+  for all known attempts and a later clear GitHub check. The existing owner
+  still needs to verify the hold independently.
+- The upper bound also includes `possible` issues. Missing shards, silent
+  workers, lost bindings, a prior attempt absent from the latest binding,
+  or a missing latest claim can leave attribution open. They keep a
+  `hold`. A complete later inventory can resolve an earlier shard gap.
+- Any observed PR, including a historical publication receipt, or a running
+  worker on a fresh, matching shard in the last report excludes that issue from both
+  bounds. A clean `resume` continues tracking the existing owner.
+  `known_pulls` accumulates positive evidence. Inspect `latest_pulls` and
+  the project's per-generation `gaps` before interpreting an empty list.
+  Null means unavailable. Missing projects retain previously seen claims.
+
+### Inputs and limits
+
+Reports must link by explicit `previous.producer`, `previous.generation`
+and `generation`. The next saved heartbeat must be at least as recent as
+the preceding report. Order on disk is irrelevant. Identical reimports
+collapse. Conflicting reports for one generation, disconnected histories,
+missing producer stamps, inconsistent lease proposals and fewer than two
+distinct restarts fail with exit 2. Shard and GitHub times are checked at
+each report's own minute. Comparison recomputes lease hold reasons, so
+a missing reason such as `missing_lease` can be restored even if the
+proposal stays the same. The reader trusts the original report's coverage
+and GitHub attestations. It cannot reconstruct a missing roster, detect
+false input, observe newer events or establish that a worker stopped
+between observations. Do not infer termination from expiry or silence.
+
+Optionally supply `--quota-unclaimed` with a private local projection of
+independently verified quota-held **unclaimed** issues for the final
+producer, generation and minute. For the replay this is
+
+```json
+{"producer":"stream-a","generation":3,"minute":71,"projects":{"example/widgets":["11"],"example/parts":[]}}
+```
+
+Use exact repository and issue keys. Include only projects in the last
+report. Omit the file or project for unknown coverage (`quota_unclaimed`
+is null), and use `[]` for confirmed absence. An overlap with any saved
+claim goes to `quota_conflicts` and keeps the hold. Never list a paused
+attempt as unclaimed. This optional projection is local to the comparison.
+It requires no changes to the observer roster (#249) or provider export
+(#233). No comparison releases a lease or grants permission to schedule.
