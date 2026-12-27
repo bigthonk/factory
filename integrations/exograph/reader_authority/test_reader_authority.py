@@ -1,4 +1,5 @@
 """Offline MCP and access-audit protocol fixtures for the worker gate."""
+import argparse
 import importlib.util
 import io
 import json
@@ -52,7 +53,9 @@ class FixtureAudit:
         reads, writes = server.get("vaults"), server.get("write_vaults")
         if type(reads) is not list or type(writes) is not list:
             return 3
-        if VAULT not in reads or writes:
+        if not set(writes) <= set(reads):
+            return 3
+        if not set(policy["required_reads"]) <= set(reads) or writes:
             return 1
         report.update(missing_reads=[], writable_reads=[], write_count=0, unexpected_writes=0)
         return 0
@@ -197,7 +200,8 @@ class AuthorityTests(unittest.TestCase):
             self.server.memory.tool_status = omit
             self.check("indeterminate")
         self.server.memory.tool_status = original
-        for change in (dict(write_vaults=None), dict(identity_trust="local"),
+        for change in (dict(write_vaults=None), dict(write_vaults=["org"]),
+                       dict(identity_trust="local"),
                        dict(config_error=VAULT)):
             self.access = {"chain": POLICY["chain"], **change}
             self.check("indeterminate")
@@ -272,9 +276,11 @@ class AuthorityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     # Optional compatibility run with a separately trusted Exograph checkout.
-    if len(sys.argv) == 3 and sys.argv[1] == "--audit":
-        spec = importlib.util.spec_from_file_location("access_audit", sys.argv.pop())
-        sys.argv.pop()
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--audit")
+    options, remaining = parser.parse_known_args()
+    if options.audit is not None:
+        spec = importlib.util.spec_from_file_location("access_audit", options.audit)
         AUDIT = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(AUDIT)
-    unittest.main()
+    unittest.main(argv=[sys.argv[0], *remaining])
