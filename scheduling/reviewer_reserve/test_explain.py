@@ -34,7 +34,8 @@ class ExplanationTests(unittest.TestCase):
             data = deepcopy(original)
             change = trial["change"]
             if "owner" in change:
-                target = data["roster"]["reviewers"][change["owner"]]
+                target, = [entry for name, entry in data["roster"]["reviewers"].items()
+                           if name.casefold() == change["owner"]]
                 self.assertEqual((target["state"], change["field"]), ("busy", "state"))
                 target["state"] = "available"
             else:
@@ -121,6 +122,16 @@ class ExplanationTests(unittest.TestCase):
                 self.assertEqual(trial["gained"], {SECOND: "arbiter"})
             else:
                 self.assertEqual(capacity["trials"], [])
+
+    def test_busy_owner_and_protected_window_need_two_changes(self):
+        self.data["cases"] = [self.first]
+        self.first["eligible"] = ["cedar"]
+        self.roster["CEDAR"] = dict(self.roster.pop("cedar"), state="busy")
+        capacity = self.check_trials()
+        option = capacity["waiting"][FIRST]["candidates"]["cedar"]
+        self.assertEqual(option["blocked_by"], ["busy", "remaining"])
+        self.assertEqual([(t["change"]["field"], t["additional"]) for t in capacity["trials"]],
+                         [("state", 0), ("idle", 0), ("remaining", 0)])
 
     def test_full_batch_distinguishes_displacement_from_more_coverage(self):
         self.data["limit"] = 1

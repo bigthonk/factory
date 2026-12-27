@@ -391,7 +391,18 @@ by issue ID. Width requires a human, and `reader` already reviewed it.
 Grid could move to `cedar`, but the only remaining Codex turn is protected
 for ordinary review. One more idle worker leaves coverage at one of two.
 One more confirmed included turn lets Grid move and Width take `arbiter`,
-covering both with the reserve intact.
+covering both with the reserve intact. The refill trial reports
+
+```json
+{
+  "change": {"provider": "codex", "field": "remaining", "value": 2},
+  "proposed": 2,
+  "additional": 1,
+  "gained": {"orchard#width": "arbiter"},
+  "moved": {"orchard#grid": "cedar"},
+  "displaced": []
+}
+```
 
 Read `capacity` alongside the unchanged plan.
 

@@ -88,10 +88,11 @@ def explain_batch(batch, plan, selected):
             reason = row["excluded"].get(owner)
             if provider and provider != "human" and provider not in pools:
                 pools[provider] = _pool(batch, provider, free, unknown, taken)
-            if reason == "busy" and (provider == "human" or provider in free):
-                busy.add(owner)
-            if provider in free and (owner in row["available"] or reason == "no_unreserved_capacity"):
-                providers.add(provider)
+            if owner in row["available"] or reason in ("busy", "no_unreserved_capacity"):
+                if reason == "busy" and (provider == "human" or provider in free):
+                    busy.add(owner)
+                if provider in free:
+                    providers.add(provider)
             if not row["reviewer"]:
                 candidates[owner] = _candidate(owner, entry, selected[issue]["roles"], row,
                                                taken, pools, left == 0)
