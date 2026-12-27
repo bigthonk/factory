@@ -49,6 +49,16 @@ class AttemptTests(unittest.TestCase):
         self.assertFalse(report["required_checks_waived"])
         group, = report["candidates"]
         self.assertEqual(group["signature"]["line"], 24)
+        timeline = report["chronology"]
+        self.assertEqual((timeline["coverage"], timeline["failed_jobs"]), ("complete", 2))
+        history, other = timeline["histories"]
+        self.assertEqual((history["run_id"], other["run_id"]), (101, 102))
+        self.assertEqual((history["first_failure_job_id"], history["latest_job_id"],
+                          history["latest_outcome"]), (11, 20, "success"))
+        first, latest = history["attempts"]
+        self.assertEqual(first["first_assertion"], group["signature"])
+        self.assertEqual(first["job_url"], f"{SITE}/actions/runs/101/job/11")
+        self.assertEqual(latest["job_url"], f"{SITE}/actions/runs/101/job/20")
         self.assertEqual(group["tested_revisions"], ["a" * 40, "b" * 40])
         back = group["failed_jobs"]
         self.assertEqual([j["job_id"] for j in back], [11, 12])
@@ -279,6 +289,12 @@ class AttemptTests(unittest.TestCase):
         self.check_unknown("conflicting_job")
         self.jobs[-1] = dict(original, job_id=30)
         self.check_unknown("ambiguous_attempt")
+        self.jobs[-1] = dict(original, job_id=30, run_attempt=3)
+        del self.jobs[-1]["name"]
+        report = self.report()
+        self.assertEqual(report["gaps"][0]["reason"], "incomplete_metadata")
+        self.assertEqual([h["coverage"] for h in report["chronology"]["histories"]],
+                         ["unknown", "unknown"])
 
     def test_replacement_between_stat_and_open_is_unavailable_even_with_same_bytes(self):
         replacement = self.directory / "replacement"

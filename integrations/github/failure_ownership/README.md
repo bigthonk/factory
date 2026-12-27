@@ -82,11 +82,11 @@ and exact job name (including case, matrix and shard). Only a digest of the
 name is printed. Compare `head_sha` and `tested_revision` before interpreting
 a new run. Attempt numbers start over in each run.
 
-1. Find `first_failure_job_id` in the ordered `attempts`. In the example,
-   run 101 starts with job 11. Its `first_assertion` matches the redacted
-   signature at line 24 in `candidates`. Follow the original job link under
-   existing permissions. The first numbered failure block in file order
-   determines this field. An unavailable log or unsupported first block
+1. Read the history's `first_failure_job_id`. In its ordered `attempts`,
+   find the row with that `job_id` and follow its `job_url` under existing
+   permissions. In run 101, job 11's `first_assertion` matches the redacted
+   signature at line 24 in `candidates`. The first numbered failure block
+   in file order determines this field. An unavailable log or unsupported first block
    leaves it null even if another block parses.
 2. Read the remaining outcomes through `latest_job_id` and `latest_outcome`.
    Job 20 succeeded on attempt 2. A job success says nothing about whether
@@ -103,7 +103,8 @@ a new run. Attempt numbers start over in each run.
 observed attempt of the run. A `missing_run_attempt` gap means no validated
 job supplied those numbers. A history can also lack coverage when a
 different checkout or job ran, including a selective rerun. A run gap
-affects that run. Gaps without a run ID affect all histories. Mark a
+affects that run. Gaps without a validated run ID affect all histories.
+This includes rejected job metadata even if the row claimed a run ID. Mark a
 truncated export with `complete: false` to get `incomplete_inventory`.
 The command cannot detect a silently omitted tail. Empty histories or
 any incomplete history make chronology coverage unknown and prevent a
