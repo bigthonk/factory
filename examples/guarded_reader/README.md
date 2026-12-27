@@ -52,6 +52,67 @@ against actual session replies. Run from a checkout including the authority
 tests, which supply that fixture. To try a separately trusted access-audit
 module in the parent, pass it as `audit` to `exercise` in [the driver](__main__.py).
 
+## Did the first batch go to the reported pool?
+
+On POSIX systems, run this variant from the root. It uses only the synthetic
+service and audit fixture. It cannot be combined with the portable or profiling
+modes.
+
+```sh
+(set -e
+HOME=$(mktemp -d)
+export HOME
+trap 'rmdir "$HOME"' EXIT
+python3 -m examples.guarded_reader --observe
+)
+```
+
+Use `exercise(server, name, observe=True)` with the driver's fresh
+`TeamService` and `ScopedMemory` for one of the cases below. The parent
+keeps the two guarded lookups, the synthetic review and the decision key.
+After the assignment receipt, the correction cases append a measurement
+of 80 and a supersession link to the journal. The fixture mirrors the link
+on the source and refreshes the plain index. The query stays at `r2`.
+The evidence changes from `handoff:7` (line 2) to `handoff:8` (line 3).
+That moves a nine-item batch of eight units each from large to compact.
+
+The [scripted child](batch_worker.py) uses the existing decision function.
+It inherits the write end of a pipe to a [separate local target](target.py)
+via `pass_fds`. Proof and batches travel in order on that pipe. Proof is the
+digest of the recheck reply, which includes the assignment receipt and a
+fresh challenge. The target enqueues the batch, freezes the first delivery
+with its assignment digest, full citation and preceding proof, and counts
+every enqueue until EOF. Only the [parent](observation.py) reads the receipt.
+It compares the first batch and the child's separate report with the reviewed
+decision. The output shows `pool` from the report and `first_pool` and
+`first_record` from the target. Only `action=verified` confirms success.
+
+| Case | Report | First pool / record | Deliveries | Action |
+| --- | --- | --- | --- | --- |
+| unchanged | large | large / 7 | 1 | verified |
+| corrected | compact | compact / 8 | 1 | verified |
+| stale | compact | large / 7 | 1 | misrouted |
+| retry | compact | large / 7 | 2 | misrouted |
+| late | compact | compact / 8 | 1 | unproven |
+| revoked | abstain | none | 0 | abstained |
+| revoked_action | abstain | large / 7 | 1 | unauthorized |
+| no_action | compact | none | 0 | no_action |
+| lost_response | compact | unknown | null | unverified |
+| empty | abstain | none | 0 | abstained |
+| missing | abstain | none | 0 | abstained |
+
+A successful command means the controls behaved as expected, including
+the deliberate failures. A retry cannot replace the first observation.
+Zero requires a target reply. The lost-response control suppresses that
+reply after processing. Check `final` separately for evidence coverage.
+Only `empty` gives a complete index negative. `missing` is indeterminate.
+
+This observes delivery into disposable in-memory queues. It cannot prove
+execution beyond enqueue, understanding of the evidence, continuous
+authority or isolation from a hostile process. Each process gets a fresh
+working directory and home. The worker receives no service access or
+expected answer. There is no live dispatch.
+
 ## Which calls could we skip?
 
 Use `--profile` in the same disposable workflow before considering a change

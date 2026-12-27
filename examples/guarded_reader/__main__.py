@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from integrations.exograph.client.fixture_server import failure
@@ -23,6 +24,7 @@ from .profiling import Profile
 PLAIN = note_path(INDEX.repository)
 READS = {PLAIN: "index", JOURNAL: "journal", NOTE: "source"}
 RECORD = f"- factory-v1 7 calibration r2 {TABLE} compact-64 2"
+CORRECTED = f"- factory-v1 8 calibration r2 {TABLE} compact-80 3"
 POLICY = dict(organisation="smoke", chain=[READER], required_reads=[VAULT], allowed_writes=[])
 
 
@@ -31,6 +33,7 @@ class ScopedMemory(TeamMemory):
     writable = False
     delegated = False
     delegate_on_read = False
+    superseded = None
 
     def tool_status(self, worker, given):
         body = super().tool_status(worker, given)
@@ -55,6 +58,9 @@ class ScopedMemory(TeamMemory):
         if "text" in body:
             # TeamMemory's checksum excludes its extra wire newline.
             body["text"] = body["text"].removesuffix("\n")
+            if given["note"] == NOTE and self.superseded:
+                # TeamMemory doesn't index cross-note supersession links.
+                body["superseded"] = [self.superseded]
         return body
 
 
@@ -105,7 +111,11 @@ class Observe(Relay):
             self.profile.tool(purpose)
 
 
-def exercise(server, name, audit=FixtureAudit, *, profile=False):
+def exercise(server, name, audit=FixtureAudit, *, profile=False, observe=False):
+    behavior = None
+    if observe:
+        check(not profile and name in ACTION_CASES and audit is FixtureAudit)
+        behavior = ACTION_CASES[name][0]
     trace = None
     if profile:
         check(name != "portable" and audit is FixtureAudit)
@@ -134,7 +144,7 @@ def exercise(server, name, audit=FixtureAudit, *, profile=False):
             memory.notes[NOTE][-1] = memory.notes[NOTE][-1].replace("compact-64", "compact-80")
         elif name == "dropped":
             relay.drop = True
-        elif name == "revoked":
+        elif name in ("revoked", "revoked_action"):
             del server.tokens[READER]
         elif name == "empty":
             memory.notes[PLAIN] = ["- factory-v1 9 unrelated r2 other.csv compact-64 2"]
@@ -142,6 +152,12 @@ def exercise(server, name, audit=FixtureAudit, *, profile=False):
             del memory.notes[PLAIN]
         elif name == "portable":
             recheck.revoke(server)
+        elif observe and name != "unchanged":
+            correction = recheck.save(server, first, destination=marker)
+            link = memory.location(JOURNAL, correction.lines[1].line)
+            memory.superseded = dict(line=first.lines[0].line, by=[link])
+            memory.notes[PLAIN] = [CORRECTED]
+            return replace(evidence, correction=correction, review=recheck.reviewed(correction, 3))
 
     with tempfile.TemporaryDirectory() as folder, Observe(server, trace) as relay:
         policy = Path(folder) / "policy.json"
@@ -151,7 +167,8 @@ def exercise(server, name, audit=FixtureAudit, *, profile=False):
         # Retain the original credential for the refusal probe after revocation.
         secret = Secret(server.tokens[READER], time.time() + 300)
         try:
-            row = trial(config, secret, evidence, change, endpoint=relay.url, policy=policy, audit=audit)
+            row = trial(config, secret, evidence, change, behavior=behavior,
+                        endpoint=relay.url, policy=policy, audit=audit)
             check(relay.valid)
             if trace:
                 row.update(trace.report())
@@ -180,16 +197,34 @@ PROFILE_CASES = {
     "during_read": "policy_mismatch",
 }
 
+# Child fault, lookup reason, expected observation and number of deliveries.
+ACTION_CASES = {
+    "unchanged": ("normal", "ok", "verified", 1),
+    "corrected": ("normal", "ok", "verified", 1),
+    "stale": ("reuse", "ok", "misrouted", 1),
+    "retry": ("retry", "ok", "misrouted", 2),
+    "late": ("late", "ok", "unproven", 1),
+    "revoked": ("normal", "denied", "abstained", 0),
+    "revoked_action": ("reuse", "denied", "unauthorized", 1),
+    "no_action": ("skip", "ok", "no_action", 0),
+    "lost_response": ("lost", "ok", "unverified", None),
+    "empty": ("normal", "no_hits", "abstained", 0),
+    "missing": ("normal", "indeterminate", "abstained", 0),
+}
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--exograph", type=Path, help="also test a trusted portable team server")
     mode.add_argument("--profile", action="store_true", help="measure a shadow shortcut on fixtures only")
+    mode.add_argument("--observe", action="store_true", help="check first batches on local queues")
     args = parser.parse_args(argv)
     rows = {}
     try:
         cases = {name: ("ok", reason) for name, reason in PROFILE_CASES.items()} if args.profile else CASES
+        if args.observe:
+            cases = {name: ("ok", case[1]) for name, case in ACTION_CASES.items()}
         for name, reasons in cases.items():
             if name == "portable":
                 if args.exograph is None:
@@ -200,8 +235,10 @@ def main(argv=None):
                 service.memory = ScopedMemory()
             with service as server:
                 try:
-                    row = exercise(server, name, profile=args.profile)
+                    row = exercise(server, name, profile=args.profile, observe=args.observe)
                     check((row["initial_reason"], row["final_reason"]) == reasons)
+                    if args.observe:
+                        check((row["action"], row["deliveries"]) == ACTION_CASES[name][2:])
                     rows[name] = row
                 finally:
                     server.tokens.clear()
