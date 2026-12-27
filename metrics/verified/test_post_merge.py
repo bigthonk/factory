@@ -1,6 +1,7 @@
 """Exercise the pre-acceptance adapter with a real synthetic reader checkpoint."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,10 +18,11 @@ class PostMergeTests(unittest.TestCase):
     def setUpClass(cls):
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
+        cls.env = dict(os.environ, HOME=directory.name, PYTHONNOUSERSITE="1")
         cls.path = Path(directory.name) / "state.json"
         subprocess.run([sys.executable, "integrations/github/run.py",
                         "--fixture", report.FIXTURES / "landing.json", "--state", cls.path],
-                       capture_output=True, check=True)
+                       env=cls.env, capture_output=True, check=True)
 
     def setUp(self):
         self.checkpoint = ownership.read(self.path)
@@ -181,6 +183,17 @@ class PostMergeTests(unittest.TestCase):
         del self.snapshot["commits"]["items"]["a"*40]
         self.assertEqual(self.row()["state"], "unknown")
 
+    def test_later_landing_after_reopen_cannot_revive_an_old_claim(self):
+        self.snapshot["issues/events"]["items"]["2"] = dict(
+            event="reopened", issue=1, at="2026-01-03T00:02:00Z", commit=None)
+        self.snapshot["pulls"]["items"]["32"] = dict(
+            self.pull, number=32, merge_commit="b"*40, merged_at="2026-01-03T00:10:00Z")
+        self.snapshot["pulls/32/commits"] = dict(complete=True, items={})
+        self.assertEqual(outcomes.reconstruct(self.snapshot)["issues"][1]["status"], "landed")
+        row = self.row()
+        self.assertEqual(row["state"], "unknown")
+        self.assertEqual(row["reason"], "reopened_since_landing")
+
     def test_conflicts_are_rejected(self):
         with self.assertRaises(ValueError):
             self.result(self.workflow)
@@ -199,7 +212,7 @@ class PostMergeTests(unittest.TestCase):
         def run(path):
             return subprocess.run([sys.executable, "-m", "metrics.verified.post_merge",
                                    self.path, report.FIXTURES / "claims.json", path],
-                                  capture_output=True, text=True)
+                                  env=self.env, capture_output=True, text=True)
 
         path = self.path.with_name("workflow.json")
         self.jobs[0].update(log="hidden", owner="hidden", url="hidden")

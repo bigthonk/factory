@@ -43,6 +43,9 @@ python3 -m metrics.verified.post_merge "$HOME/state.json" "$d/claims.json" "$d/p
 )
 ```
 
+The example was checked with 4 replay, 60 verification, 56 GitHub and 30
+ownership tests. Each suite should print `OK`.
+
 The branch check passed. Pull 31 landed at midnight. The replay test
 follows issue 1 through these observations.
 
@@ -86,7 +89,10 @@ Routing to issue 1072 has no effect on acceptance.
    landed `revision` qualify. A browser job must also show that exact
    `tested_revision`. Use full lowercase 40-hex IDs. Omit inaccessible
    inventories or set `complete` false for partial ones. No logs are needed.
-   These additions are local to this command.
+   For unfinished jobs, omit `completed_at`, leave `conclusion` absent or
+   null and include `status` (`queued`, `in_progress`, `pending`, `waiting`
+   or `requested`). Without that status the outcome is unknown. These
+   additions are local to this command.
 
 ### Read the result
 
@@ -101,9 +107,11 @@ skipped, cancelled or mismatched jobs cannot clear it.
 Verification requires success in the latest numeric attempt of **each**
 selected run, complete inventories and matching validation. Missing run
 attempts, conflicting metadata or a selective retry omitting the required
-job in the latest attempt prevent verification. Confirmation runs from
-landing until the later of the first matching validation's `recorded_at`
-and the start of every required job's current sequence of successes.
+job in the latest attempt prevent verification. For each required job,
+take the completion time of the first success in its current sequence
+of successes. Include the earliest `recorded_at` among matching validations
+regardless of file order. Confirmation runs from landing until the latest
+of these times.
 Another success in that sequence adds no time or issue. A later failure
 can change the current result. Archive earlier reports separately.
 
@@ -134,7 +142,7 @@ python3 -m metrics.verified.revalidate "$HOME/history.json" "$d/proofs.json" "$d
 )
 ```
 
-Expect 4 replay, 59 verification and 30 ownership tests to pass.
+Expect 4 replay, 60 verification and 30 ownership tests to pass.
 All **9** historical acceptances remain. Four have recorded jobs. Before
 the reruns all four pass. The current counts are as follows.
 
