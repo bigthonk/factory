@@ -97,9 +97,10 @@ def _constraints(task, status, held, completed):
 def frontier(snapshot, repositories):
     """Return known roots and blockers, without changing or ordering the queue."""
     allowed, held, completed, outcomes, tasks = _load(snapshot, repositories)
+    missing = sorted(name for name, value in snapshot.items() if value is None)
     if snapshot["queue"] is None:
-        return dict(unknown=True, roots=None, issues=None, distinct_downstream=None,
-                    most_downstream=None)
+        return dict(unknown=True, missing_sources=missing, roots=None, issues=None,
+                    distinct_downstream=None, most_downstream=None)
 
     done = {i for i in completed or () if outcomes.get(i) == "landed"}
     # Keep held tasks in the graph for cycle diagnostics. A landed requirement
@@ -140,10 +141,12 @@ def frontier(snapshot, repositories):
                            waiting_on=waiting, cycle=cycle, holds=sorted(set(holds)),
                            unknowns=sorted(set(gaps)))
 
-    return _report(issues, graph, children, excluded)
+    unknown = bool(missing) or any(row["unknowns"] for row in issues.values())
+    return dict(unknown=unknown, missing_sources=missing, issues=issues,
+                **_scores(issues, graph, children, excluded))
 
 
-def _report(issues, graph, children, excluded):
+def _scores(issues, graph, children, excluded):
     # A branch with a hold, a cycle or missing evidence cannot be unlocked by
     # these roots. Mark its entire tail once, including joins with valid work.
     stack = list(excluded)
@@ -169,6 +172,5 @@ def _report(issues, graph, children, excluded):
         roots[key] = dict(downstream=score["dependents"], releases=released)
     peak = max((r["downstream"] for r in roots.values()), default=0)
     leaders = sorted(i for i, r in roots.items() if peak and r["downstream"] == peak)
-    return dict(unknown=any(row["unknowns"] for row in issues.values()), roots=roots,
-                most_downstream=leaders,
-                issues=issues, distinct_downstream=len(candidates) - len(roots))
+    return dict(roots=roots, most_downstream=leaders,
+                distinct_downstream=len(candidates) - len(roots))

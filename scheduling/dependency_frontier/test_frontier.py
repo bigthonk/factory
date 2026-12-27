@@ -38,6 +38,8 @@ class FrontierTests(unittest.TestCase):
         for root, count, releases in [(BASE, 5, [MODEL]), (MODEL, 4, [SERVICE]),
                                       (SERVICE, 3, [UI, REPLAY])]:
             result = frontier(data, REPOS)
+            self.assertFalse(result["unknown"])
+            self.assertEqual(result["distinct_downstream"], count)
             self.assertEqual(result["roots"], {root: dict(downstream=count, releases=releases)})
             self.assertEqual(result["most_downstream"], [root])
             land(data, root)
@@ -136,8 +138,12 @@ class FrontierTests(unittest.TestCase):
             data = snapshot({BASE: []})
             data[field] = None
             result = frontier(data, REPOS)
+            self.assertEqual(result["missing_sources"], [field])
             self.assertTrue(result["unknown"])
             self.assertEqual(result["roots"], {})
+        missing_entry = frontier(dict(snapshot({BASE: []}), outcomes={}), REPOS)
+        self.assertEqual(missing_entry["missing_sources"], [])
+        self.assertIn("outcome_unknown", missing_entry["issues"][BASE]["unknowns"])
 
     def test_inaccessible_reference_is_redacted_and_rows_cannot_expand_scope(self):
         data = snapshot({BASE: [], UI: [BASE, OTHER]})

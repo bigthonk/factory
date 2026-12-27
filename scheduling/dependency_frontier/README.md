@@ -6,8 +6,9 @@ prints JSON. It does not contact GitHub, reserve capacity or start work.
 
 ```sh
 (set -e
-export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-trap 'rmdir "$HOME"' EXIT
+test_home=$(mktemp -d)
+trap 'rmdir "$test_home" || echo "Inspect the retained test home" >&2' EXIT
+export HOME="$test_home" PYTHONNOUSERSITE=1
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s scheduling/unlock
 python3 -m unittest discover -s scheduling/dependency_frontier
@@ -59,7 +60,9 @@ Use these four local fields, as in the example. Leave shared exports unchanged.
   A partial hold narrows the options. No fallback is added.
 
 Use `null` for unavailable sources or unknown queue fields other than IDs.
-Reserve empty lists for observed absence. A null queue gives null results.
+Reserve empty lists for observed absence. `missing_sources` names each
+null source so you can distinguish a missing export from a gap for one
+issue in an available export. A null queue gives null counts and roots.
 A missing, null or `unknown` outcome, an inaccessible reference or an
 incomplete declaration leaves the affected branch out of the counts.
 `unknown: true` means the report is partial. An empty root map then means
