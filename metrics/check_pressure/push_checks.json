@@ -1,0 +1,44 @@
+{
+  "heads": [
+    {
+      "repository": "sample/widget",
+      "pr": 1,
+      "head_sha": "alpha",
+      "required": [
+        {
+          "workflow": "ci",
+          "name": "lint"
+        },
+        {
+          "workflow": "ci",
+          "name": "build"
+        }
+      ]
+    },
+    {
+      "repository": "sample/widget",
+      "pr": 2,
+      "head_sha": "beta",
+      "required": [
+        {
+          "workflow": "ci",
+          "name": "test"
+        }
+      ]
+    }
+  ],
+  "pools": [
+    {
+      "labels": [
+        "native"
+      ],
+      "slots": 2
+    },
+    {
+      "labels": [
+        "general"
+      ],
+      "slots": 1
+    }
+  ]
+}

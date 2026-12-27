@@ -105,3 +105,86 @@ is identifiable, while queue delay and the special pool estimate are unknown.
   or pools. Deferred execution may still cost time later. Priorities, shared
   runners, upstream dependencies and changing capacity can invalidate the
   simulation even when the baseline fits.
+
+## Would cancelling superseded main builds help PRs?
+
+Run this separate historical replay from the repository root. It reads two
+local files and has no network client or cancellation action.
+
+```sh
+python3 -m metrics.check_pressure.superseded metrics/check_pressure/pushes.json metrics/check_pressure/push_checks.json
+python3 -m unittest discover -s metrics/check_pressure
+```
+
+In [this synthetic timeline](pushes.json), two native slots run the old main
+build at minutes 0–10, an already-cancelled attempt at 1–8, the new build at
+8–12 and PR 1's build at 10–14. The second main push arrives at minute 4.
+Stopping the old build then would free **6 runner-minutes**. Across both pools,
+observed occupancy sums to 34 runner-minutes and replay occupancy to 28.
+All seven minutes of the already-cancelled attempt stay in both totals.
+
+| PR | Required job | Observed → replay queue (minutes) | Last required finish (minute) | Estimated wait saved |
+| --- | --- | --- | --- | --- |
+| 1 | native build | 8 → 6 | 14 → 12 | 120 seconds |
+| 2 | general test | 1 → 1 | 11 → 11 | 0 seconds |
+
+The replacement main build is ready at minute 4. It takes the released slot
+from 4 to 8. PR 1 waits for lint until minute 6, then for a native slot until
+minute 8. Its build runs from 8 to 12. PR 2 waits on a different pool.
+Even on the same pool, moving a build earlier saves no PR time if another
+required job still finishes last. The tests cover both zero-benefit cases.
+
+### Prepare the inputs
+
+Use the authorized, frozen export and [mapping](push_checks.json) described
+above. Include all competing work, attempt pages and known disjoint pools,
+with stable workflow IDs. Choose a window covering the full competition
+period, including any work already running when a PR arrived. The existing
+request-time window and full job durations apply. Keep inputs and results
+private. Do not seek broader access to fill gaps. These annotations are local
+to this replay and leave the shared format unchanged.
+
+* For non-PR attempts supply the actual `event`, full Git `ref` for pushes,
+  and attempt `conclusion`. Set boolean `cancellable` from trusted policy.
+  True means **all** work in that run may stop on supersession, including
+  queued jobs, with no protected work or retained consumers depending on it.
+  Use false for protected runs. Leave unknown policy absent.
+* For **all queued jobs**, including competitors and replacement builds, give
+  `needs`, a complete list of direct prerequisite job IDs within that attempt.
+  Use `[]` only for known independent
+  jobs. Omit it for unknown dependencies or unsupported external constraints.
+  Keep `created_at` and all measured timestamps unchanged.
+
+### Read the bounds
+
+Only first-attempt, non-PR `push` runs on `refs/heads/main` can supersede
+one another. The earliest strictly later request with a different SHA in the
+same repository and workflow sets the cutoff. Only explicitly cancellable
+completed successes or failures qualify for removal. Runs with retries in the
+window or any cancellation are excluded from removal. `reductions` counts
+only actual execution after the cutoff, assuming immediate cancellation.
+
+All queued work outside the cut runs competes for released slots, including
+replacement builds and optional jobs. Cancelled jobs and explicitly cancelled
+attempts keep their measured intervals. Readiness is the later of job creation
+and the last **replayed** prerequisite finish. A prerequisite that advances
+can put its successor ahead of other waiting jobs. In readiness order (ties by
+observed start, repository and job ID), the replay advances each eligible job
+at most once, preserving duration. See `advances` for both intervals.
+Only continuously available time released in that exact pool can cover an
+earlier start. Moving a job returns
+its old reservation, so concurrent use never exceeds observation at any
+instant. This scenario ignores already idle slots and never moves a job before
+creation. It does not guarantee a minimum benefit. Changing priorities, shared
+runners, cancellation latency and unobserved work can invalidate the estimate.
+
+`observed_known_runner_minutes` sums measured occupancy, possibly partial.
+Incomplete inventory, unknown runner intervals, missing pool or supersession
+evidence, and capacity contradictions suppress scenario totals and wait
+estimates. Inspect `warnings` and `unmodelled` for reasons and job IDs.
+Missing dependencies for a competing job freeze the affected pool and any
+dependent replay pools, leaving wait savings null for heads queued there.
+Missing policy or unresolved checks also leave PR savings unknown. A numeric
+zero is a modelled result. `wait_saved_s` compares the last required finishes
+for one head. Per-check queue seconds include dependency waits. Do not sum
+these measures or treat runner time as billed savings.
