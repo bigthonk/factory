@@ -19,7 +19,7 @@ python3 -m unittest discover -s dashboard/delivery
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 78 tests in `dashboard/delivery` (58 for this page and 20 for the drill-down below) and 4 in `examples/replay`, both `OK`. The page has no scripts and loads nothing.
+The first command writes `dashboard/delivery/.local/index.html`, which git ignores, and prints its path. Open it in a browser. The second prints nothing, because the page matches the [published one](fixtures/dashboard.html) byte for byte. Expect 82 tests in `dashboard/delivery` (58 for this page and 24 for the drill-down below) and 4 in `examples/replay`, both `OK`. The page has no scripts and loads nothing.
 
 For your own data, pass `--settings` and `--out`. Invalid input exits with status 2 and writes no page. The page shows names from its input, so do not publish one built from real data.
 
@@ -154,7 +154,7 @@ Useful options:
 
 - `--cohort ID`: select a specific cohort view (for example `all`, `example/widgets`, or `2026-01-12/example/gadgets`). Unknown cohorts exit with status 2 and write no files.
 - `--no-scorecard`: omit the scorecard report to inspect sparse verified-only output. A custom `--verified` input alone also uses this mode. Scorecard columns stay explicitly marked as missing rather than zero.
-- `--note TEXT`: override the source banner at the top of the page. The all-synthetic banner is used only when every supplied input is a bundled fixture (with a verified-only synthetic banner for `--no-scorecard`); mixing a custom `--scorecard` with the bundled verified fixture displays a mixed-source warning.
+- `--note TEXT`: override the source banner at the top of the page. The all-synthetic banner is used only when every supplied input is a bundled fixture (with a verified-only synthetic banner for `--no-scorecard`); mixing a custom report with a bundled fixture displays a mixed-source warning.
 
 ## What the drill-down separates
 
@@ -174,8 +174,8 @@ For the selected cohort (`All cohorts`, a single repository, or a `(week, reposi
 - Window `loose_ends` are surfaced on pending, regressed, and unclear issues alike so unexplained GitHub evidence is never hidden while a window is still pending.
 - Merged pull requests with `landing == "unknown"` are shown in their own unknown-landing category and are never counted as confirmed off-default (`not_on_default`).
 - Scorecard `verified_off_default` (an accepted event without confirmed default-branch landing) is kept separate from verified confirmed off-default merges (`not_on_default` / `merged_elsewhere`) and from scorecard `changes.landed_elsewhere`.
-- Missing `first_check`, missing `interventions`, or a absent scorecard report is shown as **Unknown / missing**, never as `failed` or `0`.
-- On weekly cohorts, `metrics/verified` JSON does not assign a UTC week to unverified, unclear or not-landed issues. Rather than showing `0`, the weekly view marks weekly unverified issues as **Unknown (undated)** whenever the repository has undated unverified work or the week has unverified/unlinked landed PRs, and links directly to the repository's undated issue rows.
+- Missing `first_check`, missing `interventions`, or an absent scorecard report is shown as **Unknown / missing**, never as `failed` or `0`.
+- On weekly cohorts, `metrics/verified` JSON does not assign a UTC week to unverified, unclear or not-landed issues. Rather than showing `0`, the weekly view marks weekly unverified issues as **Unknown (undated)** whenever the repository has undated unverified work or the week has unverified/unlinked landed PRs, and links to the repository's undated issue rows or to the unattributed PRs when there are no such rows.
 - Cross-report reconciliation checks actual joined issue coverage first and separates covered-issue disagreements from missing scorecard coverage, distinguishing `Reconciled` (100% scorecard coverage in scope with exact issue-set match), `Recorded sets match` (recorded reopen sets match across differing observation horizons), `Incomplete observation` (pending or unclear windows remain so zero or equal recorded reopens are not a final match), `Partial coverage` (covered issues agree while uncovered verified issues remain), `Verified reconciled` (verified-only dimension), `Explained difference` (covered issue sets diverge or scorecard-only issues exist), `Incomparable measure` (e.g., 18 verified landed PRs vs 13 scorecard changes on default), `Cohort scope limit`, and `Missing source` (including absent or disjoint scorecard coverage with zero joined issues).
 
 ## Keyboard navigation and access boundaries
@@ -186,6 +186,7 @@ For the selected cohort (`All cohorts`, a single repository, or a `(week, reposi
 ## Limitations
 
 - `metrics/verified` JSON does not carry issue numbers on `merged_pulls` for unverified, rework-revert, uncertain-link or unlinked PRs; the drill-down only links a PR to an issue when `verified` explicitly names it in `issue.pulls` or `issue.regressions`.
+- Weekly totals follow the verified report and count default-branch landings by week. Each weekly page also shows repository-wide off-default and unknown-landing PRs, plus undated unclear issues, as context. These rows may appear on several pages. Use the repository view to count them once.
 - `metrics/scorecard` uses relative integer minutes rather than UTC timestamps, so scorecard totals reconcile on the `All cohorts` and repository views rather than on weekly cohort pages.
 - `metrics/scorecard` JSON omits per-change rows, so `validate_scorecard` verifies the component sum of `summary.changes` (`on_default + landed_elsewhere + not_landed == total`) and reconstructs all issue-level summary blocks (`outcomes`, `first_check`, `retries`, `interventions`, `queue_time`, `active_time`, `review_delay`, `cost`) from `issues`.
 - Issue matching across `verified` and `scorecard` requires scorecard issue names in `repository#number` format. Unmatched scorecard issues (such as generic `A..G` names) are preserved and reconciled under `Scorecard-only issues` rather than guessed or dropped.

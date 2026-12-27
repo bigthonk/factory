@@ -815,13 +815,13 @@ def missing_evidence_for_issue(row, repo_info, as_of, sc_row, has_scorecard, unn
         if state == "accepted" and sc_row["accepted_minute"] is None:
             if sc_row["reopened"] > 0:
                 gaps.append(
-                    "Scorecard clears accepted_minute after reopen; verified retains first acceptance in its cohort and tracks the regression."
+                    "Scorecard records a reopen and no current acceptance. Verified retains first acceptance in its cohort."
                 )
             else:
                 gaps.append("Scorecard does not show an accepted_minute while verified counts this issue as accepted.")
         if state == "unverified" and sc_row["accepted_minute"] is not None:
             gaps.append(
-                "Scorecard recorded an accepted event, but verified rejected it (%s)."
+                "Scorecard shows acceptance. Verified reports no standing acceptance (%s)."
                 % (row["reason"] or "missing evidence")
             )
         if sc_row["verified_off_default"]:
@@ -1002,6 +1002,13 @@ def _build_cohort_view(
     as_of = verified_data["as_of"]
     repositories = verified_data["repositories"]
 
+    # Verified weekly totals cover default landings only. Keep other merged PRs
+    # visible as repository context without assigning them to an arbitrary week.
+    context_pulls = [
+        pull for pull in verified_data["merged_pulls"]
+        if pull["repository"] == repository and pull["landing"] in ("not_on_default", "unknown")
+    ] if kind == "weekly" else []
+
     issue_roles = {}
     if kind == "all":
         for key in all_verified_by_key:
@@ -1022,6 +1029,9 @@ def _build_cohort_view(
             for key in pull_map.get((pull["repository"], pull["pull"]), ()):
                 if key not in issue_roles:
                     issue_roles[key] = "cross_cohort_landing"
+        for pull in context_pulls:
+            for key in pull_map.get((repository, pull["pull"]), ()):
+                issue_roles.setdefault(key, "repo_context")
         for key, row in all_verified_by_key.items():
             if row["repository"] == repository and row["state"] != "accepted" and key not in issue_roles:
                 issue_roles[key] = "repo_undated"
@@ -1047,7 +1057,7 @@ def _build_cohort_view(
         issues_list.append(rec)
 
     pull_rows = []
-    for pull in sorted(scope_pulls, key=lambda m: (m["repository"], m["pull"])):
+    for pull in sorted(scope_pulls + context_pulls, key=lambda m: (m["repository"], m["pull"])):
         linked_keys = [k for k in pull_map.get((pull["repository"], pull["pull"]), ()) if k in issues_by_key]
         if linked_keys:
             note = None
@@ -1180,13 +1190,20 @@ def _build_cohort_view(
             if issue_roles.get(k) == "cross_cohort_landing" and issues_by_key[k]["week"]
         })
         landed_pulls_count = len(landed_pull_rows)
-        off_default_pulls_count = None
-        unknown_landing_pulls_count = None
+        off_default_pulls_count = len(off_default_pull_rows)
+        unknown_landing_pulls_count = len(unknown_landing_pull_rows)
         unverified_pulls_count = len(unverified_landed_pull_rows)
         if not repo_unverified_keys and not unverified_pulls_count:
             unverified_status = "observed"
             unverified_count = 0
             unverified_note = "No unverified issues in %s and no unverified landed PRs in this week." % repository
+        elif not repo_unverified_keys:
+            unverified_status = "unknown"
+            unverified_count = None
+            unverified_note = (
+                "Some landed PRs lack a confirmed acceptance link. The report identifies no "
+                "unverified issue rows for them, so their weekly issue count is unknown."
+            )
         else:
             unverified_status = "unknown"
             unverified_count = None
@@ -1532,6 +1549,22 @@ def _build_cohort_view(
         ]
     buckets_by_id = {b["id"]: b for b in buckets}
 
+    # Fail before rendering if any derived verified total diverges from its source.
+    derived = {
+        "landed_pulls": landed_pulls_count,
+        "accepted_issues": len(accepted_keys),
+        "late_evidence": len(late_keys),
+        "pending_with_regression": len(pending_regressed_keys),
+        "issues_regressed_later": len(regressed_later_keys),
+        "windows": dict(clean=len(clean_keys), pending=len(pending_keys),
+                        regressed=len(regressed_complete_keys), unclear=len(unclear_win_keys)),
+        "issues_by_regression": dict(reopened=len(reopened_7d_keys), reverted=len(reverted_7d_keys),
+                                     follow_up=len(follow_up_7d_keys)),
+    }
+    for field, value in derived.items():
+        if source_block[field] != value:
+            raise ValueError("%s: drill-down %s does not match verified report" % (cohort_id, field))
+
     reconciliation = _reconcile_cohort(
         kind, repository, scorecard_data, source_block,
         issues_by_key, verified_keys_in_scope, joined_keys, uncovered_v_keys,
@@ -1555,9 +1588,10 @@ def _build_cohort_view(
         unknown_landing_pull_rows, sc_only_keys,
     )
 
+    cohort_pulls = landed_pull_rows if kind == "weekly" else pull_rows
     counts = dict(
         landed_pulls=landed_pulls_count,
-        merged_pulls_total=len(pull_rows),
+        merged_pulls_total=len(cohort_pulls),
         off_default_pulls=off_default_pulls_count,
         unknown_landing_pulls=unknown_landing_pulls_count,
         not_merged_pulls=len(not_merged_pull_rows) if kind != "weekly" else None,
@@ -1584,7 +1618,7 @@ def _build_cohort_view(
         unverified_status=unverified_status,
         repo_unverified=len(repo_unverified_keys),
         unclear_issues=len(repo_unclear_keys) if kind != "weekly" else None,
-        merged_elsewhere_issues=len(repo_merged_elsewhere_keys) if kind != "weekly" else None,
+        merged_elsewhere_issues=len(repo_merged_elsewhere_keys),
         not_landed=len(repo_not_landed_keys) if kind != "weekly" else None,
         scorecard_only=len(sc_only_keys) if has_scorecard else None,
         deduplicated_issues=len(issues_list),
@@ -1600,7 +1634,7 @@ def _build_cohort_view(
         counts=counts,
         buckets=buckets,
         buckets_by_id=buckets_by_id,
-        merged_pulls=pull_rows,
+        merged_pulls=cohort_pulls,
         pull_groups=dict(
             landed=landed_pull_rows,
             off_default=off_default_pull_rows,
@@ -1743,7 +1777,7 @@ def _reconcile_cohort(
             accepted_keys, sc_accepted_keys, joined_keys, uncovered_v_keys, sc_only_keys
         )
         suffix = (
-            "Reopens clear scorecard acceptance while verified keeps first acceptance and requires evidence."
+            "Compare the named issue rows for acceptance evidence and report coverage."
             if st == "explained_difference" else (
                 "All covered issues agree; uncovered verified issues prevent full cross-report reconciliation."
                 if st == "partial_coverage" else "Exact issue-set agreement with full scorecard coverage."
@@ -1885,7 +1919,7 @@ def _reconcile_cohort(
                 repo_unverified_keys, sc_landed_not_acc_keys, joined_keys, uncovered_v_keys, sc_only_keys
             )
             suffix = (
-                "Differences arise when reopened issues lose scorecard acceptance or an acceptance lacks verified evidence."
+                "Compare the named issue rows for landing and acceptance evidence."
                 if st == "explained_difference" else (
                     "All covered issues agree; uncovered verified issues prevent full reconciliation."
                     if st == "partial_coverage" else "Exact issue-set agreement with full scorecard coverage."
@@ -1917,7 +1951,10 @@ def _reconcile_cohort(
             ("bucket-unverified", "%d in %s" % (len(repo_unverified_keys), repository)),
             (None, ")"),
         ]
-        if not repo_unverified_keys and not unverified_pulls_count:
+        if not repo_unverified_keys and unverified_pulls_count:
+            v_unv = [(None, "No associated unverified issue rows")]
+            d_unv = [(None, "Unknown for week ("), ("pulls-unverified", "%d unverified/unlinked PRs" % unverified_pulls_count), (None, ")")]
+        elif not repo_unverified_keys:
             d_unv = [("bucket-unverified", "0")]
         else:
             d_unv = [
@@ -2130,23 +2167,22 @@ def _cohort_gaps(
                 "Landed issues lack standing acceptance evidence (%s)."
                 % ", ".join(repo_unverified_keys)
             )
-        if repo_unclear_keys:
-            gaps.append(
-                "Issues have unclear landing status on GitHub (%s)."
-                % ", ".join(repo_unclear_keys)
-            )
+    context = "Repository context (excluded from weekly totals). " if kind == "weekly" else ""
+    if repo_unclear_keys:
+        gaps.append(context + "Issues have unclear landing status on GitHub (%s)." % ", ".join(repo_unclear_keys))
     for pull in unknown_landing_pull_rows:
         gaps.append(
-            "Merged PR %s#%d has unknown landing status (missing default-branch evidence; not confirmed off default)."
+            context + "Merged PR %s#%d has unknown landing status (missing default-branch evidence; not confirmed off default)."
             % (pull["repository"], pull["pull"])
         )
     for pull in pull_rows:
+        prefix = context if pull["landing"] != "landed" else ""
         if pull["link"] in ("no_link", "uncertain_link"):
             label = "no issue link" if pull["link"] == "no_link" else "only an uncertain issue link"
-            gaps.append("Merged PR %s#%d has %s." % (pull["repository"], pull["pull"], label))
+            gaps.append(prefix + "Merged PR %s#%d has %s." % (pull["repository"], pull["pull"], label))
         if pull["unresolved_references"]:
             gaps.append(
-                "Merged PR %s#%d references unresolved issue(s): %s."
+                prefix + "Merged PR %s#%d references unresolved issue(s): %s."
                 % (pull["repository"], pull["pull"], ", ".join("#%d" % n for n in pull["unresolved_references"]))
             )
     for item in verified_data["unnamed_links"]:

@@ -33,7 +33,7 @@ DEFAULT_SYNTHETIC_VERIFIED_ONLY_NOTE = (
     "All repositories, issues, pull requests and times are invented."
 )
 DEFAULT_MIXED_NOTE = (
-    "Mixed-source offline snapshot: bundled synthetic verified fixture combined with a custom scorecard file. "
+    "Mixed-source offline snapshot: a bundled synthetic fixture combined with a custom report. "
     "Do not publish pages that contain private repository data."
 )
 DEFAULT_CUSTOM_NOTE = (
@@ -76,7 +76,6 @@ RECON_BADGES = {
     "incomparable_measure": ("warn", "Incomparable measure"),
     "missing_source": ("warn", "Missing source"),
     "cohort_scope_limit": ("warn", "Cohort scope limit"),
-    "mismatch": ("bad", "Mismatch"),
 }
 REGRESSION_LABELS = {"reopened": "reopened", "reverted": "reverted", "follow_up": "follow-up fix"}
 LINK_LABELS = {
@@ -101,7 +100,7 @@ def badge(kind, text):
 def clock(stamp):
     if stamp is None:
         return "never"
-    return stamp.replace("T", " ").replace(":00Z", " UTC")
+    return stamp.replace("T", " ").removesuffix("Z") + " UTC"
 
 
 def table(caption, headings, rows):
@@ -148,6 +147,8 @@ def show_scorecard_measure(part):
 def role_label(rec):
     if rec["role"] == "cross_cohort_landing":
         return "Accepted in cohort %s; PR landed this week" % (rec["week"] or "other")
+    if rec["role"] == "repo_context":
+        return "Linked to a repository PR outside weekly landing totals"
     if rec["role"] == "repo_undated":
         return "Repository-level (week undated in verified output)"
     if rec["role"] == "scorecard_only":
@@ -191,6 +192,11 @@ def headline(cohort):
     c = cohort["counts"]
     if c["unverified_status"] == "observed":
         unverified_html = '<a href="#bucket-unverified">%s unverified</a>' % count(c["unverified"], "landed issue")
+    elif not c["repo_unverified"]:
+        unverified_html = (
+            'weekly unverified issue count unknown (<a href="#pulls-unverified">%s</a> without confirmed issue attribution)'
+            % count(c["unverified_pulls"], "landed PR")
+        )
     else:
         unverified_html = (
             'weekly unverified issues are undated (<a href="#bucket-unverified">%s in %s</a>)'
@@ -226,15 +232,16 @@ def summary_cards(cohort):
     merged_subs = [
         '<li><a href="#bucket-merged">%s linked on default</a></li>' % count(c["merged_issues"], "deduplicated issue"),
     ]
+    scope = "Repository context · " if cohort["kind"] == "weekly" else ""
     if c["off_default_pulls"]:
         merged_subs.append(
-            '<li><a href="#pulls-off-default">%s confirmed off default</a> '
+            '<li>' + scope + '<a href="#pulls-off-default">%s confirmed off default</a> '
             '(<a href="#bucket-merged-elsewhere">%s</a>)</li>'
             % (count(c["off_default_pulls"], "PR"), count(c["merged_elsewhere_issues"] or 0, "issue"))
         )
     if c["unknown_landing_pulls"]:
         merged_subs.append(
-            '<li><a href="#pulls-unknown-landing">%s with unknown landing status</a></li>'
+            '<li>' + scope + '<a href="#pulls-unknown-landing">%s with unknown landing status</a></li>'
             % count(c["unknown_landing_pulls"], "PR")
         )
     if c["unverified_pulls"]:
@@ -314,6 +321,12 @@ def summary_cards(cohort):
             unv_subs.append('<li><a href="#bucket-unclear-issue">%d unclear landing</a></li>' % c["unclear_issues"])
         if c["not_landed"] is not None:
             unv_subs.append('<li><a href="#bucket-not-landed">%d not landed / off default</a></li>' % c["not_landed"])
+    elif not c["repo_unverified"]:
+        unv_metric = '<a href="#bucket-unverified">%s</a>' % badge("warn", "Unknown for week")
+        unv_subs = [
+            '<li><a href="#pulls-unverified">%s without confirmed issue attribution</a></li>'
+            % count(c["unverified_pulls"], "landed PR")
+        ]
     else:
         unv_metric = (
             '<a href="#bucket-unverified">%s Unknown for week</a>' % badge("warn", "Undated")
@@ -432,6 +445,12 @@ def cohorts_overview_table(view):
         fn = escape(c["filename"])
         if cnt["unverified_status"] == "observed":
             unv_cell = '<a href="%s#bucket-unverified">%d</a>' % (fn, cnt["unverified"])
+        elif not cnt["repo_unverified"]:
+            unv_cell = (
+                '<a href="%s#bucket-unverified">Unknown</a>'
+                '<small><a href="%s#pulls-unverified">%d unverified/unlinked PRs</a></small>'
+                % (fn, fn, cnt["unverified_pulls"])
+            )
         else:
             unv_cell = (
                 '<a href="%s#bucket-unverified">%s</a>'
@@ -527,20 +546,20 @@ def merged_pulls_section(cohort):
         ("pulls-unverified", "Unverified or unlinked landed PRs", groups["unverified"],
          "Landed pull requests on the default branch without a standing acceptance link."),
     ]
-    if cohort["kind"] != "weekly":
+    weekly = cohort["kind"] == "weekly"
+    prefix = "Repository context · " if weekly else ""
+    scope = " These repository-wide PRs are excluded from weekly totals." if weekly else ""
+    sections.extend([
+        ("pulls-off-default", prefix + "Confirmed off default (stack/feature branches)", groups["off_default"],
+         "These PRs merged outside the default branch." + scope),
+        ("pulls-unknown-landing", prefix + "Unknown landing status (missing evidence)", groups["unknown"],
+         "Evidence does not establish whether these merged PRs reached the default branch." + scope),
+    ])
+    if groups["not_merged"]:
         sections.append((
-            "pulls-off-default", "Confirmed off default (stack/feature branches)", groups["off_default"],
-            "Merged pull requests confirmed not on the default branch (landing=not_on_default).",
+            "pulls-not-merged", "Not merged", groups["not_merged"],
+            "Pull requests with landing=not_merged.",
         ))
-        sections.append((
-            "pulls-unknown-landing", "Unknown landing status (missing evidence)", groups["unknown"],
-            "Merged pull requests whose default-branch landing is unknown — never counted as confirmed off default.",
-        ))
-        if groups["not_merged"]:
-            sections.append((
-                "pulls-not-merged", "Not merged", groups["not_merged"],
-                "Pull requests with landing=not_merged.",
-            ))
 
     parts = []
     for anchor, title, pulls, about in sections:
@@ -554,7 +573,7 @@ def merged_pulls_section(cohort):
                 _pull_table_rows(cohort, pulls),
             )
         else:
-            body = '<p class="about">None in this cohort.</p>'
+            body = '<p class="about">No matching PRs.</p>'
         parts.append(header + body)
     return "\n".join(parts)
 
@@ -564,6 +583,8 @@ def buckets_section(cohort):
     for bucket in cohort["buckets"]:
         if bucket["status"] == "observed":
             heading_count = str(bucket["count"])
+        elif not bucket["issue_keys"]:
+            heading_count = "Unknown for week"
         else:
             heading_count = "Unknown (week undated; %d in repo)" % len(bucket["issue_keys"])
         if bucket["issue_keys"]:
@@ -575,6 +596,8 @@ def buckets_section(cohort):
                     "<li>%s %s</li>" % (issue_link(rec), badge(obs_kind, obs_label))
                 )
             body = "<ul>%s</ul>" % "".join(items)
+        elif bucket["status"] == "unknown":
+            body = '<p><a href="#pulls-unverified">See PRs without confirmed attribution</a></p>'
         else:
             body = '<p class="about">None in this cohort.</p>'
         cards.append(
@@ -793,7 +816,7 @@ def render_page(view, cohort, note):
 %s
 </section>
 <section aria-labelledby="merged-pulls">
-<h2 id="merged-pulls" tabindex="-1">Merged pull requests (%d)</h2>
+<h2 id="merged-pulls" tabindex="-1">%s (%d)</h2>
 <p class="about">Merge volume stays separate from deduplicated issue outcomes. Multiple PRs for one issue link to the same issue row below.</p>
 %s
 </section>
@@ -831,6 +854,7 @@ def render_page(view, cohort, note):
         observation_section(cohort, view),
         cohorts_block,
         reconciliation_section(cohort),
+        "Default-branch landings in this week" if cohort["kind"] == "weekly" else "Merged pull requests",
         len(cohort["merged_pulls"]),
         merged_pulls_section(cohort),
         buckets_section(cohort),
@@ -989,23 +1013,22 @@ def main(argv=None):
     else:
         scorecard_path = None
 
-    if args.note is not None:
-        note = args.note
-    elif verified_is_default and scorecard_path == DEFAULT_SCORECARD:
-        note = DEFAULT_SYNTHETIC_NOTE
-    elif verified_is_default and scorecard_path is None:
-        note = DEFAULT_SYNTHETIC_VERIFIED_ONLY_NOTE
-    elif verified_is_default and args.scorecard is not None:
-        note = DEFAULT_MIXED_NOTE
-    elif scorecard_path is not None:
-        note = DEFAULT_CUSTOM_NOTE
-    else:
-        note = DEFAULT_CUSTOM_VERIFIED_ONLY_NOTE
-
-    if not note.strip():
-        parser.error("--note must not be empty")
-
     try:
+        bundled_verified = verified_path.samefile(DEFAULT_VERIFIED)
+        bundled_scorecard = scorecard_path is not None and scorecard_path.samefile(DEFAULT_SCORECARD)
+        if args.note is not None:
+            note = args.note
+        elif scorecard_path is None:
+            note = DEFAULT_SYNTHETIC_VERIFIED_ONLY_NOTE if bundled_verified else DEFAULT_CUSTOM_VERIFIED_ONLY_NOTE
+        elif bundled_verified and bundled_scorecard:
+            note = DEFAULT_SYNTHETIC_NOTE
+        elif bundled_verified or bundled_scorecard:
+            note = DEFAULT_MIXED_NOTE
+        else:
+            note = DEFAULT_CUSTOM_NOTE
+        if not note.strip():
+            parser.error("--note must not be empty")
+
         verified_data = data.load_json_file(verified_path)
         scorecard_data = data.load_json_file(scorecard_path) if scorecard_path is not None else None
         view = data.build(verified_data, scorecard_data)

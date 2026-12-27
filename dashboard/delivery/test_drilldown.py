@@ -289,6 +289,61 @@ class ReconciliationAndScenariosTest(unittest.TestCase):
             self.assertEqual(c["reopened_7d"], cohort_block["issues_by_regression"]["reopened"])
             self.assertEqual(c["late_evidence"], cohort_block["late_evidence"])
 
+    def test_weekly_repository_context_excludes_off_default_and_unknown_from_totals(self):
+        v = v_copy()
+        v["merged_pulls"].append(dict(repository="example/widgets", pull=21, link="no_link",
+                                      landing="unknown", week=None, unresolved_references=[]))
+        v["summary"]["merged_pulls"]["no_link"]["merged"] += 1
+        view = data.build(v, s_copy())
+        for block in v["cohorts"]:
+            cohort = view["cohorts_by_id"]["cohort:%s/%s" % (block["week"], block["repository"])]
+            self.assertEqual(cohort["counts"]["merged_pulls_total"], block["landed_pulls"])
+            self.assertEqual(cohort["counts"]["accepted"], block["accepted_issues"])
+            self.assertTrue(all(p["landing"] == "landed" for p in cohort["merged_pulls"]))
+            html = drilldown.render_page(view, cohort, "Repository scope")
+            if block["repository"] != "example/widgets":
+                self.assertNotIn("example/widgets#21", html)
+                self.assertNotIn("example/widgets#14", html)
+                continue
+            self.assertEqual([p["pull"] for p in cohort["pull_groups"]["off_default"]], [14])
+            self.assertEqual([p["pull"] for p in cohort["pull_groups"]["unknown"]], [21])
+            self.assertIn("Repository context · Confirmed off default", html)
+            self.assertIn("example/widgets#14", html)
+            self.assertIn("example/widgets#21", html)
+            self.assertIn('href="#pulls-off-default">1 PR', html)
+            self.assertIn('href="#pulls-unknown-landing">1 PR', html)
+            self.assertTrue(any("example/widgets#21 has unknown landing" in gap for gap in cohort["gaps"]))
+            self.assertTrue(any("unclear landing" in gap and "example/widgets#10" in gap
+                                for gap in cohort["gaps"]))
+
+    def test_scorecard_only_acceptance_does_not_imply_a_reopen(self):
+        events = [
+            dict(id="a", issue="example/widgets#1", kind="landed", minute=1, change="one"),
+            dict(id="b", issue="example/widgets#1", kind="accepted", minute=2, changes=["one"]),
+            dict(id="c", issue="example/widgets#99", kind="landed", minute=3, change="extra"),
+            dict(id="d", issue="example/widgets#99", kind="accepted", minute=4, changes=["extra"]),
+        ]
+        view = data.build(v_copy(), scorecard.build(events))
+        row = next(r for r in view["cohorts"][0]["reconciliation"] if r["metric"] == "Verified accepted issues")
+        self.assertEqual(row["status"], "explained_difference")
+        self.assertIn("scorecard-only issues not in verified: example/widgets#99", row["explanation"])
+        self.assertNotIn("reopen", row["explanation"].lower())
+
+    def test_unlinked_weekly_pull_without_unverified_issue_rows(self):
+        outcomes = scorecard.load(ROOT / "metrics" / "verified" / "fixtures" / "outcomes.jsonl")
+        log = scorecard.load(ROOT / "metrics" / "verified" / "fixtures" / "log.jsonl")
+        for snapshot in outcomes:
+            if snapshot["repository"] == "example/gadgets":
+                snapshot["outcomes"]["issues"].pop("3", None)
+        view = data.build(verified.build(outcomes, log))
+        week = view["cohorts_by_id"]["cohort:2026-01-05/example/gadgets"]
+        self.assertEqual(week["counts"]["repo_unverified"], 0)
+        self.assertGreater(week["counts"]["unverified_pulls"], 0)
+        self.assertIsNone(week["counts"]["unverified"])
+        self.assertIn("weekly unverified issue count unknown", drilldown.headline(week))
+        self.assertIn('href="#pulls-unverified"', drilldown.headline(week))
+        self.assertNotIn("0 undated", drilldown.summary_cards(week))
+
     def test_two_prs_for_one_issue_are_deduplicated(self):
         all_view = self.view["cohorts_by_id"]["all"]
         g1 = all_view["issues_by_key"]["example/gadgets#1"]
@@ -563,46 +618,41 @@ class SparseDataTest(unittest.TestCase):
 
 
 class KeyboardAndHTMLHygieneTest(unittest.TestCase):
-    def _assert_link_count_invariants(self, cohort, parsed, filename):
-        """Check numeric links against the number of contributing rows."""
-        pull_lengths = {
-            "pulls-landed": len(cohort["pull_groups"]["landed"]),
-            "pulls-unverified": len(cohort["pull_groups"]["unverified"]),
-            "pulls-off-default": len(cohort["pull_groups"]["off_default"]),
-            "pulls-unknown-landing": len(cohort["pull_groups"]["unknown"]),
-            "pulls-not-merged": len(cohort["pull_groups"]["not_merged"]),
+    def _assert_link_count_invariants(self, parsed_by_file, filename):
+        """Check numeric links against contributing rows on the destination page."""
+        _, parsed, current = parsed_by_file[filename]
+        groups = {
+            "pulls-landed": "landed",
+            "pulls-unverified": "unverified",
+            "pulls-off-default": "off_default",
+            "pulls-unknown-landing": "unknown",
+            "pulls-not-merged": "not_merged",
         }
-        num_re = re.compile(r"^(\d+)\b")
-        checked = 0
+        local, cross_page = 0, 0
         for attrs, text in parsed.links:
             href = attrs["href"]
-            if not href.startswith("#"):
+            page, _, target = href.partition("#")
+            match = re.match(r"^(\d+)\b", text)
+            if not target or not match or target.startswith("issue-"):
                 continue
-            target = href[1:]
-            match = num_re.match(text)
-            if not match:
-                continue
-            displayed = int(match.group(1))
-            if target in cohort["buckets_by_id"]:
-                bucket = cohort["buckets_by_id"][target]
-                self.assertEqual(
-                    len(bucket["issue_keys"]), displayed,
-                    f"{filename}: link {text!r} -> #{target} has {len(bucket['issue_keys'])} issues, expected {displayed}",
-                )
-                checked += 1
-            elif target in pull_lengths:
-                self.assertEqual(
-                    pull_lengths[target], displayed,
-                    f"{filename}: link {text!r} -> #{target} has {pull_lengths[target]} pulls, expected {displayed}",
-                )
-                checked += 1
-            elif target == "issues":
-                self.assertEqual(
-                    len(cohort["issues"]), displayed,
-                    f"{filename}: link {text!r} -> #issues has {len(cohort['issues'])} issues, expected {displayed}",
-                )
-                checked += 1
-        self.assertGreater(checked, 10, f"expected >10 numeric links verified in {filename}")
+            dest = parsed_by_file[page or filename][2]
+            if target in dest["buckets_by_id"]:
+                keys = dest["buckets_by_id"][target]["issue_keys"]
+                self.assertEqual(len(keys), len(set(keys)))
+                expected = len(keys)
+            elif target in groups:
+                expected = len(dest["pull_groups"][groups[target]])
+            else:
+                self.assertEqual(target, "issues")
+                expected = len(dest["issues"])
+            self.assertEqual(int(match.group(1)), expected, f"{filename}: {text!r} -> {href}")
+            if page:
+                cross_page += 1
+            else:
+                local += 1
+        self.assertGreater(local, 10)
+        if current["kind"] == "all":
+            self.assertGreater(cross_page, 10)
 
     def test_all_pages_links_exact_counts_anchors_and_keyboard_navigation(self):
         # Also test a mixed scorecard (14 joined + 1 scorecard-only) to verify mixed coverage links.
@@ -656,7 +706,7 @@ class KeyboardAndHTMLHygieneTest(unittest.TestCase):
                                 self.assertTrue(t_tag == "summary" or t_attrs.get("tabindex") == "-1")
 
                     # Verify EVERY numeric link on EVERY page leads to its EXACT contributing count!
-                    self._assert_link_count_invariants(cohort, parsed, f"{label}/{filename}")
+                    self._assert_link_count_invariants(parsed_by_file, filename)
 
                     issue_anchors = [ident for ident in id_map if ident.startswith("issue-")]
                     self.assertEqual(len(issue_anchors), len(cohort["issues"]))
@@ -687,6 +737,17 @@ class KeyboardAndHTMLHygieneTest(unittest.TestCase):
 
 
 class AccessBoundaryAndValidationTest(unittest.TestCase):
+    def test_relative_fixture_paths_and_nonzero_seconds(self):
+        self.assertEqual(drilldown.clock("2026-01-15T08:00:30Z"), "2026-01-15 08:00:30 UTC")
+        with tempfile.TemporaryDirectory() as folder:
+            args = ["--scorecard", os.path.relpath(drilldown.DEFAULT_SCORECARD), "--out", folder]
+            for extra in ([], ["--verified", os.path.relpath(drilldown.DEFAULT_VERIFIED)]):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(drilldown.main(args + extra), 0)
+                html = (Path(folder) / "index.html").read_text(encoding="utf-8")
+                self.assertIn(drilldown.DEFAULT_SYNTHETIC_NOTE, html)
+                self.assertNotIn("Mixed-source offline snapshot", html)
+
     def test_cli_cohort_selection_and_source_banners(self):
         with tempfile.TemporaryDirectory() as folder:
             out = io.StringIO()
@@ -714,12 +775,11 @@ class AccessBoundaryAndValidationTest(unittest.TestCase):
             self.assertNotIn("All repositories, issues, pull requests and times are invented", html)
 
     def test_validation_rejects_contradictory_nonaccepted_offdefault_cost_and_unhashable_inputs(self):
+        def off_default_pr(v, s):
+            next(r for r in v["issues"] if (r["repository"], r["issue"]) == ("example/widgets", 1))["pulls"] = [14]
+
         def bad_cases():
-            # observed_through=null while clean windows remain
             yield lambda v, s: v["repositories"]["example/widgets"].update(observed_through=None), "contradicts observation coverage"
-            # accepted issue names off-default PR #14 or nonexistent PR #999
-            def off_default_pr(v, s):
-                next(r for r in v["issues"] if (r["repository"], r["issue"]) == ("example/widgets", 1))["pulls"] = [14]
             yield off_default_pr, "must have landing='landed' and link='accepted'"
             def missing_pr(v, s):
                 next(r for r in v["issues"] if (r["repository"], r["issue"]) == ("example/widgets", 1))["pulls"] = [999]
@@ -770,7 +830,7 @@ class AccessBoundaryAndValidationTest(unittest.TestCase):
             lambda v, s: s["issues"]["example/widgets#1"].update(accepted_minute=30000),
             lambda v, s: s["summary"]["interventions"].update(count=70),
             lambda v, s: s["summary"]["first_check"].update(passed=80),
-            lambda v, s: v["issues"][0].update(pulls=[14]),
+            off_default_pr,
             lambda v, s: next(r for r in v["issues"] if (r["repository"], r["issue"]) == ("example/widgets", 2)).update(
                 accepted_at="2026-02-01T00:00:00Z", evidence="acceptance/synthetic", evidence_recorded_at="2026-02-01T00:00:00Z"
             ),
@@ -793,6 +853,8 @@ class AccessBoundaryAndValidationTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):
                     drilldown.main(["--verified", str(vp), "--scorecard", str(sp), "--out", str(out_dir)])
                 self.assertEqual(stop.exception.code, 2, f"cli case {index}")
+                if mutate is off_default_pr:
+                    self.assertIn("accepted pull #14 must have landing='landed'", err.getvalue())
                 self.assertNotIn("Traceback", err.getvalue())
                 self.assertFalse(out_dir.exists())
 
