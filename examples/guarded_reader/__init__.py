@@ -1,18 +1,16 @@
 """Guard both deliveries to the existing disposable before-action receiver."""
 import json
-import subprocess
-import sys
-import tempfile
 import time
+import uuid
 from dataclasses import asdict, replace
-from pathlib import Path
-from threading import Timer
 
 from integrations.exograph import reader_authority
 from integrations.exograph.client.smoke import check
 from integrations.exograph.worker_read import recheck
 from workers.assignment_evidence.demo import assignment
 from workers.memory import Limits, Supervisor
+
+from .observation import observe, receiver
 
 
 # #213 reads plain records. #203 validates stamped observations and corrections.
@@ -57,9 +55,10 @@ def lookup(original, evidence, config, secret, supervisor, *, endpoint, policy, 
     return result
 
 
-def trial(config, secret, evidence, after_delivery, **authority):
+def trial(config, secret, evidence, after_delivery, *, behavior=None, **authority):
     """Run one receiver even if the initial assignment has to omit memory."""
-    original = assignment("guarded", 9, "abstain")
+    attempt = "guarded" if behavior is None else uuid.uuid4().hex
+    original = assignment(attempt, 9, "abstain")
     supervisor = Supervisor(Limits(preflight_seconds=3, preflight_tries=1))
 
     def fresh():
@@ -68,36 +67,36 @@ def trial(config, secret, evidence, after_delivery, **authority):
     def answer(selection):
         return recheck.expected(evidence.review) if selection.request else recheck.ABSTAIN
 
-    script = Path(recheck.__file__).with_name("before_action.py").resolve()
     initial = fresh()
-    with tempfile.TemporaryDirectory() as home, subprocess.Popen(
-            [sys.executable, "-I", "-S", str(script)], cwd=home, env={"HOME": home},
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
-        watchdog = Timer(20, child.kill)
-        watchdog.start()
-        try:
-            receipt = recheck.send(child, asdict(initial.request or original))
-            assigned = json.loads(child.stdout.readline(8192))
-            check(assigned == dict(receipt=receipt, assigned=answer(initial)))
-            after_delivery()
-            recheck.send(child, "built")
-            request = json.loads(child.stdout.readline(8192))
-            check(request == dict(recheck=receipt, unchecked=assigned["assigned"]))
+    with receiver(behavior) as (child, target):
+        receipt = recheck.send(child, asdict(initial.request or original))
+        assigned = json.loads(child.stdout.readline(8192))
+        check(assigned == dict(receipt=receipt, assigned=answer(initial)))
+        evidence = after_delivery() or evidence
+        recheck.send(child, "built")
+        request = json.loads(child.stdout.readline(8192))
+        check(request == dict(recheck=receipt, unchecked=assigned["assigned"]))
 
-            final = fresh()
-            reply = dict(recheck=receipt, state=final.state, reason=final.reason)
-            if final.request:
-                fields = dict(final.request.untrusted)
-                reply.update(memory_brief=fields["memory_brief"], memory_review=fields["memory_review"])
-            digest = recheck.send(child, reply)
-            result = json.loads(child.stdout.readline(8192))
-            check(child.wait(timeout=5) == 0 and result == dict(
-                receipt=digest, answer=answer(final), units=72))
-        finally:
-            watchdog.cancel()
-            if child.poll() is None:
-                child.kill()
+        final = fresh()
+        reply = dict(recheck=receipt, state=final.state, reason=final.reason)
+        if target is not None:
+            # Even an unchanged brief must produce a fresh, unpredictable receipt.
+            reply["challenge"] = uuid.uuid4().hex
+        if final.request:
+            fields = dict(final.request.untrusted)
+            reply.update(memory_brief=fields["memory_brief"], memory_review=fields["memory_review"])
+        digest = recheck.send(child, reply)
+        result = json.loads(child.stdout.readline(8192))
+        check(child.wait(timeout=5) == 0)
+        matches = result == dict(receipt=digest, answer=answer(final), units=72)
+        observation = {}
+        if target is None:
+            check(matches)
+        else:
+            observation = observe(target, receipt, digest, evidence.review, final.state, matches)
+            check(result["answer"]["pool"] in ("compact", "large", "abstain")
+                  and result["units"] == 72)
     return dict(initial=initial.state, initial_reason=initial.reason,
                 assigned=assigned["assigned"]["pool"], unchecked=request["unchecked"]["pool"],
                 final=final.state, final_reason=final.reason,
-                pool=result["answer"]["pool"], units=result["units"])
+                pool=result["answer"]["pool"], units=result["units"], **observation)
