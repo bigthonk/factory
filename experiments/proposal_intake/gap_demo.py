@@ -7,7 +7,7 @@ from .gap import check_export
 from .intake import Premise, Source
 
 
-SOUTH = Path(__file__).with_name("south.json").read_text(encoding="utf-8")
+SOUTH = Path(__file__).with_name("south.json").read_bytes().decode("utf-8")
 # Independent, synthetic executor view. Never derive access from incoming text.
 RECEIPT = "sha256:02079c0c367cdb08be90c1479378d8b9b03425b075ff5667801f15707c72b2d7"
 SOURCES = (

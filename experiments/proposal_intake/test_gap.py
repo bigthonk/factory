@@ -41,6 +41,7 @@ class GapTests(unittest.TestCase):
         self.identity = self.request["id"]
 
     def test_public_bytes_and_no_launches(self):
+        self.assertEqual(len(SOUTH.encode()), 1568)
         self.assertEqual(sha256(SOUTH.encode()).hexdigest(),
                          "60d4c09875ad4b94a6c6785f726617d90a2de7b066ab88f4cba1e16b4b3ad842")
         with ExitStack() as stack:
@@ -125,15 +126,35 @@ class GapTests(unittest.TestCase):
         executor["cost_bound"] = 4
         self.assertEqual(reviewed(self.request, executor=executor).fields, ("max_cost",))
 
-    def test_invalid_or_changed_export_never_uses_the_retry_parser(self):
+    @patch("experiments.proposal_intake.intake.parse", side_effect=AssertionError)
+    @patch("experiments.proposal_intake.intake.check", side_effect=AssertionError)
+    def test_invalid_or_changed_export_never_uses_the_retry_parser(self, intake, parser):
         for text in ("{}", None, " " * 65537, '{"id":1,"id":2}', "[" * 1500,
                      SOUTH.replace("tank", "another"), SOUTH.replace('"version":1', '"version":true')):
             self.assertEqual(evaluate(text).status, "incomplete")
         self.assertEqual(evaluate(json.dumps(self.request)), evaluate())
-        self.assertEqual(evaluate(premise=replace(PREMISE, proposal="{}")).fields, ("premise",))
+        for retained in ("{}", "{", '{"id":1,"id":2}'):
+            self.assertEqual(evaluate(premise=replace(PREMISE, proposal=retained)),
+                             Compatibility("incomplete", self.identity, ("premise",)))
         for change in (dict(max_attempts=True), dict(max_attempts=2), dict(approval=True),
                        dict(test_id="retry_after_ack_loss"), dict(question="Repeat as needed")):
             self.assertEqual(reviewed(dict(self.request, **change)).status, "incomplete")
+        intake.assert_not_called()
+        parser.assert_not_called()
+
+    def test_only_fixture_labels_use_output_links(self):
+        prefix, raw = self.request["question"].rsplit("\n", 1)
+        for answer, status in (("yes", "incomplete"), ("no", "compatible")):
+            change = {answer: "output:setup"}
+            plan = dict(json.loads(raw), replace=change)
+            self.request["question"] = prefix + "\n" + canonical(plan)
+            self.assertEqual(reviewed(self.request, executor=dict(SURVEY, replace=change)).status,
+                             status)
+
+    def test_entire_prediction_must_fit_the_v1_observation_key(self):
+        request = json.loads(SOUTH.replace("east", "e" * 70))
+        self.assertTrue(all(len(key) > 100 for key in request["outcome_rules"]))
+        self.assertEqual(reviewed(request).fields, ("outcome_rules",))
 
     def test_plan_requires_direct_changes_controls_and_a_bounded_cost(self):
         prefix, raw = self.request["question"].rsplit("\n", 1)

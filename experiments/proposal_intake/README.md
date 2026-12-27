@@ -75,6 +75,10 @@ report = check_export(export_text, executor=profile, cost_unit=reviewed_unit,
   approval or measurement and never reserves, launches or clears a sailing.
 
 This local reader recognizes the #1308 procedure and pinned line formats.
+Like the [exporter](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/gap-priority/export_request.py#L76-L78),
+it limits each complete encoded prediction to 100 characters. Only
+[fixture labels](https://github.com/bigthonk/exograph/blob/c0b76af786e8ea0bea9d82612b37703a1041ef9f/examples/common-assumptions/discover.py#L32-L40)
+interpret `output:` as a producer link. Test and assumption names are literal.
 The digest detects changes without authenticating the submitter. A trusted
 reviewer must verify the question, receipt-to-run mapping, directness and
 actual implementation of the declared protocol. Recheck access, revisions,

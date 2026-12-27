@@ -29,6 +29,15 @@ def _canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _matches(premise, request):
+    if not isinstance(premise, Premise) or not isinstance(premise.proposal, str):
+        return False
+    try:
+        return _canonical(strict_json(premise.proposal)) == _canonical(request)
+    except (ValueError, RecursionError):
+        return False
+
+
 class _Incomplete(ValueError):
     pass
 
@@ -88,6 +97,7 @@ def _comparison(request, plan):
         _require(isinstance(prediction, dict) and prediction.keys() == runs
                  and all(v in ("pass", "fail") for v in prediction.values())
                  and all(prediction[c] == "pass" for c in plan["controls"]), outcome)
+        # In #1308 the entire serialized prediction is one v1 observation key.
         key = _canonical(prediction)
         _require(len(key) <= 100 and key not in rules, "outcome_rules")
         rules[key] = outcome
@@ -98,6 +108,7 @@ def _comparison(request, plan):
     _require(isinstance(changes, dict) and changes and changes.keys() <= causes.keys(), "replace")
     for answer, value in changes.items():
         cause = causes[answer]
+        # Only fixture labels use the producer's output: reference syntax.
         _require(_label(value) and value != cause["name"] and cause["kind"] != "output"
                  and not (cause["kind"] == "fixture" and value.startswith("output:")), "replace")
     return dict(name=plan["name"], failed=frozenset(plan["failed"]),
@@ -179,8 +190,7 @@ def check_export(text, *, executor=None, premise=None, current=None, granted_pro
                  and is_count(request["max_attempts"]) and request["max_attempts"] == 1, "request")
         content = {k: v for k, v in request.items() if k != "id"}
         _require(identity == "gap-" + sha256(_canonical(content).encode()).hexdigest(), "id")
-        _require(isinstance(premise, Premise) and isinstance(premise.proposal, str)
-                 and _canonical(strict_json(premise.proposal)) == _canonical(request), "premise")
+        _require(_matches(premise, request), "premise")
         plan = _procedure(request)
         required = _comparison(request, plan)
         _references(request, required["observations"], premise, current, granted_projects)
