@@ -1,0 +1,98 @@
+{
+  "repository": "example/cart",
+  "complete": true,
+  "jobs": [
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "job_id": 22,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "tested_tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (shard 1)",
+      "kind": "browser",
+      "conclusion": "success",
+      "environment": {
+        "runner": "linux-v3",
+        "browser": "chromium-120",
+        "toolchain": "playwright-1.40",
+        "selection": "cart-shard-1"
+      },
+      "receipt": {
+        "job_id": 22,
+        "suite": "cart",
+        "case": "remove-item",
+        "assertion": "cart.spec.ts:24:9:visible",
+        "case_result": "passed",
+        "assertion_result": "passed"
+      }
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "job_id": 24,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "tested_tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (shard 3)",
+      "kind": "browser",
+      "conclusion": "success",
+      "environment": {
+        "runner": "linux-v3",
+        "browser": "chromium-121",
+        "toolchain": "playwright-1.40",
+        "selection": "cart-shard-3"
+      },
+      "receipt": {
+        "job_id": 24,
+        "suite": "cart",
+        "case": "subtotal",
+        "assertion": "cart.spec.ts:44:9:visible",
+        "case_result": "passed",
+        "assertion_result": "passed"
+      }
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "job_id": 25,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "tested_tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (shard 4)",
+      "kind": "browser",
+      "conclusion": "success",
+      "environment": {
+        "runner": "linux-v3",
+        "browser": "chromium-120",
+        "toolchain": "playwright-1.40",
+        "selection": "cart-shard-4"
+      }
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "job_id": 26,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "tested_tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (shard 5)",
+      "kind": "browser",
+      "conclusion": "success",
+      "environment": {
+        "runner": "linux-v3",
+        "browser": "chromium-120",
+        "toolchain": "playwright-1.40",
+        "selection": "cart-shard-5"
+      },
+      "receipt": {
+        "job_id": 26,
+        "suite": "cart",
+        "case": "clear-cart",
+        "assertion": "cart.spec.ts:64:9:visible",
+        "case_result": "skipped",
+        "assertion_result": "skipped"
+      }
+    }
+  ]
+}
