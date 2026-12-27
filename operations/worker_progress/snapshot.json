@@ -1,0 +1,13 @@
+{
+  "attempt_id": "a",
+  "observed": 20,
+  "lease": {"state": "active", "expires": 25},
+  "launch": {"pid": 42, "instance": "run-1"},
+  "heartbeat": {"pid": 42, "instance": "run-1", "observed": 20},
+  "exit": null,
+  "stage": "check",
+  "started": 1,
+  "evidence": {"artifact": 3},
+  "ci": {"running": false, "observed": 20},
+  "ownership_replies": [12, 16, 20]
+}
