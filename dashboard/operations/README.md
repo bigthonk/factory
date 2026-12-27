@@ -35,6 +35,80 @@ installed, run the optional offline browser check after building the example.
 node dashboard/operations/keyboard.cjs
 ```
 
+## How much unclaimed work is eligible?
+
+**Runnable** describes a dispatcher's selection. It cannot establish provider
+eligibility. For queue depth, use the original [queue export bundle](../../integrations/queue_export/)
+and the [refill snapshot](../../scheduling/refill/intake.py) with its pinned
+[gate readings](../../scheduling/resume_gate/). The planner's merged claims
+lose the PR distinction and a slot-limited scan can omit later offers.
+
+Try the [idle replay](../../scheduling/idle/eligibility_replay.py) from the
+root. This creates synthetic files under the ignored example directory.
+
+```sh
+python3 -c '
+import json
+from pathlib import Path
+from dashboard.operations.readiness import project_gate
+from scheduling.idle.eligibility_replay import example
+
+snapshot, _, readings = example()
+folder = Path("dashboard/operations/.local/queue")
+folder.mkdir(parents=True, exist_ok=True)
+def save(name, data):
+    (folder / name).write_text(json.dumps(data), encoding="utf-8")
+    return name
+
+bundle = save("bundle.json", snapshot.bundle)
+projects = {}
+for repo in ("demo/apple", "demo/berry"):
+    gate = project_gate(snapshot, repo, readings)
+    path = save(repo.split("/")[1] + ".json", gate)
+    projects[repo] = dict(bundle=bundle, eligibility=path)
+save("settings.json", dict(minute_zero="2026-02-03T11:00:00Z", as_of=60, projects=projects))
+'
+python3 -m dashboard.operations.build --settings dashboard/operations/.local/queue/settings.json --out dashboard/operations/.local/queue
+```
+
+Open `dashboard/operations/.local/queue/index.html`. Apple has 11 pending
+resumes, including two with active PRs. Berry has 25 open issues, 24 quota
+holds and one eligible offer. Both projects see the **same** free build
+slot. Tab to the reasons and expand with Space. The optional browser check
+is `node dashboard/operations/keyboard.cjs --queue`.
+
+For an authorized report, select each repository explicitly by its canonical
+key. Give that project `bundle` and `eligibility` in place of the dispatcher
+lane settings below. Use one trusted, complete snapshot per access boundary.
+Pair the exact original bundle with its corresponding decisions. Supply
+`as_of` independently. Keep the files private outside the checkout. Never
+include other audiences' projects or shared slot counts they cannot see.
+
+- `project_gate` validates the existing refill inputs and runs a fresh local
+  gate against the supplied map of scope to reading, before slot selection.
+  Its dashboard-only JSON keeps `project`, `observed`, `build_slots`,
+  `review_slots` and two lists (`resumes`, `backlog`) of `issue` and gate
+  `reason`. Use null for unavailable lists or capacity, empty lists or zero
+  for verified absence. Omit the file if controls are undated. No route,
+  attempt or account identifiers are needed in this projection.
+- The denominator is the observed open queue. Each issue contributes once
+  to eligible, excluded or unknown. The reasons table overlaps. Ownership
+  includes assignments, dispatcher claims and scope collisions reported by
+  refill. PRs, pending resumes, policy exclusions and provider holds can
+  coincide. Claims outside the queue still protect paths. Duplicate evidence
+  counts once. Conflicting offer decisions cannot establish eligibility.
+- Only individually ready refill issues with explicit eligible backlog
+  decisions and no pending resume count. Missing approvals, readings or
+  decisions leave unresolved issues unknown. A positive partial count is
+  a lower bound. Missing eligibility always leaves depth unknown. Inventory
+  uses refill's three-minute freshness limit. Incomplete, future or stale
+  inventory prevents a readiness count. Eligibility and slot observations
+  must match the report minute. Refresh them together on every pass.
+- Depth ignores slot limits and competition between candidates. Check the
+  actual refill pass, lease bindings, review independence, pressure and
+  capacity before acting. This view cannot detect silent omissions,
+  mismatched copies from the same minute, prior cached holds or later changes.
+
 ## Bring existing exports
 
 Work from a trusted checkout with authorized, self-contained offline copies.
