@@ -22,7 +22,7 @@ to one dispatcher. Only the first offer reaches the store.
 
 | Offer | Result |
 | --- | --- |
-| Approved, complete premises | One saved ID after retry. The fixture refutes duplication. |
+| Approved, complete premises | One saved ID after retry of the exclusive file create. |
 | Same offer and history | `equivalent` |
 | Revised Loft observation | `changed` |
 | Loft grant withdrawn | `denied` |
@@ -51,7 +51,56 @@ to one dispatcher. Only the first offer reaches the store.
    evidence revisions and fixed synthetic hypothesis, model and fixture
    labels. Only `new` or `repeat` can proceed. The dispatcher records
    `pending` before execution and replaces it with the measured outcome or
-   `outage`. Missing history or an unfinished trial requires review.
+   `outage`. That entry and `equivalent` apply only to commissioning this
+   file fixture. Missing history or an unfinished trial requires review.
+4. Keep the raw `artifact` from a measured run. To use it as evidence,
+   call [reuse](roundtrip.py) with fresh intake inputs and an independently
+   chosen `Scope(operation, retry_policy, implementation_revision,
+   durability_boundary)`. Only `status == "reusable"` carries an `outcome`.
+   The local `run` result now reports the observation without an outcome.
+   Neither the v1 request nor the candidate envelope gains any fields.
+
+For example, compare the control to two targets without commissioning
+another attempt. Run this Python snippet from the repository root.
+
+```python
+from examples.proposal_roundtrip.roundtrip import FILE_CREATE, FIXTURE, NOTE_APPEND, reuse, run
+from experiments.proposal_intake.__main__ import OFFER, POLICY, PREMISE, SOURCES
+
+inputs = dict(offer=OFFER, premise=PREMISE, current=SOURCES, policy=POLICY)
+trial = run(**inputs, executor=FIXTURE, history=[])
+for target in (FILE_CREATE, NOTE_APPEND):
+    result = reuse(trial.get("artifact"), **inputs, target=target)
+    print(target.operation, result["status"], result.get("outcome", result.get("reason")))
+```
+
+## Reading the comparison
+
+The replay uses the same question, request ID and source bindings for
+both recordings. The [file control](https://github.com/bigthonk/factory/pull/256)
+retries the same create once and reads the closed file. The
+[note sample](__main__.py) models two physical copies after refreshing
+the checksum and retrying the append once. It is synthetic input only.
+Its revision names this example fixture. No note client runs here.
+
+| Recording | Target | Result |
+| --- | --- | --- |
+| One ID in file | Same file scope | `reusable`, `refuted` |
+| Two IDs in note | Same note scope | `reusable`, `supported` |
+| File | Note | `incompatible`, `operation_mismatch` |
+| Note | File | `incompatible`, `operation_mismatch` |
+| File | Unspecified | `incomplete`, `missing_target` |
+| Note | Read before retry | `incompatible`, `retry_policy_mismatch` |
+
+`reuse` checks current grants and premises before returning evidence.
+The recorded ID and ordered source bindings must match. An authorized,
+valid recording keeps its saved IDs and observation even when a scope
+check fails. A legacy recording without scope stays incomplete. Each
+registered executor revision fixes all four measured fields. Use a new
+revision if the implementation or test conditions change. Supply the
+intended target separately, never by copying labels from a result.
+Missing data and mismatches yield no verdict. Only trusted, project-local
+recordings are supported. The comparison cannot authenticate their origin.
 
 ## What was measured
 

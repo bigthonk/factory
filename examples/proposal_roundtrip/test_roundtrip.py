@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from examples.proposal_roundtrip import roundtrip
-from examples.proposal_roundtrip.__main__ import replay
-from examples.proposal_roundtrip.roundtrip import FIXTURE, run
+from examples.proposal_roundtrip.__main__ import note_sample, replay
+from examples.proposal_roundtrip.roundtrip import FILE_CREATE, FIXTURE, NOTE_APPEND, reuse, run
 from experiments.proposal_intake.__main__ import OFFER, POLICY, PREMISE, SOURCES
 from experiments.proposal_intake.intake import Premise, Source, check
 from experiments.repeat_guard.guard import Trial
@@ -34,12 +34,35 @@ class RoundTripTests(unittest.TestCase):
                        executor=FIXTURE, history=self.history)
         return run(**dict(options, **changes))
 
+    def interpret(self, artifact, **changes):
+        options = dict(offer=OFFER, premise=PREMISE, current=SOURCES, policy=POLICY)
+        return reuse(artifact, **dict(options, **changes))
+
     def test_one_execution_and_two_writes_in_one_disposable_store(self):
         with patch.object(roundtrip, "_save", wraps=roundtrip._save) as save:
             report = replay()
         self.execute.assert_called_once()
         self.assertEqual(report.pop("trials"), 1)
         result = report.pop("authorized")
+        comparison = report.pop("comparison")
+        note = comparison.pop("synthetic_note")
+        self.assertEqual(note["request_id"], result["request_id"])
+        self.assertEqual(note["sources"], result["artifact"]["sources"])
+        self.assertEqual(note["saved_ids"], [result["request_id"]] * 2)
+        self.assertEqual(comparison, {
+            "file_for_file": {"status": "reusable", "observation": "single_save",
+                              "outcome": "refuted"},
+            "note_for_note": {"status": "reusable", "observation": "duplicate_save",
+                              "outcome": "supported"},
+            "file_for_note": {"status": "incompatible", "observation": "single_save",
+                              "reason": "operation_mismatch"},
+            "note_for_file": {"status": "incompatible", "observation": "duplicate_save",
+                              "reason": "operation_mismatch"},
+            "missing_target": {"status": "incomplete", "observation": "single_save",
+                               "reason": "missing_target"},
+            "changed_retry": {"status": "incompatible", "observation": "duplicate_save",
+                              "reason": "retry_policy_mismatch"},
+        })
         self.assertEqual(report, {
             "replay": {"status": "equivalent"},
             "changed_premise": {"status": "changed"},
@@ -59,10 +82,79 @@ class RoundTripTests(unittest.TestCase):
             "executor_id": FIXTURE.executor_id, "max_attempts": 1,
             "budget": {"attempt_seconds": 60, "total_seconds": 360,
                        "attempt_tokens": 2, "total_tokens": 2, "spend_cents": 0},
-            "observation": "single_save", "outcome": "refuted",
+            "observation": "single_save",
             "artifact": {"request_id": request["id"], "executor_id": FIXTURE.executor_id,
+                         "scope": asdict(FILE_CREATE),
                          "sources": [asdict(s) for s in SOURCES], "saved_ids": [request["id"]]},
         })
+
+    def test_scope_fields_are_independently_required_on_both_sides(self):
+        artifact = self.submit()["artifact"]
+        original = json.loads(json.dumps(artifact))
+        self.assertEqual(self.interpret(artifact)["reason"], "missing_target")
+        for field in ("operation", "retry_policy", "implementation_revision", "durability_boundary"):
+            for value in ("different", " ", None, True):
+                with self.subTest(field=field, value=value):
+                    target = replace(FILE_CREATE, **{field: value})
+                    result = self.interpret(artifact, target=target)
+                    self.assertEqual(result["artifact"], original)
+                    self.assertEqual(result["observation"], "single_save")
+                    self.assertNotIn("outcome", result)
+                    if value == "different":
+                        self.assertEqual(result["reason"], field + "_mismatch")
+                    else:
+                        self.assertEqual(result["reason"], "missing_" + field)
+            partial = dict(artifact, scope=artifact["scope"].copy())
+            del partial["scope"][field]
+            result = self.interpret(partial, target=FILE_CREATE)
+            self.assertEqual(result["reason"], "missing_scope")
+            self.assertEqual(result["artifact"], partial)
+            self.assertNotIn("outcome", result)
+        self.assertEqual(self.interpret(artifact, target=FILE_CREATE)["outcome"], "refuted")
+        self.execute.assert_called_once()
+
+    def test_metadata_cannot_relabel_the_control_or_supply_a_verdict(self):
+        control = self.submit()["artifact"]
+        for changes, reason in [
+            ({"scope": asdict(NOTE_APPEND)}, "executor_scope_mismatch"),
+            ({"executor_id": "another"}, "unknown_executor"),
+            ({"scope": None}, "missing_scope"),
+        ]:
+            artifact = dict(control, **changes)
+            result = self.interpret(artifact, target=NOTE_APPEND)
+            self.assertEqual(result["reason"], reason)
+            self.assertEqual(result["artifact"], artifact)
+            self.assertNotIn("outcome", result)
+        stale = dict(control, outcome="supported", observation="duplicate_save")
+        result = self.interpret(stale, target=NOTE_APPEND)
+        self.assertNotIn("outcome", result)
+        self.assertEqual(result["artifact"], control)
+        stale["saved_ids"].clear()
+        self.assertEqual(result["artifact"]["saved_ids"], [control["request_id"]])
+
+    def test_reuse_rechecks_access_and_bindings_before_returning_data(self):
+        note = note_sample()
+        for project in POLICY.granted_projects:
+            policy = replace(POLICY, granted_projects=POLICY.granted_projects - {project})
+            self.assertEqual(self.interpret(note, policy=policy, target=NOTE_APPEND),
+                             {"status": "denied"})
+        self.assertEqual(self.interpret(note, current=None, target=NOTE_APPEND),
+                         {"status": "incomplete"})
+        changed = SOURCES[:2] + (replace(SOURCES[2], revision="r2"),)
+        self.assertEqual(self.interpret(note, current=changed, target=NOTE_APPEND),
+                         {"status": "changed"})
+        for changes in (dict(request_id="different"), dict(sources=[])):
+            self.assertEqual(self.interpret(dict(note, **changes), target=NOTE_APPEND),
+                             {"status": "incompatible", "reason": "binding_mismatch"})
+        self.execute.assert_not_called()
+
+    def test_missing_or_invalid_recordings_are_never_negative_results(self):
+        note = note_sample()
+        self.assertEqual(self.interpret(None, target=NOTE_APPEND),
+                         {"status": "incomplete", "reason": "missing_artifact"})
+        for ids in (None, [], ["other"], note["saved_ids"] * 2):
+            self.assertEqual(self.interpret(dict(note, saved_ids=ids), target=NOTE_APPEND),
+                             {"status": "incomplete", "reason": "invalid_recording"})
 
     def test_intake_envelope_and_bindings_reach_guard_executor_and_history(self):
         item = json.loads(OFFER)
@@ -148,14 +240,11 @@ class RoundTripTests(unittest.TestCase):
         self.assertNotIn("outcome", result)
 
     def test_interpretation_comes_from_the_recording(self):
-        def append(path, record):
-            with path.open("ab") as stream:
-                stream.write(record)
-            return True
-
-        with patch.object(roundtrip, "_save", append):
+        record = (json.loads(OFFER)["request"]["id"] + "\n").encode("ascii")
+        with patch.object(Path, "read_bytes", return_value=record * 2):
             result = self.submit()
         self.assertEqual(result["artifact"]["saved_ids"], [result["request_id"]] * 2)
         self.assertEqual(result["observation"], "duplicate_save")
-        self.assertEqual(result["outcome"], "supported")
+        verdict = self.interpret(result["artifact"], target=FILE_CREATE)
+        self.assertEqual(verdict["outcome"], "supported")
         self.assertEqual(self.history[0].outcome, "supported")
