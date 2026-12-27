@@ -105,8 +105,9 @@ Read `freshness.checks` by check ID. Each row keeps the original `result`.
   Inspect `gaps` and `missing` even on changed rows. Missing declarations
   (including the original plan above), absent files, unsupported entries
   and unavailable objects cannot establish a match. Null is never a failure.
-- `matching` means all declared identities agree on a bound result. A failed
-  result remains failed. Only matching passes appear in `matching_passes`.
+- `matching` means all declared identities agree on a bound result. Inspect
+  `matched` for the paths, IDs and modes that agreed, including nested files.
+  A failed result remains failed. Only matching passes appear in `matching_passes`.
 
 `freshness.rerun` lists each planned check lacking such a pass once. For
 example, changing only `client.lock` invalidates only checks that use it
@@ -142,6 +143,9 @@ Even a matching reviewed pass cannot count as a candidate execution.
   inspection, as do the deletion sides of renames. Inspect `differs_from_both`
   for files whose content or mode differs from each parent, even when a
   repair line survived. This can include legitimate combined edits.
+- Inspect `freshness.rerun` and the corresponding `freshness.checks` entries.
+  Resolve missing inputs and flag obsolete test results even for preserved
+  repair locations.
 - Obtain fresh evidence for every ID in `renew` against the candidate commit
   and `candidate_tree`, including independent scope and regression inspection.
   The candidate is a separate test target even if every location survived.
@@ -175,7 +179,7 @@ python3 -m unittest discover -s review/merge_candidate -v
 ```
 
 On Python 3.12.3 and Git 2.43.0 the example run passed 4 replay tests and
-22 candidate tests. A lock change excluded one of three passing checks.
+24 candidate tests. A lock change excluded one of three passing checks.
 An unrelated documentation change excluded none. A missing declaration
 withheld the result. The unrelated base edit and unique move preserved the
 targeted line. Silent loss and a changed resolution were altered. A competing

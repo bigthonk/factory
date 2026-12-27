@@ -36,6 +36,7 @@ class CandidateFixture(unittest.TestCase):
         self.repo.mkdir()
         self.git("init", "-q", "--template=")
         for name, data in self.inputs.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_bytes(data)
         self.held = self.save("held", BASE)
         self.reviewed = self.save("reviewed", FIX, self.held)

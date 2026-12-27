@@ -39,6 +39,8 @@ def validate(records, checks, allowed):
 def identity(repo, revision, path):
     """Read one exact tree entry. A tree reference alone cannot prove blob availability."""
     try:
+        # An exact path descends to the named file, including nested locks.
+        # Do not recursively enumerate a directory supplied in place of a file.
         raw = git(repo, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", revision, "--", path)
         header, _, name = raw.partition(b"\t")
         if name != path.encode("utf-8") + b"\0":
@@ -80,7 +82,7 @@ def freshness(repo, pins, renew, records, allowed, input_paths, problem):
         if not result:
             gaps.append("missing_result")
 
-        changed, missing = [], []
+        changed, missing, matched = [], [], []
         for group in ("inputs", "lockfiles"):
             entries = record.get(group)
             if not entries:
@@ -90,16 +92,19 @@ def freshness(repo, pins, renew, records, allowed, input_paths, problem):
                 before, after = read("reviewed", path), read("candidate", path)
                 evidence = dict(group=group, path=path, recorded=recorded,
                                 reviewed=before, candidate=after)
-                if recorded is None or before is None or after is None:
+                incomplete = recorded is None or before is None or after is None
+                if incomplete:
                     missing.append(evidence)
                 if ((before and after and before != after)
                         or (recorded and any(item and item["blob"] != recorded
                                              for item in (before, after)))):
                     changed.append(evidence)
+                elif not incomplete:
+                    matched.append(evidence)
 
         state = "changed" if changed else "unknown" if missing or gaps else "matching"
         rows[check] = dict(revision=revision, result=result, state=state,
-                           changed=changed, missing=missing, gaps=gaps)
+                           changed=changed, missing=missing, matched=matched, gaps=gaps)
     passes = [name for name, row in rows.items()
               if row["state"] == "matching" and row["result"] == "passed"]
     return dict(checks=rows, matching_passes=passes, rerun=sorted(checks.difference(passes)))

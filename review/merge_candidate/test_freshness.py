@@ -8,7 +8,8 @@ from review.merge_candidate.test_check import CandidateFixture, FIX, PATH, PLAN,
 
 
 class FreshnessTests(CandidateFixture):
-    inputs = {"client.lock": b"client=1\n", "store.lock": b"store=1\n", "suite.py": b"test\n"}
+    inputs = {"client.lock": b"client=1\n", "store.lock": b"store=1\n", "suite.py": b"test\n",
+              "pkg/client.lock": b"client=3\n"}
 
     def blob(self, revision, path):
         return self.git("rev-parse", revision + ":" + path)
@@ -54,6 +55,21 @@ class FreshnessTests(CandidateFixture):
             evidence = self.check(candidate)
             self.assertEqual(evidence["rerun"], [])
             self.assertEqual(evidence["matching_passes"], sorted(self.records))
+
+    def test_exact_nested_lock_matches_then_changes_independently_of_root_lock(self):
+        path = "pkg/client.lock"
+        blob = self.blob(self.reviewed, path)
+        self.records["journal-zero"]["lockfiles"] = {path: blob}
+        matching = self.check(self.clean)
+        self.assertEqual(matching["rerun"], [])
+        entry = dict(blob=blob, mode="100644")
+        self.assertIn(dict(group="lockfiles", path=path, recorded=blob,
+                           reviewed=entry, candidate=entry),
+                      matching["checks"]["journal-zero"]["matched"])
+        (self.repo / path).write_bytes(b"client=4\n")
+        changed = self.check(self.merge(FIX))
+        self.assertEqual(changed["rerun"], ["journal-zero"])
+        self.assertEqual(changed["checks"]["journal-zero"]["changed"][0]["path"], path)
 
     def test_wrong_recorded_lock_even_with_matching_trees(self):
         row = self.records["journal-zero"]
@@ -124,8 +140,18 @@ class FreshnessTests(CandidateFixture):
             self.assertEqual(evidence["matching_passes"], [])
             self.assertEqual(evidence["rerun"], sorted(self.records))
 
-    def test_reject_unplanned_ambiguous_and_malformed_inputs(self):
-        for entries in ({"notes": None}, {"../suite.py": None}, {PATH: None},
+    def test_duplicate_path_across_groups_is_invalid_but_null_blob_is_missing(self):
+        record = self.records["journal-one"]
+        record["lockfiles"] = {PATH: None}
+        with self.assertRaises(ValueError):
+            self.check(self.clean)
+        del record["inputs"][PATH]
+        row = self.check(self.clean)["checks"]["journal-one"]
+        self.assertEqual(row["state"], "unknown")
+        self.assertIsNone(row["missing"][0]["recorded"])
+
+    def test_reject_unplanned_and_malformed_inputs(self):
+        for entries in ({"notes": None}, {"../suite.py": None},
                         {"store.lock": "short"}, ["store.lock"]):
             self.records["journal-one"]["lockfiles"] = entries
             with self.assertRaises(ValueError):
