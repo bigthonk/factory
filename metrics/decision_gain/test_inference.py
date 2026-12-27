@@ -34,6 +34,7 @@ class DirectionalInferenceTests(unittest.TestCase):
         gain = _gain(overall)
         self.assertEqual(gain["estimate"], -0.5)
         self.assertEqual(gain["improved_count"], 0)
+        self.assertEqual(gain["utility_discordant_pairs"], 10)
         self.assertEqual(gain["discordant_pairs"], 20)
         self.assertEqual(gain["sign_test_basis"], {
             "ordering": ["incorrect", "abstain", "correct"],
@@ -73,6 +74,14 @@ class DirectionalInferenceTests(unittest.TestCase):
             self.assertEqual(gain["estimate"], estimate)
             self.assertEqual(gain["discordant_pairs"], n)
             self.assertEqual(gain["sign_test_exact_p"], 2 / 2**n)
+        unsupported = _gain(families["unsupported"])
+        self.assertEqual(unsupported["utility_discordant_pairs"], 0)
+        self.assertEqual(unsupported["sign_test_basis"]["estimate"], 1.0)
+        self.assertNotIn("sign_test_basis", _gain(families["restraint"]))
+        family_row = next(line for line in format_markdown(report).splitlines()
+                          if line.startswith("| unsupported |"))
+        self.assertIn("utility 0.0%", family_row)
+        self.assertIn("ordinal change +100.0% (2 up, 0 down, 0 tied), exact sign p=0.5000", family_row)
         overall = _gain(report["overall"])
         self.assertEqual(overall["estimate"], -2 / 16)
         self.assertEqual(overall["discordant_pairs"], 16)

@@ -3,6 +3,8 @@
 From the repository root run python3 -m metrics.decision_gain --aggregate
 for the synthetic example. Add --input pairs.jsonl --format json for local
 matched observations, or pass pair_from_requests rows to evaluate_pairs.
+Run python3 -m unittest metrics.decision_gain.test_inference to reproduce
+the balanced example and check the exact probabilities offline.
 
 Overall and within each task family, net_directional_gain describes utility.
 Its improved_count credits corrections and supported restraint only. Its
@@ -13,6 +15,7 @@ The two-sided sign test asks whether upward and downward moves are equally
 likely under the ordering incorrect < abstain < correct. It conditions on
 discordant_pairs (all changed outcomes). When these signs differ from utility,
 sign_test_basis gives the counts and net ordinal change per scored pair.
+In that case utility_discordant_pairs counts only credited moves and losses.
 The p-value and exact-p flag always refer to the signs. This tests neither
 the value of an unsupported abstention nor whether the briefing caused it.
 It assumes independent pairs with exchangeable signs under the null.
@@ -706,6 +709,7 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key, *, sign_co
     }
     # Keep the compact report when the utility and ordinal signs coincide.
     if (up, down) != (improved, regressed):
+        block["utility_discordant_pairs"] = improved + regressed
         block["sign_test_basis"] = {
             "ordering": ["incorrect", "abstain", "correct"],
             "up": up,
@@ -839,7 +843,32 @@ def _summarize_group(entries):
 
 
 def evaluate_pairs(pairs, *, aggregate=False):
-    """Validate and score matched trial pairs, returning a shareable report dict."""
+    """Score matched pairs from pair_from_requests or load_pairs offline.
+
+    Pass aggregate=True to omit pair rows. Inspect pair_counts, missing_reasons
+    and exclusion_reasons in overall and each by_task_family entry first.
+    Supply only authorized observations with public grouping labels. Missing
+    outcomes stay unknown, and explicit abstentions require an observed outcome.
+
+    For a group with n scored pairs, read metrics["net_directional_gain"]
+    as follows.
+
+    * estimate = (improved_count - regressed_count) / n measures utility.
+      Its status, Newcombe interval and CI flag describe that same quantity.
+    * sign_test_exact_p tests the balance of moves up and down the ordering
+      incorrect < abstain < correct, conditional on discordant_pairs. Ties
+      enter n but contribute no sign. This ordering is an assumption, and
+      the test says nothing about whether an abstention was justified.
+    * When sign_test_basis is present, read its up and down instead of using
+      the utility counts for inference. Otherwise the two sets of counts
+      coincide. With n = 0, status is missing_data and the utility estimate
+      and sign-test p-value are unavailable.
+
+    For example, ten unsupported incorrect -> abstain moves and ten reverse
+    moves give utility -10/20. Only ten moves affect utility. All twenty
+    have a sign, split 10 up and 10 down, so ordinal change is 0/20 and
+    the exact p-value is 1. The utility interval can still exclude zero.
+    """
     return _build_report(_classify_pairs(pairs), aggregate=aggregate)
 
 
@@ -995,8 +1024,10 @@ def format_markdown(report):
             f"- Net directional gain (descriptive utility): {_fmt_signed_pct(net_d['estimate'])} "
             f"(status: {net_d['status']}, 95% Newcombe {_fmt_ci(net_d['newcombe_95'], signed=True)})",
             f"- Paired {_fmt_ordinal_sign(net_d)}",
-            "  The sign test ranks incorrect below abstain below correct and skips ties. "
-            "Both estimates use all scored pairs. Unsupported abstentions receive zero utility credit.",
+            f"  The test uses {net_d['discordant_pairs']} changed outcomes ranked incorrect "
+            "below abstain below correct. Both estimates use all scored pairs. "
+            "Unsupported abstentions receive zero utility credit. "
+            "The p-value tests ordinal balance only.",
         ]
     else:
         directional_lines = [
