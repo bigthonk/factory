@@ -83,3 +83,34 @@ def compare():
     return {scenario: {"builder_first": simulate(scenario, False),
                        "reserve": simulate(scenario, True)}
             for scenario in SCENARIOS}
+
+
+def audit_fixture():
+    """Two projects compete for a reviewer who refuses, then returns."""
+    from scheduling.unlock.review_replay import handoff
+
+    first, second = "demo/grove#1", "demo/orchard#1"
+    issues = (first, second)
+    tasks = [dict(issue=i, priority=1, requires=[], reads=[], writes=[i], estimate=1)
+             for i in issues]
+    snapshot = fixture("scarce")
+    del snapshot["builds"], snapshot["reviews"]
+    snapshot["pressure"]["pending_reviews"] = 0
+    snapshot["windows"]["codex"]["idle"] = 2
+    snapshot.update(
+        waiting=[],
+        dispatcher=dict(tasks=tasks, capacity=2, budget_remaining=2, claims=[], completed=[]),
+        evidence=dict(observed=START, queue={i: "approved" for i in issues}, prs=[],
+                      builds={i: handoff("build", i, "codex") for i in issues},
+                      reviews={i: handoff("review", i, "claude") for i in issues}),
+    )
+    observations = {
+        first: dict(ready=11, events=[
+            dict(minute=11, kind="refused", provider="claude", reason="quota"),
+            dict(minute=13, kind="started", provider="claude"),
+            dict(minute=14, kind="completed", provider="claude"),
+        ]),
+        second: dict(ready=11, events=[]),
+    }
+    return dict(snapshot=snapshot, through=15, max_wait=1, observations=observations,
+                idle=dict(claude=[1, 0, 1, 0, 1]))
