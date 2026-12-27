@@ -1,12 +1,15 @@
 # What happened while completed builds waited for review?
 
-Run from the repository root with Python 3.9 or newer. Both invocations
-read the same [synthetic export](sample.json). Substitute a local JSON file
-for the second run. The report uses only the standard library and Factory.
+Run from the repository root with Python 3.9 or newer. The first two commands
+read the same [synthetic export](sample.json). The next two run the
+[matched comparison](#compare-waiting-with-starting-another-build).
+The report uses only the standard library and Factory.
 
 ```sh
 python3 -m metrics.review_capacity_cost
 python3 -m metrics.review_capacity_cost metrics/review_capacity_cost/sample.json
+python3 -m metrics.review_capacity_cost --compare
+python3 -m metrics.review_capacity_cost --compare metrics/review_capacity_cost/cohorts.json
 python3 -m unittest discover -s metrics/review_capacity_cost
 ```
 
@@ -108,3 +111,76 @@ fetch data, schedule work, approve changes or call a provider.
   partial pairs cannot rule out reruns. This measures repeated validation,
   regardless of outcome. It cannot show which checks policy required or
   what earlier review would have saved.
+
+## Compare waiting with starting another build
+
+`--compare` follows the issues already waiting in one project **and** the
+next eligible issue, even if its build never finishes. In the [synthetic
+example](cohorts.json) two tooling decisions have two issues waiting each.
+Over the next eight minutes the matched observations are
+
+| Action | Window | Accepted issues | Of which candidates | Repeated checks | Reviewer-minutes |
+| --- | --- | --- | --- | --- | --- |
+| Wait | [3, 11) | 1 of 3 | 0 of 1 | 1 | 5 |
+| Start | [13, 21) | 2 of 3 | 1 of 1 | 0 | 8 |
+
+The first two waits overlap from minute 3 to 6. Together they cover 3 to 8.
+Job 2 appears twice and counts once. Issue 2 reaches acceptance at 11,
+outside the window. Issue 5 lands without verification. Candidate 8 lacks
+a match at queue depth one. The observation for candidate 10 ends at 37
+and would need to reach 41.
+
+### Assemble the comparison
+
+Use one authorized export under the access restrictions above. The envelope
+is local to this directory. Never pool projects to fill gaps.
+
+1. Choose a positive integer `window_minutes` before examining outcomes.
+   Set `epoch` to the UTC time of minute zero. Put the frozen input described
+   above in `capacity`. Map every build key to its positive issue number in
+   `attempts`, including retries. Keep all completed attempts through the
+   horizon, including later builds of initially deferred issues.
+2. From actual admission records and the pre-admission Reserve queue,
+   supply `decisions`. Record the `repository`, `minute`, distinct `waiting`
+   issue numbers and one new `candidate` with its prior `task_class`.
+   Use `action: "start"` for a confirmed build start at that minute and
+   `"wait"` for an explicit deferral for review. Use null for unknown
+   action or class. A preview, a missing start or a completed build alone
+   cannot establish the decision. Select disjoint sets of issues by a
+   rule fixed in advance, for example the first eligible decision for
+   each fresh queue. Reusing an issue across decisions is an error.
+3. Put the JSON output of the [verified report](../verified/README.md)
+   in `verified`, or null if unavailable. The fixture retains just the
+   consumed fields. Supply independent acceptance evidence and a
+   `watched` record through each window in that workflow. Set each
+   decision's `complete` to true only when the queue, admissions, completed
+   attempts and independent acceptance log are known to be exhaustive for
+   its issues and window. A watch for regressions alone cannot establish
+   that. The reader trusts these bindings, independence and coverage.
+4. Run the second `--compare` command with your file. Check `incomplete`
+   and its `gaps` first. The observed queue must equal the supplied queue,
+   using readiness through just before first independent start. Both the
+   capacity horizon and verified repository coverage must reach the end.
+   Missing or unclear outcomes, prior acceptances, incomplete check evidence
+   or open review logs cut short exclude the whole decision. The existing
+   full-export check completeness rule can exclude a window even when the
+   gap comes later.
+
+Within each repository, candidate class and starting number of waiting
+issues, pair complete decisions one to one in minute order, breaking ties
+by candidate number. Excess decisions appear in `unmatched`. Without a
+pair, `comparison` is null. Otherwise each arm reports decisions and distinct
+issues as denominators. `accepted_candidates` is a subset of `accepted`.
+Count the first standing `accepted_at` and measured repeat starts from the
+decision minute up to, excluding, the end. Late evidence can revise prior
+figures, so retain `as_of`. A known unverified landing or unlanded issue
+contributes zero verified acceptances. Attempts completed at or after the
+end cannot add a repeat because the base must change after readiness.
+The table's `reviewer_minutes` come from each decision in `pairs`. They
+union clipped waits by reviewer and route. Summing across decisions
+could double count shared reviewer time, so `comparison` omits that sum.
+
+These are descriptive counts. Matching leaves differences in difficulty,
+other projects' demand and available reviewers. Missing observations can
+also bias the sample. The comparison estimates no causal savings and
+changes no scheduling decisions.
