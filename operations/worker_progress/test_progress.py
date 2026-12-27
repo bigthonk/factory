@@ -54,10 +54,16 @@ class ProgressTests(unittest.TestCase):
                 self.assertEqual(diagnose(self.row, 25)["quiet_minutes"], 22)
 
     def test_duplicate_replies_and_old_replies_do_not_count(self):
-        for times, count in (([1, 2, 3, 20, 20], 1), ([], 0), (None, None)):
+        for times, count in (([1, 2, 3, 20, 20], 1), ([], 0)):
             self.row["ownership_replies"] = times
             result = self.check("quiet_stage", "next_stage_event")
             self.assertEqual(result["reply_minutes_since_progress"], count)
+
+    def test_unavailable_reply_history_preserves_quiet_interval(self):
+        self.row["ownership_replies"] = None
+        result = self.check("unknown_replies", "ownership_replies")
+        self.assertIsNone(result["reply_minutes_since_progress"])
+        self.assertEqual(result["quiet_minutes"], 17)
 
     def test_running_ci_has_its_own_clock(self):
         self.row["ci"] = dict(running=True, observed=17)
@@ -79,7 +85,8 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(result["last_progress"], 19)
             self.assertEqual(result["reply_minutes_since_progress"], 1)
         self.row.update(stage="review", ci=None, evidence={"review_result": 10})
-        self.check("repeated_ownership", "next_stage_event")
+        boundary = self.check("repeated_ownership", "next_stage_event")
+        self.assertEqual(boundary["quiet_minutes"], 10)
         self.row["evidence"]["review_result"] = 11
         self.check("recent_progress", None)
 
@@ -103,6 +110,11 @@ class ProgressTests(unittest.TestCase):
         self.check("unverified_worker", "bound_worker_status")
         self.row["launch"] = None
         self.check("unverified_worker", "launch_identity")
+
+    def test_missing_launch_precedes_missing_telemetry(self):
+        self.row.update(launch=None, heartbeat=None, exit=None)
+        result = self.check("unverified_worker", "launch_identity")
+        self.assertEqual(result["worker"], "unbound")
 
     def test_confirmed_exit_requires_consistent_evidence(self):
         self.row["exit"] = dict(self.row["launch"], observed=20)
@@ -129,7 +141,10 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(self.check("inactive_lease", "current_owner")["worker"], "live")
 
     def test_snapshot_clock_overrides_other_signals(self):
-        self.check("repeated_ownership", "next_stage_event", 23)
+        for minute in range(20, 24):
+            result = self.check("repeated_ownership", "next_stage_event", minute)
+            self.assertEqual(result["last_progress"], 3)
+            self.assertEqual(result["quiet_minutes"], minute - 3)
         self.row.update(exit=self.row["heartbeat"], heartbeat=None)
         for minute, reason in ((24, "stale"), (19, "future")):
             result = self.check("unknown_snapshot", "current_snapshot", minute)

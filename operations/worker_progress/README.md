@@ -92,8 +92,9 @@ Inspect `status`, `missing` (one next observation) and `advice`. The other
 fields keep independent observations visible even when several signals
 are missing. A future snapshot or one older than the [refill](../../scheduling/refill/)
 three-minute window suppresses all conclusions. The same freshness window
-applies to heartbeats and CI. A confirmed exit for the exact launch is a
-durable event. A heartbeat at or after exit conflicts, including a tie.
+applies to heartbeats and CI. Only a current snapshot can confirm exit.
+Within it the exit may be older than three minutes if it matches the
+exact launch. A heartbeat at or after exit conflicts, including a tie.
 
 | Status | Owner's next step |
 | --- | --- |
@@ -106,6 +107,7 @@ durable event. A heartbeat at or after exit conflicts, including a tie.
 | `unknown_progress`, `awaiting_evidence` | Obtain stage coverage or wait for the first event. |
 | `recent_progress` | Continue observing. |
 | `unknown_check` | Refresh missing or stale CI before attributing a quiet check to the worker. |
+| `unknown_replies` | Obtain ownership reply times for the quiet interval. The lack of stage progress remains visible. |
 | `quiet_stage`, `repeated_ownership` | Request a new stage result or blocker update. The latter has at least two distinct reply minutes. |
 
 `last_progress` is the latest stage event. `quiet_minutes` measures time

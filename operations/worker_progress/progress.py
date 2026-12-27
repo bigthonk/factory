@@ -75,11 +75,11 @@ def validate(row, now):
 
 def worker_status(row, now):
     launch, pulse, exit_record = row["launch"], row["heartbeat"], row["exit"]
+    if launch is None:
+        return "unbound"
     for signal in (exit_record, pulse):
         if signal is None:
             continue
-        if launch is None:
-            return "unbound"
         if signal["pid"] != launch["pid"] or signal["instance"] != launch["instance"]:
             return "identity_mismatch"
     if exit_record is not None:
@@ -156,6 +156,9 @@ def diagnose(row, now):
     if check in ("missing", "stale"):
         return report("unknown_check", "current_check_status",
                       "Ask the owner to verify whether this check is still running.")
-    status = "repeated_ownership" if repeats is not None and repeats >= 2 else "quiet_stage"
+    if repeats is None:
+        return report("unknown_replies", "ownership_replies",
+                      "Ask the owner for unchanged ownership reply times during the quiet interval.")
+    status = "repeated_ownership" if repeats >= 2 else "quiet_stage"
     return report(status, "next_stage_event",
                   "Ask the owner for the next stage result or a blocker update. Keep the claim.")
