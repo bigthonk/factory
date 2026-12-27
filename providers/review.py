@@ -47,11 +47,6 @@ _RESERVE_FALLBACK_MAP = {
     "quota_reserve_protected": "quota_exhausted",
     "quota_unavailable": "quota_unavailable",
     "quota_balance_unknown": "quota_unavailable",
-    "observation_missing": "quota_unavailable",
-    "status_missing": "quota_unavailable",
-    "observation_stale": "quota_unavailable",
-    "observation_in_future": "quota_unavailable",
-    "observation_timestamp_missing": "quota_unavailable",
     "auth_required": "auth_required",
     "timeout": "timeout",
     "malformed": "malformed",
@@ -484,6 +479,10 @@ def _inspect_observation(route, observations, *, now, max_observation_age, reser
         )
     if reset is None:
         reset = recorded_reset
+    # A fresh reading at or after a reset already satisfies the refresh.
+    # Its negative result supersedes the expired timer.
+    if reset is not None and observed_at is not None and observed_at >= reset:
+        reset = None
     if state != "available":
         return decision(state, at=reset, missing=state == "quota_unavailable" or overages is not True)
     if overages is not True:
@@ -538,19 +537,23 @@ def _validate_usage(outcome):
 class _RecordingClient:
     """Keep each outcome because selection.Result only exposes the final one."""
 
-    def __init__(self, client, captured):
+    def __init__(self, client, captured, stops):
         self.client = client
         self.captured = captured
+        self.stops = stops
 
     def invoke(self, route, request, attempt, cancel_after):
         outcome = self.client.invoke(route, request, attempt, cancel_after)
         _validate_usage(outcome)
         # Block a switch on a misleading fallback status from a nonconforming adapter.
         checked = classify_attempt(outcome, expected_request_id=request.id, route_config=route)
-        if checked.operator_stop or checked.reason == "stale_revision":
-            stop = checked.reason if checked.reason in OPERATOR_CAUSES + ("cancelled",) else "model_mismatch"
-            outcome = replace(outcome, status=stop)
         self.captured[attempt] = outcome
+        if checked.operator_stop or checked.reason == "stale_revision":
+            # Local guard reasons are outside contract.STATUSES. Use a terminal
+            # status for selection only, then expose the original evidence.
+            self.stops[attempt] = checked.reason
+            stop = checked.reason if checked.reason in OPERATOR_CAUSES + ("cancelled",) else "approval_required"
+            return replace(outcome, status=stop)
         return outcome
 
 
@@ -1188,10 +1191,10 @@ class ReviewRecovery:
         route_cfg = config.routes.get(outcome.route) if outcome is not None else None
 
         # Check multi-attempt intermediate entries before finalizing.
-        has_intermediate = (
-            selection_result is not None
-            and len([e for e in selection_result.log if e.get("event") == "attempted"]) > 1
-        )
+        attempted = [
+            e["route"] for e in selection_result.log if e["event"] == "attempted"
+        ] if selection_result is not None else []
+        has_intermediate = len(attempted) > 1
         # A successful fallback can still have partial findings from its predecessor.
         final_partial_arg = None if (has_intermediate and outcome is not None and outcome.status == "succeeded") else partial_findings
 
@@ -1199,6 +1202,7 @@ class ReviewRecovery:
             outcome,
             expected_request_id=self.request_id(),
             route_config=route_cfg,
+            expected_route=attempted[-1] if attempted else None,
             author_providers=self._author_providers,
             author_identities=self._author_identities,
             reviewer_identity=reviewer_identity,
@@ -1243,8 +1247,8 @@ class ReviewRecovery:
         # Validate all resolutions before applying any of the attempts.
         resolved_list = self._validate_resolutions(resolved_ids) if assessment.is_complete else []
 
-        # Apply intermediate attempts after all validation has passed.
-        if has_intermediate and assessment.reason not in ("unapproved_route", "reassignment_not_authorized"):
+        # A rejected final route cannot erase earlier, independently observed attempts.
+        if has_intermediate:
             self._record_intermediate_attempts(
                 selection_result,
                 observed_at,
@@ -1873,11 +1877,20 @@ class ReviewRecovery:
         if key in self._recorded_attempts:
             raise ValueError("attempt_id already recorded")
         resolved_ids = self._validate_resolutions(resolved_ids)
-        captured = {}
+        captured, stops = {}, {}
         guarded = {
-            name: _RecordingClient(client, captured) for name, client in clients.items()
+            name: _RecordingClient(client, captured, stops) for name, client in clients.items()
         }
         result = run_selection(run_config, req, effective_obs, guarded, cancel_at=cancel_at)
+        if stops:
+            attempt, reason = next(iter(stops.items()))
+            result.outcome = captured[attempt]
+            result.reason = reason
+            for entry in result.log:
+                if entry["event"] == "attempted" and entry["attempt"] == attempt:
+                    entry["status"] = result.outcome.status
+                elif entry["event"] == "paused":
+                    entry["reason"] = reason
         selected_route = result.outcome.route if result.outcome is not None else plan.route
         selected_obs = observations.get(selected_route, {})
         reset_at = selected_obs.get("reset_at") if isinstance(selected_obs, dict) else None

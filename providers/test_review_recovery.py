@@ -1056,6 +1056,87 @@ class RecoveryRegressionTests(unittest.TestCase):
         self.assertEqual(review.counts["head_completed_reviews"], 0)
 
 
+    def test_rejected_fallback_keeps_earlier_independent_evidence(self):
+        from selection import run
+        clients = fake_clients(self.config, {
+            "gemini-plan": [RESPONSES["gemini_quota_exhausted"]],
+            "claude-plan": [claude_findings([])],
+        })
+        result = run(self.config, self.review.request(BUDGET), self.obs, clients)
+        for policy, reason in [
+            ({}, "unapproved_route"),
+            ({"alternatives": ["claude-plan"], "fallback_on": ["timeout"]}, "reassignment_not_authorized"),
+        ]:
+            review = ReviewRecovery(make_change(), [blocker()])
+            config = make_config(policy)
+            rejected = review.record_attempt(
+                result, config, observed_at=101, resolved_ids=["B-1"],
+                intermediate_findings={1: [blocker("B-2", line=9)]},
+            )
+            self.assertEqual(rejected.reason, reason)
+            self.assertEqual(review.counts["interrupted_attempts"], 2)
+            self.assertEqual(review.counts["partial_findings_attempts"], 1)
+            self.assertEqual([f["id"] for f in review.open_blockers], ["B-1", "B-2"])
+            review = ReviewRecovery.from_dict(review.to_dict())
+            review.clear_operator_stop()
+            done = review.record_attempt(self.outcome(), config, resolved_ids=["B-1"])
+            self.assertFalse(done.is_clean)
+            self.assertEqual([f["id"] for f in review.open_blockers], ["B-2"])
+
+    def test_fresh_negative_after_reset_retires_expired_timer(self):
+        self.review.record_attempt(
+            self.outcome("quota_exhausted"), self.config, observed_at=100, reset_at=300,
+        )
+        for reset in (300, None, 600):
+            row = dict(self.available, state="quota_exhausted", observed_at=305)
+            if reset is not None:
+                row["reset_at"] = reset
+            plan = self.review.plan_recovery(make_config(), {"gemini-plan": row}, now=310)
+            self.assertEqual(plan.reason, "quota_exhausted")
+            self.assertFalse(plan.route_decisions[0]["missing_data"])
+            self.assertEqual(plan.action, "wait_for_resume" if reset == 600 else "pause")
+            self.assertEqual(plan.earliest_resume_at, 600 if reset == 600 else None)
+        plan = self.review.plan_recovery(self.config, {
+            "gemini-plan": dict(row, reset_at=300),
+            "claude-plan": dict(row, reset_at=500),
+        }, now=310)
+        self.assertEqual((plan.route, plan.earliest_resume_at), ("claude-plan", 500))
+
+    def test_static_primary_exclusion_never_grants_fallback(self):
+        review = ReviewRecovery(make_change(author_provider="gemini"))
+        clients = fake_clients(self.config, {})
+        plan, result, _ = review.run_recovery(self.config, self.obs, clients, budget=BUDGET)
+        self.assertEqual((plan.action, plan.reason), ("pause", "provider_excluded"))
+        self.assertIsNone(result)
+        self.assertFalse(any(c.invocations for c in clients.values()))
+
+    def test_adapter_guard_preserves_actual_stop_reason(self):
+        from dataclasses import replace
+        for fields, reason in [
+            ({"access": "metered_api"}, "paid_calls_not_permitted"),
+            ({"cost_cents": 12}, "unexpected_billing"),
+            ({"provider": "codex"}, "route_mismatch"),
+            ({"reported_model": "other"}, "model_mismatch"),
+        ]:
+            review = ReviewRecovery(make_change())
+            clients = fake_clients(self.config, {})
+            bad = replace(self.outcome("quota_exhausted"), **fields)
+            clients["gemini-plan"].invoke = mock.Mock(return_value=bad)
+            _, result, assessment = review.run_recovery(self.config, self.obs, clients, budget=BUDGET)
+            self.assertEqual(result.reason, reason)
+            self.assertEqual(assessment.reason, reason)
+            self.assertEqual(review.operator_stop["reason"], reason)
+            self.assertEqual(review.plan_recovery(self.config, self.obs).reason, reason)
+            self.assertFalse(clients["claude-plan"].invocations)
+
+    def test_identical_external_retries_use_distinct_dispatch_ids(self):
+        failed = self.outcome("quota_exhausted")
+        for label in ("one", "two", "two"):
+            self.review.record_attempt(failed, self.config, attempt_id=label)
+        self.assertEqual(self.review.counts["interrupted_attempts"], 2)
+        self.assertEqual(self.review.to_dict()["budget_usage"]["head_seconds_used"], 20)
+
+
 class AccessBoundaryAndCheckpointTests(unittest.TestCase):
     def test_checkpoint_round_trip_in_isolated_home_and_blind_withholding(self):
         config = make_config()

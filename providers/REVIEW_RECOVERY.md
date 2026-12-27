@@ -63,8 +63,13 @@ recovery = ReviewRecovery.load(state_path)
   `assessment` describes the final attempt. Inspect `recovery.history` for the chain.
 - `wait_for_resume` gives the earliest permitted `earliest_resume_at`.
   `refresh_observation` means the reset time has arrived. Both require new
-  capacity evidence. A timer alone never permits a call.
-- `pause` means no permitted route is ready. Inspect `route_decisions`,
+  capacity evidence. A timer alone never permits a call. If a fresh reading at
+  or after the reset still shows exhaustion, the old timer expires. Recovery
+  waits for a new known reset, tries an authorized fallback or pauses.
+- `pause` means policy or capacity prevents dispatch. The [shared selection
+  rules](README.md) require a pause for a statically ineligible primary,
+  including an author provider. Only listed failure or capacity causes allow
+  a switch. Ineligible alternatives are skipped. Inspect `route_decisions`,
   `missing_data` and the reason. `pause_for_operator` requires investigation,
   for example after cancellation, unexpected billing, identity conflict or
   model mismatch. Correct missing inputs or explicitly clear a recorded stop
