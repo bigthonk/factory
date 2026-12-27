@@ -144,11 +144,13 @@ Read the three parts together.
   IDs. A pending in-scope `blocker` or `should-fix` requires
   `independent_review`, even if omitted or renamed with `same_as`. This
   includes new reports during verification. Conflicting ratings or an
-  explicit dispute also need independent review. A verified resolution
-  includes its judgment references. Only current nonblocking reports enter
+  explicit dispute also need independent review. Resolved rows distinguish
+  `dismissed` from `verified_fix` and cite the accepted judgments.
+  Only current nonblocking reports enter
   the follow-up list. Out-of-scope suggestions and acknowledged nits can
-  yield `advisory_only`. An explicit empty list with no remaining reports
-  yields `no_open_findings`. Check `problems` even when a known blocker
+  yield `advisory_only`. With no outstanding findings or follow-ups,
+  `no_open_findings` covers both an explicit absence and a history with
+  only resolved rows. Check `problems` even when a known blocker
   takes priority over missing data.
 * **Composition.** The tool reruns the citation comparison in memory.
   A missing receipt produces empty observations. A failed test records
@@ -213,3 +215,6 @@ The tests build synthetic repositories, including an isolated local remote.
 They compare source files, index, refs and remote contents before and after
 each invocation. They exercise green changes, the producer/consumer mismatch,
 textual conflicts, bounded diagnosis, missing evidence and timeout cleanup.
+The review tests compare citations with synthetic receipts and replay the
+fifth round with acknowledged nits, unresolved blockers, disputed ratings,
+regressions, verified fixes and policy-controlled dismissals.

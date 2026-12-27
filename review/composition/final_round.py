@@ -13,7 +13,7 @@ from review.disposition_state import state
 from review.test_receipts import receipt
 
 
-def classify_finding(reports, blocking, pending, current_reviews):
+def classify_finding(reports, blocking, pending, current_reviews, disposition):
     """Use the held handoff's pending set even when the raw assessment says cleared."""
     last, item = reports[-1]
     ratings = {(row["severity"], row["scope"]) for _, row in reports}
@@ -23,8 +23,11 @@ def classify_finding(reports, blocking, pending, current_reviews):
                   reports=[event["id"] for event, _ in reports])
 
     if blocking and not pending:
-        return dict(result, category="resolved", reason="verified_resolution",
-                    judgments=blocking["judgments"])
+        # An accepted review fix can coexist with a later refused disposition.
+        judgments = [j for j in blocking["judgments"]
+                     if j["event"] in current_reviews or j["event"] == disposition]
+        reason = "dismissed" if judgments[-1]["decision"] == "dismiss" else "verified_fix"
+        return dict(result, category="resolved", reason=reason, judgments=judgments)
     if disputed:
         return dict(result, category="independent_review", reason="disputed_rating")
     if blocking:
@@ -69,10 +72,10 @@ def classify(events, inventory, receipts, *, issue, head, eligible=(), humans=()
                 problems.append(f"{key}: unknown_scope")
             if not isinstance(item.get("claim"), str) or not item["claim"].strip():
                 problems.append(f"{key}: missing_claim")
-            if problems:
-                return result
-            if event["revision"] == head or route.holds(item):
+            if not problems and (event["revision"] == head or route.holds(item)):
                 reports[key].append((event, item))
+    if problems:
+        return result
 
     gate = state.assess(events, issue=issue, head=head, eligible=eligible,
                         route_held=True, humans=humans, policy=policy)
@@ -99,7 +102,7 @@ def classify(events, inventory, receipts, *, issue, head, eligible=(), humans=()
     pending = set(gate["unresolved"])
     findings = result["findings"] = {
         key: classify_finding(rows, assessment["findings"].get(key), key in pending,
-                              assessment["current_reviews"])
+                              assessment["current_reviews"], gate.get("disposition"))
         for key, rows in reports.items()
     }
     categories = {row["category"] for row in findings.values()}

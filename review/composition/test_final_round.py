@@ -30,7 +30,7 @@ class FinalRoundTests(unittest.TestCase):
         self.nit = self.final["findings"][0]
         self.inventory = json.loads((FIXTURES / "inventory.json").read_text())
         self.receipts = [receipt(FIXTURES / "inventory.json", [FIXTURES / "report.json"])]
-        self.options = dict(issue="grid", head="grid-b", eligible=["arbiter"])
+        self.options = dict(issue="grid", head="grid-b")
 
     def check(self, expected):
         result = classify(self.events, self.inventory, self.receipts, **self.options)
@@ -121,6 +121,16 @@ class FinalRoundTests(unittest.TestCase):
         del self.nit["severity"]
         self.check("held")
 
+    def test_report_all_invalid_findings_without_partial_classification(self):
+        self.nit.update(scope="maybe", claim="   ")
+        self.final["findings"].append(dict(BLOCKER, severity="Nit"))
+        self.final["findings"].append(dict(id="B2", severity="blocker", scope="in"))
+        result = self.check("held")
+        self.assertIsNone(result["findings"])
+        self.assertEqual(result["problems"], [
+            "wording: unknown_scope", "wording: missing_claim",
+            "B1: unknown_severity", "B2: missing_claim"])
+
     def test_stale_head_or_incomplete_fifth_review(self):
         self.options["head"] = "grid-c"
         self.assertIn("current_revision", self.check("held")["problems"])
@@ -153,12 +163,24 @@ class FinalRoundTests(unittest.TestCase):
                                    id="edit", minute=2))
         self.final["fixed"] = [dict(id="B1", evidence=PROOF)]
         self.check("independent_review")
-        self.options["eligible"].append("reader")
+        self.options["eligible"] = ["reader"]
         row = self.check("advisory_only")["findings"]["B1"]
         self.assertEqual(row["category"], "resolved")
+        self.assertEqual(row["reason"], "verified_fix")
         self.assertEqual(row["judgments"], [dict(event="r5", decision="fixed")])
+        self.final["findings"] = []
+        self.assertEqual(self.check("no_open_findings")["findings"]["B1"], row)
+        self.events.append(dict(
+            id="later", issue="grid", minute=6, kind="adjudication", revision="grid-b",
+            review="r5", adjudicator="arbiter", disposition="clear",
+            decisions=[dict(id="B1", decision="dismiss", reason="No issue", evidence=PROOF)]))
+        self.options["eligible"].append("arbiter")
+        refused = self.check("held")
+        self.assertIn("unaccepted_disposition", refused["problems"])
+        self.assertEqual(refused["findings"]["B1"], row)
 
     def test_disposition_requires_trusted_policy_or_confirmed_human(self):
+        self.options["eligible"] = ["arbiter"]
         self.final["findings"].append(BLOCKER)
         self.events.append(dict(
             id="decision", issue="grid", minute=6, kind="adjudication", revision="grid-b",
@@ -172,10 +194,14 @@ class FinalRoundTests(unittest.TestCase):
         gate = self.check("independent_review")["disposition"]
         self.assertEqual(gate["reason"], "human required")
         policy["human_only"] = False
-        self.assertEqual(self.check("advisory_only")["disposition"]["status"], "routed")
+        agent = self.check("advisory_only")
+        self.assertEqual(agent["disposition"]["status"], "routed")
+        self.assertEqual(agent["findings"]["B1"]["reason"], "dismissed")
         del self.options["policy"]
         self.options["humans"] = ["arbiter"]
-        self.assertEqual(self.check("advisory_only")["disposition"]["recommendation"], "check")
+        human = self.check("advisory_only")
+        self.assertEqual(human["disposition"]["recommendation"], "check")
+        self.assertEqual(human["findings"]["B1"]["reason"], "dismissed")
 
     def test_access_precedes_unknown_severity_and_covers_all_sources(self):
         self.nit["severity"] = "unclear"
