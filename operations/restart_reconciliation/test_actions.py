@@ -73,6 +73,11 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(row["status"], "conflicting_reports")
         self.assertIsNone(row["answer"])
         self.assertEqual(row["observed"], "blue")
+        row, = self.compare([], reports)
+        self.assertEqual((row["status"], row["receipt"]), ("conflicting_reports", "missing"))
+        row, = self.compare([dict(self.action, target_receipt=None)],
+                            [dict(self.report, pair_id="other")])
+        self.assertEqual(row["status"], "missing_receipt")
 
     def test_reused_delivery_cannot_confirm_either_attempt(self):
         actions = [self.action, dict(self.action, attempt_id="other")]

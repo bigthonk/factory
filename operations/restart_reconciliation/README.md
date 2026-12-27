@@ -279,37 +279,42 @@ of the **original full input bytes** including framing, as in the
 [guarded reader](../../examples/guarded_reader/). Its later recheck reply
 has a different receipt. Both assignment and target receipts are 64 lowercase
 hex characters. The [task digest](../../metrics/decision_gain/workflow.py)
-excludes memory and cannot replace the assignment receipt. Pair, task digest
-and barrier revision must also agree or the comparison reports
-`binding_conflict`. The trusted launcher must verify provenance, binding,
+excludes memory and cannot replace the assignment receipt.
+The trusted launcher must verify provenance, binding,
 observer independence, order and terminality before projection.
 
 ### Interpret the comparison
 
 Valid inventories exit 0 even for a mismatch or a pending report.
-Read each row's `status` to identify unresolved work.
+Read each row's `status` alongside `receipt` and the two record counts.
 
 Each row counts distinct first acknowledgements and terminal reports.
 Identical copies collapse. Conflicting first records or a first receipt
 shared across bindings or ordinals yield `conflicting_acknowledgements`.
 Later actions alone leave the first receipt missing. Multiple
-different final reports yield `conflicting_reports`. If both conflict, the
-first status takes precedence and both counts remain visible. A conflict
-suppresses the choice on that side only.
+different final reports yield `conflicting_reports`. A conflict suppresses
+the choice on that side only. The first applicable status wins, in this
+order.
 
-- For `pending_report`, check `receipt`. The observer may have confirmed
-  a batch (`submitted`) or explicit restraint (`no_batch`). The terminal
-  report is missing in both cases.
-- For `missing_receipt`, check `acknowledgements`. Zero means no first
-  record survived in this inventory. One can mean a batch observation
-  lacks its target receipt. Neither establishes that nothing was sent.
-- An incomplete observation such as an unknown observer can give
-  `unverified_receipt`. A terminal report without a known choice gives
-  `unknown_answer` when paired with verified evidence.
+1. Acknowledgement conflicts take priority over report conflicts. Both
+   take priority over gaps. For example, two conflicting reports with no
+   first record give `conflicting_reports` and `receipt="missing"`.
+2. For `missing_receipt`, check `acknowledgements`. Zero means no first
+   record survived in this inventory. One can mean a batch observation
+   lacks its target receipt. Neither establishes that nothing was sent.
+   An unknown observer or inconsistent restraint gives `unverified_receipt`.
+3. For `pending_report`, check `receipt`. The observer may have confirmed
+   a batch (`submitted`) or explicit restraint (`no_batch`). The terminal
+   report is missing in both cases.
+4. Only a verified first observation and a single report reach the
+   binding check. Disagreement on pair, task digest or barrier revision
+   gives `binding_conflict`.
+5. A null terminal answer gives `unknown_answer`. Otherwise the choices
+   yield `confirmed_mismatch` or `concordant_completion`.
 
 An assignment with neither record is invisible. Compare against the
-trusted roster separately. Even
-`concordant_completion` means only that the two choices agree. The reader
+trusted roster separately. Even `concordant_completion` means only that
+the two choices agree. The reader
 cannot prove correctness, timing of a recheck, worker exit or safe replay.
 It does no capture or [scoring](../../metrics/decision_gain/) and cannot
 detect omitted history, forged evidence or changes after collection.
