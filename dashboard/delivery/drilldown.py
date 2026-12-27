@@ -68,8 +68,10 @@ OBS_BADGES = {
 }
 RECON_BADGES = {
     "reconciled": ("ok", "Reconciled"),
+    "recorded_match": ("info", "Recorded sets match"),
     "verified_only": ("info", "Verified reconciled"),
     "explained_difference": ("info", "Explained difference"),
+    "incomplete_observation": ("warn", "Incomplete observation"),
     "partial_coverage": ("warn", "Partial coverage"),
     "incomparable_measure": ("warn", "Incomparable measure"),
     "missing_source": ("warn", "Missing source"),
@@ -121,6 +123,17 @@ def table(caption, headings, rows):
 
 def issue_link(rec):
     return '<a href="#%s">%s</a>' % (escape(rec["anchor_id"]), escape(rec["key"]))
+
+
+def render_parts(parts):
+    """Render a list of (anchor_or_None, text) pairs with exact constituent links."""
+    out = []
+    for target, text in parts:
+        if target:
+            out.append('<a href="#%s">%s</a>' % (escape(target), escape(text)))
+        else:
+            out.append(escape(text))
+    return "".join(out)
 
 
 def show_scorecard_measure(part):
@@ -253,7 +266,9 @@ def summary_cards(cohort):
     obs_subs = [
         '<li><a href="#bucket-observing-running">%d still running (unfinished)</a></li>' % c["pending_running"],
         '<li><a href="#bucket-observing-unwatched">%d unwatched past window end</a></li>' % c["pending_unwatched"],
-        '<li><a href="#bucket-pending-regressed">%d already regressed (%d running, %d unwatched)</a></li>'
+        '<li><a href="#bucket-pending-regressed">%d already regressed</a> '
+        '(<a href="#bucket-pending-running-regressed">%d running</a>, '
+        '<a href="#bucket-pending-unwatched-regressed">%d unwatched</a>)</li>'
         % (c["pending_regressed"], c["pending_running_regressed"], c["pending_unwatched_regressed"]),
     ]
     card_observing = (
@@ -263,7 +278,7 @@ def summary_cards(cohort):
         % (c["observing"], badge("warn", "Not clean") if c["observing"] else "", "".join(obs_subs))
     )
 
-    # Card 4: Reopened & 7-day regressions (explicitly qualify when observation is incomplete!)
+    # Card 4: Reopened & 7-day regressions
     inc_badge = " " + badge("warn", "Incomplete observation") if c["incomplete_observation"] else ""
     reop_suffix = " reopened recorded so far" if c["incomplete_observation"] else " reopened (7d)"
     reg_suffix = " regressed recorded so far (all kinds)" if c["incomplete_observation"] else " regressed in 7 days (all kinds)"
@@ -277,7 +292,9 @@ def summary_cards(cohort):
     ]
     if c["incomplete_observation"]:
         reop_subs.append(
-            '<li><small>Final 7-day outcome unknown while %d observing and %d unclear remain.</small></li>'
+            '<li><small>Final 7-day outcome unknown while '
+            '<a href="#bucket-observing">%d observing</a> and '
+            '<a href="#bucket-unclear-window">%d unclear</a> remain.</small></li>'
             % (c["observing"], c["unclear_window"])
         )
     card_reopened = (
@@ -346,7 +363,9 @@ def observation_section(cohort, view):
             "Pending — already regressed",
             '<a href="#bucket-pending-regressed">%d</a>' % c["pending_regressed"],
             badge("bad", "Regressed (pending watch)"),
-            "Pending window (%d still running, %d unwatched past end) with an in-window regression already recorded."
+            'Pending window (<a href="#bucket-pending-running-regressed">%d still running</a>, '
+            '<a href="#bucket-pending-unwatched-regressed">%d unwatched past end</a>) '
+            'with an in-window regression already recorded.'
             % (c["pending_running_regressed"], c["pending_unwatched_regressed"]),
         ],
         [
@@ -454,25 +473,11 @@ def reconciliation_section(cohort):
     for item in cohort["reconciliation"]:
         kind, text = RECON_BADGES[item["status"]]
         target = escape(item["target"])
-        v_target = escape(item["v_target"])
-        if item["extra_targets"]:
-            dd_cell = ", ".join(
-                '<a href="#%s">%s</a>' % (escape(t), escape(lbl))
-                for t, lbl in item["extra_targets"]
-            )
-            v_cell = dd_cell
-        else:
-            v_cell = '<a href="#%s">%s</a>' % (v_target, escape(item["verified"]))
-            dd_cell = '<a href="#%s">%s</a>' % (target, escape(item["drilldown"]))
-        if item["s_target"]:
-            sc_cell = '<a href="#%s">%s</a>' % (escape(item["s_target"]), escape(item["scorecard"]))
-        else:
-            sc_cell = escape(item["scorecard"])
         rows.append([
             '<a href="#%s">%s</a>' % (target, escape(item["metric"])),
-            v_cell,
-            dd_cell,
-            sc_cell,
+            render_parts(item["v_parts"]),
+            render_parts(item["d_parts"]),
+            render_parts(item["s_parts"]),
             badge(kind, text),
             escape(item["explanation"]),
         ])
@@ -566,13 +571,8 @@ def buckets_section(cohort):
             for key in bucket["issue_keys"]:
                 rec = cohort["issues_by_key"][key]
                 obs_kind, obs_label = OBS_BADGES[rec["observation"]["code"]]
-                pulls_text = (
-                    " · %s" % count(len(rec["pulls"]), "PR")
-                    if rec["pulls"] else ""
-                )
                 items.append(
-                    "<li>%s %s%s</li>"
-                    % (issue_link(rec), badge(obs_kind, obs_label), escape(pulls_text))
+                    "<li>%s %s</li>" % (issue_link(rec), badge(obs_kind, obs_label))
                 )
             body = "<ul>%s</ul>" % "".join(items)
         else:
@@ -593,8 +593,8 @@ def render_issue_card(rec, has_scorecard):
     r_label = role_label(rec)
     role_badge = " " + badge("info", r_label) if r_label else ""
     pulls_summary = (
-        "%s (%s)" % (count(len(rec["pulls"]), "PR"), ", ".join("#%d" % p for p in rec["pulls"]))
-        if rec["pulls"] else "No accepted PRs"
+        "Accepted PRs " + ", ".join("#%d" % p for p in rec["pulls"])
+        if rec["pulls"] else ("No accepted PRs" if rec["source"] == "verified" else "Accepted PRs unknown")
     )
     gap_badge = (
         " " + badge("warn", count(len(rec["missing_evidence"]), "evidence note"))
@@ -789,7 +789,7 @@ def render_page(view, cohort, note):
 %s
 <section aria-labelledby="reconciliation">
 <h2 id="reconciliation" tabindex="-1">Source report reconciliation</h2>
-<p class="about">Every displayed total reconciled against the upstream verified and scorecard reports by exact issue membership where comparable.</p>
+<p class="about">Compare issue membership where both reports cover the same issues. Scorecard changes have no per-change rows.</p>
 %s
 </section>
 <section aria-labelledby="merged-pulls">
@@ -855,18 +855,13 @@ def resolve_cohort(view, requested):
 
 
 def _check_output_dir(out):
-    """Refuse a symlink at out (or its first existing parent) and refuse non-directories."""
-    if out.is_symlink():
-        raise ValueError("%s is a symlink; refusing to write through directory symlinks" % out)
-    if out.exists():
-        if not out.is_dir():
-            raise ValueError("%s exists and is not a directory" % out)
-        return
-    probe = out.parent
-    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
-        probe = probe.parent
-    if probe.is_symlink():
-        raise ValueError("%s is a symlink; refusing to write through directory symlinks" % probe)
+    """Refuse symlinks anywhere in out (existing or nested) and refuse non-directories."""
+    candidate = out if out.is_absolute() else Path.cwd() / out
+    for part in [candidate, *candidate.parents]:
+        if part.is_symlink():
+            raise ValueError("%s is a symlink; refusing to write through directory symlinks" % part)
+    if out.exists() and not out.is_dir():
+        raise ValueError("%s exists and is not a directory" % out)
 
 
 def _sha256_bytes(payload):
@@ -875,58 +870,80 @@ def _sha256_bytes(payload):
 
 def _read_manifest(path):
     """Return {filename: sha256} for recognized generated filenames only."""
-    if path.is_symlink() or not path.is_file():
+    if not path.exists():
         return {}
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(loaded, dict) or loaded.get("version") != 1:
-        return {}
-    files = loaded.get("files")
-    if not isinstance(files, dict):
-        return {}
+    except (OSError, ValueError) as error:
+        raise ValueError("Cannot read drill-down manifest %s" % path) from error
+    if (not isinstance(loaded, dict) or type(loaded.get("version")) is not int
+            or loaded["version"] != 1 or not isinstance(loaded.get("files"), dict)):
+        raise ValueError("Invalid drill-down manifest %s" % path)
+    files = loaded["files"]
     verified_entries = {}
     for name, digest in files.items():
         if (isinstance(name, str) and GENERATED_FILE_RE.fullmatch(name)
                 and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)):
             verified_entries[name] = digest
+    if "index.html" not in verified_entries:
+        raise ValueError("Invalid drill-down manifest %s" % path)
     return verified_entries
 
 
-def write_page(path, text):
-    """Atomically replace a target file without following symlinks."""
+def write_page(path, payload):
+    """Atomically write a target file via a sibling temporary file."""
     with tempfile.TemporaryDirectory(prefix=".page-", dir=path.parent) as folder:
         draft = Path(folder) / path.name
-        draft.write_text(text, encoding="utf-8")
+        draft.write_bytes(payload)
         os.replace(draft, path)
 
 
 def write_site(view, out, note, protected_inputs=()):
-    """Render and atomically write all linked cohort HTML pages, removing unmodified stale generated pages."""
+    """Preflight ownership, write all linked cohort pages atomically, and clean up unmodified stale pages."""
     out = Path(out)
     _check_output_dir(out)
-    rendered = [(cohort["filename"], render_page(view, cohort, note)) for cohort in view["cohorts"]]
+    rendered = [(cohort["filename"], render_page(view, cohort, note).encode("utf-8"))
+                for cohort in view["cohorts"]]
     protected = [Path(p) for p in protected_inputs if p is not None and Path(p).exists()]
     new_names = [filename for filename, _ in rendered]
-    for filename in new_names + [MANIFEST_NAME]:
+
+    manifest_path = out / MANIFEST_NAME
+    if manifest_path.is_symlink():
+        raise ValueError("%s is a symlink; refusing to write through manifest symlink" % manifest_path)
+    if manifest_path.exists():
+        if not manifest_path.is_file():
+            raise ValueError("%s exists and is not a regular file" % manifest_path)
+        for src in protected:
+            if manifest_path.samefile(src):
+                raise ValueError("%s is an input file; choose another --out" % manifest_path)
+    previous = _read_manifest(manifest_path)
+
+    # Check all destinations before replacing a page, including the existing throughput report.
+    for filename in new_names:
         target = out / filename
+        if target.is_symlink():
+            raise ValueError("%s is a symlink; refusing to replace unowned symlink" % target)
         if target.exists():
+            if not target.is_file():
+                raise ValueError("%s exists and is not a regular file" % target)
             for src in protected:
                 if target.samefile(src):
                     raise ValueError("%s is an input file; choose another --out" % target)
+            expected_digest = previous.get(filename)
+            if expected_digest is None or _sha256_bytes(target.read_bytes()) != expected_digest:
+                raise ValueError(
+                    "%s already exists and is not an unmodified drill-down output; choose another --out"
+                    % target
+                )
 
     out.mkdir(parents=True, exist_ok=True)
-    manifest_path = out / MANIFEST_NAME
-    previous = _read_manifest(manifest_path)
-
     paths = {}
     new_digests = {}
     for filename, html in rendered:
         target = out / filename
         write_page(target, html)
         paths[filename] = target
-        new_digests[filename] = _sha256_bytes(html.encode("utf-8"))
+        new_digests[filename] = _sha256_bytes(html)
 
     # Remove only stale recognized generated files whose SHA-256 still matches the previous build.
     for old_name, expected_digest in previous.items():
@@ -938,7 +955,7 @@ def write_site(view, out, note, protected_inputs=()):
                         stale.unlink()
 
     manifest = {"version": 1, "files": dict(sorted(new_digests.items()))}
-    write_page(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    write_page(manifest_path, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     return paths
 
 
@@ -994,7 +1011,7 @@ def main(argv=None):
         view = data.build(verified_data, scorecard_data)
         selected = resolve_cohort(view, args.cohort)
         paths = write_site(view, args.out, note, protected_inputs=(verified_path, scorecard_path))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, OverflowError, RecursionError) as error:
         parser.error(str(error))
 
     print("Open %s" % paths[selected["filename"]])
