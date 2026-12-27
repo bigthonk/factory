@@ -58,10 +58,10 @@ class ObserverTests(unittest.TestCase):
         self.data["landing"]["revision"] = self.data["acceptance"]["revision"] = revision
         self.rule["revision"] = revision
 
-    def cli(self, success=True):
+    def cli(self, success=True, raw_source=None, raw_rule=None):
         source, rule = self.home / "input.json", self.home / "rule.json"
-        source.write_text(json.dumps(self.data), encoding="ascii")
-        rule.write_text(json.dumps(self.rule), encoding="ascii")
+        source.write_text(raw_source or json.dumps(self.data), encoding="ascii")
+        rule.write_text(raw_rule or json.dumps(self.rule), encoding="ascii")
         result = subprocess.run(
             [sys.executable, "-m", observer.__name__, "--repo", self.repo,
              "--rule", rule, "--input", source, "--output", self.output],
@@ -127,6 +127,8 @@ class ObserverTests(unittest.TestCase):
         self.init("sha256")
         self.accept(self.commit(b'{"pool":"large"}'.ljust(65536)))
         self.assertEqual(self.result(), "match")
+        self.git("gc", "--quiet")
+        self.assertEqual(self.result(), "match")
 
     def test_misfiled_object_is_not_an_observation(self):
         original = self.git("rev-parse", "HEAD:config/pool.json")
@@ -179,6 +181,16 @@ class ObserverTests(unittest.TestCase):
             self.rule.update(op=op, value=value)
             self.assertEqual(self.result(), status)
 
+    def test_boolean_and_reserved_negative_label(self):
+        self.accept(self.commit(b'{"pool":true}'))
+        self.rule["value"] = True
+        self.assertEqual(self.result(), "match")
+        self.rule["value"] = False
+        self.rule["expected"] = self.data["trials"][0]["actions"][0]["expected"] = "different"
+        report, row = self.cli()
+        self.assertEqual(report, {"status": "mismatch"})
+        self.assertIs(row["reverted"], True)
+
     def test_invalid_rules_and_mismatched_authority_never_read(self):
         changes = [dict(path=path) for path in
                    ("", "/escape", "../escape", "a/./b", "a//b", "a\\b", "a:b",
@@ -211,6 +223,12 @@ class ObserverTests(unittest.TestCase):
         (self.repo / ".git/objects/info/alternates").touch()
         with self.assertRaises(ValueError):
             self.result()
+
+    def test_nested_json_has_only_generic_diagnostic(self):
+        nested = "[" * 3000 + "0" + "]" * 3000
+        self.cli(success=False, raw_source=nested)
+        self.cli(success=False, raw_rule=nested)
+        self.assertFalse(self.output.exists())
 
     def test_private_files_and_diagnostics(self):
         self.rule["field"] = "private-fixture" * 600

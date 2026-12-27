@@ -63,6 +63,7 @@ def read_blob(objects, revision, parts):
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ALLOW_PROTOCOL": "",
            "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
     with tempfile.TemporaryDirectory() as directory:
+        env["HOME"] = directory
         _git(directory, env, "init", "--bare", "--template=", "--object-format=" + algorithm)
         env["GIT_OBJECT_DIRECTORY"] = str(objects)
 

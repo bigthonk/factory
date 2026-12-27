@@ -30,7 +30,7 @@ def decode(raw):
 def _scalar(value):
     if type(value) is int:
         require(-(2**63) <= value < 2**63)
-    elif isinstance(value, str):
+    elif type(value) is str:
         require(len(value.encode("utf-8")) <= 256)
     else:
         require(type(value) is bool)

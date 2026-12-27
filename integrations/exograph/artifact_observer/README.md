@@ -82,7 +82,8 @@ raw field is copied from the rule or blob into the observation.
 A match means the approved predicate held. A negative requires a valid
 same-type field for which it failed. Missing files or fields, invalid JSON,
 unsupported types, links, unavailable or corrupt objects, oversized artifacts
-and Git failures yield unknown. Exit 2 with a generic diagnostic indicates
+and Git failures (including a missing executable) yield unknown. Exit 2
+with a generic diagnostic indicates
 a rejected invocation, invalid scope or input, or a file error. Discard any
 incomplete output. Never treat a failed check as proof of removal.
 
@@ -96,10 +97,12 @@ incomplete output. Never treat a failed check as proof of removal.
   256 UTF-8 bytes. `at_least` accepts only signed 64-bit integers. No type
   coercion, nested queries, expressions, filters or commands are supported.
 - Use a stable, trusted local object store with an ordinary `.git/objects`
-  directory. Linked worktrees, alternate stores and symlinked roots are
+  directory. Use physical paths for all CLI arguments, including parent
+  directories. Linked worktrees, alternate stores and symlinks are
   unsupported. Temporary bare Git metadata isolates reads from repository
   configuration, replacement refs and remotes. Only full SHA-1 or SHA-256
-  IDs, trees and regular file modes qualify. Object type, size and digest
+  IDs, canonical tree mode `40000` and regular file modes qualify.
+  Object type, size and digest
   are checked. Commits and blobs are limited to 64 KiB each, trees to
   1 MiB each, and each Git invocation to five seconds. These limits assume
   a trustworthy Git installation and storage, without concurrent mutation.

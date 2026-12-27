@@ -40,6 +40,7 @@ def main():
         with open(output, "x", encoding="ascii", opener=private_file) as out:
             json.dump(snapshot, out, allow_nan=False)
         print(json.dumps({"status": status}))
+    # RuntimeError includes RecursionError from deeply nested JSON.
     except (ValueError, KeyError, TypeError, OSError, OverflowError, RuntimeError):
         parser.error("invalid observation")
 
