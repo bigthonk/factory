@@ -56,11 +56,11 @@ class DriftTests(unittest.TestCase):
         return compare(self.repo, self.base, self.proposed, current,
                        list(allowed), [row])["locations"][0]
 
-    def cli(self, current, data, code=0):
+    def cli(self, current, data, code=0, repo=None):
         findings = self.home / "locations.json"
         findings.write_text(data, encoding="utf-8")
         run = subprocess.run(
-            [sys.executable, "-m", "review.base_drift.compare", "--repo", str(self.repo),
+            [sys.executable, "-m", "review.base_drift.compare", "--repo", str(repo or self.repo),
              "--reviewed-base", self.base, "--proposed", self.proposed,
              "--current-base", current, "--path", PATH, str(findings)],
             env=self.env, cwd=ROOT, capture_output=True, text=True)
@@ -107,6 +107,7 @@ class DriftTests(unittest.TestCase):
         self.assertEqual(row["required_review"], "inspect_surrounding_code")
         insertion = self.save(BASE.replace(b"    return", b"    log()\n    return"), change)
         result = self.result(insertion)["from_reviewed_base"]
+        self.assertEqual(result["state"], "moved")
         self.assertTrue(result["adjacent_changed"])
         self.assertEqual(result["candidates"][0]["start"], 3)
 
@@ -166,6 +167,16 @@ class DriftTests(unittest.TestCase):
         self.assertEqual([hit["start"] for hit in result["candidates"]], [5, 2])
         self.assertEqual(row["required_review"], "reconstruct_location")
 
+    def test_repeated_flanks_cannot_rule_out_a_competing_edit(self):
+        self.base = self.save(b"pad\nx\nTARGET\nx\n")
+        self.proposed = self.base
+        current = self.save(b"pad\nx\nCHANGED\nx\nTARGET\n", self.base)
+        row = self.result(current, dict(FINDING, start=3, end=3))
+        for key in ("from_reviewed_base", "from_proposed"):
+            self.assertEqual(row[key]["state"], "insufficient")
+            self.assertEqual(row[key]["candidates"], [dict(path=PATH, start=5, end=5)])
+        self.assertEqual(row["required_review"], "reconstruct_location")
+
     def test_head_only_finding_has_no_base_origin(self):
         self.base = self.save(None)
         self.proposed = self.save(FIX, self.base)
@@ -221,6 +232,7 @@ class DriftTests(unittest.TestCase):
             self.cli(tip, json.dumps([dict(FINDING, **changes)]), code=2)
         self.cli(tip, '[{"id":"one","id":"two"}]', code=2)
         self.cli("HEAD", json.dumps([FINDING]), code=2)
+        self.cli(tip, json.dumps([FINDING]), code=2, repo=self.repo / "src")
 
     def test_dirty_checkout_index_and_refs_are_untouched(self):
         self.git("replace", self.base, self.proposed)

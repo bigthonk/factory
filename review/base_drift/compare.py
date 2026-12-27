@@ -97,8 +97,10 @@ def locate(before, after, location):
     if hits:
         hit = hits[0]
         # A copy elsewhere can coexist with an edit at the old location.
-        if region and (hit["path"] != path or hit["end"] < region[0]["start"]
-                       or hit["start"] > region[0]["end"]):
+        if hit != location and region is None:
+            return unknown("uncertain_boundaries", hits)
+        if region and (hit["path"] != path or hit["start"] < region[0]["start"]
+                       or hit["end"] > region[0]["end"]):
             return unknown("competing_edit", hits + region)
         target = after[hit["path"]]
         left, right = hit["start"] - 1, hit["end"]
@@ -151,6 +153,8 @@ def reconcile(snapshots, finding):
 
 
 def compare(repo, reviewed_base, proposed, current_base, allowed, findings):
+    if not (Path(repo) / ".git").exists():
+        raise ValueError("expected a local worktree root")
     allowed = paths({"paths": allowed})
     if not isinstance(findings, list) or not findings:
         raise ValueError("expected a nonempty finding list")

@@ -51,7 +51,7 @@ edits and repeating the reproduction. Matching text cannot confirm a fix.
 | --- | --- |
 | `untouched` | The exact unique range and immediate neighbours still match at the same coordinates. |
 | `adjacent` | The range matches in place but an immediate neighbour changed. |
-| `moved` | The exact range has a unique new path or offset, including a shift from an earlier insertion. Check `adjacent_changed` too. |
+| `moved` | The exact range has a unique new path or offset, including a shift from an earlier insertion. The original region is empty or contains the match. Check `adjacent_changed` too. |
 | `overlap` | The range changed. Its unique immediate flanks or file edges bound a candidate replacement in the same file. |
 | `deleted` | No exact match and the original path or bounded region is gone or empty. This also covers PR-only additions mapped back to the base. |
 | `insufficient` | Missing data, invalid origin, repeated text, competing edits or uncertain boundaries prevent a reliable mapping. See `reason`. |
@@ -71,7 +71,8 @@ before repair. Revision binding (#128) and [repair verification](../repair_scope
 - The report includes supplied IDs, paths, ranges and pins. Keep it under
   the source access controls. There is no source text or Git diagnostic
   in the report. Exit 0 means a report was produced, including incomplete
-  results. Exit 2 means invalid input. Neither authorizes action.
+  results. Exit 2 means invalid input, including a repository path without
+  a `.git` entry such as a worktree subdirectory. Neither authorizes action.
 - The tool reuses the repair verifier's read-only Git helpers and the
   router's path validation. Git runs from the system default search path
   with transports, replacement refs and inherited configuration overrides
@@ -79,7 +80,8 @@ before repair. Revision binding (#128) and [repair verification](../repair_scope
   worktree edit is performed. Use trusted local configuration and object
   stores. This is no sandbox or repository integrity check.
 - Use small sets of regular UTF-8 text files without NULs. LF separates
-  lines and terminators count in comparisons. Missing objects, symlinks,
+  lines and terminators count in comparisons. Executable-bit changes alone
+  do not affect text locations. Review file modes separately. Missing objects, symlinks,
   gitlinks and unsupported files make the affected snapshot unavailable
   for the whole search. Shallow or promisor repositories are unsupported.
   A path absent in a readable tree is different from an unavailable tree.
