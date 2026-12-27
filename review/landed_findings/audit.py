@@ -152,9 +152,9 @@ def audit_issue(issue, records, eligible):
     revisions = [e["revision"] for e in history if e["kind"] in ("started", "revised")]
     head = revisions[-1] if revisions else None
     chain, authors, gaps = landing_chain(landing, head, revisions)
+    # Later authors cannot decide the case, but keep their original review evidence.
     allowed = {route.identity({"name": name}, "name") for name in eligible} - authors
     assessment = state.Assessment(history, head, allowed)
-    assessment.authors.update(authors)
     events = {}
     for event in history:
         events[event["id"]] = event

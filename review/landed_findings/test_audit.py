@@ -125,6 +125,16 @@ class LandingTests(unittest.TestCase):
             events[-1]["adjudicator"] = actor
             self.assertEqual(run(events, [actor])["unresolved"], ["empty"])
 
+    def test_reviewer_can_later_write_but_cannot_adjudicate_repair(self):
+        events = sample("squash")
+        events[1]["reviewer"] = "repairer"
+        case = run(events)
+        self.assertEqual(case["missing"], [])
+        self.assertEqual(case["findings"]["empty"]["retest_of"], "s-review")
+        self.assertEqual(case["status"], "reconciled")
+        events[-1]["adjudicator"] = "repairer"
+        self.assertEqual(run(events, ["repairer"])["unresolved"], ["empty"])
+
     def test_insufficient_or_unrelated_proof(self):
         for patch in [dict(revision="s2"), dict(report="u-review"), dict(reason=" "),
                       dict(authenticated=None), dict(evidence=None), dict(passed=1),
@@ -177,9 +187,11 @@ class LandingTests(unittest.TestCase):
             path = Path(directory) / "input.jsonl"
             command = [sys.executable, "-B", "-m", "review.landed_findings.audit",
                        str(path), "--eligible", "arbiter"]
+            env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
+            env.update(HOME=directory, USERPROFILE=directory)
 
             def invoke():
-                return subprocess.run(command, env={"HOME": directory}, capture_output=True, text=True)
+                return subprocess.run(command, env=env, capture_output=True, text=True)
 
             path.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
             result = invoke()

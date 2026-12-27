@@ -61,13 +61,14 @@ IDs. All comparisons of actor labels ignore case and surrounding spaces.
   canonical `finding`, latest blocking `report` event ID, exact observed tip
   `revision`, eligible `adjudicator`, `decision`, nonblank `reason` and
   `evidence` containing `command` and `observed`. Authors across the chain,
-  reviewers and verifiers cannot adjudicate. Prior decisions stay visible.
+  reviewers and verifiers cannot adjudicate. Writing a later repair leaves
+  the original independent review intact. Prior decisions stay visible.
   A change of tip needs new evidence even for a seemingly unrelated edit.
 
 | Decision | Additional evidence | Result |
 | --- | --- | --- |
 | `fixed` | Newer revision, `passed: true`, `retest_of` matching the indicated independent reproduction, identical command and changed observation | `fixed` |
-| `dismiss` | Document why the claim does not apply | `dismissed` |
+| `dismiss` | Explain why the claim does not apply, with the supporting command and observation | `dismissed` |
 | `uphold` | `passed: false` and the original command when available | `outstanding` |
 
 The audit reuses the disposition assessment for review history, independence,
