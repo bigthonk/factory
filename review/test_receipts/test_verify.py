@@ -591,6 +591,22 @@ class VerifyRepairTests(unittest.TestCase):
         data = self.assert_verdict("unverified", after=non_bound_rename)
         self.assertEqual(data["reasons"], ["unmapped_case_change"])
 
+        # Explicit rename mapping for a non-failing case verifies and preserves its audit justification.
+        non_bound_mapped = copy.deepcopy(self.repair)
+        non_bound_mapped["case_mappings"] = [{
+            "suite": "cargo:parser",
+            "from_case": "parse::small",
+            "to_case": "parse::tiny",
+            "reason": "Renamed small-input test",
+        }]
+        data = self.assert_verdict("verified", repair=non_bound_mapped, after=non_bound_rename)
+        self.assertEqual(data["applied_mappings"], [{
+            "suite": "cargo:parser",
+            "from_case": "parse::small",
+            "to_case": "parse::tiny",
+            "reason": "Renamed small-input test",
+        }])
+
     def test_wrong_shard_withholds_verification(self):
         # Failing suite replaced by a different shard suite with the same case name passing.
         wrong_shard_after = make_receipt("run-12", "rev-b", "linux-x64", {
@@ -722,6 +738,35 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertEqual(data["findings"][0]["status"], "unverified")
         self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
 
+        # Cross-suite freshness boundary: a non-target suite that ran after its own before-run
+        # but BEFORE the failing run finished must still be withheld as stale.
+        cross_before = make_receipt("run-10", "rev-a", "linux-x64", {
+            "browser:checkout": suite_entry(
+                {"cart": "passed", "pay": "passed"},
+                started_at="2025-01-01T00:00:00Z", ended_at="2025-01-01T00:00:10Z",
+            ),
+            "cargo:parser": suite_entry(
+                {"parse::small": "passed", "parse::large": "failed"},
+                started_at="2025-01-01T00:01:00Z", ended_at="2025-01-01T00:01:30Z",
+            ),
+        })
+        cross_after = make_receipt("run-12", "rev-b", "linux-x64", {
+            "browser:checkout": suite_entry(
+                {"cart": "passed", "pay": "passed"},
+                started_at="2025-01-01T00:00:20Z", ended_at="2025-01-01T00:00:30Z",
+            ),
+            "cargo:parser": suite_entry(
+                {"parse::small": "passed", "parse::large": "passed"},
+                started_at="2025-01-01T00:08:00Z", ended_at="2025-01-01T00:08:30Z",
+            ),
+        })
+        data = self.assert_verdict("unverified", before=cross_before, after=cross_after)
+        self.assertEqual(data["reasons"], ["stale_subsequent_run"])
+        self.assertFalse(data["full_run_passed"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+        self.assertEqual(data["findings"][0]["status"], "unverified")
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
+
         # Stale non-target suite (failing) does not emit a negative regression result.
         stale_other_fail = copy.deepcopy(stale_other)
         stale_other_fail["browser:checkout"]["checks"]["pay"] = "failed"
@@ -842,6 +887,21 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertEqual([(item["id"], item["result"]) for item in held],
                          [("large-input", "passed"), ("checkout-pay", "failed")])
 
+        # One passes, one filtered (consistent context) -> overall unverified with route_evidence withheld,
+        # while per-finding/per-case visibility distinguishes the passing finding from the filtered one.
+        after_pass_filtered = make_receipt("run-12", "rev-b", "linux-x64", {
+            "cargo:parser": suite_entry({"parse::small": "passed", "parse::large": "passed"}),
+            "browser:checkout": suite_entry({"cart": "passed", "pay": "filtered"}, selection=["cart"]),
+        })
+        data = self.assert_verdict("unverified", repair=repair, before=before, after=after_pass_filtered)
+        self.assertFalse(data["negative_result"])
+        self.assertTrue(data["missing_data"])
+        self.assertEqual(data["reasons"], ["case_filtered"])
+        self.assertFalse(data["route_evidence"]["ready_for_fixed"])
+        self.assertIsNone(data["route_evidence"]["held_verification_results"])
+        self.assertEqual([f["status"] for f in data["findings"]], ["verified", "unverified"])
+        self.assertEqual(data["findings"][1]["cases"][0]["reasons"], ["case_filtered"])
+
         # One fails, one filtered -> negative result + missing data both visible; held_verification_results None.
         after_mixed = make_receipt("run-12", "rev-b", "linux-x64", {
             "cargo:parser": suite_entry({"parse::small": "passed", "parse::large": "filtered"},
@@ -960,13 +1020,19 @@ class VerifyRepairTests(unittest.TestCase):
         )
         self.assert_invalid(after=dup_json)
 
-        # Unparseable input and missing file path never leak content or paths.
+        # Unparseable input, missing file path, and option-like filenames never leak content or paths.
         self.assert_invalid(after="private-marker")
         self.assert_invalid(raw_paths=[
             REPAIR_FIXTURES / "repair.json",
             REPAIR_FIXTURES / "before_receipt.json",
             self.home / "private-marker-missing.json",
         ])
+        self.assert_invalid(raw_paths=[
+            REPAIR_FIXTURES / "repair.json",
+            REPAIR_FIXTURES / "before_receipt.json",
+            "--private-marker.json",
+        ])
+        self.assert_invalid(raw_paths=[])
 
         # Malformed repair specs rejected with exit 2.
         bad_repairs = [

@@ -383,6 +383,7 @@ def verify_repair(repair_path, before_path, after_path=None):
             "reasons": sorted(reasons),
             "findings": finding_rows,
             "unbound_failing_cases": [{"suite": s, "case": c} for s, c in unbound_failing],
+            "applied_mappings": [],
             "mapping_issues": mapping_issues,
             "regressions": {"cases": [], "suites": []},
             "route_evidence": {
@@ -431,35 +432,24 @@ def verify_repair(repair_path, before_path, after_path=None):
         for row in before["suites"].values()
         if row["started_at"] is not None
     ]
-    before_fallback_ref = max(before_executed_refs) if before_executed_refs else None
+    before_latest_ref = max(before_executed_refs) if before_executed_refs else None
 
     stale_suites = set()
-    for suite_id in sorted(extra_suites):
-        a_suite_row = after["suites"][suite_id]
-        if (a_suite_row["started_at"] is not None and before_fallback_ref is not None
-                and timestamp(a_suite_row["started_at"]) < before_fallback_ref):
-            stale_suites.add(suite_id)
-            reasons.add("stale_subsequent_run")
-            global_reasons.add("stale_subsequent_run")
-            missing_data = True
-
-    unexpected_by_suite = {}
-    conflicted_mappings = set()
-    for suite_id in sorted(before_suites & after_suites):
-        b_suite_row = before["suites"][suite_id]
-        a_suite_row = after["suites"][suite_id]
-        if a_suite_row["started_at"] is not None:
-            b_ref = (
-                timestamp(b_suite_row["ended_at"] or b_suite_row["started_at"])
-                if b_suite_row["started_at"] is not None
-                else before_fallback_ref
-            )
-            if b_ref is not None and timestamp(a_suite_row["started_at"]) < b_ref:
+    if before_latest_ref is not None:
+        for suite_id, a_suite_row in sorted(after["suites"].items()):
+            if (a_suite_row["started_at"] is not None
+                    and timestamp(a_suite_row["started_at"]) < before_latest_ref):
                 stale_suites.add(suite_id)
                 reasons.add("stale_subsequent_run")
                 global_reasons.add("stale_subsequent_run")
                 missing_data = True
 
+    unexpected_by_suite = {}
+    conflicted_mappings = set()
+    applied_mappings = []
+    for suite_id in sorted(before_suites & after_suites):
+        b_suite_row = before["suites"][suite_id]
+        a_suite_row = after["suites"][suite_id]
         b_checks = b_suite_row["checks"]
         a_checks = a_suite_row["checks"]
         if len(a_checks) != len(b_checks):
@@ -468,7 +458,7 @@ def verify_repair(repair_path, before_path, after_path=None):
             missing_data = True
         suite_mappings = {fc: m for (ms, fc), m in valid_mappings.items() if ms == suite_id}
         active_mappings = {}
-        for fc, mapping in suite_mappings.items():
+        for fc, mapping in sorted(suite_mappings.items()):
             if fc in a_checks:
                 reasons.add("invalid_case_mapping")
                 global_reasons.add("invalid_case_mapping")
@@ -482,6 +472,13 @@ def verify_repair(repair_path, before_path, after_path=None):
                 })
             else:
                 active_mappings[fc] = mapping
+                if mapping["to_case"] in a_checks:
+                    applied_mappings.append({
+                        "suite": suite_id,
+                        "from_case": fc,
+                        "to_case": mapping["to_case"],
+                        "reason": mapping["reason"],
+                    })
         expected_after_cases = (
             (set(b_checks.keys()) - set(active_mappings.keys()))
             | {m["to_case"] for m in active_mappings.values()}
@@ -750,14 +747,20 @@ def verify_repair(repair_path, before_path, after_path=None):
         "reasons": sorted(reasons),
         "findings": finding_rows,
         "unbound_failing_cases": [{"suite": s, "case": c} for s, c in unbound_failing],
+        "applied_mappings": applied_mappings,
         "mapping_issues": mapping_issues,
         "regressions": {"cases": regression_cases, "suites": regression_suites},
         "route_evidence": route_evidence,
     }
 
 
+class _SanitizedParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid evidence: invalid command-line arguments\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _SanitizedParser(description=__doc__)
     parser.add_argument("repair", type=Path, help="repair binding JSON")
     parser.add_argument("before", type=Path, help="failing receipt JSON")
     parser.add_argument("after", nargs="?", type=Path, default=None,
