@@ -174,6 +174,14 @@ class OwnershipTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-m", "integrations.github.failure_ownership.ownership",
                                *args], cwd=ROOT, capture_output=True, text=True)
 
+    def test_cli_omitted_registry_preserves_failures_as_unknown(self):
+        result = self.cli(HERE / "jobs.json")
+        self.assertEqual(result.returncode, 0)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["coverage"], "partial")
+        self.assertEqual(report["ownership_gaps"], ["missing_registry"])
+        self.assertEqual([job["reason"] for job in shared(report)], ["missing_registry"] * 7)
+
     def test_cli_redaction_and_read_only_inputs(self):
         jobs = self.home / "jobs.json"
         owners = self.home / "owners.json"

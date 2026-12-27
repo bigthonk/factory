@@ -7,7 +7,7 @@ the synthetic replay and tests.
 ```sh
 (set -eu
 export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-trap 'rmdir "$HOME"' EXIT
+trap 'rmdir "$HOME" || echo "Temporary home retained for inspection" >&2' EXIT
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s integrations/github/failure_clusters
 python3 -m unittest discover -s integrations/github/failure_origin
@@ -35,7 +35,7 @@ test changes only the saved state to `closed` and checks all seven matches.
    against the known issue and the affected revisions. Use exactly the same
    repository and workflow. Copy the full `signature` from a trusted local
    cluster export made with `--show-signatures`. Check the project, ordered
-   suite, test, matcher, locator, expected text (possibly empty), file, line
+   suite, test, `assertion` (matcher), locator, expected text (possibly empty), file, line
    and column. Keep raw signatures private. Never take ownership rules or
    review flags from a failing job.
 3. For each signature and positive same-repository `issue` number, enumerate
