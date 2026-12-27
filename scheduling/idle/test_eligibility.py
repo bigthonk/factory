@@ -43,15 +43,16 @@ class Eligibility(unittest.TestCase):
         self.assertIs(short["exhausted"], False)
         self.assertEqual(short["first_eligible"], dict(position=36, project="demo/berry",
                                                        issue="work-24", source="backlog"))
-        self.assertEqual(short["held_by_scope"], [35])
+        self.assertEqual(short["held_by_scope"], [dict(first_position=1, rows=35)])
         self.assertEqual((short["local_checks"], short["skipped_checks"]), (2, 34))
         self.assertEqual(held["reason"], "hard_provider_block")
         self.assertIs(held["exhausted"], True)
-        self.assertEqual(held["held_by_scope"], [36])
+        self.assertEqual(held["held_by_scope"], [dict(first_position=1, rows=36)])
         self.assertEqual((held["local_checks"], held["skipped_checks"]), (1, 35))
         self.assertEqual(missing["reason"], "unknown")
         self.assertIsNone(missing["exhausted"])
         self.assertIsNone(missing["first_eligible"])
+        self.assertEqual((missing["local_checks"], missing["skipped_checks"]), (2, 34))
 
     def test_in_window_and_empty_are_distinct_and_inputs_unchanged(self):
         inputs = (self.snapshot, self.observations, self.readings)
@@ -92,7 +93,7 @@ class Eligibility(unittest.TestCase):
             self.assertEqual(rows["third"]["local_checks"], int(independent is True))
             self.assertEqual(rows["second"]["reason"], "scan_cutoff")
             self.assertEqual(rows["second"]["first_eligible"]["position"], 37)
-            self.assertEqual(rows["second"]["held_by_scope"], [35])
+            self.assertEqual(rows["second"]["held_by_scope"], [dict(first_position=1, rows=35)])
         self.capacity["pressure"]["reviewers_free"] = 0
         rows = self.report()["slots"]
         self.assertEqual(rows["second"]["reason"], "missing_independent_reviewer")
@@ -103,7 +104,7 @@ class Eligibility(unittest.TestCase):
     def test_pins_sharing_and_project_route_are_mandatory(self):
         self.slot["borrowers"] = []
         row = self.row()
-        self.assertEqual(row["held_by_scope"], [11])
+        self.assertEqual(row["held_by_scope"], [dict(first_position=1, rows=11)])
         self.assertNotIn("demo/berry", json.dumps(row))
         self.slot["borrowers"] = ["demo/berry"]
         routes = self.capacity["routes"]
@@ -117,12 +118,26 @@ class Eligibility(unittest.TestCase):
         self.assertEqual(self.row()["reason"], "hard_provider_block")
         self.assertEqual(self.row()["local_checks"], 0)
 
-    def test_home_first_then_borrower_and_busy_lease_not_reused(self):
+    def test_borrower_before_home_keeps_refill_order_across_cutoff(self):
+        apple = self.snapshot.bundle["projects"]["demo/apple"]
+        apple["queue"]["data"]["work-15"] = "approved"
+        apple["dispatcher"]["data"]["capacity"] = 20
+        home = replace(self.last, attempt_id="home",
+                       work=replace(self.last.work, repo="demo/apple", key="work-15"))
+        self.snapshot = replace(self.snapshot, backlog=self.snapshot.backlog + (home,))
+        for limit, reason in ((35, "scan_cutoff"), (36, "eligible_in_window")):
+            row = self.row(limit)
+            self.assertEqual(row["reason"], reason)
+            self.assertEqual(row["first_eligible"]["position"], 36)
+            self.assertEqual(row["first_eligible"]["project"], "demo/berry")
+        self.slot["borrowers"] = []
+        self.assertEqual(self.row(36)["first_eligible"]["position"], 37)
+
+    def test_busy_lease_not_reused_and_permitted_borrower_keeps_position(self):
         first = self.snapshot.resumes[0]
         self.slot.update(home="demo/berry", borrowers=["demo/apple"])
         self.readings[first.scope] = Reading(first.scope, 60, "available", True)
-        self.assertEqual(self.row()["first_eligible"]["project"], "demo/berry")
-        self.snapshot = replace(self.snapshot, backlog=())
+        self.assertEqual(self.row()["first_eligible"]["project"], "demo/apple")
         self.processes["busy"] = dict(role="checks", project=first.work.repo, issue=first.work.key)
         self.capacity["slots"]["busy"] = deepcopy(self.slot)
         result = self.report(0)
@@ -137,7 +152,8 @@ class Eligibility(unittest.TestCase):
         self.snapshot = replace(self.snapshot, resumes=resumes, backlog=())
         row = self.row()
         self.assertEqual(row["decisions"], dict(held=2, denied=1, ownership_mismatch=1))
-        self.assertEqual(row["held_by_scope"], [1, 1])
+        self.assertEqual(row["held_by_scope"], [dict(first_position=1, rows=1),
+                                               dict(first_position=4, rows=1)])
         self.assertEqual(row["local_checks"], 2)
 
     def test_dispatcher_and_pool_constraints_before_witness(self):
@@ -153,7 +169,11 @@ class Eligibility(unittest.TestCase):
         self.assertEqual(self.row()["reason"], "unknown")
         pool["remaining"] = 8
         self.capacity["pressure"]["build_slots"] = 0
-        self.assertEqual(self.row()["reason"], "global_cap")
+        stop = self.row()
+        self.assertEqual(stop["reason"], "global_cap")
+        self.assertEqual((stop["local_checks"], stop["skipped_checks"]), (0, 0))
+        self.assertEqual(stop["held_by_scope"], [])
+        self.assertEqual(stop["decisions"], {})
         self.capacity["pressure"]["build_slots"] = 1
         self.capacity["routes"]["demo/berry"]["turns"] = 2
         self.assertEqual(self.row()["reason"], "unknown")

@@ -254,9 +254,10 @@ assert report["slots"]["second"]["first_eligible"]["position"] == 36
 
 ### Read one vacancy at a time
 
-Home has first refusal across the full snapshot. Only if home has no fit
-and no uncertainty can a permitted borrower qualify. Within each group the
-original refill order applies. Busy issues are excluded. Each probe starts
+Stall's inventory preview gives home first refusal. To explain a refill
+cutoff, the diagnostic keeps refill's original order across the home
+project and explicitly permitted borrowers. An earlier eligible borrower
+stays ahead of a later home candidate. Busy issues are excluded. Each probe starts
 with a fresh gate and one slot, so several probes can identify the same work.
 These are alternatives. Do not add their counts or use them as assignments.
 
@@ -277,10 +278,12 @@ These are alternatives. Do not add their counts or use them as assignments.
   Inspect `stall_gaps` and `refill_gaps`. Null slots mean the roster is
   unavailable. An empty slot map means there were no vacancies.
 
-`held_by_scope` lists group sizes in first-seen order. The key is account,
+`held_by_scope` lists each group's first row position and size in first-seen
+order without exposing account labels. The key is account,
 provider, role and window, shared across authorized projects. Only reuse
 of a confirmed hold saves a local lookup. Counts cover the entire probe,
-including lookahead. There are zero model calls and no measured spend or
+including lookahead. Slot-level stops have empty groups and decisions
+and zero checks. There are zero model calls and no measured spend or
 time savings. The caller must verify completeness, role bindings and
 freshness. Hidden commitments, concurrent changes and prior cached holds
 cannot be inferred.

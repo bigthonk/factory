@@ -62,65 +62,55 @@ def _probe(snapshot, minute, readings, limit, slot, role, capacity, busy):
     if not routes:
         return dict(reason="hard_provider_block", exhausted=None)
 
-    # Retain raw positions, including rows for other providers and roles.
-    # Give home first refusal, then consider permitted borrowers in order.
-    home = slot["home"]
+    # Project onto this slot without reordering refill's candidates. All
+    # rows still count toward the original prefix, including other roles.
+    projects = {slot["home"], *slot["borrowers"]}
     positions = {}
-    counts, holds = Counter(), Counter()
-    gate = Gate()
-    checks = skipped = 0
-    witness = None
+    resumes, backlog, incompatible = [], [], []
+    conflict = False
     candidates = snapshot.resumes + snapshot.backlog
-    for projects in ({home}, set(slot["borrowers"])):
-        if not projects:
+    for index, claim in enumerate(candidates, 1):
+        work = claim.work
+        if work.repo not in projects or work.kind != role or work.identity in busy:
             continue
-        resumes, backlog, incompatible = [], [], []
-        conflict = False
-        for index, claim in enumerate(candidates, 1):
-            work = claim.work
-            if work.repo not in projects or work.kind != role or work.identity in busy:
-                continue
-            if work.provider != slot["provider"] or work.repo not in routes:
-                incompatible.append(index)
-                continue
-            offer = claim.offer
-            if (claim.pause() is None
-                    and (offer.unit != "turns" or offer.amount != routes[work.repo])):
-                # Conflicting observations cannot establish either outcome.
-                conflict = True
-                break
-            positions[claim.attempt_id] = index
-            (resumes if index <= len(snapshot.resumes) else backlog).append(claim)
-        if not resumes and not backlog and not conflict and not incompatible:
+        if work.provider != slot["provider"] or work.repo not in routes:
+            incompatible.append(index)
             continue
-
-        # Replay just one vacancy. Refill keeps its lease, proposal, budget,
-        # independence and gate checks. No other slot can consume this one.
-        probe = replace(snapshot, resumes=tuple(resumes), backlog=tuple(backlog),
-                        build_slots=int(role == "build"), review_slots=int(role == "review"))
-        result = refill(probe, minute, readings.get, gate=gate)
-        checks += result["checks"]
-        skipped += result["skipped_checks"]
-        for decision in result["decisions"]:
-            index = positions[decision["attempt"]]
-            why = decision["reason"]
-            counts[why] += 1
-            if why == "held":
-                holds[candidates[index - 1].scope] += 1
-            elif why == "eligible":
-                witness = dict(position=index, project=decision["repo"],
-                               issue=decision["issue"], source=decision["source"])
-        for index in incompatible:
-            if not witness or index < witness["position"]:
-                counts["incompatible_provider"] += 1
-        if conflict and not witness:
-            counts["unknown"] += 1
-        if witness or counts["unknown"]:
+        offer = claim.offer
+        if (claim.pause() is None
+                and (offer.unit != "turns" or offer.amount != routes[work.repo])):
+            # A conflicting observation makes the order uncertain from here.
+            conflict = True
             break
+        positions[claim.attempt_id] = index
+        (resumes if index <= len(snapshot.resumes) else backlog).append(claim)
+
+    # Refill keeps its lease, proposal, budget, independence and gate checks.
+    probe = replace(snapshot, resumes=tuple(resumes), backlog=tuple(backlog),
+                    build_slots=int(role == "build"), review_slots=int(role == "review"))
+    result = refill(probe, minute, readings.get, gate=Gate())
+    counts, holds = Counter(), {}
+    witness = None
+    for decision in result["decisions"]:
+        index = positions[decision["attempt"]]
+        why = decision["reason"]
+        counts[why] += 1
+        if why == "held":
+            scope = candidates[index - 1].scope
+            group = holds.setdefault(scope, dict(first_position=index, rows=0))
+            group["rows"] += 1
+        elif why == "eligible":
+            witness = dict(position=index, project=decision["repo"],
+                           issue=decision["issue"], source=decision["source"])
+    for index in incompatible:
+        if not witness or index < witness["position"]:
+            counts["incompatible_provider"] += 1
+    if conflict and not witness:
+        counts["unknown"] += 1
 
     return dict(_outcome(counts, witness, limit),
                 decisions=dict(counts), held_by_scope=list(holds.values()),
-                local_checks=checks, skipped_checks=skipped)
+                local_checks=result["checks"], skipped_checks=result["skipped_checks"])
 
 
 def diagnose(snapshot, observations, minute, readings, *, limit, roles):
@@ -152,12 +142,12 @@ def diagnose(snapshot, observations, minute, readings, *, limit, roles):
             reason = "unknown"
         else:
             reason = _stop(row, role, snapshot)
-        detail = dict(reason=reason, exhausted=None)
+        detail = dict(reason=reason, exhausted=None, first_eligible=None,
+                      decisions={}, held_by_scope=[], local_checks=0, skipped_checks=0)
         if not reason:
             capacity = observations["capacity"]["data"]
-            detail = _probe(snapshot, minute, readings if readings is not None else {},
-                            limit, capacity["slots"][name], role, capacity, busy)
-        detail.setdefault("first_eligible", None)
+            detail.update(_probe(snapshot, minute, readings if readings is not None else {},
+                                 limit, capacity["slots"][name], role, capacity, busy))
         report["slots"][name] = dict(role=role, provider=row["provider"],
                                      stall_reason=row.get("reason"), **detail)
     return report
