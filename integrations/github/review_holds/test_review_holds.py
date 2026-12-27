@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from integrations.github import outcomes as github_outcomes
 from integrations.github.review_holds.gh_reader import GhFetchError, fetch_live_queue
@@ -79,6 +79,19 @@ class ReplayVerificationTests(unittest.TestCase):
 
 
 class AccessBoundaryAndRedactionTests(unittest.TestCase):
+    def test_withheld_source_cannot_be_a_complete_negative(self) -> None:
+        cases = [
+            _base_pr(body_authorized=False, body="Do not merge. HIDDEN"),
+            _base_pr(author_association="CONTRIBUTOR", body="Do not merge. HIDDEN"),
+            _base_pr(comments=[{"author_association": "NONE", "body": "Blocker: HIDDEN"}]),
+        ]
+        for pr in cases:
+            report = scan_export(_base_export([pr]), allowed_associations=["OWNER"], include_quotes=True)
+            self.assertNotIn("HIDDEN", json.dumps(report))
+            self.assertIsNone(report["incomplete"][0]["has_explicit_hold"])
+        for pr in cases[1:]:
+            self.assertTrue(scan_export(_base_export([pr]))["current_holds"])
+
     def test_nested_boundary_precedes_diagnostics_even_for_later_entries(self) -> None:
         for key in ("comments", "reviews", "review_comments"):
             with self.subTest(key=key):
@@ -214,6 +227,42 @@ class AccessBoundaryAndRedactionTests(unittest.TestCase):
 
 
 class ParserAndQueueSemanticsTests(unittest.TestCase):
+    def test_negation_and_earlier_attempt_in_same_paragraph(self) -> None:
+        for body in [
+            "This is not a review hold.",
+            "Not an explicit hold.",
+            "The first attempt ended before returning a verdict.\nRound 2 returned **CLEAN**.",
+            "The first attempt ended before returning a verdict. Round 2 returned CLEAN.",
+            "## Review\n\n| Round | Blockers | Status |\n| --- | --- | --- |\n| 5 | 1 | Fixed |",
+        ]:
+            with self.subTest(body=body):
+                pr = scan_export(_base_export([_base_pr(body=body)]))["no_explicit_hold"][0]
+                self.assertEqual(pr["clearance"], "not_inferred")
+
+    def test_unclosed_fence_is_incomplete_and_not_parsed_as_prose(self) -> None:
+        report = scan_export(_base_export([_base_pr(body="~~~\nExample\nDo not merge.")]))
+        self.assertIn("unclosed_fence", report["incomplete"][0]["missing_sources"])
+        self.assertFalse(report["current_holds"])
+
+    def test_alphabetic_hex_head(self) -> None:
+        body = "Not ready to merge. 1 blocker open at deadbee."
+        pr = scan_export(_base_export([_base_pr(body=body)]))["outdated_holds"][0]
+        self.assertEqual(pr["cited_head"], "deadbee")
+
+    def test_later_approval_only_supersedes_matching_review_state(self) -> None:
+        request = {"state": "CHANGES_REQUESTED", "commit_id": "a1b2c3d", "reviewer_key": 4,
+                   "submitted_at": "2026-01-15T10:00:00Z", "body": ""}
+        approval = dict(request, state="APPROVED", submitted_at="2026-01-15T11:00:00Z")
+        for change in [{"reviewer_key": 5}, {"commit_id": "123abcd"}, {"authorized": False},
+                       {"submitted_at": None}, {"submitted_at": request["submitted_at"]}]:
+            reviews = [request, dict(approval, **change)]
+            self.assertTrue(scan_export(_base_export([_base_pr(reviews=reviews)]))["current_holds"])
+        report = scan_export(_base_export([_base_pr(reviews=[approval, request])]))
+        self.assertEqual(report["no_explicit_hold"][0]["clearance"], "not_inferred")
+        request["body"] = "Do not merge."
+        report = scan_export(_base_export([_base_pr(reviews=[request, approval])]))
+        self.assertEqual(report["current_holds"][0]["hold_kinds"], ["explicit_not_ready"])
+
     def test_missing_fields_prevent_negative_observation(self) -> None:
         for fields, expected in [
             ({"state": None}, "state"),
@@ -256,6 +305,25 @@ class ParserAndQueueSemanticsTests(unittest.TestCase):
         pr = scan_export(_base_export([_base_pr(body=body)]))["current_holds"][0]
         self.assertEqual(pr["unresolved_counts"]["blocker"], 1)
         self.assertEqual(pr["outdated_holds"][0]["unresolved_counts"]["blocker"], 4)
+
+    def test_same_paragraph_revision_counts_in_bodies_and_comments(self) -> None:
+        body = "Round 4 left 4 blockers open at 123abcd. Round 5 left 1 blocker open at a1b2c3d."
+        for fields in [
+            {"body": body},
+            {"comments": [{"body": body}]},
+            {"review_comments": [{"commit_id": "a1b2c3d", "body": body}]},
+            {"reviews": [{"commit_id": "a1b2c3d", "state": "CHANGES_REQUESTED", "body": body}]},
+        ]:
+            with self.subTest(source=list(fields)):
+                pr = scan_export(_base_export([_base_pr(**fields)]))["current_holds"][0]
+                self.assertEqual(pr["unresolved_counts"]["blocker"], 1)
+                self.assertEqual(pr["outdated_holds"][0]["unresolved_counts"]["blocker"], 4)
+
+    def test_review_table_with_standalone_revision(self) -> None:
+        body = "## Review\n\nReview on 123abcd\n\n| Finding | Status |\n| --- | --- |\n| B1 | Open |"
+        pr = scan_export(_base_export([_base_pr(body=body)]))["outdated_holds"][0]
+        self.assertEqual(pr["cited_head"], "123abcd")
+        self.assertEqual(pr["open_finding_ids"], ["B1"])
 
     def test_changes_requested_commit_preserved_against_conflicting_prose(self) -> None:
         review = {"state": "CHANGES_REQUESTED", "commit_id": "a1b2c3d",
@@ -572,6 +640,33 @@ class OutcomesIntegrationTests(unittest.TestCase):
 
 
 class GhReaderTests(unittest.TestCase):
+    def test_default_live_sources_and_review_supersession(self) -> None:
+        from integrations.github.review_holds.__main__ import build_parser
+
+        options = build_parser().parse_args(["gh", "--repo", "example/repo", "--access-boundary", "sample"])
+        self.assertIsNone(options.allowed_associations)
+
+        def runner(cmd: Sequence[str], timeout: int) -> Tuple[int, str, str]:
+            endpoint = cmd[-1]
+            if "state=open" in endpoint:
+                data = [{"number": 10, "state": "open", "head": {"sha": "a1b2c3d"}, "mergeable": True,
+                         "author_association": "CONTRIBUTOR", "body": "Do not merge."}]
+            elif "reviews?" in endpoint:
+                request = {"state": "CHANGES_REQUESTED", "commit_id": "a1b2c3d", "user": {"id": 55555},
+                           "submitted_at": "2026-01-15T10:00:00Z", "body": "", "author_association": "MEMBER"}
+                data = [request, dict(request, state="APPROVED", submitted_at="2026-01-15T10:01:00Z")]
+            elif "/pulls/10/comments?" in endpoint:
+                data = [{"author_association": "NONE", "body": "Blocker: check the sample."}]
+            else:
+                data = []
+            return 0, json.dumps(data), ""
+
+        export = fetch_live_queue(options.repo, access_boundary=options.access_boundary, runner=runner)
+        self.assertNotIn("55555", json.dumps(export))
+        report = scan_export(export)
+        self.assertNotIn("reviewer_key", json.dumps(report))
+        self.assertEqual(report["current_holds"][0]["hold_kinds"], ["explicit_not_ready", "unresolved_findings"])
+
     def test_live_head_movement_cannot_be_masked_by_outcomes(self) -> None:
         def runner(cmd: Sequence[str], timeout: int) -> Tuple[int, str, str]:
             if "state=open" in cmd[-1]:
@@ -663,7 +758,7 @@ class GhReaderTests(unittest.TestCase):
 
 
 class CliIsolatedHomeTests(unittest.TestCase):
-    def _run_cli(self, args: List[str], *, env_home: str, stdin_text: str | None = None) -> subprocess.CompletedProcess:
+    def _run_cli(self, args: List[str], *, env_home: str, stdin_text: Optional[str] = None) -> subprocess.CompletedProcess:
         env = dict(os.environ)
         env["HOME"] = env_home
         env["PYTHONNOUSERSITE"] = "1"
@@ -755,6 +850,8 @@ class CliIsolatedHomeTests(unittest.TestCase):
             res_fifo = self._run_cli(["scan", str(inp), "--out", str(fifo)], env_home=home)
             self.assertEqual(res_fifo.returncode, 2)
             self.assertTrue(stat.S_ISFIFO(os.lstat(fifo).st_mode))
+            with self.assertRaises(SchemaError):
+                load_json_file(fifo)
 
     def test_cli_boundary_mismatch_exits_2_without_stdout(self) -> None:
         with tempfile.TemporaryDirectory() as home:

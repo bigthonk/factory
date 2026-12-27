@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
@@ -107,7 +108,7 @@ _NOT_READY_RE = re.compile(
     re.I,
 )
 _NEGATED_HOLD_RE = re.compile(
-    r"\b(?:no|zero|without|not\s+on)\s+(?:merge\s+hold|review\s+hold|explicit\s+hold|holds?)\b",
+    r"\b(?:no|zero|without|not(?:\s+on)?)\s+(?:an?\s+)?(?:merge\s+hold|review\s+hold|explicit\s+hold|holds?)\b",
     re.I,
 )
 
@@ -320,6 +321,8 @@ def load_json_strict(text: str) -> Any:
 def load_json_file(path: Path) -> Any:
     """Read and strictly parse a UTF-8 JSON file."""
     try:
+        if not Path(path).is_file():
+            raise SchemaError("expected a regular JSON input file")
         raw = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise SchemaError("unable to read JSON input file") from exc
@@ -399,7 +402,7 @@ def _slugify_heading(title: str) -> str:
     return plain.replace(" ", "-")
 
 
-def _strip_fenced_and_comments(text: str) -> str:
+def _strip_fenced_and_comments(text: str) -> Tuple[str, bool]:
     """Replace HTML comments and fenced code blocks with blank lines."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     normalized = _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), normalized)
@@ -429,7 +432,7 @@ def _strip_fenced_and_comments(text: str) -> str:
                 fence_char = ""
                 fence_len = 0
             out.append("")
-    return "\n".join(out)
+    return "\n".join(out), in_fence
 
 
 def _split_sections(cleaned_text: str) -> List[Dict[str, Any]]:
@@ -592,8 +595,6 @@ def _extract_cited_heads_from_text(text: str) -> List[str]:
             sha = m.group(1).lower()
             if sha in excluded:
                 continue
-            if sha.isalpha() and len(sha) < 40 and ("`" + sha + "`") not in text.lower():
-                continue
             matched = False
             for i, existing in enumerate(found):
                 if _shas_match(sha, existing):
@@ -681,7 +682,6 @@ def _make_evidence_link(
 
 def _analyze_round_table(
     table: Dict[str, Any],
-    section_has_later_clean: bool,
 ) -> Optional[Dict[str, Any]]:
     headers = [_clean_md_inline(h).lower() for h in table["headers"]]
     round_idx = next((i for i, h in enumerate(headers) if "round" in h or "attempt" in h), None)
@@ -766,9 +766,7 @@ def _analyze_round_table(
         if "adjudication" in notes_plain:
             hold_kinds.add("awaiting_adjudication")
     elif nonzero_final:
-        if notes_clean_or_fixed and section_has_later_clean:
-            historical_fixed = True
-        elif not notes_clean_or_fixed:
+        if not notes_clean_or_fixed:
             is_hold = True
             hold_kinds.add("unresolved_findings")
         else:
@@ -923,10 +921,11 @@ def _paragraph_hold_signals(
     if _ADJUDICATION_RE.search(paragraph):
         kinds.add("awaiting_adjudication")
 
-    if is_review_context and _MISSING_VERDICT_RE.search(paragraph):
+    missing = _MISSING_VERDICT_RE.search(paragraph)
+    if is_review_context and missing:
         is_earlier_only = (
             bool(_EARLIER_ATTEMPT_RE.search(paragraph))
-            and has_later_clean_round
+            and (has_later_clean_round or bool(_CLEAN_ROUND_RE.search(paragraph, missing.end())))
             and "review_limit_reached" not in kinds
             and "awaiting_adjudication" not in kinds
             and "explicit_not_ready" not in kinds
@@ -1099,14 +1098,20 @@ def _build_body_hold_from_observations(
     }
 
 
-def _analyze_pr_body(
+def _analyze_markdown(
     pr_number: int,
     body: str,
     pr_url: Optional[str],
     include_quotes: bool,
+    missing_sources: List[str],
+    *,
+    comment_locator: Optional[str] = None,
+    changes_requested: bool = False,
 ) -> Tuple[List[Dict[str, Any]], bool, bool]:
     """Return (holds, historical_fixed_observed, malformed_numeric_observed)."""
-    cleaned = _strip_fenced_and_comments(body)
+    cleaned, unclosed_fence = _strip_fenced_and_comments(body)
+    if unclosed_fence:
+        missing_sources.append("unclosed_fence")
     sections = _split_sections(cleaned)
 
     observations: List[Dict[str, Any]] = []
@@ -1114,10 +1119,13 @@ def _analyze_pr_body(
     malformed_numeric = False
 
     for sec in sections:
-        sec_text = "\n".join(sec["lines"])
+        is_comment = comment_locator is not None
+        is_review = sec["is_review"] or is_comment
         tables, paragraphs = _extract_tables_and_paragraphs(sec["lines"])
-        section_has_clean = bool(_CLEAN_ROUND_RE.search(sec_text))
-        locator, sec_url, sec_name = _section_evidence_fields(pr_number, sec, pr_url, include_quotes)
+        if comment_locator is None:
+            locator, sec_url, sec_name = _section_evidence_fields(pr_number, sec, pr_url, include_quotes)
+        else:
+            locator, sec_url, sec_name = comment_locator, pr_url, None
 
         def make_link(excerpt_text: str) -> Dict[str, Any]:
             return _make_evidence_link(
@@ -1133,11 +1141,11 @@ def _analyze_pr_body(
         if sec["title"]:
             h_kinds, h_counts, h_shas = _paragraph_hold_signals(
                 sec["title"],
-                allow_inline_tags=False,
+                allow_inline_tags=is_comment,
                 is_review_context=True,
                 has_later_clean_round=False,
             )
-            if sec["is_review"] or h_kinds:
+            if is_review or h_kinds:
                 for sha in _extract_cited_heads_from_text(sec["title"]):
                     _add_unique_sha(heading_shas, sha)
             for sha in h_shas:
@@ -1159,13 +1167,21 @@ def _analyze_pr_body(
             observations and observations[-1]["evidence_link"]["locator"] == locator
         )
 
-        for idx, para in enumerate(paragraphs):
-            later_clean = any(_CLEAN_ROUND_RE.search(p) for p in paragraphs[idx + 1 :])
+        # Keep each revision's counts with its own sentence. A single-citation
+        # paragraph may still span multiple lines of a common review summary.
+        parts: List[str] = []
+        for para in paragraphs:
+            if len(_extract_cited_heads_from_text(para)) > 1:
+                parts.extend(re.split(r"(?<=[.!?])\s+|\n+", para))
+            else:
+                parts.append(para)
+        last_clean = max((i for i, p in enumerate(parts) if _CLEAN_ROUND_RE.search(p)), default=-1)
+        for idx, para in enumerate(parts):
             p_kinds, p_counts, p_shas = _paragraph_hold_signals(
                 para,
-                allow_inline_tags=False,
-                is_review_context=sec["is_review"] or sec["level"] == 0,
-                has_later_clean_round=later_clean,
+                allow_inline_tags=is_comment,
+                is_review_context=is_review or sec["level"] == 0,
+                has_later_clean_round=idx < last_clean,
             )
             if p_kinds:
                 section_has_hold = True
@@ -1184,10 +1200,16 @@ def _analyze_pr_body(
                     }
                 )
 
+        table_heads = list(heading_shas)
+        if tables and is_review and not table_heads:
+            for para in paragraphs:
+                if re.fullmatch(r"(?:review|round\s+[0-9]+|findings?)\s+(?:at|on|for)\s+\S+[:.]?", para, re.I):
+                    for sha in _extract_cited_heads_from_text(para):
+                        _add_unique_sha(table_heads, sha)
         for table in tables:
-            if not sec["is_review"]:
+            if not is_review:
                 continue
-            round_res = _analyze_round_table(table, section_has_later_clean=section_has_clean)
+            round_res = _analyze_round_table(table)
             if round_res is not None:
                 if round_res["historical_fixed"]:
                     historical_fixed = True
@@ -1196,8 +1218,8 @@ def _analyze_pr_body(
                 if round_res["is_hold"]:
                     section_has_hold = True
                     obs_shas = list(round_res["cited_heads"])
-                    if not obs_shas and heading_shas:
-                        obs_shas = list(heading_shas)
+                    if not obs_shas and table_heads:
+                        obs_shas = list(table_heads)
                     observations.append(
                         {
                             "obs_kind": "round_table",
@@ -1211,12 +1233,12 @@ def _analyze_pr_body(
                     )
                 continue
 
-            findings_res = _analyze_findings_table(table, is_review_section=sec["is_review"])
+            findings_res = _analyze_findings_table(table, is_review_section=is_review)
             if findings_res is not None:
                 if findings_res["historical_fixed"]:
                     historical_fixed = True
                 if findings_res["has_blocking_open"] or (
-                    findings_res["has_any_open"] and (section_has_hold or bool(observations))
+                    findings_res["has_any_open"] and (changes_requested or section_has_hold or bool(observations))
                 ):
                     section_has_hold = True
                     f_kinds: Set[str] = set()
@@ -1228,7 +1250,7 @@ def _analyze_pr_body(
                             "hold_kinds": f_kinds,
                             "counts": findings_res["counts"],
                             "open_ids": findings_res["open_ids"],
-                            "cited_heads": list(heading_shas),
+                            "cited_heads": list(table_heads),
                             "missing_verdict": False,
                             "evidence_link": make_link(findings_res["excerpt"]),
                         }
@@ -1278,12 +1300,40 @@ def _analyze_pr_body(
     return holds, historical_fixed, malformed_numeric
 
 
+def _superseded_requests(reviews: List[Dict[str, Any]]) -> Set[int]:
+    """Match later authorized approvals by the same reviewer on the same commit."""
+    approvals: Dict[Tuple[Any, str], datetime] = {}
+    requests = []
+    for index, item in enumerate(reviews):
+        reviewer = item.get("reviewer_key")
+        commit = item.get("commit_id")
+        timestamp = item.get("submitted_at")
+        if type(reviewer) not in (str, int) or not reviewer or not str(reviewer).strip():
+            continue
+        if not isinstance(commit, str) or not _SHA_RE.fullmatch(commit) or not isinstance(timestamp, str):
+            continue
+        try:
+            submitted = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if submitted.tzinfo is None:
+            continue
+        key = (reviewer, commit.lower())
+        state = str(item.get("state")).strip().upper()
+        if state == "APPROVED":
+            approvals[key] = max(approvals.get(key, submitted), submitted)
+        elif state == "CHANGES_REQUESTED":
+            requests.append((index, key, submitted))
+    return {i for i, key, ts in requests if key in approvals and approvals[key] > ts}
+
+
 def _analyze_comment_or_review(
     *,
     pr_number: int,
     repository: str,
     source: str,
     item: Dict[str, Any],
+    superseded: bool,
     pr_url: Optional[str],
     include_quotes: bool,
 ) -> Tuple[List[Dict[str, Any]], List[str], bool]:
@@ -1322,186 +1372,57 @@ def _analyze_comment_or_review(
         "%s commit SHA" % source,
     )
 
-    cleaned = _strip_fenced_and_comments(body)
-    tables, paragraphs = _extract_tables_and_paragraphs(cleaned.split("\n"))
-    section_has_clean = bool(_CLEAN_ROUND_RE.search(cleaned))
-
-    prose_kinds: Set[str] = set()
-    findings_tables: List[Dict[str, Any]] = []
-    other_counts: List[Dict[str, Optional[int]]] = []
-    prose_cited_heads: List[str] = []
-    missing_verdict = False
-    malformed_numeric = False
-    excerpt = ""
-
-    for idx, para in enumerate(paragraphs):
-        later_clean = any(_CLEAN_ROUND_RE.search(p) for p in paragraphs[idx + 1 :])
-        p_kinds, p_counts, p_shas = _paragraph_hold_signals(
-            para,
-            allow_inline_tags=(source in ("review", "review_comment", "issue_comment")),
-            is_review_context=True,
-            has_later_clean_round=later_clean,
-        )
-        if p_kinds:
-            prose_kinds.update(p_kinds)
-            if "missing_verdict" in p_kinds:
-                missing_verdict = True
-            if any(v is not None for v in p_counts.values()):
-                other_counts.append(p_counts)
-            for sha in p_shas:
-                _add_unique_sha(prose_cited_heads, sha)
-            if not excerpt:
-                excerpt = para
-
-    for table in tables:
-        round_res = _analyze_round_table(table, section_has_later_clean=section_has_clean)
-        if round_res is not None:
-            if round_res["malformed_numeric"]:
-                malformed_numeric = True
-            if round_res["is_hold"]:
-                prose_kinds.update(round_res["hold_kinds"])
-                if round_res["missing_verdict"]:
-                    missing_verdict = True
-                if any(v is not None for v in round_res["counts"].values()):
-                    other_counts.append(round_res["counts"])
-                for sha in round_res["cited_heads"]:
-                    _add_unique_sha(prose_cited_heads, sha)
-                if not excerpt:
-                    excerpt = round_res["excerpt"]
-            continue
-        findings_res = _analyze_findings_table(table, is_review_section=True)
-        if findings_res is not None and (
-            findings_res["has_blocking_open"]
-            or (findings_res["has_any_open"] and (prose_kinds or review_state == "CHANGES_REQUESTED"))
-        ):
-            if findings_res["has_blocking_open"]:
-                prose_kinds.add("unresolved_findings")
-            findings_tables.append(findings_res)
-            if not excerpt:
-                excerpt = findings_res["excerpt"]
-
-    is_changes_requested = review_state == "CHANGES_REQUESTED"
-    if not is_changes_requested and not prose_kinds:
-        return [], item_missing, malformed_numeric
-
-    count_candidates: List[Dict[str, Optional[int]]] = []
-    open_finding_ids: List[str] = []
-    if findings_tables:
-        ft_counts, open_finding_ids = _combine_findings_tables(findings_tables)
-        if any(v is not None for v in ft_counts.values()):
-            count_candidates.append(ft_counts)
-    count_candidates.extend(other_counts)
-
-    counts, count_conflict = _merge_counts(count_candidates)
-    if not count_candidates:
-        counts = {"blocker": None, "should_fix": None, "nit": None}
-
-    item_url = (
-        _safe_github_url(
-            item.get("url") or item.get("html_url"),
-            repository=repository,
-            pr_number=pr_number,
-            allow_comment_fragment=True,
-        )
-        or pr_url
-    )
+    item_url = _safe_github_url(
+        item.get("url") or item.get("html_url"),
+        repository=repository,
+        pr_number=pr_number,
+    ) or pr_url
     id_part = str(item_id) if re.fullmatch(r"[0-9]{1,20}", str(item_id)) else "unnumbered"
     locator = "pr#%d:%s:%s" % (pr_number, source, id_part)
-    evidence_links = [
-        _make_evidence_link(
-            source=source,
-            locator=locator,
-            url=item_url,
-            section=None,
-            excerpt_text=excerpt or "CHANGES_REQUESTED review",
-            include_quotes=include_quotes,
-        )
-    ]
-
-    # Never let untrusted prose citations override a structured GitHub CHANGES_REQUESTED review commit.
-    if is_changes_requested:
-        prose_differs = bool(prose_cited_heads) and (
-            meta_sha is None
-            or any(not _shas_match(sha, meta_sha) for sha in prose_cited_heads)
-        )
-        if prose_differs:
-            holds: List[Dict[str, Any]] = [
-                {
-                    "source": source,
-                    "trust_level": "github_review_state",
-                    "hold_kinds": ["changes_requested_review"],
-                    "cited_heads": [meta_sha] if meta_sha is not None else [],
-                    "unresolved_counts": {"blocker": None, "should_fix": None, "nit": None},
-                    "count_conflict": False,
-                    "open_finding_ids": [],
-                    "missing_verdict": False,
-                    "prose_citation_conflict": True,
-                    "evidence_links": evidence_links,
-                }
-            ]
-            if prose_kinds:
-                holds.append(
-                    {
-                        "source": source,
-                        "trust_level": "untrusted_prose_evidence",
-                        "hold_kinds": sorted(prose_kinds),
-                        "cited_heads": prose_cited_heads,
-                        "unresolved_counts": counts,
-                        "count_conflict": count_conflict,
-                        "open_finding_ids": open_finding_ids,
-                        "missing_verdict": missing_verdict,
-                        "prose_citation_conflict": True,
-                        "evidence_links": evidence_links,
-                    }
-                )
-            return holds, item_missing, malformed_numeric
-
-        combined_kinds = set(prose_kinds)
-        combined_kinds.add("changes_requested_review")
-        cited = [meta_sha] if meta_sha is not None else list(prose_cited_heads)
-        return (
-            [
-                {
-                    "source": source,
-                    "trust_level": (
-                        "github_review_state_and_untrusted_prose"
-                        if prose_kinds
-                        else "github_review_state"
-                    ),
-                    "hold_kinds": sorted(combined_kinds),
-                    "cited_heads": cited,
-                    "unresolved_counts": counts,
-                    "count_conflict": count_conflict,
-                    "open_finding_ids": open_finding_ids,
-                    "missing_verdict": missing_verdict,
-                    "evidence_links": evidence_links,
-                }
-            ],
-            item_missing,
-            malformed_numeric,
-        )
-
-    cited_heads = list(prose_cited_heads)
-    if not cited_heads and meta_sha is not None:
-        cited_heads.append(meta_sha)
-
-    return (
-        [
-            {
-                "source": source,
-                "trust_level": "untrusted_prose_evidence",
-                "hold_kinds": sorted(prose_kinds),
-                "cited_heads": cited_heads,
-                "unresolved_counts": counts,
-                "count_conflict": count_conflict,
-                "open_finding_ids": open_finding_ids,
-                "missing_verdict": missing_verdict,
-                "evidence_links": evidence_links,
-            }
-        ],
-        item_missing,
-        malformed_numeric,
+    changes_requested = review_state == "CHANGES_REQUESTED" and not superseded
+    holds, _, malformed_numeric = _analyze_markdown(
+        pr_number, body, item_url, include_quotes, item_missing,
+        comment_locator=locator, changes_requested=changes_requested,
     )
+    # A structured review belongs to its commit even when prose discusses
+    # an earlier review. Keep those observations in separate revision groups.
+    state_attached = False
+    conflict = False
+    for hold in holds:
+        hold["source"] = source
+        for link in hold["evidence_links"]:
+            link["source"] = source
+        if not hold["cited_heads"] and meta_sha:
+            hold["cited_heads"] = [meta_sha]
+        if not changes_requested:
+            continue
+        if any(not meta_sha or not _shas_match(sha, meta_sha) for sha in hold["cited_heads"]):
+            conflict = True
+            continue
+        hold["trust_level"] = "github_review_state_and_untrusted_prose"
+        hold["hold_kinds"] = sorted(set(hold["hold_kinds"]) | {"changes_requested_review"})
+        hold["cited_heads"] = [meta_sha] if meta_sha else []
+        state_attached = True
+
+    if changes_requested and not state_attached:
+        holds.insert(0, {
+            "source": source,
+            "trust_level": "github_review_state",
+            "hold_kinds": ["changes_requested_review"],
+            "cited_heads": [meta_sha] if meta_sha else [],
+            "unresolved_counts": {"blocker": None, "should_fix": None, "nit": None},
+            "count_conflict": False,
+            "open_finding_ids": [],
+            "missing_verdict": False,
+            "evidence_links": [_make_evidence_link(
+                source=source, locator=locator, url=item_url, section=None,
+                excerpt_text="CHANGES_REQUESTED review", include_quotes=include_quotes,
+            )],
+        })
+    if conflict:
+        for hold in holds:
+            hold["prose_citation_conflict"] = True
+    return holds, item_missing, malformed_numeric
 
 
 def _classify_hold_freshness(
@@ -1849,6 +1770,7 @@ def scan_export(
                 "scanned_prs": 0,
                 "current_hold_prs": 0,
                 "outdated_hold_prs": 0,
+                "prs_with_outdated_evidence": 0,
                 "incomplete_prs": 0,
                 "no_explicit_hold_prs": 0,
                 "unauthorized_prs": 0,
@@ -1980,12 +1902,15 @@ def scan_export(
             body_auth = _source_auth_status(body_auth_item, assoc_set)
             if body_auth == "authorized":
                 refs = github_reader.references(pr["body"], repository)
-                body_holds, hist, bad_num = _analyze_pr_body(number, pr["body"], pr_url, include_quotes)
+                body_holds, hist, bad_num = _analyze_markdown(
+                    number, pr["body"], pr_url, include_quotes, missing_sources
+                )
                 historical_fixed_observed = historical_fixed_observed or hist
                 malformed_numeric_observed = malformed_numeric_observed or bad_num
                 raw_holds.extend(body_holds)
             elif body_auth == "unauthorized":
                 unauthorized_sources_excluded += 1
+                add_missing("body_authorization")
             else:
                 unverified_auth_sources += 1
                 add_missing("body_authorization")
@@ -2002,22 +1927,29 @@ def scan_export(
             entries = pr[field_name]
             if not isinstance(entries, list):
                 raise SchemaError("pull request %d %s must be a list or null" % (number, field_name))
+            authorized_entries = []
             for item in entries:
                 if not isinstance(item, dict):
                     raise SchemaError("pull request %d %s entry must be an object" % (number, field_name))
                 auth_state = _source_auth_status(item, assoc_set)
                 if auth_state == "unauthorized":
                     unauthorized_sources_excluded += 1
+                    add_missing("%s_authorization" % field_name)
                     continue
                 if auth_state == "unverified":
                     unverified_auth_sources += 1
                     add_missing("%s_authorization" % field_name)
                     continue
+                authorized_entries.append(item)
+
+            superseded = _superseded_requests(authorized_entries) if source_kind == "review" else set()
+            for index, item in enumerate(authorized_entries):
                 found_holds, item_missing, bad_num = _analyze_comment_or_review(
                     pr_number=number,
                     repository=repository,
                     source=source_kind,
                     item=item,
+                    superseded=index in superseded,
                     pr_url=pr_url,
                     include_quotes=include_quotes,
                 )
@@ -2196,6 +2128,7 @@ def scan_export(
             "scanned_prs": len(all_scanned),
             "current_hold_prs": len(current_holds_queue),
             "outdated_hold_prs": len(outdated_holds_queue),
+            "prs_with_outdated_evidence": sum(bool(r["outdated_holds"]) for r in all_scanned),
             "incomplete_prs": len(incomplete_queue),
             "no_explicit_hold_prs": len(no_explicit_hold_queue),
             "unauthorized_prs": len(unauthorized_prs),

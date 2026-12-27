@@ -16,7 +16,6 @@ from .scanner import AccessBoundaryError, SchemaError, _is_clean_label, _validat
 
 DEFAULT_MAX_PRS = 200
 DEFAULT_TIMEOUT_SECONDS = 30
-DEFAULT_ALLOWED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 class GhFetchError(Exception):
@@ -199,6 +198,16 @@ def fetch_live_queue(
                 for c in raw_comments
             ]
         )
+        # Use local equality keys only. Do not copy account names or IDs into the export.
+        reviewers: Dict[int, int] = {}
+
+        def reviewer_key(review: Dict[str, Any]) -> Optional[int]:
+            user = review.get("user")
+            uid = user.get("id") if isinstance(user, dict) else None
+            if type(uid) is not int or uid <= 0:
+                return None
+            return reviewers.setdefault(uid, len(reviewers) + 1)
+
         reviews = (
             None
             if raw_reviews is None
@@ -207,6 +216,8 @@ def fetch_live_queue(
                     "id": r.get("id"),
                     "url": r.get("html_url"),
                     "state": r.get("state"),
+                    "reviewer_key": reviewer_key(r),
+                    "submitted_at": r.get("submitted_at"),
                     "commit_id": r.get("commit_id"),
                     "author_association": r.get("author_association"),
                     "body": r.get("body"),

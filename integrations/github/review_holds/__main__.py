@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from .gh_reader import (
-    DEFAULT_ALLOWED_ASSOCIATIONS,
     DEFAULT_MAX_PRS,
     DEFAULT_TIMEOUT_SECONDS,
     GhFetchError,
@@ -192,8 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_gh.add_argument(
         "--allowed-associations",
-        default=",".join(DEFAULT_ALLOWED_ASSOCIATIONS),
-        help="comma-separated GitHub author associations permitted (default: OWNER,MEMBER,COLLABORATOR)",
+        help="restrict evidence to these comma-separated associations (default: all readable sources)",
     )
     p_gh.add_argument(
         "--max-prs",

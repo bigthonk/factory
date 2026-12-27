@@ -45,7 +45,7 @@ python3 -m integrations.github.review_holds scan \
   --format text
 ```
 
-This example writes the queue and exits 1 because synthetic PR #206 omits review sources. Both `scan` and `gh` exit 0 for a complete observation, 1 for incomplete observations (including partial PRs), 2 for invalid inputs or output errors, and 3 for a failed top-level live query. The `replay` command instead exits 0 when the output matches the labels, including expected gaps. No exit code grants merge permission.
+This example writes the queue and exits 1 because synthetic PR #206 omits review sources and #207 withholds a comment. Both `scan` and `gh` exit 0 for a complete observation, 1 for incomplete observations (including partial PRs), 2 for invalid inputs or output errors, and 3 for a failed top-level live query. The `replay` command exits 0 when the output matches the labels, including expected gaps. No exit code grants merge permission.
 
 Pipe JSON on stdin (`scan -`) or write atomically to a regular file with `--out <path>` (symlinks, FIFOs/special files, and input overwrites are refused).
 
@@ -72,25 +72,30 @@ When an operator explicitly chooses to query GitHub live with an authenticated `
 python3 -m integrations.github.review_holds gh \
   --repo owner/name \
   --access-boundary operator-live-queue \
-  --allowed-associations OWNER,MEMBER,COLLABORATOR \
   --format text
 ```
 
 The `gh` subcommand invokes **only** `gh api --method GET` endpoints (`/pulls`, `/pulls/<n>`, `/issues/<n>/comments`, `/pulls/<n>/reviews`, `/pulls/<n>/comments`) with `shell=False` and no write operations. If a sub-resource fails (for example HTTP 403 on inline review comments), it is recorded as `null` (missing data) rather than `[]`, and raw `gh` stderr is suppressed to avoid leaking credentials or host details.
 
+By default the live reader includes evidence readable by the selected GitHub account, including contributor PR bodies and app comments. To restrict evidence to selected associations, pass `--allowed-associations OWNER,MEMBER,COLLABORATOR`. Any excluded source makes the observation incomplete. All readable prose remains untrusted.
+
+A later authorized approval supersedes a structured change request only when the same reviewer and commit can be verified. The live adapter replaces account IDs with per-PR integers. Local exports can supply a stable per-PR `reviewer_key`, `commit_id` and timezone-aware `submitted_at` on each review. Missing or ambiguous ordering retains the request. Independent prose holds remain visible regardless of approval.
+
 ### 3. Hand off to review routing / independent adjudication
 
 - Inspect `current_holds` first: these PRs have explicit holds matching the current head, lacking a cited head (`uncited`), or missing/conflicting head metadata (`unknown_current_head`).
 - Inspect `outdated_holds` separately: the branch head moved after the hold was recorded, which means the prose hold cites an older revision — **not** that the underlying findings were resolved.
+- Each PR occupies one top-level queue. `summary.outdated_hold_prs` counts outdated-only PRs. `summary.prs_with_outdated_evidence` also includes mixed PRs such as #204, whose older evidence is under `current_holds[].outdated_holds`.
 - Inspect `incomplete` before assuming a PR has no holds: one or more authorized sources were absent.
 - Treat `no_explicit_hold` only as "no explicit hold signal appeared in the scanned authorized prose." Apply the repository's independent review policy (for example [review/route.py](../../../review/route.py)) before any operator merge decision.
 
 ## Access boundaries, redaction, and missing data
 
 - **Fail-closed access boundaries**: `authorized: true` and a valid `access_boundary` string are mandatory on every export. When `--access-boundary` is passed, mismatching export or per-PR boundaries fail closed (exit 2) before PR details are parsed or printed.
-- **Source authorization**: individual PRs or comments with `authorized: false` are excluded before prose parsing and never quoted. When `--allowed-associations` is active (the default for `gh` reads), sources outside the allowlist are excluded and sources missing `author_association` fail closed as `unverified` (`missing_sources`).
+- **Source authorization**: individual PRs or comments with `authorized: false` are excluded before prose parsing and never quoted. When `--allowed-associations` is active, excluded or unknown associations are recorded in `missing_sources`. Withheld bodies and comments prevent a complete negative result.
 - **Quoted material redacted by default**: default output sets `quoted_material_redacted: true` and emits only structured metadata (PR number, SHAs, hold codes, counts, finding IDs, and GitHub URL/locator evidence links with `quoted_excerpt: null, redacted: true`). Pass `--include-quotes` explicitly to opt into short, whitespace-collapsed, secret-scrubbed excerpts.
 - **Missing data vs. negative result**:
+  - Unclosed Markdown fences are recorded as incomplete. Fenced examples remain excluded from prose evidence. Round tables with a final `Fixed` status represent historical totals unless the status also explicitly indicates outstanding findings.
   - `pulls: []` is a known empty queue (`complete`); `pulls: null` is an incomplete queue (`status: "incomplete"`, exit 1).
   - `comments: []` / `reviews: []` / `review_comments: []` / `body: ""` are observed empty sources; `null` or omitted keys record `missing_sources` and prevent a `no_explicit_hold` classification.
   - On a `missing_verdict` hold (like PR #109) or a body-less `CHANGES_REQUESTED` review, unresolved severity counts are `null` (`?` in text output), never `0`.

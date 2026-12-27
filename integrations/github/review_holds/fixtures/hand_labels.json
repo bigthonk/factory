@@ -3,8 +3,9 @@
     "scanned_prs": 10,
     "current_hold_prs": 4,
     "outdated_hold_prs": 1,
-    "incomplete_prs": 1,
-    "no_explicit_hold_prs": 4,
+    "prs_with_outdated_evidence": 2,
+    "incomplete_prs": 2,
+    "no_explicit_hold_prs": 3,
     "missing_verdict_prs": 1
   },
   "prs": {
@@ -162,16 +163,17 @@
     },
     "207": {
       "label": "Fenced code block, HTML comment, and unauthorized comment ignored with zero leakage",
-      "queue_bucket": "no_explicit_hold",
-      "has_explicit_hold": false,
+      "queue_bucket": "incomplete",
+      "has_explicit_hold": null,
       "cited_head": null,
       "head_match": "not_applicable",
       "unresolved_counts": {"blocker": null, "should_fix": null, "nit": null},
-      "missing_verdict": false,
+      "missing_verdict": null,
       "open_finding_ids": [],
       "required_hold_kinds": [],
       "unauthorized_sources_excluded": 1,
-      "data_completeness": "complete",
+      "missing_sources": ["comments_authorization"],
+      "data_completeness": "incomplete",
       "clearance": "not_inferred",
       "closes_issues": [507]
     }
