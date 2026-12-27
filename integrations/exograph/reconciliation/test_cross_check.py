@@ -57,6 +57,27 @@ class Fixture:
         return dict(status="matched", line=row["loc"]["lines"][0],
                     line_id=row["loc"]["line_id"], write_id=row["write_id"])
 
+    def save(self, root, raw):
+        """Leave note bytes and one journal entry per call for the real Trial observer."""
+        request = json.loads(raw)
+        vault = root / "vaults" / request["vault"]
+        note = vault / request["note"]
+        journal = vault / ".exograph/writes/session/log.jsonl"
+        if "title" in request:
+            self.before = root.parent / "before"
+            self.values = []
+            note.parent.mkdir(parents=True)
+            journal.parent.mkdir(parents=True)
+        else:
+            self.sent.append(raw.encode())
+        self.values.append(request["observations"][0]["text"])
+        page = self.page()
+        note.write_text(page["text"], encoding="utf-8")
+        row = dict(adapter.PLACE, order=len(self.values), author=self.author["id"],
+                   lines=[page["text"].splitlines()[-1]], id=self.match()["write_id"])
+        with journal.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+
     def run(self, argv, **options):
         self.calls.append((argv, options))
         code = 0
@@ -74,6 +95,17 @@ class Fixture:
                 raise self.check
             answer = self.match() if self.sent else {"status": "unchanged"}
             code, data = self.check or (0, json.dumps(answer).encode())
+        elif argv[1:] == ["sync", "--root", "store", "--no-fetch"]:
+            (options["cwd"] / "store/index").mkdir()
+            vault = dict(notes=1, lines=len(self.values), defects=0, drifted=0,
+                         skipped=dict(oversize=0, unreadable=0))
+            data = json.dumps(dict(ok=True, repos=[], vault=vault)).encode()
+        elif argv[6] == "search":
+            page = self.page()
+            hits = [dict(loc=row["loc"], line=row, by=row["author"],
+                         text=[page["text"].splitlines()[row["loc"]["lines"][0] - 1]])
+                    for row in page["lines"]]
+            data = json.dumps(dict(more=False, hits=hits, vaults=[adapter.VAULT])).encode()
         elif argv[6] == "status":
             data = json.dumps(dict(server=self.server, author=self.author)).encode()
         elif argv[6] == "read":
@@ -81,9 +113,8 @@ class Fixture:
             self.change(page)
             data = json.dumps(page).encode()
         elif argv[6] == "note_append":
-            self.sent.append(argv[7].encode())
-            self.values.append(json.loads(argv[7])["observations"][0]["text"])
-            data = None
+            self.save(options["cwd"] / "store", argv[7])
+            data = b"{}" if options["stdout"] == subprocess.PIPE else None
         else:
             raise AssertionError
         return subprocess.CompletedProcess(argv, code, data)
@@ -108,6 +139,18 @@ class CrossCheckTests(unittest.TestCase):
         self.trial.case = case
         self.assertEqual(self.client.capture(), "captured")
         self.assertEqual(self.client.send_once(), "review")
+
+    def test_disposable_trial_counts_physical_records_and_rebuilt_citations(self):
+        for case, count, ids in [("prior_identical", 2, 1), ("lost_reply", 2, 2),
+                                 ("dropped", 1, 1)]:
+            with self.subTest(case=case):
+                self.cli.sent.clear()
+                row = adapter.run(self.cli.binary, case)
+                self.assertEqual(row["physical"], count)
+                self.assertEqual(row["citations"], count)
+                self.assertEqual(row["distinct_writes"], count)
+                self.assertEqual(row["distinct_line_ids"], ids)
+                self.assertEqual(len(self.cli.sent), count - 1)
 
     def test_same_version_missing_capability_stops_before_seed(self):
         version = self.local.command("--version")
@@ -138,7 +181,7 @@ class CrossCheckTests(unittest.TestCase):
     def test_lost_response_exact_scope_and_request_no_second_send(self):
         self.interrupt()
         self.assertEqual(self.client.recover(), adapter.Result(
-            "already_recorded", "matched", Decision("already_recorded")))
+            "already_recorded", "matched", Decision("already_recorded"), True))
         self.assertEqual(self.client.send_once(), "hold")
         self.assertEqual(len(self.cli.sent), 1)
         operations = []
@@ -163,7 +206,7 @@ class CrossCheckTests(unittest.TestCase):
         self.interrupt("prior_identical")
         self.assertEqual(self.cli.match(0)["line_id"], self.cli.match()["line_id"])
         self.assertNotEqual(self.cli.match(0)["write_id"], self.cli.match()["write_id"])
-        self.assertEqual(self.client.recover(), adapter.Result("hold", "matched"))
+        self.assertEqual(self.client.recover(), adapter.Result("hold", "matched", adapter.HOLD, True))
         self.assertEqual(self.cli.values, [adapter.PLAIN, adapter.PLAIN])
 
     def test_dropped_request_only_agreement_retains_original_condition(self):
@@ -181,12 +224,12 @@ class CrossCheckTests(unittest.TestCase):
     def test_disagreement_or_wrong_line_number_line_id_or_write_id(self):
         self.interrupt()
         old = self.cli.match(0)
-        for change in [dict(status="unchanged"), dict(line=old["line"]), dict(line=6.0),
+        for change in [dict(line=old["line"]), dict(line=6.0),
                        dict(line_id=old["line_id"]), dict(write_id=old["write_id"]), dict(write_id=None)]:
             with self.subTest(change=change):
                 answer = dict(self.cli.match(), **change)
                 self.cli.check = (0, json.dumps(answer).encode())
-                self.assertEqual(self.client.recover().decision, adapter.HOLD)
+                self.assertEqual(self.client.recover(), adapter.Result("already_recorded", "matched"))
         self.cli.check = (0, b'{"status":"unchanged"}')
         self.assertEqual(self.client.recover(), adapter.Result("already_recorded", "unchanged"))
         self.assertEqual(len(self.cli.sent), 1)

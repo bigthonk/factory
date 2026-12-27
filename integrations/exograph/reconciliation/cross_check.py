@@ -40,6 +40,7 @@ class Result:
     worker: str = "unavailable"
     cli: str = "unavailable"
     decision: Decision = HOLD
+    exact_match: bool = False
 
 
 def _file_id(path):
@@ -213,18 +214,19 @@ class CrossCheck:
             self._validate()
             answer = _reconcile(self.local, "check", self.request)
             self._validate()
+            exact = False
             if answer == {"status": "unchanged"}:
                 agree = (decision == Decision("retry_original", self.attempt.before.checksum)
                          and self.fresh == self.prior)
             elif answer.get("status") == "matched":
-                require(len(self.fresh) == len(self.prior) + 1
-                        and self.fresh[-1].matches(answer))
-                agree = (decision == Decision("already_recorded")
+                exact = (len(self.fresh) == len(self.prior) + 1
+                         and self.fresh[-1].matches(answer))
+                agree = (exact and decision == Decision("already_recorded")
                          and self.trial.case != "prior_identical")
             else:
                 require(answer == {"status": "unresolved"})
                 agree = False
-            return Result(worker, answer["status"], decision if agree else HOLD)
+            return Result(worker, answer["status"], decision if agree else HOLD, exact)
         except Exception:
             return Result(worker)
 
@@ -241,8 +243,8 @@ def run(binary, case):
         require(client.capture() == "captured" and client.send_once() == "review")
         result = client.recover()
         expected = {
-            "lost_reply": Result("already_recorded", "matched", Decision("already_recorded")),
-            "prior_identical": Result("hold", "matched"),
+            "lost_reply": Result("already_recorded", "matched", Decision("already_recorded"), True),
+            "prior_identical": Result("hold", "matched", HOLD, True),
             "dropped": Result("retry_original", "unchanged",
                               Decision("retry_original", client.attempt.before.checksum)),
         }

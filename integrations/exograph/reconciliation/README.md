@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-Both suites print `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+Both unittest suites print `OK`. The separate demo (`python3 -m integrations.exograph.reconciliation`) follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -67,8 +67,9 @@ python3 -m integrations.exograph.reconciliation.cross_check --binary "$BINARY"
 
 Two builds can both report 0.2.0. The trial probes `reconcile-append --help` before
 creating a note. Missing support prints a hold with zero sends and exits 1.
-Each supported case has its own temporary home, local team, SQLite journal and
-30-second subprocess budget. The trial exits 1 on an unexpected result.
+Each supported case has its own temporary home, local team and SQLite journal.
+All subprocesses in that case share one 30-second deadline. The trial exits 1
+on an unexpected result.
 
 | Case | Worker | CLI | Combined decision | Physical observations, including seed |
 | --- | --- | --- | --- | ---: |
@@ -81,6 +82,7 @@ Use [CrossCheck](cross_check.py) at the first delivery in the disposable worker 
 1. Supply the worker's synthetic `Trial` and exact approval lookup. Call `capture()` and
    stop unless it returns `captured`. Keep the same object and private home. Capture
    saves the worker's original snapshot and a private CLI baseline outside the store.
+   The adapter follows the current CLI reader's 150-byte baseline limit.
 2. Call `send_once()` once. The worker rechecks approval and the original checksum.
    The trial withholds stdout or drops the request to produce `review`.
 3. On interruption, use **only** `recover().decision`. Both the worker's detailed
