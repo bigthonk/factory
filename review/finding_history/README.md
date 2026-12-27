@@ -95,6 +95,79 @@ It never executes evidence, reads other repositories or contacts a service.
 Malformed input, conflicting IDs and ambiguous aliases exit 2 without a
 partial report. An incomplete review must still be a valid JSON record.
 
+## Compare findings across revisions
+
+From the repository root, replay the [synthetic history](fixtures/recurrence.jsonl)
+and then try the older export without requirement citations.
+
+```sh
+python3 -m review.finding_history.recurrence
+python3 -m review.finding_history.recurrence review/finding_history/events.jsonl
+python3 -m unittest discover -s review/finding_history -p test_recurrence.py
+```
+
+The first report counts four distinct findings. Three mentions of `empty`
+in `r1`–`r3`, including alias `zero`, concern the same `rows` requirement.
+The independent retest at `r4` links to the reproduction at `r1`. The
+failure at `r5` on a later revision counts as **one reopening**.
+`wide` was never resolved, `heading` was merely repeated and `columns`
+is a single report for `cols` despite exactly matching the first claim.
+The older export returns null counts and the uncited records in `unlinked`.
+
+1. For your own analysis, copy the authorized JSON Lines history used as
+   input to `review.finding_history.ledger`. See the
+   [annotated example](fixtures/recurrence.jsonl). Use one PR per issue
+   and one access boundary per file. Keep all review rounds,
+   revisions, aliases and decisions. In this local copy, add a stable
+   `"requirement":"rows"` to each finding, fix and adjudication decision.
+   Use one exact opaque label per obligation with 1–80 ASCII letters,
+   digits, underscores or hyphens.
+   Keep the label stable across revisions only if the obligation is unchanged.
+   For a test citation, map the qualified case to its requirement upstream.
+   The [citation check](../composition/README.md) can check the run itself.
+   A test name, similar prose or a passing check cannot supply this mapping.
+2. Run the module with the copy's path. Find an original observation by
+   `issue`, `history[].event` and `reported_as`. Follow `retest_of` and
+   `reopenings` to compare evidence. Revisions follow the ledger's order.
+   Exact redeliveries count once. No command in the evidence is executed.
+3. Read counts per issue, one per canonical finding and cited requirement,
+   across all ratings. These describe the supplied history only. They never
+   change a verdict, current hold, dispatch or approval.
+
+| Category | Meaning |
+| --- | --- |
+| `reopened` | After a verified closure, the ledger reopens the finding on a later revision through an independent reproduction or an applied, evidence-backed uphold. Multiple cycles retain each link and count once, even after a further fix. |
+| `resolved` | Verified closure observed without a confirmed reopening. A later quote alone cannot establish a regression. |
+| `never_resolved` | Independent reproductions on at least two revisions with no observed closure or ambiguous repair. This cannot establish what happened outside the export. |
+| `repeated` | Multiple reports without a verified closure or independent reproductions spanning revisions. |
+| `single` | One report without a verified closure. |
+| `uncertain` | Conflicting citations, unsupported decisions, an unverified repair claim, a same-revision contradiction or insufficient observations prevent classification. Inspect `uncertain_events` and `claims`. |
+
+Only a linked fix the ledger actually closed or an applied independent
+dismissal with evidence can establish closure. `ledger_closed`,
+`ledger_reopened` and `ledger_status` report the ID-only ledger results.
+A nit or out-of-scope report cannot reopen a fix. A severity increase
+that reopens the ledger without a reproduction is uncertain here.
+An unchanged quote with no evidence and no reproduction result stays
+in history with `reproducible: null`. It leaves a verified fix `resolved`
+and does not by itself set `missing_data`. Missing or inconsistent
+citations on that ID withhold classification for all its cited pairs.
+Unmatched records appear
+in `unlinked` outside counts. A failed reproduction (`false`) stays in
+history without adding a report. A failed retest differs from a null
+outcome. Neither closes a finding.
+
+Check `missing_data`, `incomplete_reviews` and `head_review_complete`
+before interpreting a zero. Counts are null without any observed list or
+when all observations lack citations. An explicit empty list can give zero.
+Partial counts describe only known pairs. Missing mandatory ledger IDs,
+invalid input, unreadable files or any nested `authorized` or
+`authenticated` flag other than true cause exit 2 without a report.
+Exit 0 means a report was produced. Authenticate the export and check
+coverage upstream. The tool cannot detect omitted events, identity reuse
+or invented evidence. Keep the output within the source permissions
+because IDs, relationships and outcomes remain visible.
+
 ## Export a held review
 
 At the five-review limit, use the original JSON Lines history from step 1
