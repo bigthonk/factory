@@ -133,14 +133,15 @@ class ReconciliationTests(unittest.TestCase):
         batch = self.data["progress"]["batch"]
         batch["empty"].pop()
         for report in [dict(status="timeout"), dict(status="unknown_snapshot", snapshot="stale"),
+                       dict(status="unknown_snapshot", snapshot="future"),
                        dict(status="lost_telemetry", worker="missing"), dict(status="duplicate_workspace")]:
             batch["missing"] = [dict(report, line=2)]
             groups = reconcile(self.data, 20)["groups"]
             self.assertEqual(groups["queued_only"]["count"], 2)
             member, = groups["ambiguous"]["members"]
             self.assertIn("unverified_worker", member["gaps"])
-            if report.get("snapshot") == "stale":
-                self.assertIn("stale_snapshot", member["gaps"])
+            if "snapshot" in report:
+                self.assertIn(report["snapshot"] + "_snapshot", member["gaps"])
             self.assertEqual(member["wait_minutes"], 8)
 
     def test_age_bounds_and_missing_times(self):

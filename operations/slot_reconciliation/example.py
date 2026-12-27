@@ -45,12 +45,14 @@ def snapshot(minute):
     pending = dict(first, issue="8", attempt_id="b")
     reused = dict(first, issue="9", attempt_id="c")
     workers = [first, pending]
-    holds = [first, other, pending, reused]
+    holds = [first, other, pending]
     if minute == 21:
+        restarted = dict(reused, generation=2)
         newcomer = dict(first, issue="10", attempt_id="d")
-        holds[-1] = dict(reused, generation=2)
-        holds.append(newcomer)
-        workers.extend([holds[-2], newcomer])
+        holds.extend([restarted, newcomer])
+        workers.extend([restarted, newcomer])
+    else:
+        holds.append(reused)
 
     def source(rows):
         return dict(observed=minute, complete=True, rows=rows)

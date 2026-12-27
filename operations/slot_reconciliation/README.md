@@ -117,8 +117,8 @@ Read `sources` and `mixed_minutes` first. Missing, partial, future or stale
 sources (over three minutes old), differing minutes or an earlier batch
 make `inventory_complete` false. A cached batch cannot recheck heartbeat
 freshness. All observed attempts then remain ambiguous and `unique_attempts`
-is null. Zero observed entries alone cannot establish an empty pool.
-Complete inventory counts can still include ambiguous owners.
+is null even when no entries were observed. A complete empty inventory
+reports zero unique attempts. Complete counts can include ambiguous owners.
 
 The command trusts producer authorization, canonical identities, line
 bindings, original timestamps and coverage. The batch itself is sampled
