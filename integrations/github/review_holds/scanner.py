@@ -75,7 +75,6 @@ _WORD_NUMBERS: Dict[str, int] = {
 _NUM_TOKEN = r"(?:[0-9]{1,4}|" + "|".join(_WORD_NUMBERS.keys()) + r")"
 _POS_NUM_TOKEN = r"(?:[1-9][0-9]{0,3}|" + "|".join(k for k, v in _WORD_NUMBERS.items() if v > 0) + r")"
 
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$")
 _TABLE_SEP_CELL_RE = re.compile(r"^:?-{3,}:?$")
 
@@ -402,16 +401,37 @@ def _slugify_heading(title: str) -> str:
     return plain.replace(" ", "-")
 
 
-def _strip_fenced_and_comments(text: str) -> Tuple[str, bool]:
-    """Replace HTML comments and fenced code blocks with blank lines."""
+def _strip_fenced_and_comments(text: str) -> Tuple[str, Optional[str]]:
+    """Shield code and comments in document order, preserving line boundaries."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    normalized = _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), normalized)
     out: List[str] = []
+    in_comment = False
     in_fence = False
     fence_char = ""
     fence_len = 0
     for line in normalized.split("\n"):
         if not in_fence:
+            if not in_comment and line.startswith(("    ", "\t")) and (not out or not out[-1].strip()):
+                out.append("")
+                continue
+            if in_comment or "<!--" in line:
+                visible = []
+                offset = 0
+                while True:
+                    if in_comment:
+                        end = line.find("-->", offset)
+                        if end < 0:
+                            break
+                        offset = end + 3
+                        in_comment = False
+                    start = line.find("<!--", offset)
+                    if start < 0:
+                        visible.append(line[offset:])
+                        break
+                    visible.append(line[offset:start])
+                    offset = start + 4
+                    in_comment = True
+                line = "".join(visible)
             match = re.match(r"^[ \t>]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)?(`{3,}|~{3,})", line)
             if match:
                 fence = match.group(1)
@@ -432,7 +452,8 @@ def _strip_fenced_and_comments(text: str) -> Tuple[str, bool]:
                 fence_char = ""
                 fence_len = 0
             out.append("")
-    return "\n".join(out), in_fence
+    gap = "unclosed_fence" if in_fence else ("unclosed_html_comment" if in_comment else None)
+    return "\n".join(out), gap
 
 
 def _split_sections(cleaned_text: str) -> List[Dict[str, Any]]:
@@ -680,28 +701,23 @@ def _make_evidence_link(
     }
 
 
+def _column(headers: List[str], pattern: str) -> Optional[int]:
+    return next((i for i, header in enumerate(headers) if re.search(pattern, header)), None)
+
+
 def _analyze_round_table(
     table: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     headers = [_clean_md_inline(h).lower() for h in table["headers"]]
-    round_idx = next((i for i, h in enumerate(headers) if "round" in h or "attempt" in h), None)
-    blocker_idx = next((i for i, h in enumerate(headers) if "blocker" in h), None)
-    should_idx = next(
-        (i for i, h in enumerate(headers) if "should" in h and "fix" in h),
-        None,
-    )
-    nit_idx = next((i for i, h in enumerate(headers) if "nit" in h), None)
+    round_idx = _column(headers, r"\b(?:rounds?|attempts?)\b")
+    blocker_idx = _column(headers, r"\bblockers?\b")
+    should_idx = _column(headers, r"\bshould[- ]?fix(?:es)?\b")
+    nit_idx = _column(headers, r"\bnits?\b")
     if round_idx is None or (blocker_idx is None and should_idx is None):
         return None
-    notes_idx = next(
-        (
-            i
-            for i, h in enumerate(headers)
-            if any(w in h for w in ("fix", "status", "outcome", "note", "summary", "result", "disposition"))
-            and i not in (round_idx, blocker_idx, should_idx, nit_idx)
-        ),
-        None,
-    )
+    notes_idx = _column(headers, r"\b(?:status|outcome|notes?|summary|result|disposition)\b")
+    if notes_idx is None:
+        notes_idx = _column(headers, r"^(?:main |key )?fix(?:es)?$")
     if not table["rows"]:
         return None
 
@@ -811,11 +827,11 @@ def _classify_finding_row(
     sev: Optional[str] = None
     if severity_cell is not None:
         sev_plain = _clean_md_inline(severity_cell).lower()
-        if "blocker" in sev_plain:
+        if re.search(r"\bblockers?\b", sev_plain):
             sev = "blocker"
-        elif "should" in sev_plain and "fix" in sev_plain:
+        elif re.search(r"\bshould[- ]?fix(?:es)?\b", sev_plain):
             sev = "should_fix"
-        elif "nit" in sev_plain:
+        elif re.search(r"\bnits?\b", sev_plain):
             sev = "nit"
     if sev is None:
         prefix = finding_plain[:40].lower()
@@ -836,22 +852,9 @@ def _analyze_findings_table(
     is_review_section: bool,
 ) -> Optional[Dict[str, Any]]:
     headers = [_clean_md_inline(h).lower() for h in table["headers"]]
-    finding_idx = next(
-        (i for i, h in enumerate(headers) if any(w in h for w in ("finding", "id", "item"))),
-        None,
-    )
-    severity_idx = next(
-        (i for i, h in enumerate(headers) if "severity" in h or "level" in h),
-        None,
-    )
-    status_idx = next(
-        (
-            i
-            for i, h in enumerate(headers)
-            if any(w in h for w in ("status", "resolution", "disposition", "state"))
-        ),
-        None,
-    )
+    finding_idx = _column(headers, r"\b(?:findings?|id|items?|issues?|bugs?|defects?)\b|^#$")
+    severity_idx = _column(headers, r"\b(?:severity|level)\b")
+    status_idx = _column(headers, r"\b(?:status|resolution|disposition|state)\b")
     if finding_idx is None or not is_review_section:
         return None
     if not table["rows"]:
@@ -1109,9 +1112,9 @@ def _analyze_markdown(
     changes_requested: bool = False,
 ) -> Tuple[List[Dict[str, Any]], bool, bool]:
     """Return (holds, historical_fixed_observed, malformed_numeric_observed)."""
-    cleaned, unclosed_fence = _strip_fenced_and_comments(body)
-    if unclosed_fence:
-        missing_sources.append("unclosed_fence")
+    cleaned, gap = _strip_fenced_and_comments(body)
+    if gap:
+        missing_sources.append(gap)
     sections = _split_sections(cleaned)
 
     observations: List[Dict[str, Any]] = []
@@ -1364,7 +1367,8 @@ def _analyze_comment_or_review(
             review_state = raw_state.strip().upper()
 
     meta_sha = _validate_sha(
-        item.get("cited_head")
+        (item.get("original_commit_id") if source == "review_comment" else None)
+        or item.get("cited_head")
         or item.get("commit_oid")
         or item.get("commit_id")
         or item.get("original_commit_id")
@@ -1960,6 +1964,27 @@ def scan_export(
 
         if malformed_numeric_observed:
             add_missing("malformed_numeric_cell")
+
+        if review_decision == "CHANGES_REQUESTED" and not any(
+            "changes_requested_review" in hold["hold_kinds"]
+            and not _classify_hold_freshness(hold, current_head, revision_conflict)[2]
+            for hold in raw_holds
+        ):
+            # The aggregate GitHub decision has no review commit of its own.
+            raw_holds.append({
+                "source": "review_decision",
+                "trust_level": "github_review_state",
+                "hold_kinds": ["changes_requested_review"],
+                "cited_heads": [],
+                "unresolved_counts": {"blocker": None, "should_fix": None, "nit": None},
+                "count_conflict": False,
+                "open_finding_ids": [],
+                "missing_verdict": False,
+                "evidence_links": [_make_evidence_link(
+                    source="review_decision", locator="pr#%d:review_decision" % number, url=pr_url,
+                    section=None, excerpt_text="CHANGES_REQUESTED", include_quotes=include_quotes,
+                )],
+            })
 
         pr_current_holds: List[Dict[str, Any]] = []
         pr_outdated_holds: List[Dict[str, Any]] = []

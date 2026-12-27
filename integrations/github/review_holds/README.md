@@ -20,6 +20,8 @@ python3 -m unittest discover -s integrations/github/review_holds -v
 python3 -m integrations.github.review_holds replay
 ```
 
+On Python 3.12.3, the four starter tests and all 10 synthetic replay cases passed. The live reader was exercised with simulated GET responses. Live API behavior and a Python 3.9 runtime remain unverified.
+
 The replay compares scanner output on the synthetic public fixture ([fixtures/queue_replay.json](fixtures/queue_replay.json)) against hand-labeled expectations ([fixtures/hand_labels.json](fixtures/hand_labels.json)) covering:
 
 - **PR #118 structure**: explicit `Not ready to merge` banner, 5-round summary table with fixed rounds 1–4 and open round 5 (`1` blocker, `4` should-fix, `1` nit) at cited current head `abee1fe` (ignoring `main at f87a872` from `## Verification`), plus findings table `B1`, `S1`–`S4`, `N1`.
@@ -80,6 +82,8 @@ The `gh` subcommand invokes **only** `gh api --method GET` endpoints (`/pulls`, 
 By default the live reader includes evidence readable by the selected GitHub account, including contributor PR bodies and app comments. To restrict evidence to selected associations, pass `--allowed-associations OWNER,MEMBER,COLLABORATOR`. Any excluded source makes the observation incomplete. All readable prose remains untrusted.
 
 A later authorized approval supersedes a structured change request only when the same reviewer and commit can be verified. The live adapter replaces account IDs with per-PR integers. Local exports can supply a stable per-PR `reviewer_key`, `commit_id` and timezone-aware `submitted_at` on each review. Missing or ambiguous ordering retains the request. Independent prose holds remain visible regardless of approval.
+
+If available, a PR-level `review_decision` or `reviewDecision` of `CHANGES_REQUESTED` supplies an uncited hold when no current review already accounts for it. GitHub REST responses may omit this aggregate decision. For inline comments, the original commit identifies the revision where the comment was submitted, even if GitHub updates its line position on a newer commit.
 
 ### 3. Hand off to review routing / independent adjudication
 

@@ -232,7 +232,8 @@ def fetch_live_queue(
                 {
                     "id": rc.get("id"),
                     "url": rc.get("html_url"),
-                    "commit_id": rc.get("commit_id") or rc.get("original_commit_id"),
+                    "commit_id": rc.get("commit_id"),
+                    "original_commit_id": rc.get("original_commit_id"),
                     "author_association": rc.get("author_association"),
                     "body": rc.get("body"),
                 }
@@ -256,6 +257,7 @@ def fetch_live_queue(
                 "head_moved_during_read": head_moved_during_read,
                 "base_ref": base_obj.get("ref"),
                 "mergeable": mergeable,
+                "review_decision": raw.get("review_decision") or raw.get("reviewDecision"),
                 "author_association": raw.get("author_association"),
                 "body": body,
                 "comments": comments,

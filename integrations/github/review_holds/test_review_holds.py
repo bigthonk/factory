@@ -227,6 +227,55 @@ class AccessBoundaryAndRedactionTests(unittest.TestCase):
 
 
 class ParserAndQueueSemanticsTests(unittest.TestCase):
+    def test_aggregate_change_request_without_individual_review(self) -> None:
+        for key in ("reviewDecision", "review_decision"):
+            fields = _base_pr()
+            del fields["review_decision"]
+            fields[key] = "CHANGES_REQUESTED"
+            report = scan_export(_base_export([fields]))
+            record = report["current_holds"][0]
+            self.assertIsNone(record["cited_head"])
+            self.assertEqual(record["hold_kinds"], ["changes_requested_review"])
+            self.assertEqual(record["evidence_links"][0]["source"], "review_decision")
+            self.assertTrue(all(c is None for c in record["unresolved_counts"].values()))
+            fields["reviews"] = [{"commit_id": "123abcd", "state": "CHANGES_REQUESTED", "body": ""}]
+            mixed = scan_export(_base_export([fields]))["current_holds"][0]
+            self.assertEqual(len(mixed["outdated_holds"]), 1)
+            fields["reviews"][0]["commit_id"] = "a1b2c3d"
+            current = scan_export(_base_export([fields]))["current_holds"][0]
+            self.assertEqual(len(current["current_holds"]), 1)
+            self.assertEqual(current["cited_head"], "a1b2c3d")
+
+    def test_finding_headers_and_word_boundaries(self) -> None:
+        for header in ("Issue", "Bug", "Defect", "#", "Finding ID"):
+            body = ("## Review\n\n| " + header + " | Severity | Statement | Status |\n"
+                    "| --- | --- | --- | --- |\n| B1 | Blocker | Fixed | Open |")
+            pr = scan_export(_base_export([_base_pr(body=body)]))["current_holds"][0]
+            self.assertEqual(pr["open_finding_ids"], ["B1"])
+        body = "## Review\n\n| Candidate | Status |\n| --- | --- |\n| B1 | Open |"
+        self.assertTrue(scan_export(_base_export([_base_pr(body=body)]))["no_explicit_hold"])
+        body = ("## Review\n\n| Round | Blockers | Should-fix | Initial | Notes |\n"
+                "| --- | --- | --- | --- | --- |\n| 5 | 1 | 2 | 9 | Open |")
+        pr = scan_export(_base_export([_base_pr(body=body)]))["current_holds"][0]
+        self.assertEqual(pr["unresolved_counts"], {"blocker": 1, "should_fix": 2, "nit": None})
+
+    def test_shield_comments_and_indented_code_in_document_order(self) -> None:
+        payload = _base_export([
+            _base_pr(1, body="<!--\nNot ready to merge. 3 blockers open at abee1fe."),
+            _base_pr(2, body="    Not ready to merge.\n    1 blocker open."),
+            _base_pr(3, body="~~~\n<!--\n~~~\nDo not merge."),
+            _base_pr(4, body="<!-- first -->Do not merge.<!-- second -->"),
+        ])
+        report = scan_export(payload)
+        self.assertEqual(report["incomplete"][0]["missing_sources"], ["unclosed_html_comment"])
+        self.assertEqual([r["number"] for r in report["no_explicit_hold"]], [2])
+        self.assertEqual([r["number"] for r in report["current_holds"]], [3, 4])
+
+    def test_inline_comment_uses_original_revision_after_repositioning(self) -> None:
+        item = {"body": "Blocker: missing validation", "commit_id": "a1b2c3d", "original_commit_id": "123abcd"}
+        report = scan_export(_base_export([_base_pr(review_comments=[item])]))
+        self.assertEqual(report["outdated_holds"][0]["cited_head"], "123abcd")
+
     def test_negation_and_earlier_attempt_in_same_paragraph(self) -> None:
         for body in [
             "This is not a review hold.",
