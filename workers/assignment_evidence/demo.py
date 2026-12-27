@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, replace
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 
@@ -15,7 +15,7 @@ from integrations.exograph.runtime_status import Target, capture, report
 from integrations.exograph.worker_read.snapshot import note_path
 from providers.contract import Budget, Request
 
-from . import Review, prepare
+from . import Review, prepare, serialize
 
 
 TABLE = "workers/assignment_evidence/measurements.csv"
@@ -40,7 +40,11 @@ def assignment(attempt, items, fallback):
 
 def launch(request):
     """Observe receipt of the full wire request in a fresh, trusted fixture."""
-    wire = json.dumps(asdict(request), default=sorted).encode("ascii")
+    return launch_wire(serialize(request))
+
+
+def launch_wire(wire):
+    """Pass already budgeted bytes through unchanged and verify their receipt."""
     receiver = Path(__file__).with_name("receiver.py").resolve()
     with tempfile.TemporaryDirectory() as home:
         try:
