@@ -22,16 +22,16 @@ class ResetReplay(unittest.TestCase):
     def setUp(self):
         home = TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        self.enter_home = patch.dict(os.environ, HOME=home.name)
-        self.enter_home.start()
-        self.addCleanup(self.enter_home.stop)
+        for guard in (patch.dict(os.environ, HOME=home.name),
+                      patch("socket.socket.connect", side_effect=AssertionError),
+                      patch("subprocess.Popen", side_effect=AssertionError)):
+            guard.start()
+            self.addCleanup(guard.stop)
         self.home = Path(home.name)
         self.early = [tick(298), tick(299), tick(300, 600), tick(301, 600)]
 
     def test_examples(self):
-        with patch("socket.socket.connect", side_effect=AssertionError), \
-                patch("subprocess.Popen", side_effect=AssertionError):
-            cases = dict(examples())
+        cases = dict(examples())
         self.assertEqual(list(self.home.iterdir()), [])
         for result in cases.values():
             self.assertEqual(result["off"]["attempts"], [])
@@ -44,6 +44,20 @@ class ResetReplay(unittest.TestCase):
         self.assertEqual(late["trace"][-1]["windows"]["5h"]["remaining"], 8)
         self.assertEqual(cases["unconfirmed"]["configured"]["outcome"], "checkpoint")
         self.assertEqual(cases["allocated"]["configured"]["mode"], "reserved")
+        mid = cases["mid_slice"]
+        self.assertEqual(mid["configured"]["mode"], "spare-only")
+        self.assertEqual(mid["configured"]["priority"]["build"]["wait_seconds"], 45)
+        self.assertEqual(mid["off"]["priority"]["build"]["wait_seconds"], 0)
+        for arm in mid.values():
+            self.assertEqual(arm["priority"]["review"]["wait_seconds"], 0)
+        burst = cases["weekly_burst"]
+        week = burst["configured"]["trace"][2]["windows"]["week"]
+        self.assertEqual((week["free"], week["shortfall"]), (2, 1))
+        build = burst["configured"]["priority"]["build"]
+        for probe in ("at_arrival", "at_release"):
+            self.assertEqual(build[probe], "codex: protected reserve")
+            self.assertEqual(burst["off"]["priority"]["build"][probe], "admitted")
+            self.assertEqual(burst["configured"]["priority"]["review"][probe], "admitted")
 
     def test_spare_cannot_use_fresh_window_even_after_rate_returns_far_from_reset(self):
         report = run(self.early + [tick(302, 600)], SPARE)
