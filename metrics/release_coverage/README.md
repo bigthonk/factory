@@ -209,8 +209,10 @@ contain the same accepted revision to isolate the installed checks.
 Use the [adapter](recovery.py) with the single-change query above. Set
 `probe` to `reconcile-append`. Use the exact case-sensitive preflight
 `system-machine` as the platform (for example `Linux-aarch64`, with only
-letters, digits and underscores in each part). Use release assets for
-the executable bytes. An archive digest cannot identify the executable.
+letters, digits and underscores in each part). Replace the earlier
+`linux-arm64` example in both the query and the release asset. A different
+spelling gives `platform_mismatch`. Use release assets for the executable
+bytes. An archive digest cannot identify the executable.
 
 Keep one approved [preflight report](../../integrations/exograph/preflight/README.md)
 and the [cross-check](../../integrations/exograph/reconciliation/README.md#cross-check-an-interrupted-local-append)
@@ -254,8 +256,10 @@ row, including the seed.
 | dropped | retry_original | unchanged | retry_original | 0 | 1 | 1 |
 
 The duplicate is unmarked. Holding on ambiguity is required even with a
-CLI match. A complete contradictory outcome fails that case. Explicit
-command rejection fails its help row. The preflight recognizer accepts
+CLI match. A complete contradictory outcome fails that case. Omit an
+aborted trial and all later rows. A fabricated full row with an unavailable
+worker is invalid input. Explicit command rejection fails its help row.
+The preflight recognizer accepts
 only its documented help formats. An inconclusive probe or the short
 zero-send `cli=unavailable` hold leaves evidence missing. Collection stops
 on that hold or an exception. The current runner raises on unexpected

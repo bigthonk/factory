@@ -106,6 +106,7 @@ class RecoveryTests(unittest.TestCase):
                 replace(self.full, trials=(trials[0], trials[0])),
                 replace(self.full, trials=(dict(trials[0], sends=True),)),
                 replace(self.full, trials=(dict(trials[0], physical=2.0),)),
+                replace(self.full, trials=(dict(trials[0], worker="unavailable"),)),
                 replace(self.full, trials=(dict(trials[0], extra="private"),)),
                 replace(self.full, preflight=replace(check, supported=("call",))),
                 replace(self.full, preflight=replace(check, unsupported=("call",))),
@@ -153,14 +154,26 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(copy.exists())
         self.assertTrue(all(not home.exists() for home in clients))
 
+        # Bind the synthetic asset to the actual executable and host platform.
+        self.query["platform"] = build.system + "-" + build.machine
+        asset = self.releases[1]["assets"][0]
+        asset.update(platform=self.query["platform"], sha256=build.sha256,
+                     observed_sha256=build.sha256)
+        self.assertIs(self.single(observed)["verified"], True)
+
         path, limited = self.install(LIMITED)
         with patch("subprocess.run") as run:
-            self.assertEqual(recovery.observe(path, approved=build).preflight.status, "unapproved")
+            rejected = recovery.observe(path, approved=build)
+            self.assertEqual(rejected.preflight.status, "unapproved")
             run.assert_not_called()
+        self.assertIsNone(self.single(rejected)["verified"])
         with patch.object(recovery.cross_check, "run") as trial:
             observed = recovery.observe(path, approved=limited)
             self.assertEqual(observed.preflight.unsupported, ("reconcile-append",))
             trial.assert_not_called()
+        self.assertIsNone(self.single(observed)["verified"])
+        asset.update(sha256=limited.sha256, observed_sha256=limited.sha256)
+        self.assertIs(self.single(observed)["verified"], False)
 
     def test_incomplete_trial_stops_and_drops_private_diagnostic(self):
         path, build = self.install(FULL)
