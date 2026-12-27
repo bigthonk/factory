@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -94,7 +95,9 @@ class IsolationTests(unittest.TestCase):
         self.assertNotEqual(alpha.sha256, bravo.sha256)
         self.assertEqual(checked, Evidence(alpha, "passed", "exit"))
         self.assertEqual(result_for(bravo, checked), "incompatible")
-        self.assertEqual(run(self.shared, alpha, access=ACCESS).reason, "incompatible")
+        late = run(self.shared, alpha, access=ACCESS)
+        self.assertEqual(result_for(alpha, late), "incompatible")
+        self.assertEqual(result_for(bravo, late), "unknown")
         other = run(self.shared, bravo, ["bravo"], access=ACCESS)
         self.assertEqual(other, Evidence(bravo, "passed", "exit"))
         self.assertEqual(identity(self.shared, bravo.revision), bravo)
@@ -149,12 +152,25 @@ class IsolationTests(unittest.TestCase):
     def test_wrong_digest_or_invalid_arguments_never_launch(self):
         with patch.object(runner, "_execute") as launch:
             wrong = replace(self.expected, sha256="b" * 64)
-            self.assertEqual(run(self.shared, wrong, access=ACCESS),
-                             Evidence(None, "unknown", "incompatible"))
+            refused = run(self.shared, wrong, access=ACCESS)
+            self.assertIsNone(refused.artifact)
+            self.assertEqual(result_for(wrong, refused), "incompatible")
             for args in ("alpha", [None], ["alpha\0"]):
                 self.assertEqual(run(self.shared, self.expected, args, access=ACCESS).reason,
                                  "arguments")
             launch.assert_not_called()
+
+    def test_change_mid_copy(self):
+        with runner._private_file() as private, patch.object(runner, "_CHUNK", 4):
+            write = private.write
+
+            def write_chunk(chunk):
+                result = write(chunk)
+                self.shared.write_bytes(b"short")
+                return result
+
+            with patch.object(private, "write", write_chunk):
+                self.assertEqual(runner._capture(self.shared, private, self.expected), "changed")
 
     def test_change_during_capture_even_if_private_digest_matches(self):
         seal = runner.fcntl.fcntl
@@ -197,6 +213,24 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(check.outcome, "passed")
         self.assertEqual(list(self.root.iterdir()), [self.shared])
 
+    def test_closed_standard_descriptors(self):
+        # Close the streams in a disposable process, leaving the test runner alone.
+        probe = """
+import os, sys
+from pathlib import Path
+from workers.build_isolation import Artifact, run
+expected = Artifact(sys.argv[2], 'probe', 'a' * 40)
+for fd in (0, 1, 2):
+    os.close(fd)
+check = run(Path(sys.argv[1]), expected, ['alpha'], access='public-synthetic')
+sys.exit(0 if check.outcome == 'passed' else 1)
+"""
+        subprocess.run(
+            [sys.executable, "-BS", "-c", probe, self.shared, self.expected.sha256],
+            check=True, timeout=5, env={"HOME": str(self.root), "TMPDIR": str(self.root)},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
     def test_unexpected_exit_and_timeout_are_unknown(self):
         for body, reason in [("exit 2", "unexpected_exit"), ("while :; do :; done", "timeout")]:
             self.shared.write_text("#!/bin/sh\n" + body + "\n")
@@ -210,5 +244,13 @@ class IsolationTests(unittest.TestCase):
     def test_preserve_foreign_files(self):
         self.shared.write_text("#!/bin/sh\necho keep > neighbor\n")
         self.assertEqual(run(self.shared, identity(self.shared), access=ACCESS).outcome, "unknown")
+        neighbor, = self.root.glob("build-check-*/neighbor")
+        self.assertEqual(neighbor.read_text(), "keep\n")
+
+    def test_cleanup_error_preserves_timeout(self):
+        self.shared.write_text("#!/bin/sh\necho keep > neighbor\nwhile :; do :; done\n")
+        with patch.object(runner, "TIMEOUT", 0.5):
+            check = run(self.shared, identity(self.shared), access=ACCESS)
+        self.assertEqual(check.reason, "timeout")
         neighbor, = self.root.glob("build-check-*/neighbor")
         self.assertEqual(neighbor.read_text(), "keep\n")

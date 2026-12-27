@@ -9,6 +9,7 @@ fixture needs only the standard library and a POSIX shell. If a system
 (
   set -eu
   export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
+  export TMPDIR="$HOME"
   trap 'rmdir "$HOME"' EXIT
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s workers/build_isolation -v
@@ -59,11 +60,14 @@ Before using it, call `result_for` with the current trusted build identity.
 - `passed` and `failed` require a complete match and normal self-test exit
   0 or 1 respectively. Only use programs that reserve 1 for a negative test.
 - `incompatible` means the recorded digest, target or revision differs.
-  Repeat the check. A digest mismatch at capture likewise sets the refusal
-  reason to `incompatible`, with no verified artifact or test result.
+  A stable digest mismatch at capture also returns `incompatible` for the
+  requested identity in `refused_for`. No test ran and no details about the
+  unexpected binary are exported. For another request that refusal is
+  `unknown`. Obtain the correct build and repeat the check.
 - `unknown` covers missing evidence, access refusal, invalid provenance,
   changed or unavailable files, timeout, unexpected exit and cleanup errors.
-  Inspect `reason` locally. Never count an unknown as a pass or a failure.
+  Inspect `reason` locally. If cleanup also fails after a timeout, the
+  timeout takes precedence. Never count an unknown as a pass or a failure.
 
 This is a local Python interface. No hooks, shared caches, worker settings,
 events or review decisions change.
@@ -89,4 +93,6 @@ filesystem. This isolates ordinary competing builds. It provides no sandbox
 against hostile code or same-user interference. It does not pin dynamic
 libraries, interpreters, adjacent resources or further programs, supervise
 descendants, authenticate evidence, or guarantee cleanup after forced
-termination. No production workspace or remote service is exercised.
+termination. If local policy prevents executing memory files, the check
+stays unknown with no fallback. No production workspace or remote service
+is exercised.

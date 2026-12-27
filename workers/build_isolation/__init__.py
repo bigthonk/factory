@@ -1,5 +1,6 @@
 """Opt-in local checks against a single verified executable on Linux."""
 
+from contextlib import suppress
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -29,6 +30,7 @@ class Evidence:
     artifact: Optional[Artifact]
     outcome: str
     reason: str
+    refused_for: Optional[Artifact] = None
 
 
 def _hex(value, lengths):
@@ -47,8 +49,12 @@ def _known(artifact):
 
 def result_for(expected: Artifact, evidence: Optional[Evidence]) -> str:
     """Decide whether an authorized observation applies to this build."""
-    if not (_known(expected) and isinstance(evidence, Evidence)
-            and _known(evidence.artifact)):
+    if not (_known(expected) and isinstance(evidence, Evidence)):
+        return "unknown"
+    if (evidence.reason == "incompatible" and evidence.refused_for == expected
+            and evidence.artifact is None):
+        return "incompatible"
+    if not _known(evidence.artifact):
         return "unknown"
     if evidence.artifact != expected:
         return "incompatible"
@@ -69,7 +75,7 @@ def _capture(source, private, expected):
     if not 0 < before.st_size <= MAX_BYTES:
         return "size"
 
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     with os.fdopen(os.open(source, flags), "rb") as shared:
         if _stamp(os.fstat(shared.fileno())) != _stamp(before):
             return "changed"
@@ -102,6 +108,12 @@ def _capture(source, private, expected):
     return None
 
 
+def _remove_empty(home, owned):
+    if not os.path.samestat(owned, home.lstat()):
+        raise OSError("workspace replaced")
+    home.rmdir()
+
+
 def _execute(fd, args):
     home = Path(tempfile.mkdtemp(prefix="build-check-")).absolute()
     owned = home.lstat()
@@ -112,12 +124,25 @@ def _execute(fd, args):
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=TIMEOUT, check=False,
         )
-        return process.returncode
-    finally:
-        # Never walk the directory or remove files left by the program.
-        if not os.path.samestat(owned, home.lstat()):
-            raise OSError("workspace replaced")
-        home.rmdir()
+    except BaseException:
+        # Preserve the original error, including timeout, if cleanup also fails.
+        with suppress(OSError):
+            _remove_empty(home, owned)
+        raise
+    _remove_empty(home, owned)
+    return process.returncode
+
+
+def _private_file():
+    fd = os.memfd_create("build-check", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    if fd < 3:
+        # Standard stream redirection would overwrite this descriptor in the child.
+        try:
+            copy = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+        finally:
+            os.close(fd)
+        fd = copy
+    return os.fdopen(fd, "w+b")
 
 
 def run(source: Path, expected: Artifact, args: Sequence[str] = (), *, access: str) -> Evidence:
@@ -134,13 +159,13 @@ def run(source: Path, expected: Artifact, args: Sequence[str] = (), *, access: s
 
     verified = None
     try:
-        fd = os.memfd_create("build-check", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
-        with os.fdopen(fd, "w+b") as private:
+        with _private_file() as private:
             refusal = _capture(source, private, expected)
             if refusal:
-                return Evidence(None, "unknown", refusal)
+                rejected = expected if refusal == "incompatible" else None
+                return Evidence(None, "unknown", refusal, refused_for=rejected)
             verified = expected
-            code = _execute(fd, args)
+            code = _execute(private.fileno(), args)
     except subprocess.TimeoutExpired:
         return Evidence(verified, "unknown", "timeout")
     except (OSError, ValueError):
