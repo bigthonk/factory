@@ -43,8 +43,10 @@ def trace(history, items):
         # Only ledger audit fields and opaque references, never the source text.
         ref = dict(record, requirement=requirement, evidence=evidence)
         # Router state belongs to the ID alone and may span different citations.
-        ref.pop("status", None)
-        ref.pop("reopened", None)
+        if "status" in ref:
+            ref["ledger_status"] = ref.pop("status")
+        if "reopened" in ref:
+            ref["ledger_reopened"] = ref.pop("reopened")
         if record["kind"] == "retest":
             ref["ledger_closed"] = ref.pop("closed")
         yield ref
@@ -74,6 +76,8 @@ def classify(refs, positions, claims):
         if kind in ("dismiss", "uphold"):
             if not (ref["applied"] and ref["evidence"]):
                 gaps.append(event)
+                if ref.get("ledger_reopened"):
+                    closure = None
                 continue
             last_decision = position
             if kind == "dismiss":
@@ -84,18 +88,20 @@ def classify(refs, positions, claims):
                 continue
             reports += 1
             if not (ref["independent"] and ref["reproducible"]):
-                if closure and ref["evidence"]:
+                if ref["ledger_reopened"]:
                     gaps.append(event)
+                    closure = None
                 continue
             confirmed.add(revision)
 
-        if closure:
+        # A reproduction can be a nit or out of scope. Only the ledger can
+        # establish that the corresponding disposition actually changed.
+        if closure and ref["ledger_reopened"]:
             if position > positions[closure["revision"]]:
                 transitions.append(dict(closure=closure["event"], recurrence=event))
-                closure = None
-            elif revision == closure["revision"]:
+            else:
                 gaps.append(event)
-                closure = None
+            closure = None
 
     # A repair claim needs a disposition on that revision or a later one.
     gaps.extend(c["event"] for c in claims if positions[c["revision"]] > last_decision)

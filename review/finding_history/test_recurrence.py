@@ -102,13 +102,38 @@ class RecurrenceTests(unittest.TestCase):
             self.assertEqual(grid(self.events)["counts"]["reopened"], 0)
 
     def test_reopening_requires_a_newer_revision_and_independent_confirmation(self):
-        for change in (dict(revision="v1"), dict(revision="v3"), dict(reviewer="writer")):
+        for change, category in ((dict(revision="v1"), "resolved"),
+                                 (dict(revision="v3"), "uncertain"),
+                                 (dict(reviewer="writer"), "uncertain")):
             with self.subTest(change=change):
                 events = self.events[:-1] + [dict(self.events[-1], **change)]
-                self.assertEqual(finding(events)["reopenings"], [])
+                row = finding(events)
+                self.assertEqual(row["reopenings"], [])
+                self.assertEqual(row["category"], category)
         for event in self.events:
             event["revision"] = {"v1": "z", "v2": "y", "v3": "x", "v4": "a"}[event["revision"]]
         self.assertEqual(grid(self.events)["counts"]["reopened"], 1)
+
+    def test_reproduced_nit_or_out_of_scope_report_does_not_reopen(self):
+        for change in (dict(severity="nit"), dict(scope="out")):
+            with self.subTest(change=change):
+                later = dict(self.events[-1], findings=[dict(self.later, **change)])
+                row = finding(self.events[:-1] + [later])
+                self.assertEqual(row["category"], "resolved")
+                self.assertEqual(row["reopenings"], [])
+                self.assertFalse(row["history"][-1]["ledger_reopened"])
+
+    def test_rating_increase_reopens_ledger_but_lacks_reproduction(self):
+        for event in self.events[:5]:
+            for report in event.get("findings", []):
+                if report["requirement"] == "rows":
+                    report["severity"] = "should-fix"
+        del self.later["evidence"], self.later["reproducible"]
+        row = finding(self.events)
+        self.assertEqual(row["category"], "uncertain")
+        self.assertTrue(row["history"][-1]["ledger_reopened"])
+        self.assertEqual(row["reopenings"], [])
+        self.assertEqual(row["uncertain_events"], ["r5"])
 
     def test_multiple_verified_cycles_count_once_and_rejected_rulings_never_close(self):
         patch = dict(self.events[7], id="patch2", minute=9, revision="v5")
@@ -163,6 +188,7 @@ class RecurrenceTests(unittest.TestCase):
     def test_cli_only_exposes_references_and_refuses_untrusted_input(self):
         with tempfile.TemporaryDirectory() as home:
             def run(*args):
+                # Deliberately isolate the CLI from inherited user configuration.
                 return subprocess.run([sys.executable, "-B", "-m", "review.finding_history.recurrence",
                                        *args], env={"HOME": home, "PYTHONNOUSERSITE": "1"},
                                       capture_output=True, text=True)

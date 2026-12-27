@@ -133,7 +133,7 @@ The older export returns null counts and the uncited records in `unlinked`.
 
 | Category | Meaning |
 | --- | --- |
-| `reopened` | After a verified closure, a later revision has an independent reproduction or an applied, evidence-backed uphold. Multiple cycles retain each link and count once, even after a further fix. |
+| `reopened` | After a verified closure, the ledger reopens the finding on a later revision through an independent reproduction or an applied, evidence-backed uphold. Multiple cycles retain each link and count once, even after a further fix. |
 | `resolved` | Verified closure observed without a confirmed reopening. A later quote alone cannot establish a regression. |
 | `never_resolved` | Independent reproductions on at least two revisions with no observed closure or ambiguous repair. This cannot establish what happened outside the export. |
 | `repeated` | Multiple reports without a verified closure or independent reproductions spanning revisions. |
@@ -141,8 +141,11 @@ The older export returns null counts and the uncited records in `unlinked`.
 | `uncertain` | Conflicting citations, unsupported decisions, an unverified repair claim, a same-revision contradiction or insufficient observations prevent classification. Inspect `uncertain_events` and `claims`. |
 
 Only a linked fix the ledger actually closed or an applied independent
-dismissal with evidence can establish closure. `ledger_closed` reports
-the ID-only ledger result. Missing or inconsistent citations on that ID
+dismissal with evidence can establish closure. `ledger_closed`,
+`ledger_reopened` and `ledger_status` report the ID-only ledger results.
+A nit or out-of-scope report cannot reopen a fix. A severity increase
+that reopens the ledger without a reproduction is uncertain here.
+Missing or inconsistent citations on that ID
 withhold classification for all its cited pairs. Unmatched records appear
 in `unlinked` outside counts. A failed reproduction (`false`) stays in
 history without adding a report. A failed retest differs from a null
