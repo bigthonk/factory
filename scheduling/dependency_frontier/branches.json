@@ -1,0 +1,13 @@
+{
+  "queue": [
+    {"issue": "demo/product#1078", "requires": ["demo/product#1077"], "priority": 0, "providers": ["pine"], "approved": true},
+    {"issue": "demo/product#1079", "requires": ["demo/product#1077"], "priority": 2, "providers": ["oak"], "approved": true}
+  ],
+  "outcomes": {
+    "demo/product#1077": "landed",
+    "demo/product#1078": "open",
+    "demo/product#1079": "open"
+  },
+  "completed": ["demo/product#1077"],
+  "held_providers": []
+}
