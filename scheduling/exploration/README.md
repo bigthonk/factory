@@ -143,7 +143,9 @@ spare or earmarked capacity. Exploration remains off by default when
      (including resource estimates, `max_attempts` and stop conditions) over
      prior measured inputs with a fresh request ID.
    - `replication_review`: `replication=True` when no approval is supplied
-     (`approval=None`); held for human review with zero capacity reserved.
+     (`approval=None`) and proposal/history integrity checks pass (including
+     against an empty history); held for human review with zero capacity
+     reserved.
    - `equivalent`: duplicate of already-measured inputs; rejected before
      reserving capacity so eligible replications or other projects are not
      starved.
@@ -151,12 +153,13 @@ spare or earmarked capacity. Exploration remains off by default when
      revisions, or a prior trial without a measurement (`pending`,
      `checkpoint`, `outage`, `None`); held for review and never treated as a
      negative result (`refuted`).
-   - `review`: other guard holds (supplied `ReplicationApproval` that does not
-     match project, metadata or canonical candidate; `replication=True`
-     without prior measured inputs or without a fresh request ID; project
-     mismatch; repeat limit exceeded; conflicting measurements without
-     replication approval; reused request ID across hypotheses; changed scope;
-     or inconsistent history).
+   - `review`: other guard holds, including a supplied `ReplicationApproval`
+     (`approval` is not `None`) that does not match project, metadata or
+     canonical candidate, or a supplied matching `ReplicationApproval` with no
+     prior measured inputs or a non-fresh request ID; malformed imported
+     history; project mismatch; repeat limit exceeded; conflicting
+     measurements without replication approval; reused request ID across
+     hypotheses; changed scope; or inconsistent history.
    - `off`: route disabled (default).
 3. On reservation and resume, `active_reservations` and settled `reservations`
    (as well as guarded rows in `history`) retain the full identity,
@@ -175,10 +178,12 @@ spare or earmarked capacity. Exploration remains off by default when
    `Scheduler(..., history={...})` or `record_trial(project, Trial(proposal,
    row["outcome"]))` so measured work is not recommissioned under a new ID.
    Request IDs remain globally unique across local reservations, imported
-   history and recorded trials within one `Scheduler` instance, while imported
-   history filters foreign-project entries on ingestion and `project_history`
-   / `record_trial` enforce project boundaries without leaking foreign
-   metadata.
+   history and recorded trials within one `Scheduler` instance (raw `claim`
+   also refuses request IDs already registered via imported history or
+   `record_trial`), while imported history filters valid foreign-project
+   entries, quarantines malformed entries without exposing them through
+   `project_history`, and enforces project boundaries without leaking foreign
+   metadata or active-reservation state.
 
 Limitations of the guarded composition match both components: it is an offline
 single-process simulation that neither launches jobs nor persists checkpoints

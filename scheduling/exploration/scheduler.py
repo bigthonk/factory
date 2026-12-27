@@ -100,6 +100,7 @@ class Scheduler:
                 raise ValueError("an included token pool and grant are required")
         self._history_explicit = history is not None
         self._trials = {}
+        self._corrupt_history = set()
         self._request_owners = {}
         if history is not None:
             if not isinstance(history, Mapping):
@@ -111,21 +112,23 @@ class Scheduler:
                 elif isinstance(entries, (list, tuple)):
                     scoped = []
                     for entry in entries:
-                        if (isinstance(entry, Trial)
+                        if not (isinstance(entry, Trial)
                                 and isinstance(entry.proposal, GuardProposal)):
-                            try:
-                                label(entry.proposal.project, "project")
-                            except (TypeError, ValueError):
-                                scoped.append(entry)
-                                continue
-                            if entry.proposal.project != project:
-                                continue
-                            req_id = self._candidate_request_id(entry.proposal.candidate)
-                            if req_id is not None:
-                                owner = self._request_owners.get(req_id)
-                                if owner is not None and owner != project:
-                                    raise ValueError("request ID used by multiple projects")
-                                self._request_owners[req_id] = project
+                            self._corrupt_history.add(project)
+                            continue
+                        try:
+                            label(entry.proposal.project, "project")
+                        except (TypeError, ValueError):
+                            self._corrupt_history.add(project)
+                            continue
+                        if entry.proposal.project != project:
+                            continue
+                        req_id = self._candidate_request_id(entry.proposal.candidate)
+                        if req_id is not None:
+                            owner = self._request_owners.get(req_id)
+                            if owner is not None and owner[0] != project:
+                                raise ValueError("request ID used by multiple projects")
+                            self._request_owners[req_id] = (project, "external")
                         scoped.append(entry)
                     self._trials[project] = scoped
                 else:
@@ -206,17 +209,20 @@ class Scheduler:
         if trial.proposal.project != project:
             raise ValueError("project mismatch")
         with self.lock:
+            if project in self._corrupt_history:
+                raise ValueError("cannot append to invalid project history")
             entries = self._project_trials(project)
             if entries is None:
                 raise ValueError("cannot append to unavailable project history")
             request_id = self._candidate_request_id(trial.proposal.candidate)
             if request_id is not None:
+                owner = self._request_owners.get(request_id)
+                if owner is not None and owner[0] != project:
+                    raise ValueError("request ID already used")
                 if request_id in self.active:
                     raise ValueError("cannot record external trial for an active reservation")
-                owner = self._request_owners.get(request_id)
-                if owner is not None and owner != project:
-                    raise ValueError("request ID already used")
-                self._request_owners[request_id] = project
+                if owner is None:
+                    self._request_owners[request_id] = (project, "external")
             entries.append(trial)
 
     def _project_trials(self, project):
@@ -230,6 +236,8 @@ class Scheduler:
     def _external_checkpoint_conflict(self, existing):
         project = existing.project
         request_id = existing.identity.request_id
+        if project in self._corrupt_history:
+            return "review", "invalid trial history"
         entries = self._project_trials(project)
         if entries is None:
             return "missing_evidence", "history unavailable"
@@ -329,13 +337,16 @@ class Scheduler:
             else:
                 if identity is not None:
                     owner = self._request_owners.get(identity.request_id)
-                    if owner is not None and owner != project:
+                    if owner is not None and owner[0] != project:
                         return PlanDecision("request changed", "request_changed",
                                             "request ID already used", False, provider, identity)
                     if identity.request_id in self.jobs:
                         return PlanDecision("request changed", "request_changed",
                                             "request ID already used without guard metadata",
                                             False, provider, identity)
+                if project in self._corrupt_history:
+                    return PlanDecision("review", "review", "invalid trial history",
+                                        False, provider, identity)
                 history = self._project_trials(project)
                 admit, status, disposition, reason, identity = evaluate_proposal(
                     project, proposal, history, replication=replication, approval=approval,
@@ -359,7 +370,7 @@ class Scheduler:
                                     prior_outcome=prior_outcome)
 
             key = identity.request_id
-            self._request_owners[key] = project
+            self._request_owners[key] = (project, "guarded")
             if existing is None:
                 self._guarded[key] = _GuardedState(
                     project=project,
@@ -404,7 +415,7 @@ class Scheduler:
             if key in self._guarded:
                 return "request changed"
             owner = self._request_owners.get(key)
-            if owner is not None and owner != project:
+            if owner is not None and (owner[0] != project or owner[1] != "raw"):
                 return "request changed"
             job = self.jobs.get(key, Investigation(route, candidate))
             if job.route != route or job.candidate != candidate:
@@ -415,7 +426,7 @@ class Scheduler:
                 return "completed"
             status, _ = self._reserve_locked(now, route, candidate, job, limit)
             if status == "started":
-                self._request_owners[key] = project
+                self._request_owners[key] = (project, "raw")
             return status
 
     def _reserve_locked(self, now, route, candidate, job, limit):

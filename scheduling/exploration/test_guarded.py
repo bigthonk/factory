@@ -306,7 +306,25 @@ class GuardedExploration(unittest.TestCase):
         self.assertTrue(admitted.reserved)
         self.assertEqual(admitted.disposition, "new")
 
-        # Imported history and record_trial enforce global request-ID uniqueness across projects.
+        # Malformed wrappers and invalid project labels fail closed without leaking objects.
+        for bad_entry in (
+            make_proposal("red-unwrapped", project="red"),
+            Trial(replace(BASE, project=None), "refuted"),
+            Trial(replace(BASE, project=""), "refuted"),
+            None,
+        ):
+            corrupt = self.ready(cap=4, allocations=allocs, history={"blue": [bad_entry]})
+            self.assertEqual(corrupt.project_history("blue"), ())
+            denied = corrupt.plan(297, "blue", "codex", make_proposal("b-corrupt", project="blue"))
+            self.assertFalse(denied.reserved)
+            self.assertEqual(denied.status, "review")
+            self.assertEqual(denied.disposition, "review")
+            self.assertEqual(denied.reason, "invalid trial history")
+            with self.assertRaisesRegex(ValueError, "invalid project history"):
+                corrupt.record_trial("blue", Trial(BASE, "outage"))
+
+        # Imported history and record_trial enforce global request-ID uniqueness across projects
+        # and prevent raw claim from recommissioning externally registered requests.
         shared_hist = self.ready(
             cap=4, allocations=allocs,
             history={"blue": [Trial(BASE, "refuted")], "red": []},
@@ -318,8 +336,22 @@ class GuardedExploration(unittest.TestCase):
         self.assertIsNone(red_collide.commission_disposition)
         self.assertEqual(shared_hist.claim(297, "red", "gemini", make_candidate("retry-1")),
                          "request changed")
+        self.assertEqual(shared_hist.claim(297, "blue", "codex", BASE.candidate),
+                         "request changed")
+        self.assertEqual(shared_hist.ledger.summary()["grants"]["plan"]["committed"], 0)
+
+        imported_ckpt = self.ready(
+            cap=4, allocations=allocs,
+            history={"blue": [Trial(BASE, "checkpoint")], "red": []},
+        )
+        self.assertEqual(imported_ckpt.claim(297, "blue", "codex", BASE.candidate),
+                         "request changed")
+        self.assertEqual(imported_ckpt.ledger.summary()["grants"]["plan"]["committed"], 0)
 
         shared_hist.record_trial("blue", Trial(make_proposal("ext-only", project="blue"), "outage"))
+        self.assertEqual(shared_hist.claim(297, "blue", "codex", make_candidate("ext-only")),
+                         "request changed")
+        self.assertEqual(shared_hist.ledger.summary()["grants"]["plan"]["committed"], 0)
         red_ext_collide = shared_hist.plan(
             297, "red", "gemini", make_proposal("ext-only", project="red"),
         )
@@ -336,6 +368,18 @@ class GuardedExploration(unittest.TestCase):
                     "red": [Trial(make_proposal("retry-1", project="red"), "refuted")],
                 },
             )
+
+        # Foreign record_trial collision yields the same error whether active or settled.
+        active_check = self.ready(cap=4, allocations=allocs)
+        self.assertTrue(active_check.plan(297, "blue", "codex", BASE).reserved)
+        foreign_same_id = make_proposal("retry-1", project="red")
+        with self.assertRaises(ValueError) as active_err:
+            active_check.record_trial("red", Trial(foreign_same_id, "outage"))
+        observe(active_check, 298)
+        with self.assertRaises(ValueError) as settled_err:
+            active_check.record_trial("red", Trial(foreign_same_id, "outage"))
+        self.assertEqual(str(active_err.exception), "request ID already used")
+        self.assertEqual(str(active_err.exception), str(settled_err.exception))
 
     def test_interrupted_resume_preserves_identity_and_rejects_tampering(self):
         trial = self.ready(cap=3)
@@ -597,16 +641,21 @@ class GuardedExploration(unittest.TestCase):
         self.assertEqual(reused.disposition, "review")
         self.assertIn("fresh request ID", reused.reason)
 
-        # Approval is bound to the exact canonical candidate (including limits and stop condition).
+        # Approval is bound to the exact canonical candidate (each field tested independently).
         bound_trial = self.ready(history={"blue": [Trial(BASE, "refuted")]})
         approved = make_proposal("rep-bound", max_attempts=1)
         bound_approval = ReplicationApproval.for_proposal(approved)
         for altered in (
             make_proposal("rep-bound", max_attempts=2),
-            make_proposal("rep-bound", question="Modified wording after approval?"),
+            make_proposal("rep-bound", max_attempts=1,
+                          question="Modified wording after approval?"),
             replace(
                 approved,
                 candidate=approved.candidate.replace('"seconds": 120', '"seconds": 180'),
+            ),
+            replace(
+                approved,
+                candidate=approved.candidate.replace('"tokens": 3', '"tokens": 2'),
             ),
         ):
             rejected = bound_trial.plan(
@@ -630,8 +679,13 @@ class GuardedExploration(unittest.TestCase):
         self.assertTrue(matched.reserved)
         self.assertEqual(matched.disposition, "independent_replication")
 
-        # Replication with approval on empty history or invalid flag combinations fails closed.
+        # Replication without approval on empty history yields replication_review;
+        # with approval on empty history yields review; invalid flags fail closed.
         fresh = self.ready()
+        unauth_empty = fresh.plan(297, PROJECT, PROVIDER, BASE, replication=True)
+        self.assertFalse(unauth_empty.reserved)
+        self.assertEqual(unauth_empty.status, "review")
+        self.assertEqual(unauth_empty.disposition, "replication_review")
         empty_rep = fresh.plan(297, PROJECT, PROVIDER, rep,
                                replication=True, approval=approval)
         self.assertFalse(empty_rep.reserved)
