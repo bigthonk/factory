@@ -52,7 +52,8 @@ No shared interface changes are required.
 - Supply `kind` from the trusted workflow definition. Use `browser` for the
   producing job and `aggregate` for a downstream gate even when it copies
   the full error. Supply the job's `conclusion` (`failure` or `success`).
-  Other conclusions and missing metadata become gaps.
+  Other conclusions become gaps with job references. Missing or invalid
+  run, revision, name or kind metadata leaves only a job ID in the gap.
 - For a failed browser job, put the plain per-job log text in `log` as a JSON
   string. Set `log_complete` to true only for a complete log. Omit unavailable
   logs and mark truncated ones false. No paths in the data are opened.
@@ -90,7 +91,8 @@ failures and identical locations can hide behavioral changes.
 
 Log-derived text fields are SHA-256 digests truncated to 24 hex characters
 by default. Matching uses the full fields. IDs, revisions and source
-coordinates remain visible. Digests can be guessed and linked across reports.
+line and column numbers remain visible. Filenames are hashed. Digests can
+be guessed and linked across reports.
 Add `--show-signatures` only for authorized local inspection to see parsed
 text including potentially sensitive selectors and expected values. Keep
 both inputs and reports within their original access boundary.

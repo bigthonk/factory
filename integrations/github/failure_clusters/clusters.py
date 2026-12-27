@@ -62,7 +62,9 @@ def parse_block(lines):
             if not assertion or locator:
                 return None
             locator = line[8:].strip()
-        elif line.startswith("Expected"):
+        elif locator and re.match(r"Expected(?: \w+)?:", line):
+            if expected:
+                return None
             expected = line
         elif line.startswith("at "):
             frame = FRAME.fullmatch(line)
@@ -81,24 +83,33 @@ def parse_block(lines):
 def failure_blocks(log):
     """Retries and multiple errors can share a test title, never a frame."""
     block = []
-    has_error = False
+    in_error = in_locator = False
     for raw in log.splitlines():
         line = TIMESTAMP.sub("", ANSI.sub("", raw)).strip()
         if re.match(r"^\d+\)", line):
             if block:
                 yield block
             block = [line]
-            has_error = False
+            in_error = in_locator = False
         elif block and line.startswith("Retry #"):
             yield block
             block = [block[0]]
-            has_error = False
+            in_error = in_locator = False
         elif block:
+            # Playwright prints these details between the locator and frame.
+            if in_locator and (line == "Error: element(s) not found"
+                               or line.startswith("Error: strict mode violation:")):
+                continue
             if line.startswith("Error:"):
-                if has_error:
+                if in_error:
                     yield block
                     block = [block[0]]
-                has_error = True
+                in_error = True
+                in_locator = False
+            elif line.startswith("Locator:") and in_error:
+                in_locator = True
+            elif line.startswith("at "):
+                in_locator = False
             block.append(line)
     if block:
         yield block
@@ -133,8 +144,7 @@ def valid_metadata(job):
             and isinstance(job.get("revision"), str)
             and re.fullmatch("[0-9a-f]{40}", job["revision"])
             and isinstance(job.get("name"), str) and job["name"].strip()
-            and job.get("kind") in ("browser", "aggregate")
-            and job.get("conclusion") in ("success", "failure"))
+            and job.get("kind") in ("browser", "aggregate"))
 
 
 def reference(job):
@@ -150,6 +160,9 @@ def analyze(export, show_signatures=False):
     for job in unique_jobs(export["jobs"]):
         if not valid_metadata(job):
             gaps.append(dict(job_id=job["job_id"], reason="incomplete_metadata"))
+            continue
+        if job.get("conclusion") not in ("success", "failure"):
+            gaps.append(dict(reference(job), reason="unsupported_conclusion"))
             continue
         if job["kind"] == "aggregate":
             if job["conclusion"] == "failure":

@@ -104,6 +104,34 @@ class ClusterTests(unittest.TestCase):
         group, = result["single_revision"]
         self.assertEqual(group["signature"]["line"], 41)
 
+    def test_locator_diagnostics_belong_to_the_assertion(self):
+        for detail in ("Error: element(s) not found",
+                       "Error: strict mode violation: locator resolved to 2 elements"):
+            with self.subTest(detail=detail):
+                log = self.first["log"].replace("    at ", f"    {detail}\n    at ")
+                result = self.report(dict(self.first, log=log), self.jobs[1])
+                self.assertEqual(result["coverage"], "complete")
+                self.assertEqual(len(result["candidates"]), 1)
+
+    def test_other_errors_cannot_supply_the_missing_frame(self):
+        log = self.jobs[4]["log"] + "Error: page closed\nat tests/home.spec.ts:24:9"
+        result = self.report(dict(self.first, log=log))
+        self.assertEqual(result["coverage"], "partial")
+        self.assertEqual(result["single_revision"], [])
+
+    def test_unrelated_output_cannot_change_the_expected_value(self):
+        log = self.first["log"].replace("Timeout:", "Expected button to render\nTimeout:")
+        result = self.report(dict(self.first, log=log), self.jobs[1])
+        self.assertEqual(len(result["candidates"]), 1)
+        log = log.replace("Expected: visible", "Expected: visible\nExpected: hidden")
+        self.assertEqual(self.report(dict(self.first, log=log))["coverage"], "partial")
+
+    def test_unsupported_conclusion_keeps_the_job_reference(self):
+        result = self.report(dict(self.first, conclusion="cancelled"))
+        self.assertEqual(result["gaps"], [
+            dict(run_id=101, run_attempt=1, job_id=11, revision="a" * 40,
+                 reason="unsupported_conclusion")])
+
     def test_multiple_assertions_in_one_job(self):
         self.first["log"] += self.jobs[3]["log"].split("\n", 1)[1]
         result = self.report(*self.jobs[:4])
