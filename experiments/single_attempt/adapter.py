@@ -89,7 +89,7 @@ def schedule(trial, budget_json, offer, *, current, approval, history, binary):
     if (not isinstance(binary, (str, Path)) or not Path(binary).is_absolute()
             or "\0" in str(binary) or not os.access(binary, os.X_OK)
             or not Path(binary).is_file()):
-        return dict(status="invalid_binary")
+        return dict(report, status="invalid_binary")
 
     # claim reuses an existing job for this exact route and envelope. Install
     # only under exclusive dispatch and keep no job on a capacity veto.

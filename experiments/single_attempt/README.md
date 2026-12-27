@@ -40,10 +40,10 @@ and [compatibility fixture](../../scheduling/exploration/compatibility).
 Both plans see one allowed attempt, two simulated tokens and 360 request
 seconds. The allocation and grant have 120 seconds remaining.
 
-| Executor | Attempts needed | Peak simulated tokens | Worker-seconds needed | Result on 0.2.0 |
+| Executor | Attempts needed | Peak simulated tokens | Worker-seconds needed | Result |
 | --- | ---: | ---: | ---: | --- |
 | Original set simulator | 2 | 4 | 120 | Incompatible, no reservation |
-| `exograph-0.2.0-refresh-v1` | 1 | 2 | 60 | One settlement, two physical copies, `supported` |
+| `exograph-0.2.0-refresh-v1` | 1 | 2 | 60 | One settlement, two physical copies on 0.2.0, `supported` |
 
 Resubmission returns `equivalent`. The simulator ran only on the preflight
 copy. No file control or read-first control was scheduled.

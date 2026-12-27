@@ -111,6 +111,19 @@ class SingleAttempt(unittest.TestCase):
                     self.assertEqual(self.submit()["plan"],
                                      dict(status="incompatible", reason="profile_mismatch"))
 
+    def test_request_and_policy_balances_independently_limit_the_plan(self):
+        # Frozen intake cannot emit smaller totals. Exercise the comparison
+        # directly with one reduced balance at a time.
+        candidate = intake(OFFER, policy=POLICY, current=SOURCES, premise=PREMISE).candidate
+        with self.no_claim():
+            remaining = public_offer(self.trial, self.budget)["remaining"]
+            for field, left in (("attempts", 0), ("request_seconds", 59),
+                                ("policy_seconds", 59), ("request_tokens", 1)):
+                with self.subTest(field=field):
+                    plan = adapter._plan(candidate, {**remaining, field: left})
+                    self.assertEqual(plan["status"], "incompatible")
+                    self.assertEqual(plan["shortfalls"], [field])
+
     def test_expired_and_too_short_grants(self):
         for seconds in (0, 59):
             self.configure(seconds=seconds)
@@ -162,7 +175,14 @@ class SingleAttempt(unittest.TestCase):
             self.assertEqual(self.submit(offer=OFFER.replace("retry the same", "skip the")),
                              {"status": "changed"})
             self.assertEqual(self.submit(history=None), {"status": "review"})
-            self.assertEqual(self.submit(binary="exograph"), {"status": "invalid_binary"})
+
+    def test_bad_binary_keeps_authorized_preflight_without_claiming(self):
+        with self.no_claim():
+            result = self.submit(binary="exograph")
+            self.assertEqual(result["status"], "invalid_binary")
+            self.assertEqual(result["simulator"]["status"], "incompatible")
+            self.assertEqual(result["plan"]["status"], "compatible")
+            self.assertNotIn("attempt", result)
 
     def test_priority_still_vetoes_compatible_plan(self):
         self.trial.demand(START * 60)
