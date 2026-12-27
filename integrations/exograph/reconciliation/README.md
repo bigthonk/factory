@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 64 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+Both unittest suites print `OK`. The separate demo (`python3 -m integrations.exograph.reconciliation`) follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -52,6 +52,58 @@ Add `--report FOLDER` to write the report and the logs behind it. They are publi
 python3 -m metrics.memory.report --events integrations/exograph/reconciliation/fixtures/report/job.jsonl \
   --memory integrations/exograph/reconciliation/fixtures/report/memory.jsonl
 ```
+
+## Cross-check an interrupted local append
+
+This separate, opt-in trial adds a second opinion to [worker recovery](../../../workers/append_recovery/README.md).
+The offline tests simulate only the Exograph subprocess. To run the trial with a trusted local
+Cargo build that supports [reconcile-append](https://github.com/bigthonk/exograph/blob/main/rattle/rust/crates/exograph/cargo/reconcile.md),
+set `BINARY` to its absolute path. Run from the repository root.
+
+```sh
+python3 -m unittest integrations.exograph.reconciliation.test_cross_check -v
+python3 -m integrations.exograph.reconciliation.cross_check --binary "$BINARY"
+```
+
+Two builds can both report 0.2.0. The trial probes `reconcile-append --help` before
+creating a note. Missing support prints a hold with zero sends and exits 1.
+Each supported case has its own temporary home, local team and SQLite journal.
+All subprocesses in that case share one 30-second deadline. The trial exits 1
+on an unexpected result.
+
+| Case | Worker | CLI | Combined decision | Physical observations, including seed |
+| --- | --- | --- | --- | ---: |
+| Lost reply to a marked append | already_recorded | matched | already_recorded | 2 |
+| Prior identical observation, lost reply to an unmarked copy | hold | matched | hold | 2 |
+| Request dropped before launch | retry_original | unchanged | retry_original | 1 |
+
+Use [CrossCheck](cross_check.py) at the first delivery in the disposable worker workflow.
+
+1. Supply the worker's synthetic `Trial` and exact approval lookup. Call `capture()` and
+   stop unless it returns `captured`. Keep the same object and private home. Capture
+   saves the worker's original snapshot and a private CLI baseline outside the store.
+   The adapter follows the current CLI reader's 150-byte baseline limit.
+2. Call `send_once()` once. The worker rechecks approval and the original checksum.
+   The trial withholds stdout or drops the request to produce `review`.
+3. On interruption, use **only** `recover().decision`. Both the worker's detailed
+   read and the CLI check use the same executable, root and writer. Capture and
+   check receive the exact append arguments on stdin. A match requires one new
+   physical line with the same line number, line ID and distinct write ID, full
+   author and approved worker markers. Identical unmarked observations share a
+   citation ID and lack the attempt and evidence IDs. The worker veto stands.
+4. A hold means unknown. Stop on disagreement, unavailable or incomplete evidence,
+   changed identity or lost access. Never switch callers or fall back from hosted
+   access to local files. Only two unchanged verdicts allow considering a separately
+   approved retry with the original checksum. The request could still be in flight.
+   This trial never retries. The worker can journal its own result before comparison.
+
+Only after the decision does the existing test observer count physical lines,
+rebuild the index locally and compare citations and journal writes. Its separate
+access supplies no evidence to recovery. The adapter accepts only the fixed
+synthetic decision format and a single local caller. It assumes trusted files,
+serial append-only history and an intact in-memory attempt. It cannot distinguish
+another session reusing the same author and markers. It does not exercise a
+restart, real transport loss, concurrent writers, hosted access or the launcher.
 
 ## Give a new worker the approved handoffs
 
