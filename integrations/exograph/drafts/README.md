@@ -111,3 +111,86 @@ shapes, long opaque tokens, chat turns and log timestamps are refused. This
 filter can refuse harmless text and can miss a secret or private name written as
 ordinary prose. The approval gate and the reviewer must still check privacy,
 duplicates and conflicting decisions before anything is saved.
+
+## Propose a correction after a verified reversal
+
+Run the [retained finding](../../../examples/retained_finding/) example and
+[correction demo](revert_demo.py) from the repository root on POSIX with
+Python 3.9+ and Git 2.29+ on the system path.
+
+```sh
+(set -e
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s integrations/exograph/drafts
+python3 -m unittest discover -s examples/retained_finding
+python3 -m examples.retained_finding.demo
+python3 -m integrations.exograph.drafts.revert_demo
+)
+```
+
+The demo prints one draft per tip of a disposable Git history. Only the
+revert produces a sidecar. Its revision identifies the first observed
+failure of the `equals` predicate on `pool-choice` for finding `limit-r2`.
+The repair restores the finding. The final change has its own verified
+replacement decision.
+
+| Tip | Status | Reason |
+| --- | --- | --- |
+| Accepted merge | `no_record` | `retained` |
+| Revert | `candidate` | One failed comparison at slot 2 |
+| Repair | `no_record` | `restoration` |
+| Authorized change | `no_record` | `replacement` |
+
+### Use in a private review
+
+1. A trusted launcher pins the writer and complete original observer rule
+   **independently** at acceptance. Use a unique versioned evidence ID.
+   Keep the [plan and snapshots](../../../examples/retained_finding/README.md#collect-a-private-range)
+   frozen during each call. Authenticate the repository mapping, full
+   first-parent range, decisions, checkers and evidence. Check access before
+   collection. Never let worker output select the rule, comparison or range.
+2. Have the reviewer select one `review_request` from that inventory.
+   Resolve its one-based slot to the full commit ID in `plan["revisions"]`.
+   Pass it as `selected`. Keep that selection when extending the range to
+   check a pending proposal. With no selection pass `None`.
+3. Bind `can_review` to the actual reader and these exact inputs. It must
+   confirm current access to the project, repository, vault, issues, evidence,
+   commits and comparisons, including permission to see the private draft.
+   The adapter requires literal `True` before reading Git and again before
+   returning a result. Missing, revoked or uncertain access withholds it.
+
+```python
+from integrations.exograph.drafts.correction import propose
+
+proposal = propose(root, plan, snapshots, writer=approved_writer,
+                   original=approved_rule, selected=selected, authorized=can_review)
+```
+
+`propose` reruns `follow` locally. It accepts no precomputed verdict.
+A maintenance run identifies the writer and original rule by a digest.
+Within that run the first verified failure since the last match or authorized
+replacement identifies the attempt. Repeated observations across gaps give
+the same draft. Compare by run and attempt, replacing the pending preview
+for this claim on each verified change. A later regression requires a new
+selection. The synthetic start belongs only to the maintenance check.
+`succeeded` means the check ran. Resolve `reproduction:predicate-slot-N`
+against rule N in the same inventory at the cited revision. The sidecar
+omits the private path, field and values.
+
+* `candidate` requires independent review. Keep the draft and its inventory
+  private and together. Recheck access and freshness before use. Nothing
+  is sent, persisted, approved or changed in the original record.
+* `no_record` with a verified match or replacement clears the pending
+  correction. `not_selected` simply skips proposing one.
+* `unsupported` with `unknown` means withhold judgment and recover missing
+  evidence. A gap cannot establish a reversal or a repair.
+  `reverted_at_landing` lacks a retained original.
+* `invalid` withholds the sidecar on unconfirmed access, inconsistent
+  inputs, a stale selection during a new reversal or rejected draft text.
+
+This local adapter inherits the observer and range limits, including one
+claim and up to 32 commits. Use opaque, draft-safe identifiers. It cannot
+authenticate the caller, establish intent, detect changes inside gaps or
+update saved knowledge. It makes no change to the worker read or write hooks.
