@@ -747,6 +747,74 @@ class VerifyRepairTests(unittest.TestCase):
         self.assertFalse(data["negative_result"])
         self.assertIsNone(data["route_evidence"]["check_kind"])
 
+        # All-absent baseline (from before_inventory.json with no suite reports) cannot produce
+        # actionable negative evidence even when the subsequent receipt fails.
+        absent_proc = subprocess.run(
+            [sys.executable, "-I", HERE / "receipt.py", REPAIR_FIXTURES / "before_inventory.json"],
+            cwd=self.home,
+            env={"HOME": str(self.home), "PATH": os.defpath},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(absent_proc.returncode, 1, absent_proc.stderr)
+        absent_before = json.loads(absent_proc.stdout)
+        data = self.assert_verdict("unverified", before=absent_before, after=failed_after)
+        self.assertEqual(data["reasons"], ["case_not_failed_in_failing_receipt", "missing_failing_end_time"])
+        self.assertTrue(data["missing_data"])
+        self.assertFalse(data["negative_result"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+        self.assertEqual(data["findings"][0]["status"], "unverified")
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
+
+        # Green (non-failing) baseline also cannot produce actionable negative evidence.
+        green_before = make_receipt("run-10", "rev-a", "linux-x64", {
+            "cargo:parser": suite_entry(
+                {"parse::small": "passed", "parse::large": "passed"},
+                started_at="2025-01-01T00:01:00Z", ended_at="2025-01-01T00:01:30Z",
+            ),
+            "browser:checkout": suite_entry(
+                {"cart": "passed", "pay": "passed"},
+                started_at="2025-01-01T00:01:35Z", ended_at="2025-01-01T00:02:00Z",
+            ),
+        })
+        data = self.assert_verdict("unverified", before=green_before, after=failed_after)
+        self.assertEqual(data["reasons"], ["case_not_failed_in_failing_receipt"])
+        self.assertTrue(data["missing_data"])
+        self.assertFalse(data["negative_result"])
+        self.assertIsNone(data["route_evidence"]["check_kind"])
+
+        # Identical timestamps across before and after cannot prove post-repair ordering.
+        same_ts = "2025-01-01T00:01:00Z"
+        same_ts_before = make_receipt("run-10", "rev-a", "linux-x64", {
+            "cargo:parser": suite_entry(
+                {"parse::small": "passed", "parse::large": "failed"},
+                started_at=same_ts, ended_at=same_ts,
+            ),
+            "browser:checkout": suite_entry(
+                {"cart": "passed", "pay": "passed"},
+                started_at=same_ts, ended_at=same_ts,
+            ),
+        })
+        same_ts_after = make_receipt("run-12", "rev-b", "linux-x64", {
+            "cargo:parser": suite_entry(
+                {"parse::small": "passed", "parse::large": "passed"},
+                started_at=same_ts, ended_at=same_ts,
+            ),
+            "browser:checkout": suite_entry(
+                {"cart": "passed", "pay": "passed"},
+                started_at=same_ts, ended_at=same_ts,
+            ),
+        })
+        data = self.assert_verdict("unverified", before=same_ts_before, after=same_ts_after)
+        self.assertEqual(data["reasons"], ["stale_subsequent_run"])
+        self.assertTrue(data["missing_data"])
+        self.assertFalse(data["negative_result"])
+        self.assertFalse(data["route_evidence"]["ready_for_fixed"])
+        self.assertEqual(data["route_evidence"]["review_fixed"], [])
+        self.assertEqual(data["findings"][0]["status"], "unverified")
+        self.assertEqual(data["findings"][0]["cases"][0]["status"], "unverified")
+
         # Stale subsequent suite timestamp (started before failing suite ended).
         stale_suites = copy.deepcopy(self.after["suites"])
         stale_suites["cargo:parser"].update(

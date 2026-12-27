@@ -160,14 +160,17 @@ those files to `verify.py`.
 | `verified` | 0 | Every bound failing case passed in a finished suite on the matching revision, environment and shard with consistent suite counts and no regressions. |
 | `failed` | 1 | Negative result observed on the matching revision and environment (`negative_result: true`). Any concurrent coverage gaps stay visible in `reasons`. |
 | `unverified` | 1 | Verification withheld due to missing data, unexecuted status or binding/count/shard/revision/environment mismatch (`negative_result: false`). |
-| No report | 2 | Invalid, tampered, duplicate-key or unreadable JSON input. Check stderr and correct the source. |
+| No report | 2 | Malformed, internally inconsistent, duplicate-key or unreadable JSON input. Check stderr and correct the source. |
 
 ### Access boundaries and limitations
 
 - Original receipts and repair bindings are opened read-only and referenced by
-  `run_id`, revision, platform and SHA-256 digest in the output. Input
-  filenames, raw logs and parser diagnostics are never echoed (including on
-  argument errors). Identifiers (`repair_id`, `issue`, `run_id`, revisions,
+  `run_id`, revision, platform and SHA-256 digest in the output. SHA-256
+  digests identify the exact local input bytes that were compared; `verify.py`
+  does not verify those digests against an external signature or trusted store,
+  so consistently rewritten local JSON is accepted as a new input with a new
+  digest. Input filenames, raw logs and parser diagnostics are never echoed
+  (including on argument errors). Identifiers (`repair_id`, `issue`, `run_id`, revisions,
   platform/environment, finding/suite/case IDs), counts, statuses, verdicts,
   digests, caller-supplied `command` strings and mapping `reason` strings
   (carried in `applied_mappings` for all applied renames and in
@@ -180,11 +183,12 @@ those files to `verify.py`.
 - Verification requires identical suite sets, suite counts and per-suite case
   counts between the failing receipt and the subsequent receipt (accounting for
   explicit 1-to-1 `case_mappings` within the same suite) and completed failing
-  suite timestamps (`ended_at` non-null) so post-repair ordering is verifiable.
-  If a repair also adds brand-new test cases, verify the regression rerun
-  against the pinned failing inventory first, then independently confirm
-  head-inventory completeness and run the expanded inventory before recording a
-  passing head check in `review/route.py`.
+  suite timestamps (`ended_at` non-null) strictly earlier than subsequent suite
+  start times (`started_at > max(before.ended_at)`) so post-repair ordering is
+  demonstrable. If a repair also adds brand-new test cases, verify the
+  regression rerun against the pinned failing inventory first, then
+  independently confirm head-inventory completeness and run the expanded
+  inventory before recording a passing head check in `review/route.py`.
 - `verify.py` trusts the normalized receipts, timestamps, environment labels
   and explicit rename justifications supplied by the caller. It cannot prove
   semantic equivalence of a renamed test, authenticate runner identity or

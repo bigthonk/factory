@@ -278,18 +278,22 @@ def verify_repair(repair_path, before_path, after_path=None):
     missing_data = False
     negative_result = False
 
+    before_binding_ok = True
     if before["run_id"] != repair["failing_run_id"]:
         reasons.add("failing_run_mismatch")
         global_reasons.add("failing_run_mismatch")
         missing_data = True
+        before_binding_ok = False
     if before["revision"] != repair["base_revision"]:
         reasons.add("failing_revision_mismatch")
         global_reasons.add("failing_revision_mismatch")
         missing_data = True
+        before_binding_ok = False
     if before["platform"] != repair["environment"]:
         reasons.add("failing_environment_mismatch")
         global_reasons.add("failing_environment_mismatch")
         missing_data = True
+        before_binding_ok = False
 
     valid_mappings = {}
     mapping_issues = []
@@ -432,29 +436,33 @@ def verify_repair(repair_path, before_path, after_path=None):
         row["started_at"] is not None and row["ended_at"] is None
         for row in before["suites"].values()
     )
-    if before_missing_end:
-        reasons.add("missing_failing_end_time")
-        global_reasons.add("missing_failing_end_time")
-        missing_data = True
-
     before_executed_refs = [
         timestamp(row["ended_at"])
         for row in before["suites"].values()
         if row["ended_at"] is not None
     ]
     before_latest_ref = max(before_executed_refs) if before_executed_refs else None
+    ordering_established = (not before_missing_end) and (before_latest_ref is not None)
+    if not ordering_established:
+        reasons.add("missing_failing_end_time")
+        global_reasons.add("missing_failing_end_time")
+        missing_data = True
+
+    all_bound_failed_in_before = all(
+        (before["suites"].get(s) or {}).get("checks", {}).get(c) == "failed"
+        for s, c in bound_cases
+    )
+    baseline_ready = before_binding_ok and ordering_established and all_bound_failed_in_before
 
     stale_suites = set()
     if before_latest_ref is not None:
         for suite_id, a_suite_row in sorted(after["suites"].items()):
             if (a_suite_row["started_at"] is not None
-                    and timestamp(a_suite_row["started_at"]) < before_latest_ref):
+                    and timestamp(a_suite_row["started_at"]) <= before_latest_ref):
                 stale_suites.add(suite_id)
                 reasons.add("stale_subsequent_run")
                 global_reasons.add("stale_subsequent_run")
                 missing_data = True
-
-    ordering_established = not before_missing_end
 
     unexpected_by_suite = {}
     conflicted_mappings = set()
@@ -561,7 +569,7 @@ def verify_repair(repair_path, before_path, after_path=None):
                 if not on_target_context:
                     c_reasons.extend(context_reasons)
                     c_missing = True
-                elif not is_stale and ordering_established:
+                elif not is_stale and baseline_ready:
                     if a_status is None:
                         if mapping is None and unexpected_by_suite.get(s):
                             reasons.add("unmapped_rename")
@@ -641,7 +649,7 @@ def verify_repair(repair_path, before_path, after_path=None):
 
     regression_cases = []
     regression_suites = []
-    if on_target_context and ordering_established:
+    if on_target_context and baseline_ready:
         for suite_id, suite_row in sorted(after["suites"].items()):
             if suite_id in stale_suites:
                 continue
