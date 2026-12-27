@@ -7,13 +7,14 @@ import subprocess
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from examples.exograph_retry_executor.executor import Local
+from examples.exograph_retry_executor.executor import Diagnostic, Local
 from examples.exograph_retry_executor.reader import checksum, require, verify_sync
 from integrations.exograph.append import Approval, Destination, Record, Snapshot
 from integrations.exograph.worker_write.service import CONFIG, VAULT, WRITERS
 from providers.contract import strict_json
 
 from . import Attempt, Decision, Handoff
+from .checkpoint import Checkpoint
 
 
 DEST = Destination("team", "repositories/sample/export/issues/7.jsonl")
@@ -146,7 +147,7 @@ class Trial:
 
 def run(binary, case, decision):
     with TemporaryDirectory() as folder:
-        local = Local(binary, Path(folder), monotonic() + 30)
+        local = Local(binary, Path(folder), monotonic() + 30, Diagnostic())
         require(local.command("--version").strip() == b"exograph 0.2.0")
         trial = Trial(local, case)
         seed = trial.write(WRITER, PLAIN, title="Trial")
@@ -156,8 +157,23 @@ def run(binary, case, decision):
         approvals = {ENTRY.attempt: Approval(DEST, ENTRY, True)}
         client = Handoff(local.home / "ledger.sqlite", "sample/export", 7, approvals.get,
                          trial, scope=SCOPE)
-        require(client.send_once(attempt) == "review")
-        result = client.recover(attempt)
+        if case == "replacement":
+            current = "first"
+
+            def owns(owner, repository, issue):
+                return (owner, repository, issue) == (current, "sample/export", 7)
+
+            require(Checkpoint(client, current, owns).send_once(attempt) == "review")
+            del client, attempt
+            current = "next"
+            for scope in (SCOPE + "-renamed", SCOPE, SCOPE):
+                successor = Handoff(local.home / "ledger.sqlite", "sample/export", 7,
+                                    approvals.get, trial, scope=scope)
+                result = Checkpoint(successor, current, owns).restore(ENTRY.attempt, ENTRY.evidence)
+                require(result.status == ("hold" if scope != SCOPE else "already_recorded"))
+        else:
+            require(client.send_once(attempt) == "review")
+            result = client.recover(attempt)
         require(trial.hidden == (case == "access_lost") and trial.sends == [before.checksum])
         expected = before.checksum if decision == "retry_original" else None
         require(result == Decision(decision, expected))
@@ -178,7 +194,7 @@ def main():
         parser.error("supply an absolute path to a trusted Exograph executable")
     for case, decision in (("prior_identical", "hold"), ("dropped", "retry_original"),
                            ("lost_reply", "already_recorded"), ("competitor", "hold"),
-                           ("access_lost", "hold")):
+                           ("access_lost", "hold"), ("replacement", "already_recorded")):
         try:
             print(json.dumps(run(binary, case, decision)))
         except Exception:
