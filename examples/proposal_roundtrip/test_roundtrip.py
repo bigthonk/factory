@@ -97,6 +97,18 @@ class RoundTripTests(unittest.TestCase):
         self.execute.assert_not_called()
         self.assertEqual(self.history, [])
 
+    def test_changed_or_invalid_record_keys_never_reach_the_store(self):
+        item = json.loads(OFFER)
+        item["request"]["id"] = "another-id"
+        self.assertEqual(self.submit(offer=json.dumps(item)), {"status": "changed"})
+        for identity in ("explore-one\nexplore-two", "explore-caf\u00e9"):
+            item["request"]["id"] = identity
+            text = json.dumps(item)
+            result = self.submit(offer=text, premise=Premise(text, SOURCES))
+            self.assertEqual(result, {"status": "invalid"})
+        self.execute.assert_not_called()
+        self.assertEqual(self.history, [])
+
     def test_incompatible_even_before_any_measurement(self):
         for change in (dict(attempts=2), dict(attempts=True), dict(seconds=61),
                        dict(tokens=3), dict(test_id="other"), dict(executor_id="other"),

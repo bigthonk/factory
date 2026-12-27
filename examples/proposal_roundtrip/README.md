@@ -34,7 +34,9 @@ to one dispatcher. Only the first offer reaches the store.
 1. Inside the authorized audience, call [run](roundtrip.py) with one offer
    and the trusted [intake](../../experiments/proposal_intake) inputs.
    Keep the approved `Premise` separate from the offer. Supply the fresh
-   `current` sources and a policy specifically for `exclusive-save-v1`.
+   `current` sources and the policy for executor `exclusive-save-v1`.
+   Set `approved_tests` to `frozenset({"retry_after_ack_loss"})` as in
+   the [intake replay](../../experiments/proposal_intake/__main__.py).
    This example fixes Quill as the destination and requires grants for it
    and every cited project. No source contents are fetched. Keep the
    result and history within the same audience.

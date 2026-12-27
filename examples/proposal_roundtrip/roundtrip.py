@@ -1,12 +1,11 @@
 """One trusted, serial dispatcher for the disposable retry experiment."""
 from dataclasses import asdict, dataclass
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from experiments.proposal_intake.intake import check
 from experiments.repeat_guard.guard import Proposal, Trial, assess
-from providers.contract import is_count
+from providers.contract import is_count, strict_json
 from scheduling.exploration.candidate import parse
 
 
@@ -77,7 +76,7 @@ def run(offer, *, premise, current, policy, executor, history):
         return {"status": "denied"}
 
     candidate = decision.candidate
-    request = json.loads(candidate.envelope)["request"]
+    request = strict_json(candidate.envelope)["request"]
     if not _compatible(executor, candidate, request):
         return {"status": "incompatible"}
     revisions = {s.ref: s.revision for s in premise.sources
