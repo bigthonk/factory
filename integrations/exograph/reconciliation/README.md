@@ -137,8 +137,16 @@ text cannot establish that link.
 | --- | --- |
 | Two new writes with the same markers (`ambiguous_writes`) | Independent evidence binding the attempt to a unique write. Picking either CLI match leaves the hold in place. |
 | `incomplete_match` or `occurrence_mismatch` | A complete CLI occurrence or agreement on the same new line and write, respectively. |
-| `capability_unavailable` or `stale_baseline` | Confirmed command support or the original private baseline. A new capture after sending cannot replace it. |
-| `access_unconfirmed` or `access_lost` | Evidence of the original caller's grants. Missing status differs from an explicit missing grant. Stop without an alternate reader. |
+| `capability_unavailable` | Confirmation that the CLI supports both capture and check. |
+| `access_unconfirmed` | Usable status for the original caller. This applies during capture and recovery alike. |
+| `access_denied` at capture or `access_lost` on recheck | The original caller's grants. A grant list explicitly excludes the required vault. Stop without an alternate reader. |
+| `read_unavailable` or `markers_already_present` at capture | A complete authorized read or evidence explaining the prior use of these markers, respectively. |
+| `cli_capture_unconfirmed` | A successful CLI capture result. A file left behind by a failed command is insufficient. |
+| `baseline_unavailable` or `stale_baseline` | The original private file. It was missing or unusable, or it differed from the captured baseline. |
+
+Capture and send are single-use after interruption. `recapture_blocked` and
+`resend_blocked` refer to the original delivery. Neither call can establish
+its outcome. Do not recapture after sending, as this invalidates the trial.
 
 `unknown` means the check lacks usable evidence. Only a complete authorized
 read can show `none_new` or `unchanged`. A failed scope recheck discards the

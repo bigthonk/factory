@@ -225,8 +225,10 @@ class CrossCheck:
 
     def capture(self):
         self.ready = False
+        if self.sent:
+            self._detail = Explanation("recapture_blocked", "original_delivery_outcome")
+            return "hold"
         try:
-            require(not self.sent)
             self._detail = Explanation("capability_unavailable", "capture_and_check_support")
             require(supported(self.local))
             self._detail = Explanation("approval_unconfirmed", "original_approval")
@@ -234,13 +236,18 @@ class CrossCheck:
             require(approval == Approval(DEST, ENTRY, True) and approval.approved is True)
             self._detail = Explanation("scope_unconfirmed", "original_scope")
             self.launch = _launch(self.local)
+            self._detail = Explanation("access_unconfirmed", "same_caller_access")
             self.identity = _identity(self.trial)
-            self._detail = Explanation("baseline_unavailable", "complete_private_baseline")
+            self._detail = Explanation("read_unavailable", "complete_authorized_read")
             before, self.prior = _read(self.trial, self.identity[-1])
-            require(not before.records)
+            if before.records:
+                self._detail = Explanation("markers_already_present", "prior_attempt_binding")
+                return "hold"
             self.attempt = Attempt(SCOPE, before, ENTRY)
             self.request = _request(self.trial.case, before)
+            self._detail = Explanation("cli_capture_unconfirmed", "successful_cli_capture")
             require(_reconcile(self.local, "capture", self.request) == {"status": "captured"})
+            self._detail = Explanation("baseline_unavailable", "original_private_baseline")
             self.saved = _baseline(self.local.home)
             self.ready = True
             self._detail = Explanation("captured", "delivery_outcome")
@@ -305,7 +312,10 @@ class CrossCheck:
         raise TimeoutError  # No receipt reaches either recovery path.
 
     def send_once(self):
-        if not self.ready or self.sent:
+        if not self.ready:
+            return "hold"
+        if self.sent:
+            self._detail = Explanation("resend_blocked", "original_delivery_outcome")
             return "hold"
         self._detail = Explanation("worker_unavailable", "authorized_worker_read")
         status = self.handoff.send_once(self.attempt)

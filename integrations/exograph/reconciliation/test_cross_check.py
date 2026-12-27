@@ -181,10 +181,50 @@ class CrossCheckTests(unittest.TestCase):
         self.assertEqual(self.client.send_once(), "hold")
         self.cli.capture = (1, b'{"status":"captured"}')
         self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("cli_capture_unconfirmed", "successful_cli_capture"))
         self.assertTrue(self.cli.before.exists())
         self.assertEqual(self.client.send_once(), "hold")
         self.assertEqual(self.client.recover().decision, adapter.HOLD)
         self.assertEqual(self.cli.sent, [])
+
+    def test_capture_distinguishes_missing_grant_status_from_denial(self):
+        for key in ("vaults", "write_vaults"):
+            with self.subTest(key=key):
+                grants = self.cli.server.pop(key)
+                self.assertEqual(self.client.capture(), "hold")
+                self.assertExplanation(adapter.Explanation("access_unconfirmed", "same_caller_access"))
+                self.cli.server[key] = []
+                self.assertEqual(self.client.capture(), "hold")
+                self.assertExplanation(adapter.Explanation("access_denied", "same_caller_access"))
+                self.cli.server[key] = grants
+        self.assertFalse(any(argv[2] == "capture" or "read" in argv for argv, _ in self.cli.calls))
+        self.assertEqual(self.cli.sent, [])
+
+    def test_capture_distinguishes_worker_read_markers_and_private_file(self):
+        self.cli.change = lambda page: page.update(truncated=True)
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("read_unavailable", "complete_authorized_read"))
+        self.cli.change = lambda page: None
+        self.cli.values.append(adapter.MARKED)
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("markers_already_present", "prior_attempt_binding"))
+        self.cli.values.pop()
+        self.cli.before.touch()
+        self.cli.before.chmod(0o644)
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("baseline_unavailable", "original_private_baseline"))
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertEqual(self.cli.sent, [])
+
+    def test_repeated_send_and_capture_cannot_replace_the_original_baseline(self):
+        self.interrupt()
+        self.cli.calls.clear()
+        self.assertEqual(self.client.send_once(), "hold")
+        self.assertExplanation(adapter.Explanation("resend_blocked", "original_delivery_outcome"))
+        self.assertEqual(self.client.capture(), "hold")
+        self.assertExplanation(adapter.Explanation("recapture_blocked", "original_delivery_outcome"))
+        self.assertEqual(self.cli.calls, [])
+        self.assertEqual(len(self.cli.sent), 1)
 
     def test_changed_baseline_blocks_initial_send(self):
         self.assertEqual(self.client.capture(), "captured")
@@ -336,14 +376,17 @@ class CrossCheckTests(unittest.TestCase):
         self.interrupt()
         for change in [lambda page: page.update(truncated=True),
                        lambda page: page["lines"].pop(),
-                       lambda page: page["lines"][0].update(write_id="123456abcdef.1"),
                        lambda page: page["lines"][1].update(write_id=page["lines"][0]["write_id"]),
                        lambda page: page["lines"][1]["author"].update(kind="person"),
                        lambda page: page["lines"][1]["loc"].update(note="another.md"),
                        lambda page: page["lines"][1].pop("write_id")]:
             with self.subTest(change=change):
                 self.cli.change = change
-                self.assertEqual(self.client.recover(), adapter.Result("hold"))
+                self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+                    "read_unavailable", "complete_authorized_read"))
+        self.cli.change = lambda page: page["lines"][0].update(write_id="123456abcdef.1")
+        self.check_recovery(adapter.Result("hold"), adapter.Explanation(
+            "prefix_changed", "intact_original_prefix"))
         self.assertFalse(any(argv[2] == "check" for argv, _ in self.cli.calls))
         self.assertEqual(len(self.cli.sent), 1)
 
