@@ -114,6 +114,7 @@ python3 -m unittest discover -s integrations/queue_export -v
 python3 -m unittest discover -s scheduling/refill
 python3 -m integrations.queue_export.reconcile --audit "$work/audit.json" > "$work/refill.json"
 python3 -m scheduling.refill "$work/refill.json" --minute 60
+python3 -m scheduling.refill "$work/refill.json" --minute 62
 )
 ```
 
@@ -128,7 +129,9 @@ preserved), `work-04` has `attempt-4a` as `replaced_attempt` and
 as ready) and `work-06` is `failed_launch` with an unlaunched spec, an
 expired lease and no authoritative release (hold preserved). `demo/berry`
 reuses `work-00` and `attempt-0` independently as `failed_launch` (1
-claimed, 29 ready).
+claimed, 29 ready). At minute 62, the synthetic PR snapshot (minute 58) is
+four minutes old (past the three-minute freshness limit), so both
+repositories report `UNKNOWN` (`dispatcher` stale) with null deficits.
 
 ### Calling from an existing planning pass
 
@@ -168,7 +171,7 @@ issue (taking the union of active and preserved scopes) and calls
 | --- | --- | --- |
 | `confirmed_entry` | Valid #162 `Spec` and `Entry` (neither from a future feed) confirm within `max_age` and review expiry, and `launch_id` matches a `started` launch. Works before any PR exists. | Preserved until authoritative release. |
 | `awaiting_entry` | Valid #162 `Spec` and `started` launch with `launch_id`, and a complete, fresh `entries` feed observed at or after `launches` reports no worker entry yet. | Preserved until authoritative release. |
-| `replaced_attempt` | Superseded by an acyclic retry on the same `(repository, issue)` via a valid spec's explicit `replaces` edge or a currently active lease in a valid `assignments` snapshot (`Spec.rendered_at` alone never establishes succession). | Hands off to the retry only with authoritative succession and complete, fresh, unambiguous, non-colliding `specs`, `launches` and `entries` feeds covering any spec or lease-expiry cutoff and verifying no launch/entry occurred; otherwise preserved until authoritative release. |
+| `replaced_attempt` | Superseded by an acyclic retry on the same `(repository, issue)` via a valid spec's explicit `replaces` edge (predecessors named only in `replaces` are also reconciled) or a currently active lease in a valid `assignments` snapshot covering an already-expired lease (`Spec.rendered_at` alone never establishes succession). | Hands off to the retry only with authoritative succession and complete, fresh, unambiguous, non-colliding `specs`, `launches` and `entries` feeds covering any spec or lease-expiry cutoff and verifying no launch/entry occurred; otherwise preserved until authoritative release. |
 | `failed_launch` | Launcher reported `status="failed"` in a complete, fresh `launches` feed with verified absence of worker entry (`entries` complete, fresh and `>= launches`), or a valid `Spec` with a known observation minute has verified absence in complete, fresh `launches` and `entries` feeds observed at or after `specs`. | Preserved until authoritative release. |
 | `insufficient_evidence` | Missing, partial, stale, future, contradictory or mismatched records (including unavailable worker receipt, missing/colliding `launch_id`, invalid scope, or #162 `stale`/`changed`/`missing`). | Preserved until authoritative release. |
 

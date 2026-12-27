@@ -439,13 +439,16 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     )
 
     # Collect all known attempts and compute expiry cutoffs for EVERY expired assignment.
-    # An expired assignment with no receipt records can only be omitted when specs, launches,
-    # and entries all verify absence at or after max(assignments.observed, lease expires).
+    # Include all explicitly referenced predecessor keys so a predecessor mentioned only via
+    # `replaces` still undergoes handoff and hold checks. An expired assignment with no receipt
+    # records can only be omitted when specs, launches, and entries all verify absence at or
+    # after max(assignments.observed, lease expires).
     attempt_keys = (
         set(active_assignments)
         | set(specs_by_key)
         | set(launches_by_key)
         | set(entries_by_key)
+        | set(trusted_explicit_replacements)
     )
     expired_cutoffs = {}
     omitted_expired = False
@@ -453,8 +456,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     for key, rows in expired_assignments.items():
         if assign_obs is not None and not problems.get("assignments"):
             expired_cutoffs[key] = max(assign_obs, *(r["expires"] for r in rows))
-        if key in attempt_keys or key in trusted_explicit_replacements:
-            attempt_keys.add(key)
+        if key in attempt_keys:
             continue
         cutoff = expired_cutoffs.get(key)
         verified_empty = (
@@ -476,8 +478,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
 
     # Determine replacements per (issue, attempt):
     # 1. Authoritative explicit `replaces` edges from valid specs.
-    # 2. Implicit succession ONLY when an inactive attempt is superseded by a currently
-    #    active lease in a valid assignments snapshot (never from Spec.rendered_at alone).
+    # 2. Implicit succession ONLY when an expired lease in a valid assignments snapshot is
+    #    superseded by a currently active lease, and the assignments snapshot is at least as
+    #    recent as every receipt feed mentioning the expired attempt.
     replaced_map = {}
     explicit_replaced_keys = set()
     for issue, attempt_list in attempts_by_issue.items():
@@ -488,11 +491,20 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 replaced_map[key] = explicit[-1]
                 explicit_replaced_keys.add(key)
 
-    if not problems.get("assignments"):
+    if not problems.get("assignments") and assign_obs is not None:
         for issue, attempt_list in attempts_by_issue.items():
             for attempt in attempt_list:
                 key = (issue, attempt)
-                if key in replaced_map or key in active_assignments:
+                if key in replaced_map or key in active_assignments or key not in expired_assignments:
+                    continue
+                attempt_feed_obs = []
+                if key in specs_by_key and not specs_future:
+                    attempt_feed_obs.append(observed.get("specs"))
+                if key in launches_by_key and not launches_future:
+                    attempt_feed_obs.append(observed.get("launches"))
+                if key in entries_by_key and not entries_future:
+                    attempt_feed_obs.append(observed.get("entries"))
+                if any(obs is None or assign_obs < obs for obs in attempt_feed_obs):
                     continue
                 candidates = [
                     other for other in attempt_list
@@ -533,10 +545,11 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
 
     for issue, attempt in sorted(attempt_keys):
         key = (issue, attempt)
-        spec_item = None if specs_future else specs_by_key.get(key)
+        # Never expose the first retained representative of a future or ambiguous group.
+        spec_item = None if (specs_future or key in spec_ambiguous) else specs_by_key.get(key)
         spec_row = None if spec_item is None else spec_item[0]
-        launch_row = None if launches_future else launches_by_key.get(key)
-        entry_row = None if entries_future else entries_by_key.get(key)
+        launch_row = None if (launches_future or key in launch_ambiguous) else launches_by_key.get(key)
+        entry_row = None if (entries_future or key in entry_ambiguous) else entries_by_key.get(key)
         released = key in releases_by_key
         replaced_by = replaced_map.get(key)
 
@@ -546,27 +559,21 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
 
         has_valid_spec = key in valid_specs
         if specs_future:
-            missing_records.append("spec")
             reasons.append("future_specs")
         elif key in spec_ambiguous:
             reasons.append("ambiguous_spec")
-        elif spec_item is None or spec_row.spec is None:
-            missing_records.append("spec")
-        elif not has_valid_spec:
+        elif spec_item is not None and spec_row.spec is not None and not has_valid_spec:
             reasons.append("invalid_spec_receipt")
 
         has_valid_entry = (
             entry_row is not None
-            and key not in entry_ambiguous
             and _valid_entry_for(entry_row.entry, repo, entry_row.vault, issue, attempt)
         )
         if entries_future:
             reasons.append("future_entries")
         elif key in entry_ambiguous:
             reasons.append("ambiguous_entry")
-        elif entry_row is not None and entry_row.entry is None:
-            missing_records.append("worker_entry")
-        elif entry_row is not None and not has_valid_entry:
+        elif entry_row is not None and entry_row.entry is not None and not has_valid_entry:
             reasons.append("invalid_entry_receipt")
 
         launch_id = None
@@ -576,7 +583,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             reasons.append("ambiguous_launch")
         elif launch_row is not None:
             launch_id = launch_row.launch_id
-        elif entry_row is not None and key not in entry_ambiguous and entry_row.launch_id is not None:
+        elif entry_row is not None and entry_row.launch_id is not None:
             launch_id = entry_row.launch_id
 
         launch_collision = any(
@@ -590,12 +597,17 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 valid_specs[key], entry_row.entry, max_age=max_age,
             )
 
-        # Preserve the spec anchor whenever a spec record exists (even if its observed time
-        # is missing or invalid) so _can_trust_absence rejects unanchored negative assertions.
-        spec_anchor = "specs" if key in specs_by_key else None
+        # Preserve the spec anchor whenever a spec record exists OR the attempt was
+        # discovered via an explicit replacement edge in specs, so unanchored negative
+        # assertions are rejected.
+        spec_anchor = "specs" if (key in specs_by_key or key in explicit_replaced_keys) else None
         expired_untrusted = key in expired_assignments and bool(problems.get("assignments"))
         cutoff = expired_cutoffs.get(key)
-        launches_verified_absent = (
+        specs_covers_cutoff = (
+            not expired_untrusted
+            and _can_trust_absence("specs", observed, problems, min_minute=cutoff)
+        )
+        launches_covers_window = (
             not expired_untrusted
             and _can_trust_absence(
                 "launches", observed, problems, after_feed=spec_anchor, min_minute=cutoff,
@@ -608,28 +620,53 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             )
         )
         entries_verified_absent_after_launch = (
-            not expired_untrusted
+            entries_verified_absent_after_spec
             and _can_trust_absence(
                 "entries", observed, problems, after_feed="launches", min_minute=cutoff,
             )
         )
 
+        # Collect missing-record diagnostics independently of classification and input order.
+        if specs_future or (
+            key not in spec_ambiguous and (spec_item is None or spec_row.spec is None)
+        ):
+            missing_records.append("spec")
+        if launches_future:
+            missing_records.append("launch")
+        elif key not in launch_ambiguous:
+            if launch_row is None:
+                if (entry_row is not None and entry_row.entry is not None) or not launches_covers_window:
+                    missing_records.append("launch")
+            elif launch_row.status == "failed" and not launches_covers_window:
+                missing_records.append("launch")
+        if (
+            (launch_row is not None and launch_row.status == "started" and launch_row.launch_id is None)
+            or (
+                entry_row is not None
+                and entry_row.entry is not None
+                and entry_row.launch_id is None
+            )
+        ):
+            missing_records.append("launch_identity")
+        if entries_future:
+            missing_records.append("worker_entry")
+        elif key not in entry_ambiguous:
+            if entry_row is not None and entry_row.entry is None:
+                missing_records.append("worker_entry")
+            elif entry_row is None:
+                has_launch_record = key in launches_by_key and not launches_future
+                entry_absence_ok = (
+                    entries_verified_absent_after_launch
+                    if has_launch_record
+                    else entries_verified_absent_after_spec
+                )
+                if not entry_absence_ok:
+                    missing_records.append("worker_entry")
+
         # Classification decision tree.
         if replaced_by is not None:
             classification = "replaced_attempt"
             reasons.append("superseded_by_retry")
-            if launch_row is None and not launches_verified_absent:
-                missing_records.append("launch")
-            elif launch_row is not None and launch_row.status == "failed" and problems.get("launches"):
-                missing_records.append("launch")
-            if entry_row is None:
-                entry_ok = (
-                    entries_verified_absent_after_launch
-                    if launch_row is not None
-                    else entries_verified_absent_after_spec
-                )
-                if not entry_ok:
-                    missing_records.append("worker_entry")
         elif (
             key in spec_ambiguous
             or key in launch_ambiguous
@@ -637,32 +674,22 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             or launch_collision
         ):
             classification = "insufficient_evidence"
-            if launch_row is None and not launches_verified_absent:
-                missing_records.append("launch")
-            if entry_row is None and not entries_verified_absent_after_spec:
-                missing_records.append("worker_entry")
         elif launch_row is not None and launch_row.status == "failed":
             reasons.append("failed_start")
             if entry_row is not None:
                 classification = "insufficient_evidence"
                 if entry_row.entry is not None:
                     reasons.append("conflicting_launch_and_entry")
-            elif not problems.get("launches") and entries_verified_absent_after_launch:
+            elif launches_covers_window and entries_verified_absent_after_launch:
                 classification = "failed_launch"
             else:
                 classification = "insufficient_evidence"
-                if problems.get("launches"):
-                    missing_records.append("launch")
-                if not entries_verified_absent_after_launch:
-                    missing_records.append("worker_entry")
         elif launch_row is not None and launch_row.status == "started":
             if launch_row.launch_id is None:
                 classification = "insufficient_evidence"
-                missing_records.append("launch_identity")
             elif entry_row is not None and entry_row.entry is not None:
                 if entry_row.launch_id is None:
                     classification = "insufficient_evidence"
-                    missing_records.append("launch_identity")
                 elif entry_row.launch_id != launch_row.launch_id:
                     classification = "insufficient_evidence"
                     reasons.append("launch_identity_mismatch")
@@ -677,39 +704,32 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 classification = "insufficient_evidence"
             elif not has_valid_spec:
                 classification = "insufficient_evidence"
-                if not entries_verified_absent_after_launch:
-                    missing_records.append("worker_entry")
             elif entries_verified_absent_after_launch:
                 classification = "awaiting_entry"
             else:
                 classification = "insufficient_evidence"
-                missing_records.append("worker_entry")
         else:
             # No launch record observed for this attempt.
             if entry_row is not None and entry_row.entry is not None:
                 classification = "insufficient_evidence"
-                missing_records.append("launch")
             elif (
                 has_valid_spec
                 and entry_row is None
-                and launches_verified_absent
+                and launches_covers_window
                 and entries_verified_absent_after_spec
             ):
                 classification = "failed_launch"
                 reasons.append("no_launch_observed")
             else:
                 classification = "insufficient_evidence"
-                if not launches_verified_absent:
-                    missing_records.append("launch")
-                elif not has_valid_spec:
+                if launches_covers_window and not has_valid_spec:
                     reasons.append("no_launch_observed")
-                if entry_row is None and not entries_verified_absent_after_spec:
-                    missing_records.append("worker_entry")
 
         # Hold preservation: preserve until authoritative release.
         # A replaced attempt may hand off its hold ONLY with authoritative succession
         # (explicit valid replacement or a currently active replacing lease) AND complete,
-        # fresh, unambiguous, non-colliding evidence verifying no launch/entry occurred.
+        # fresh, unambiguous, non-colliding evidence covering any spec and expiry cutoff
+        # and verifying no launch/entry occurred.
         authoritative_succession = (
             key in explicit_replaced_keys
             or (replaced_by is not None and (issue, replaced_by) in active_assignments)
@@ -717,8 +737,8 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         safe_replaced_handoff = (
             classification == "replaced_attempt"
             and authoritative_succession
-            and not problems.get("specs")
-            and not problems.get("launches")
+            and specs_covers_cutoff
+            and launches_covers_window
             and not problems.get("entries")
             and not expired_untrusted
             and key not in spec_ambiguous
@@ -734,7 +754,6 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 )
                 or (
                     launch_row is None
-                    and launches_verified_absent
                     and entries_verified_absent_after_spec
                 )
             )
