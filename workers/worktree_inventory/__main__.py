@@ -34,7 +34,9 @@ def _format_text(report: Dict[str, Any]) -> str:
         if wt["root_status"] != "ok":
             lines.append(f"  root: {wt['root_status']} ({wt['root_error']})")
         leases = wt["leases"]
-        owners = ", ".join(wt["active_owners"]) if wt["active_owners"] else "none"
+        owners = ", ".join(wt["active_owners"]) if wt["active_owners"] else (
+            "none" if leases["has_active_owner"] is False else "unknown"
+        )
         lines.append(
             f"  leases: status={leases['status']} active_owners={owners} "
             f"stale_heartbeat={leases['stale_heartbeat']}"
@@ -50,7 +52,7 @@ def _format_text(report: Dict[str, Any]) -> str:
             landed = git["landed_in_base"]
             lines.append(
                 f"  git: status={git['status']} kind={git['worktree_kind']} "
-                f"branch={git['branch'] or 'DETACHED'} dirty={git['dirty']} "
+                f"branch={git['branch'] or ('DETACHED' if git['detached_head'] else 'unknown')} dirty={git['dirty']} "
                 f"unpushed={up['status']}:{up['count']} "
                 f"landed={landed['status']}:{landed['commits_ahead_of_base']}"
             )
@@ -94,7 +96,10 @@ def _format_text(report: Dict[str, Any]) -> str:
         f"(excluded={r['total_excluded_physical_bytes']})"
     )
     lines.append(f"Note: {report['policy']['note']}")
-    return "\n".join(lines)
+    return "\n".join(
+        "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in line)
+        for line in lines
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -123,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--base-ref",
         default=None,
-        help="Explicit local or remote base ref to verify landed commits (e.g. origin/main or main).",
+        help="Remote-tracking base ref used to verify landing (e.g. origin/main).",
     )
     parser.add_argument(
         "--format",

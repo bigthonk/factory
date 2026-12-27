@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import os
 import stat
 from dataclasses import dataclass, field
@@ -11,6 +10,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .git_inspect import GitObservation, check_paths_ignored, inspect_git_worktree
 from .leases_reader import LoadedLeases, load_lease_exports, match_worktree_leases
+from .path_safety import SymlinkRefusedError, file_identity, open_directory
 from .proc_inspect import inspect_process_references
 
 DEFAULT_BUILD_DIR_NAMES: FrozenSet[str] = frozenset(
@@ -64,26 +64,17 @@ DEFAULT_BUILD_SUFFIXES: FrozenSet[str] = frozenset(
     }
 )
 
-MAX_MUTATION_RECHECK_FILES = 200
 MAX_SAMPLE_PATHS = 20
-
-_CATEGORY_PRIORITY = {
-    "unknown": 3,
-    "tracked_work": 2,
-    "build_output": 1,
-}
 
 
 @dataclass
 class _EntryRecord:
     relpath: str
-    fullpath: str
     dev_ino: Tuple[int, int]
     physical_bytes: int
     logical_bytes: int
     st_nlink: int
-    st_size: int
-    st_mtime_ns: int
+    identity: Tuple[int, ...]
     is_dir: bool
     is_symlink: bool
     is_external_link: bool
@@ -134,22 +125,6 @@ class _FleetInode:
         return "build_output"
 
 
-def _is_external_symlink_target(
-    target: str, rel_dir: str, root_norm: str, root_real: str
-) -> bool:
-    """Lexically determine if a symlink target points outside the worktree root."""
-    if os.path.isabs(target):
-        norm_t = os.path.normpath(target)
-        for root in (root_norm, root_real):
-            prefix = root if root.endswith(os.sep) else root + os.sep
-            if norm_t == root or norm_t.startswith(prefix):
-                return False
-        return True
-
-    joined = os.path.normpath(os.path.join(rel_dir, target)) if rel_dir else os.path.normpath(target)
-    return joined == ".." or joined.startswith("../")
-
-
 def _is_recognized_build_dir_name(
     name: str, build_dir_names: FrozenSet[str]
 ) -> bool:
@@ -161,13 +136,10 @@ def _is_recognized_build_output(
     build_dir_names: FrozenSet[str],
     build_suffixes: FrozenSet[str],
 ) -> bool:
-    parts = relpath.split("/")
-    for dir_part in parts[:-1]:
-        if _is_recognized_build_dir_name(dir_part, build_dir_names):
-            return True
-    filename = parts[-1]
-    lower_name = filename.lower()
-    return any(lower_name.endswith(sfx) for sfx in build_suffixes)
+    return (
+        _is_recognized_build_dir_path(os.path.dirname(relpath), build_dir_names)
+        and any(relpath.endswith(suffix) for suffix in build_suffixes)
+    )
 
 
 def _is_recognized_build_dir_path(
@@ -177,157 +149,75 @@ def _is_recognized_build_dir_path(
     return any(_is_recognized_build_dir_name(part, build_dir_names) for part in parts)
 
 
-def _scan_worktree_entries(
-    root_norm: str,
-    root_real: str,
-    root_st: os.stat_result,
-) -> Tuple[List[_EntryRecord], int, bool, List[str], int, int]:
-    """Walk one worktree read-only without following symlinks.
-
-    Returns (entries, unreadable_count, actively_mutating, external_links, external_link_count, special_count).
-    """
-    entries: List[_EntryRecord] = []
-    unreadable_count = 0
-    actively_mutating = False
-    external_links: List[str] = []
-    external_link_count = 0
-    special_count = 0
-
-    root_entry = _EntryRecord(
-        relpath=".",
-        fullpath=root_norm,
-        dev_ino=(root_st.st_dev, root_st.st_ino),
-        physical_bytes=root_st.st_blocks * 512,
-        logical_bytes=0,
-        st_nlink=root_st.st_nlink,
-        st_size=root_st.st_size,
-        st_mtime_ns=root_st.st_mtime_ns,
-        is_dir=True,
-        is_symlink=False,
-        is_external_link=False,
-        is_special=False,
-        is_git_metadata=False,
+def _entry(relpath: str, st: os.stat_result, external: bool = False) -> _EntryRecord:
+    directory = stat.S_ISDIR(st.st_mode)
+    link = stat.S_ISLNK(st.st_mode)
+    return _EntryRecord(
+        relpath=relpath,
+        dev_ino=(st.st_dev, st.st_ino),
+        physical_bytes=st.st_blocks * 512,
+        logical_bytes=0 if directory else st.st_size,
+        st_nlink=st.st_nlink,
+        identity=file_identity(st),
+        is_dir=directory,
+        is_symlink=link,
+        is_external_link=external,
+        is_special=not (directory or link or stat.S_ISREG(st.st_mode)),
+        is_git_metadata=relpath == ".git" or relpath.startswith(".git/"),
     )
-    entries.append(root_entry)
 
-    # Iterative DFS over directories using os.scandir(follow_symlinks=False semantics).
-    stack: List[Tuple[str, str]] = [(root_norm, "")]
+
+def _mounts() -> Set[str]:
+    """Include bind mounts, which can share the parent device number."""
+    with open("/proc/self/mountinfo", "rb") as stream:
+        fields = [line.split()[4] for line in stream]
+    return {
+        os.fsdecode(name.replace(b"\\040", b" ").replace(b"\\011", b"\t")
+                    .replace(b"\\012", b"\n").replace(b"\\134", b"\\"))
+        for name in fields
+    }
+
+
+def _scan_worktree_entries(root: str, root_st: os.stat_result, mounts: Set[str]):
+    """Use directory descriptors for every lookup, including the mutation recheck."""
+    entries = [_entry(".", root_st)]
+    unreadable = 0
+    changed = False
+    stack = [entries[0]]
     while stack:
-        cur_full, cur_rel = stack.pop()
+        directory = stack.pop()
+        relative = "" if directory.relpath == "." else directory.relpath
+        path = os.path.join(root, relative)
         try:
-            with os.scandir(cur_full) as it:
-                children = sorted(it, key=lambda e: e.name)
-        except FileNotFoundError:
-            actively_mutating = True
-            continue
-        except OSError:
-            unreadable_count += 1
-            continue
-
-        for child in children:
-            child_full = child.path
-            child_rel = f"{cur_rel}/{child.name}" if cur_rel else child.name
-            try:
-                st = os.lstat(child_full)
-            except FileNotFoundError:
-                actively_mutating = True
-                continue
-            except OSError:
-                unreadable_count += 1
-                continue
-
-            mode = st.st_mode
-            is_git_meta = child_rel == ".git" or child_rel.startswith(".git/")
-            if stat.S_ISLNK(mode):
-                is_ext = True
-                try:
-                    target = os.readlink(child_full)
-                    is_ext = _is_external_symlink_target(target, cur_rel, root_norm, root_real)
-                except FileNotFoundError:
-                    actively_mutating = True
+            with open_directory(path) as fd:
+                if file_identity(os.fstat(fd)) != directory.identity:
+                    changed = True
                     continue
-                except OSError:
-                    unreadable_count += 1
-                    is_ext = True
-                if is_ext:
-                    external_link_count += 1
-                    if len(external_links) < MAX_SAMPLE_PATHS:
-                        external_links.append(child_rel)
-                entries.append(
-                    _EntryRecord(
-                        relpath=child_rel,
-                        fullpath=child_full,
-                        dev_ino=(st.st_dev, st.st_ino),
-                        physical_bytes=st.st_blocks * 512,
-                        logical_bytes=st.st_size,
-                        st_nlink=st.st_nlink,
-                        st_size=st.st_size,
-                        st_mtime_ns=st.st_mtime_ns,
-                        is_dir=False,
-                        is_symlink=True,
-                        is_external_link=is_ext,
-                        is_special=False,
-                        is_git_metadata=is_git_meta,
-                    )
-                )
-            elif stat.S_ISDIR(mode):
-                entries.append(
-                    _EntryRecord(
-                        relpath=child_rel,
-                        fullpath=child_full,
-                        dev_ino=(st.st_dev, st.st_ino),
-                        physical_bytes=st.st_blocks * 512,
-                        logical_bytes=0,
-                        st_nlink=st.st_nlink,
-                        st_size=st.st_size,
-                        st_mtime_ns=st.st_mtime_ns,
-                        is_dir=True,
-                        is_symlink=False,
-                        is_external_link=False,
-                        is_special=False,
-                        is_git_metadata=is_git_meta,
-                    )
-                )
-                stack.append((child_full, child_rel))
-            elif stat.S_ISREG(mode):
-                entries.append(
-                    _EntryRecord(
-                        relpath=child_rel,
-                        fullpath=child_full,
-                        dev_ino=(st.st_dev, st.st_ino),
-                        physical_bytes=st.st_blocks * 512,
-                        logical_bytes=st.st_size,
-                        st_nlink=st.st_nlink,
-                        st_size=st.st_size,
-                        st_mtime_ns=st.st_mtime_ns,
-                        is_dir=False,
-                        is_symlink=False,
-                        is_external_link=False,
-                        is_special=False,
-                        is_git_metadata=is_git_meta,
-                    )
-                )
-            else:
-                special_count += 1
-                entries.append(
-                    _EntryRecord(
-                        relpath=child_rel,
-                        fullpath=child_full,
-                        dev_ino=(st.st_dev, st.st_ino),
-                        physical_bytes=st.st_blocks * 512,
-                        logical_bytes=st.st_size,
-                        st_nlink=st.st_nlink,
-                        st_size=st.st_size,
-                        st_mtime_ns=st.st_mtime_ns,
-                        is_dir=False,
-                        is_symlink=False,
-                        is_external_link=False,
-                        is_special=True,
-                        is_git_metadata=is_git_meta,
-                    )
-                )
-
-    return entries, unreadable_count, actively_mutating, external_links, external_link_count, special_count
+                for name in sorted(os.listdir(fd)):
+                    rel = os.path.join(relative, name)
+                    if os.path.join(root, rel) in mounts:
+                        unreadable += 1
+                        continue
+                    try:
+                        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        external = False
+                        if stat.S_ISLNK(st.st_mode):
+                            target = os.readlink(name, dir_fd=fd)
+                            dest = os.path.normpath(os.path.join(path, target))
+                            external = os.path.commonpath([root, dest]) != root
+                        item = _entry(rel, st, external)
+                        entries.append(item)
+                        if item.is_dir:
+                            stack.append(item)
+                    except FileNotFoundError:
+                        changed = True
+                    except OSError:
+                        unreadable += 1
+        except FileNotFoundError:
+            changed = True
+        except OSError:
+            unreadable += 1
+    return entries, unreadable, changed
 
 
 def _classify_entries(
@@ -412,7 +302,7 @@ def _classify_entries(
             ignored_dirs = check_paths_ignored(
                 worktree_norm, git_obs.git_dir_resolved, sorted(query_map.keys())
             )
-        except ValueError:
+        except (ValueError, OSError):
             ignored_dirs = frozenset()
         for qpath, d in query_map.items():
             if (qpath in ignored_dirs or d.relpath in ignored_dirs) and _is_recognized_build_dir_path(
@@ -424,30 +314,6 @@ def _classify_entries(
     else:
         for d in empty_dirs:
             d.category = "unknown"
-
-
-def _detect_post_scan_mutation(entries: List[_EntryRecord]) -> bool:
-    """Re-stat a bounded sample of regular files to detect concurrent writes during scan."""
-    checked = 0
-    for e in entries:
-        if e.is_dir or e.is_symlink:
-            continue
-        checked += 1
-        if checked > MAX_MUTATION_RECHECK_FILES:
-            break
-        try:
-            st = os.lstat(e.fullpath)
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return True
-        if (
-            (st.st_dev, st.st_ino) != e.dev_ino
-            or st.st_size != e.st_size
-            or st.st_mtime_ns != e.st_mtime_ns
-        ):
-            return True
-    return False
 
 
 def _paths_overlap(real_a: str, real_b: str) -> bool:
@@ -485,7 +351,7 @@ def inventory_worktrees(
     dev_ino_counts: Dict[Tuple[int, int], int] = {}
 
     for idx, raw_wt in enumerate(worktrees):
-        norm_path = os.path.normpath(os.path.abspath(str(raw_wt)))
+        norm_path = "/" + os.path.abspath(str(raw_wt)).lstrip("/")
         state: Dict[str, Any] = {
             "index": idx,
             "input_path": str(raw_wt),
@@ -499,7 +365,19 @@ def inventory_worktrees(
             "overlapping_worktree": False,
         }
         try:
-            st = os.lstat(norm_path)
+            if not str(raw_wt) or ".." in Path(raw_wt).parts or norm_path in ("/", "//"):
+                raise ValueError("invalid worktree root")
+            with open_directory(norm_path) as fd:
+                st = os.fstat(fd)
+        except SymlinkRefusedError:
+            state["root_status"] = "symlink_refused"
+            state["root_error"] = "refused symlink in worktree path"
+        except NotADirectoryError:
+            state["root_status"] = "not_a_directory"
+            state["root_error"] = "worktree path is not a directory"
+        except ValueError:
+            state["root_status"] = "invalid"
+            state["root_error"] = "invalid worktree path"
         except FileNotFoundError:
             state["root_status"] = "missing"
             state["root_error"] = "worktree path does not exist"
@@ -507,18 +385,11 @@ def inventory_worktrees(
             state["root_status"] = "unreadable"
             state["root_error"] = f"cannot stat worktree: {type(exc).__name__}"
         else:
-            if stat.S_ISLNK(st.st_mode):
-                state["root_status"] = "symlink_refused"
-                state["root_error"] = "refused to follow symlinked worktree root"
-            elif not stat.S_ISDIR(st.st_mode):
-                state["root_status"] = "not_a_directory"
-                state["root_error"] = "worktree path is not a directory"
-            else:
-                dev_ino = (st.st_dev, st.st_ino)
-                state["dev_ino"] = dev_ino
-                state["root_st"] = st
-                state["real_path"] = os.path.realpath(norm_path)
-                dev_ino_counts[dev_ino] = dev_ino_counts.get(dev_ino, 0) + 1
+            dev_ino = (st.st_dev, st.st_ino)
+            state["dev_ino"] = dev_ino
+            state["root_st"] = st
+            state["real_path"] = norm_path
+            dev_ino_counts[dev_ino] = dev_ino_counts.get(dev_ino, 0) + 1
 
         wt_states.append(state)
 
@@ -541,15 +412,12 @@ def inventory_worktrees(
         if s["root_status"] == "ok":
             lease_pids_by_wt[s["norm_path"]] = lease_info["pids"]
 
-    # Step 3: Inspect active process references read-only.
-    proc_report = inspect_process_references(
-        [s["norm_path"] for s in valid_states],
-        lease_pids_by_worktree=lease_pids_by_wt,
-        proc_root=proc_root,
-        enabled=inspect_processes,
-    )
+    try:
+        mounts = _mounts()
+    except (OSError, IndexError):
+        mounts = None
 
-    # Step 4: Inspect Git state and scan filesystem for each valid worktree.
+    # Step 3: Inspect Git state and scan filesystem for each valid worktree.
     fleet_inodes: Dict[Tuple[int, int], _FleetInode] = {}
 
     for s in wt_states:
@@ -564,20 +432,27 @@ def inventory_worktrees(
             s["unknown_samples"] = []
             continue
 
-        git_obs = inspect_git_worktree(s["norm_path"], base_ref=base_ref)
-        (
-            entries,
-            unreadable_count,
-            mutating,
-            ext_links,
-            ext_link_count,
-            special_count,
-        ) = _scan_worktree_entries(s["norm_path"], s["real_path"], s["root_st"])
-        _classify_entries(
-            s["norm_path"], entries, git_obs, eff_build_dirs, eff_build_suffixes
+        root = s["norm_path"]
+        if mounts is None:
+            entries, unreadable_count, mutating = [], 1, False
+        else:
+            entries, unreadable_count, mutating = _scan_worktree_entries(root, s["root_st"], mounts)
+        links = [e.relpath for e in entries if e.is_external_link]
+        ext_links = links[:MAX_SAMPLE_PATHS]
+        ext_link_count = len(links)
+        special_count = sum(e.is_special for e in entries)
+        unsafe = unreadable_count or mutating or special_count or any(
+            e.is_symlink or (not e.is_git_metadata and os.path.basename(e.relpath) == ".git")
+            for e in entries
         )
-        if not mutating and _detect_post_scan_mutation(entries):
-            mutating = True
+        git_obs = inspect_git_worktree(root, base_ref=base_ref, unsafe=bool(unsafe), mounts=mounts)
+        _classify_entries(root, entries, git_obs, eff_build_dirs, eff_build_suffixes)
+        if mounts is not None and not unreadable_count and not mutating:
+            after, errors, changed = _scan_worktree_entries(root, s["root_st"], mounts)
+            mutating = changed or bool(errors) or (
+                [(e.relpath, e.identity) for e in entries] !=
+                [(e.relpath, e.identity) for e in after]
+            )
 
         wt_inodes: Dict[Tuple[int, int], _WorktreeInode] = {}
         unknown_samples: List[str] = []
@@ -630,6 +505,17 @@ def inventory_worktrees(
         s["special_count"] = special_count
         s["unknown_samples"] = unknown_samples
 
+    # Step 4: Inspect active process references read-only.
+    proc_report = inspect_process_references(
+        [s["norm_path"] for s in valid_states],
+        lease_pids_by_worktree=lease_pids_by_wt,
+        proc_root=proc_root,
+        enabled=inspect_processes,
+    )
+
+    # A changed export or workspace identity invalidates the initial snapshot.
+    leases_changed = loaded_leases != load_lease_exports(lease_exports)
+
     # Step 5: Compute per-worktree attribution, sharing, exclusions, and reclaim estimates.
     worktree_reports: List[Dict[str, Any]] = []
     sum_wt_referenced_physical = 0
@@ -647,7 +533,7 @@ def inventory_worktrees(
             norm_path,
             {
                 "status": "not_scanned",
-                "referenced": False,
+                "referenced": None,
                 "reference_kinds": [],
                 "matched_relpaths": [],
                 "matched_process_count": 0,
@@ -720,6 +606,10 @@ def inventory_worktrees(
             exclusion_reasons.append("special_files_present")
 
         # Lease gate
+        if leases_changed:
+            exclusion_reasons.append("lease_snapshot_changed")
+        if mounts and norm_path in mounts:
+            exclusion_reasons.append("mounted_worktree")
         lstatus = lease_info["status"]
         if lstatus == "missing_export":
             exclusion_reasons.append("missing_lease_export")
@@ -799,7 +689,9 @@ def inventory_worktrees(
                 path_exclusion_reasons.append("shared_hardlinks_excluded")
             for wi in exclusive_inodes:
                 cat = wi.canonical_category
-                if cat == "unknown" or wi.is_external_link:
+                # Repository history and administrative files can contain local-only
+                # state even when HEAD is landed. Estimate build output only.
+                if cat != "build_output" or wi.is_external_link:
                     continue
                 reclaim_by_cat[f"{cat}_bytes"] += wi.physical_bytes
 

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from typing import Dict, Iterable, Set, Tuple
 
@@ -92,6 +95,17 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.home = self.root / "isolated_home"
         self.home.mkdir()
         self._remote_seq = 0
+        # A complete process view is deterministic even on a multi-user host.
+        self.proc = self.root / "proc"
+        pid = self.proc / "1"
+        (pid / "fd").mkdir(parents=True)
+        (pid / "cwd").symlink_to(self.home)
+        (pid / "exe").symlink_to(self.home / "compiler")
+        (pid / "maps").touch()
+
+    def _inventory(self, *args, **kwargs):
+        kwargs.setdefault("proc_root", str(self.proc))
+        return inventory_worktrees(*args, **kwargs)
 
     def tearDown(self) -> None:
         # Restore permissions on any read-only test directories before cleanup.
@@ -102,7 +116,8 @@ class WorktreeInventoryTests(unittest.TestCase):
                 pass
             for name in filenames:
                 try:
-                    os.chmod(os.path.join(dirpath, name), 0o600)
+                    if not os.path.islink(os.path.join(dirpath, name)):
+                        os.chmod(os.path.join(dirpath, name), 0o600)
                 except OSError:
                     pass
         self._tmp.cleanup()
@@ -179,6 +194,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return p
 
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "deserialize"), "requires SQLite deserialize")
     def test_clean_landed_branch_with_sqlite_leases_and_strict_read_only(self) -> None:
         lease_root = self.root / "leases"
         lease_root.mkdir()
@@ -197,7 +213,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         os.chmod(lease_db, 0o444)
         os.chmod(lease_root, 0o555)
 
-        report = inventory_worktrees([wt], lease_exports=[lease_db])
+        report = self._inventory([wt], lease_exports=[lease_db])
 
         self.assertTrue(report["policy"]["read_only"])
         self.assertFalse(report["policy"]["follows_external_links"])
@@ -223,7 +239,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         re = entry["reclaim_estimate"]
         self.assertEqual(re["status"], "reclaim_estimate_eligible")
         self.assertEqual(re["exclusion_reasons"], [])
-        self.assertEqual(re["reclaim_estimate_bytes"], entry["disk"]["physical_bytes_referenced"])
+        self.assertEqual(re["reclaim_estimate_bytes"], attr["build_output_bytes"])
 
         # Confirm zero filesystem mutations occurred.
         self.assertEqual(before_wt, _snapshot_tree_metadata(wt))
@@ -265,6 +281,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", helper_code, str(build_file), str(ready_file)],
             cwd=str(wt),
+            env=_clean_git_env(self.home),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -292,6 +309,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         proc2 = subprocess.Popen(
             [sys.executable, "-c", helper_code, str(build_file), str(ready_file2)],
             cwd=str(self.root),
+            env=_clean_git_env(self.home),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -311,7 +329,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             proc2.wait(timeout=5)
 
         # After compiler exits, the clean landed inactive worktree becomes eligible.
-        report_after = inventory_worktrees([wt], lease_exports=[lease_file])
+        report_after = self._inventory([wt], lease_exports=[lease_file])
         self.assertFalse(report_after["worktrees"][0]["process_references"]["referenced"])
         self.assertGreater(
             report_after["worktrees"][0]["reclaim_estimate"]["reclaim_estimate_bytes"], 0
@@ -360,7 +378,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             },
         )
 
-        report = inventory_worktrees([wt_a, wt_b], lease_exports=[lease_file])
+        report = self._inventory([wt_a, wt_b], lease_exports=[lease_file])
         self._assert_reconciliation_invariants(report, [wt_a, wt_b])
 
         rec = report["reconciliation"]
@@ -377,15 +395,16 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.assertIn("shared_hardlinks_excluded", rep_b["reclaim_estimate"]["path_exclusion_reasons"])
         self.assertEqual(
             rep_a["reclaim_estimate"]["reclaim_estimate_bytes"],
-            rep_a["disk"]["physical_bytes_exclusive"],
+            rep_a["disk"]["attribution"]["build_output_bytes"] - shared_phys - ext_phys,
         )
         self.assertEqual(
             rep_b["reclaim_estimate"]["reclaim_estimate_bytes"],
-            rep_b["disk"]["physical_bytes_exclusive"],
+            rep_b["disk"]["attribution"]["build_output_bytes"] - shared_phys,
         )
         self.assertEqual(
             rec["total_reclaim_estimate_bytes"],
-            rep_a["disk"]["physical_bytes_exclusive"] + rep_b["disk"]["physical_bytes_exclusive"],
+            sum(w["disk"]["attribution"]["build_output_bytes"] for w in (rep_a, rep_b))
+            - 2 * shared_phys - ext_phys,
         )
 
     def test_missing_lease_history_and_expired_lease_distinguished_from_inactive(self) -> None:
@@ -394,7 +413,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         _write_bytes(wt / "target" / "out.o", 16384, b"t")
 
         # 1. Missing lease export entirely.
-        rep_no_export = inventory_worktrees([wt], lease_exports=None)
+        rep_no_export = self._inventory([wt], lease_exports=None)
         e1 = rep_no_export["worktrees"][0]
         self.assertEqual(e1["leases"]["status"], "missing_export")
         self.assertIsNone(e1["leases"]["has_active_owner"])
@@ -411,7 +430,7 @@ class WorktreeInventoryTests(unittest.TestCase):
                 ],
             },
         )
-        rep_no_rec = inventory_worktrees([wt], lease_exports=[other_export])
+        rep_no_rec = self._inventory([wt], lease_exports=[other_export])
         e2 = rep_no_rec["worktrees"][0]
         self.assertEqual(e2["leases"]["status"], "missing_record")
         self.assertIsNone(e2["leases"]["has_active_owner"])
@@ -426,7 +445,12 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.assertIsNotNone(att)
         self._create_landed_repo(att.workspace, branch="stale-hb")
         leases.advance(LEASE_MINUTES)  # Transitions attempt to 'expired'.
-        rep_exp = inventory_worktrees([att.workspace], lease_exports=[lease_root / "leases.sqlite"])
+        expired_export = lease_root / "leases.sqlite"
+        if not hasattr(sqlite3.Connection, "deserialize"):
+            expired_export = self._write_json_leases("expired.json", {
+                "leases": [{"worktree": str(att.workspace), "state": "expired"}]
+            })
+        rep_exp = self._inventory([att.workspace], lease_exports=[expired_export])
         e3 = rep_exp["worktrees"][0]
         self.assertEqual(e3["leases"]["status"], "expired")
         self.assertTrue(e3["leases"]["stale_heartbeat"])
@@ -449,7 +473,7 @@ class WorktreeInventoryTests(unittest.TestCase):
                 ],
             },
         )
-        rep_act = inventory_worktrees([wt], lease_exports=[active_export])
+        rep_act = self._inventory([wt], lease_exports=[active_export])
         e4 = rep_act["worktrees"][0]
         self.assertEqual(e4["leases"]["status"], "active")
         self.assertIs(e4["leases"]["has_active_owner"], True)
@@ -461,7 +485,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         # 5. Corrupt lease export fails closed.
         corrupt = self.root / "corrupt_leases.json"
         corrupt.write_text("{not valid json", encoding="utf-8")
-        rep_bad = inventory_worktrees([wt], lease_exports=[corrupt])
+        rep_bad = self._inventory([wt], lease_exports=[corrupt])
         self.assertTrue(rep_bad["lease_exports"]["has_errors"])
         self.assertEqual(rep_bad["worktrees"][0]["leases"]["status"], "unreadable_export")
         self.assertEqual(rep_bad["worktrees"][0]["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
@@ -492,7 +516,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             },
         )
 
-        report = inventory_worktrees([wt], lease_exports=[lease_file])
+        report = self._inventory([wt], lease_exports=[lease_file])
         self._assert_reconciliation_invariants(report, [wt])
 
         entry = report["worktrees"][0]
@@ -527,7 +551,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             },
         )
 
-        report = inventory_worktrees([main_wt, linked_wt], lease_exports=[lease_file])
+        report = self._inventory([main_wt, linked_wt], lease_exports=[lease_file])
         self._assert_reconciliation_invariants(report, [main_wt, linked_wt])
 
         rep_main, rep_linked = report["worktrees"]
@@ -546,7 +570,7 @@ class WorktreeInventoryTests(unittest.TestCase):
         self.assertEqual(rep_linked["reclaim_estimate"]["status"], "reclaim_estimate_eligible")
         self.assertEqual(
             rep_linked["reclaim_estimate"]["reclaim_estimate_bytes"],
-            rep_linked["disk"]["physical_bytes_referenced"],
+            rep_linked["disk"]["attribution"]["build_output_bytes"],
         )
         # Linked .git pointer file is small; common git dir bytes stay in main_wt only.
         self.assertLess(
@@ -556,7 +580,7 @@ class WorktreeInventoryTests(unittest.TestCase):
 
         # Locking the linked worktree protects it from reclaim estimation.
         _git(main_wt, self.home, "worktree", "lock", str(linked_wt))
-        rep_locked = inventory_worktrees([linked_wt], lease_exports=[lease_file])
+        rep_locked = self._inventory([linked_wt], lease_exports=[lease_file])
         e_locked = rep_locked["worktrees"][0]
         self.assertTrue(e_locked["git"]["worktree_locked"])
         self.assertIn("git_worktree_locked", e_locked["reclaim_estimate"]["exclusion_reasons"])
@@ -604,7 +628,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             },
         )
 
-        report = inventory_worktrees(
+        report = self._inventory(
             [wt_unpushed, wt_unlanded, wt_dirty, wt_noref],
             lease_exports=[lease_file],
         )
@@ -660,7 +684,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             },
         )
 
-        report = inventory_worktrees([wt, symlink_root], lease_exports=[lease_file])
+        report = self._inventory([wt, symlink_root], lease_exports=[lease_file])
         rep_wt, rep_sym = report["worktrees"]
 
         # External symlink target (2 MiB) was NEVER followed or counted.
@@ -686,7 +710,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             "leases_proc.json",
             {"leases": [{"worktree": str(wt_clean), "state": "completed"}]},
         )
-        rep_proc = inventory_worktrees(
+        rep_proc = self._inventory(
             [wt_clean],
             lease_exports=[lease_clean],
             proc_root=str(self.root / "no_such_proc"),
@@ -735,7 +759,12 @@ class WorktreeInventoryTests(unittest.TestCase):
         )
         parsed = json.loads(res_json.stdout)
         self.assertEqual(parsed["reconciliation"]["worktree_count"], 1)
-        self.assertGreater(parsed["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+        if parsed["process_scan"]["status"] == "observed_all":
+            self.assertGreater(parsed["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+        else:
+            self.assertEqual(parsed["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+            self.assertIn("uncertain_process_visibility",
+                          parsed["worktrees"][0]["reclaim_estimate"]["exclusion_reasons"])
         self.assertFalse(parsed["policy"]["automatic_removal_suggested"])
 
         res_text = subprocess.run(
@@ -808,7 +837,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             },
         )
 
-        report = inventory_worktrees(
+        report = self._inventory(
             [wt_stash, wt_other_br, wt_sym_git, wt_mixed, wt_pid],
             lease_exports=[lease_file],
         )
@@ -849,7 +878,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             "leases_dup.json",
             {"leases": [{"worktree": str(wt_dup), "state": "completed"}]},
         )
-        rep_dup = inventory_worktrees([wt_dup, wt_dup], lease_exports=[lease_dup])
+        rep_dup = self._inventory([wt_dup, wt_dup], lease_exports=[lease_dup])
         self._assert_reconciliation_invariants(rep_dup, [wt_dup])
         for entry in rep_dup["worktrees"]:
             self.assertIn("duplicate_worktree_input", entry["reclaim_estimate"]["exclusion_reasons"])
@@ -864,7 +893,7 @@ class WorktreeInventoryTests(unittest.TestCase):
             "conflict_b.json",
             {"leases": [{"worktree": str(wt_dup), "attempt_id": "att-1", "state": "active"}]},
         )
-        rep_conflict = inventory_worktrees([wt_dup], lease_exports=[exp_a, exp_b])
+        rep_conflict = self._inventory([wt_dup], lease_exports=[exp_a, exp_b])
         self.assertEqual(rep_conflict["worktrees"][0]["leases"]["status"], "conflicting_records")
         self.assertEqual(
             rep_conflict["worktrees"][0]["reclaim_estimate"]["reclaim_estimate_bytes"], 0
@@ -873,12 +902,184 @@ class WorktreeInventoryTests(unittest.TestCase):
         # 8. Symlinked lease export refused without following.
         sym_exp = self.root / "symlink_lease.json"
         os.symlink(str(exp_a), str(sym_exp))
-        rep_sym_exp = inventory_worktrees([wt_dup], lease_exports=[sym_exp])
+        rep_sym_exp = self._inventory([wt_dup], lease_exports=[sym_exp])
         self.assertTrue(rep_sym_exp["lease_exports"]["has_errors"])
         self.assertEqual(rep_sym_exp["lease_exports"]["exports"][0]["status"], "symlink_refused")
         self.assertEqual(
             rep_sym_exp["worktrees"][0]["reclaim_estimate"]["reclaim_estimate_bytes"], 0
         )
+
+
+    def _clean_fixture(self):
+        wt = self.root / "checkout"
+        self._create_landed_repo(wt, branch="main")
+        _write_bytes(wt / "build" / "app.o", 16384)
+        leases = self._write_json_leases("leases.json", {
+            "leases": [{"worktree": str(wt), "state": "completed"}]
+        })
+        return wt, leases
+
+    @unittest.skipUnless(shutil.which("cc"), "requires a local C compiler")
+    def test_live_c_compiler(self):
+        wt, leases = self._clean_fixture()
+        # Leave stdin open until the observation finishes. No network or includes.
+        with subprocess.Popen(
+            ["cc", "-x", "c", "-c", "-", "-o", "build/live.o"],
+            cwd=wt, env=_clean_git_env(self.home), stdin=subprocess.PIPE,
+        ) as compiler:
+            try:
+                compiler.stdin.write(b"int answer(void) { return 42; }\n")
+                compiler.stdin.flush()
+                report = inventory_worktrees([wt], lease_exports=[leases])
+                self.assertIsNone(compiler.poll())
+                entry = report["worktrees"][0]
+                self.assertIn("cwd", entry["process_references"]["reference_kinds"])
+                self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+            finally:
+                compiler.stdin.close()
+                compiler.wait(timeout=10)
+            self.assertEqual(compiler.returncode, 0)
+            self.assertGreater((wt / "build/live.o").stat().st_size, 0)
+
+    def test_partial_process_visibility_self_fd_and_long_maps(self):
+        wt, leases = self._clean_fixture()
+        with (wt / "build/app.o").open("rb"):
+            report = inventory_worktrees([wt], lease_exports=[leases])
+        self.assertIn("open_fd", report["worktrees"][0]["process_references"]["reference_kinds"])
+
+        pid = self.proc / "2"
+        pid.mkdir()
+        report = self._inventory([wt], lease_exports=[leases])
+        self.assertEqual(report["process_scan"]["status"], "partial_visibility")
+        entry = report["worktrees"][0]
+        self.assertIsNone(entry["process_references"]["referenced"])
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+        (self.proc / "1/maps").write_bytes(
+            b"0-1 r--p 0 00:00 0\n" * 130000 +
+            b"1-2 r--p 0 00:00 1 " + os.fsencode(wt / "build/app.o") + b"\n"
+        )
+        entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertIn("mapped_file", entry["process_references"]["reference_kinds"])
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+
+    def test_ignored_draft_under_build_and_hidden_tracked_edits(self):
+        wt, leases = self._clean_fixture()
+        (wt / "build/notes.md").touch()
+        entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertIn("build/notes.md", entry["disk"]["unknown_paths_sample"])
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                _git(wt, self.home, "update-index", flag, "src/app.py")
+                _write_bytes(wt / "src/app.py", 8192, b"z")
+                entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+                self.assertTrue(entry["git"]["dirty"])
+                self.assertIn("dirty_worktree", entry["reclaim_estimate"]["exclusion_reasons"])
+                _git(wt, self.home, "update-index", "--no-" + flag[2:], "src/app.py")
+
+    def test_local_base_does_not_prove_push_and_no_upstream_needed(self):
+        wt, leases = self._clean_fixture()
+        _git(wt, self.home, "checkout", "-b", "feature")
+        _git(wt, self.home, "commit", "--allow-empty", "-m", "local")
+        entry = self._inventory([wt], lease_exports=[leases], base_ref="HEAD")["worktrees"][0]
+        self.assertEqual(entry["git"]["landed_in_base"]["status"], "missing_reference")
+        self.assertEqual(entry["git"]["unpushed"]["count"], 1)
+        _git(wt, self.home, "push", "origin", "feature")
+        entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertEqual(entry["git"]["unpushed"]["count"], 0)
+        self.assertEqual(entry["git"]["landed_in_base"]["status"], "not_landed")
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+
+    def test_ancestor_aliases_fifo_and_bad_exports(self):
+        wt, leases = self._clean_fixture()
+        alias = self.root / "alias"
+        alias.symlink_to(self.root)
+        report = self._inventory([alias / wt.name], lease_exports=[alias / leases.name])
+        self.assertEqual(report["worktrees"][0]["root_status"], "symlink_refused")
+        self.assertEqual(report["lease_exports"]["exports"][0]["status"], "symlink_refused")
+        active = self._write_json_leases("other.json", {
+            "leases": [{"worktree": str(alias / wt.name), "state": "active"}]
+        })
+        entry = self._inventory([wt], lease_exports=[leases, active])["worktrees"][0]
+        self.assertEqual(entry["leases"]["status"], "ambiguous_symlink_alias")
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        self.assertTrue(self._inventory([wt], lease_exports=[fifo])["lease_exports"]["has_errors"])
+        for bad in (
+            '{"leases": [], "leases": []}',
+            '{"leases": [], "attempts": []}',
+            json.dumps([{"workspace": str(wt), "state": "completed", "pid": 2**40}]),
+            json.dumps([{"workspace": str(wt), "worktree": "other", "state": "active"}]),
+        ):
+            active.write_text(bad)
+            report = self._inventory([wt], lease_exports=[leases, active])
+            self.assertTrue(report["lease_exports"]["has_errors"])
+            self.assertEqual(report["reconciliation"]["total_reclaim_estimate_bytes"], 0)
+
+    def test_sqlite_sidecars_and_wal_never_write_source(self):
+        root = self.root / "leases"
+        root.mkdir()
+        store = Leases(root)
+        attempt = store.claim("SYNTH-17")
+        store.complete(attempt.attempt_id)
+        db = root / "leases.sqlite"
+        (root / "leases.sqlite-journal").write_bytes(b"pending")
+        before = _snapshot_tree_metadata(root)
+        report = self._inventory([attempt.workspace], lease_exports=[db])
+        self.assertTrue(report["lease_exports"]["has_errors"])
+        self.assertEqual(before, _snapshot_tree_metadata(root))
+        (root / "leases.sqlite-journal").unlink()
+        connection = sqlite3.connect(db)
+        try:
+            self.assertEqual(connection.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            connection.execute("UPDATE attempts SET state='active'")
+            connection.commit()
+            before = _snapshot_tree_metadata(root)
+            report = self._inventory([attempt.workspace], lease_exports=[db])
+            self.assertTrue(report["lease_exports"]["has_errors"])
+            self.assertEqual(before, _snapshot_tree_metadata(root))
+        finally:
+            connection.close()
+
+    def test_git_redirections_and_external_filter_are_refused(self):
+        wt, leases = self._clean_fixture()
+        marker = self.root / "unexpected"
+        _git(wt, self.home, "config", "filter.probe.clean", f"touch {marker}")
+        (wt / ".gitattributes").write_text("*.py filter=probe\n")
+        _write_bytes(wt / "src/app.py", 8192, b"x")
+        entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertEqual(entry["git"]["status"], "uncertain")
+        self.assertFalse(marker.exists())
+        _git(wt, self.home, "config", "--unset", "filter.probe.clean")
+        for rel in (".git/info/attributes", ".git/objects/info/alternates"):
+            link = wt / rel
+            link.symlink_to(leases)
+            with patch("workers.worktree_inventory.git_inspect._run_git") as command:
+                entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+                command.assert_not_called()
+            self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+            link.unlink()
+
+    def test_late_hardlink_mutation_and_overlapping_roots(self):
+        wt, leases = self._clean_fixture()
+        for i in range(205):
+            (wt / "build" / f"{i}.o").touch()
+        from workers.worktree_inventory import scanner
+        original = scanner._classify_entries
+
+        def add_link(*args):
+            original(*args)
+            os.link(wt / "build/app.o", self.root / "shared.o")
+
+        with patch.object(scanner, "_classify_entries", side_effect=add_link):
+            entry = self._inventory([wt], lease_exports=[leases])["worktrees"][0]
+        self.assertTrue(entry["disk"]["actively_mutating"])
+        self.assertEqual(entry["reclaim_estimate"]["reclaim_estimate_bytes"], 0)
+        report = self._inventory([wt, wt / "build"], lease_exports=[leases])
+        self._assert_reconciliation_invariants(report, [wt])
+        for entry in report["worktrees"]:
+            self.assertIn("overlapping_worktree_paths", entry["reclaim_estimate"]["exclusion_reasons"])
 
 
 if __name__ == "__main__":

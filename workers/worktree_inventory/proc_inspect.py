@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import errno
 import os
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Optional, Sequence
+
+from .path_safety import open_directory, open_path_nofollow
 
 MAX_MATCHED_PATHS_PER_WORKTREE = 20
+MAX_PID = 2_147_483_647
 
 
 def _strip_deleted_suffix(target: str) -> str:
@@ -17,6 +20,8 @@ def _strip_deleted_suffix(target: str) -> str:
 
 def _path_inside_root(target: str, root: str) -> Optional[str]:
     """Return relative path if normalized target is equal to or inside root, else None."""
+    if target == root:
+        return "."
     norm = os.path.normpath(_strip_deleted_suffix(target))
     if norm == root:
         return "."
@@ -28,6 +33,8 @@ def _path_inside_root(target: str, root: str) -> Optional[str]:
 
 def _check_pid_liveness(pid: int) -> str:
     """Strictly read-only PID existence check ('alive', 'dead', 'uncertain')."""
+    if type(pid) is not int or pid <= 0 or pid > MAX_PID:
+        return "uncertain"
     try:
         os.kill(pid, 0)
         return "alive"
@@ -36,7 +43,7 @@ def _check_pid_liveness(pid: int) -> str:
     except PermissionError:
         # EPERM means a process with that PID exists under another user.
         return "alive"
-    except OSError:
+    except (OverflowError, ValueError, OSError):
         return "uncertain"
 
 
@@ -49,8 +56,9 @@ def inspect_process_references(
 ) -> Dict[str, Any]:
     """Inspect /proc read-only for processes referencing any explicitly supplied worktree.
 
-    Never reads process environment variables or command lines, never signals processes,
-    and explicitly reports visibility boundaries (same-UID vs other-UID processes).
+    Inspects all processes including the calling process, streams memory maps without
+    truncation, never reads process environment variables or command lines, never signals
+    processes, and fails closed whenever any process or file descriptor is unreadable.
     """
     per_wt: Dict[str, Dict[str, Any]] = {
         wt: {
@@ -86,150 +94,82 @@ def inspect_process_references(
                 "inspected_process_count": 0,
                 "same_uid_unreadable_count": 0,
                 "other_uid_uninspected_count": 0,
+                "fd_unreadable_count": 0,
             },
             "by_worktree": _finalize_per_wt(per_wt, scan_complete=False),
         }
 
-    try:
-        entries = os.listdir(proc_root)
-    except OSError:
-        return {
-            "scan": {
-                "status": "unavailable",
-                "scope": "none",
-                "inspected_process_count": 0,
-                "same_uid_unreadable_count": 0,
-                "other_uid_uninspected_count": 0,
-            },
-            "by_worktree": _finalize_per_wt(per_wt, scan_complete=False),
-        }
-
-    my_pid = os.getpid()
     my_uid = os.getuid()
-    inspected = 0
-    same_uid_unreadable = 0
-    other_uid_uninspected = 0
-
-    # Prepare normalized roots (also include realpath variants ONLY if worktree itself is not symlink)
-    root_variants: List[Tuple[str, str]] = []
-    for wt in worktree_roots:
-        norm = os.path.normpath(wt)
-        root_variants.append((wt, norm))
-        # Handle ancestor symlinks (e.g., if a temp root lives under a symlinked parent dir)
-        real = os.path.realpath(wt)
-        if real != norm and not os.path.islink(wt):
-            root_variants.append((wt, real))
+    inspected = same_uid_unreadable = other_uid_uninspected = fd_unreadable = 0
+    try:
+        with open_directory(proc_root) as fd:
+            entries = os.listdir(fd)
+    except (OSError, ValueError):
+        entries = []
 
     for name in entries:
         if not name.isdigit():
             continue
-        pid = int(name)
         proc_dir = os.path.join(proc_root, name)
+        matched = set()
+
+        def record(kind: str, target: str) -> None:
+            if not target.startswith("/"):
+                return
+            for wt, info in per_wt.items():
+                rel = _path_inside_root(target, wt)
+                if rel is None:
+                    continue
+                matched.add(wt)
+                info["referenced"] = True
+                info["reference_kinds"].add(kind)
+                if len(info["matched_relpaths"]) < MAX_MATCHED_PATHS_PER_WORKTREE:
+                    info["matched_relpaths"].add(rel)
+
+        unreadable = False
+        same_uid = False
         try:
-            proc_st = os.stat(proc_dir)
-        except OSError:
-            continue
-
-        is_same_uid = proc_st.st_uid == my_uid
-        matched_wts_for_pid: Set[str] = set()
-        pid_unreadable = False
-
-        # Check cwd and exe
-        link_checks = [("cwd", os.path.join(proc_dir, "cwd"))]
-        if pid != my_pid:
-            link_checks.append(("exe", os.path.join(proc_dir, "exe")))
-
-        for kind, link_path in link_checks:
-            try:
-                target = os.readlink(link_path)
-            except FileNotFoundError:
-                continue
-            except PermissionError:
-                pid_unreadable = True
-                continue
-            except OSError as exc:
-                if exc.errno in (errno.ENOENT, errno.ESRCH):
-                    continue
-                pid_unreadable = True
-                continue
-
-            for wt_key, root_prefix in root_variants:
-                rel = _path_inside_root(target, root_prefix)
-                if rel is not None:
-                    matched_wts_for_pid.add(wt_key)
-                    per_wt[wt_key]["referenced"] = True
-                    per_wt[wt_key]["reference_kinds"].add(kind)
-                    if len(per_wt[wt_key]["matched_relpaths"]) < MAX_MATCHED_PATHS_PER_WORKTREE:
-                        per_wt[wt_key]["matched_relpaths"].add(rel)
-
-        # Check open file descriptors (skip our own PID's FDs to avoid self-observation during scan)
-        if pid != my_pid:
-            fd_dir = os.path.join(proc_dir, "fd")
-            try:
-                fd_names = os.listdir(fd_dir)
-            except FileNotFoundError:
-                fd_names = []
-            except PermissionError:
-                pid_unreadable = True
-                fd_names = []
-            except OSError as exc:
-                if exc.errno not in (errno.ENOENT, errno.ESRCH):
-                    pid_unreadable = True
-                fd_names = []
-
-            for fd_name in fd_names:
-                fd_path = os.path.join(fd_dir, fd_name)
+            with open_directory(proc_dir) as pid_fd:
+                same_uid = os.fstat(pid_fd).st_uid == my_uid
+                for kind in ("cwd", "exe"):
+                    try:
+                        record(kind, os.readlink(kind, dir_fd=pid_fd))
+                    except OSError:
+                        unreadable = True
                 try:
-                    target = os.readlink(fd_path)
+                    with open_directory(os.path.join(proc_dir, "fd")) as fd_dir:
+                        for number in os.listdir(fd_dir):
+                            try:
+                                record("open_fd", os.readlink(number, dir_fd=fd_dir))
+                            except OSError as exc:
+                                # A descriptor can close between listdir and readlink.
+                                if exc.errno not in (errno.ENOENT, errno.ESRCH):
+                                    unreadable = True
+                                    fd_unreadable += 1
                 except OSError:
-                    continue
-                if not target.startswith("/"):
-                    continue
-                for wt_key, root_prefix in root_variants:
-                    rel = _path_inside_root(target, root_prefix)
-                    if rel is not None:
-                        matched_wts_for_pid.add(wt_key)
-                        per_wt[wt_key]["referenced"] = True
-                        per_wt[wt_key]["reference_kinds"].add("open_fd")
-                        if len(per_wt[wt_key]["matched_relpaths"]) < MAX_MATCHED_PATHS_PER_WORKTREE:
-                            per_wt[wt_key]["matched_relpaths"].add(rel)
+                    unreadable = True
 
-            # Check memory-mapped files (read-only) for active shared libraries / mapped artifacts.
-            maps_path = os.path.join(proc_dir, "maps")
-            try:
-                with open(maps_path, "r", encoding="utf-8", errors="replace") as maps_fh:
-                    maps_data = maps_fh.read(2 * 1024 * 1024)
-            except FileNotFoundError:
-                maps_data = ""
-            except PermissionError:
-                pid_unreadable = True
-                maps_data = ""
-            except OSError as exc:
-                if exc.errno not in (errno.ENOENT, errno.ESRCH):
-                    pid_unreadable = True
-                maps_data = ""
+                try:
+                    fd = open_path_nofollow(os.path.join(proc_dir, "maps"), expect_dir=False)
+                    with os.fdopen(fd, "rb") as maps:
+                        for line in maps:
+                            parts = line.rstrip(b"\n").split(None, 5)
+                            if len(parts) == 6:
+                                path = os.fsdecode(parts[5])
+                                record("mapped_file", path)
+                                if "\\012" in path:
+                                    record("mapped_file", path.replace("\\012", "\n"))
+                except OSError:
+                    unreadable = True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unreadable = True
 
-            for line in maps_data.splitlines():
-                parts = line.split(None, 5)
-                if len(parts) < 6:
-                    continue
-                mapped_path = parts[5].strip()
-                if not mapped_path.startswith("/"):
-                    continue
-                for wt_key, root_prefix in root_variants:
-                    rel = _path_inside_root(mapped_path, root_prefix)
-                    if rel is not None:
-                        matched_wts_for_pid.add(wt_key)
-                        per_wt[wt_key]["referenced"] = True
-                        per_wt[wt_key]["reference_kinds"].add("mapped_file")
-                        if len(per_wt[wt_key]["matched_relpaths"]) < MAX_MATCHED_PATHS_PER_WORKTREE:
-                            per_wt[wt_key]["matched_relpaths"].add(rel)
-
-        for wt_key in matched_wts_for_pid:
-            per_wt[wt_key]["matched_process_count"] += 1
-
-        if pid_unreadable:
-            if is_same_uid:
+        for wt in matched:
+            per_wt[wt]["matched_process_count"] += 1
+        if unreadable:
+            if same_uid:
                 same_uid_unreadable += 1
             else:
                 other_uid_uninspected += 1
@@ -240,10 +180,11 @@ def inspect_process_references(
         status = "unavailable"
         scope = "none"
         scan_ok = False
-    elif same_uid_unreadable > 0 or other_uid_uninspected > 0:
-        status = "observed_accessible_only"
-        scope = "accessible_processes_only"
-        scan_ok = True
+    elif same_uid_unreadable > 0 or other_uid_uninspected > 0 or fd_unreadable > 0:
+        # Fail closed: any uninspectable process or FD could hold an active reference.
+        status = "partial_visibility"
+        scope = "partial"
+        scan_ok = False
     else:
         status = "observed_all"
         scope = "all_visible_processes"
@@ -256,6 +197,7 @@ def inspect_process_references(
             "inspected_process_count": inspected,
             "same_uid_unreadable_count": same_uid_unreadable,
             "other_uid_uninspected_count": other_uid_uninspected,
+            "fd_unreadable_count": fd_unreadable,
         },
         "by_worktree": _finalize_per_wt(per_wt, scan_complete=scan_ok),
     }
@@ -276,7 +218,7 @@ def _finalize_per_wt(
             status = "none_observed"
         out[wt] = {
             "status": status,
-            "referenced": referenced,
+            "referenced": None if status == "uncertain" else referenced,
             "reference_kinds": sorted(info["reference_kinds"]),
             "matched_relpaths": sorted(info["matched_relpaths"]),
             "matched_process_count": info["matched_process_count"],
