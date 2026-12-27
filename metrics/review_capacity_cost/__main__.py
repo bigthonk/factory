@@ -28,6 +28,7 @@ def main():
                       help="compare single capacity changes on an outstanding snapshot")
     parser.add_argument("export", type=Path, nargs="?")
     args = parser.parse_args()
+    kind = "outstanding snapshot" if args.marginal else "review capacity export"
     try:
         if args.marginal and args.export is None:
             from scheduling.reviewer_reserve.replay import contention_fixture
@@ -38,11 +39,11 @@ def main():
             source = args.export or Path(__file__).with_name(sample)
             data = strict_json(source.read_text(encoding="utf-8"))
     except OSError:
-        parser.error("cannot read review capacity export")
+        parser.error(f"cannot read {kind}")
     except UnicodeDecodeError:
-        parser.error("review capacity export must be UTF-8")
+        parser.error(f"{kind} must be UTF-8")
     except ValueError:
-        parser.error("invalid JSON in review capacity export")
+        parser.error(f"invalid JSON in {kind}")
     try:
         if args.marginal:
             result = _marginal(data, parser)

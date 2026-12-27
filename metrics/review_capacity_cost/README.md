@@ -196,7 +196,7 @@ a snapshot and compare both reports on the same input.
 (
   set -eu
   export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-  trap 'unlink "$HOME/batch.json" && rmdir "$HOME"' EXIT
+  trap 'if test -f "$HOME/batch.json"; then unlink "$HOME/batch.json"; fi; rmdir "$HOME"' EXIT
   python3 -m metrics.review_capacity_cost --marginal
   python3 -c 'import json; from scheduling.reviewer_reserve.replay import contention_fixture; print(json.dumps(contention_fixture()))' > "$HOME/batch.json"
   python3 -m scheduling.reviewer_reserve.outstanding --explain "$HOME/batch.json"
@@ -206,7 +206,8 @@ a snapshot and compare both reports on the same input.
 ```
 
 In the [two-case example](../../scheduling/reviewer_reserve/README.md#explain-why-an-outstanding-case-is-waiting),
-Grid has the only available human reviewer. Width requires a human.
+Grid gets the only eligible human, `arbiter`. Width requires a human.
+The other available human, `reader`, already reviewed both changes.
 The one remaining included turn is reserved for ordinary reviews.
 
 | Single change | Covered | Effect |

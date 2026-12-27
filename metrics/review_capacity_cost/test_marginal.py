@@ -159,11 +159,14 @@ class MarginalTests(unittest.TestCase):
         result = marginal(self.data)
         self.assertEqual((result["pending"], result["deferred"]), (1, {WIDTH: "missing_inventory"}))
         self.data["minute"] = 16
-        self.assertEqual(marginal(self.data)["reason"], "refresh_snapshot")
+        stale = marginal(self.data)
+        self.assertEqual(stale["reason"], "refresh_snapshot")
         self.data.update(minute=10, cases=None)
-        result = marginal(self.data)
-        for key in ("pending", "covered", "waiting", "scenarios", "deferred"):
-            self.assertIsNone(result[key])
+        missing = marginal(self.data)
+        self.assertEqual(missing["reason"], "missing_holds")
+        for batch in (stale, missing):
+            for key in ("pending", "covered", "waiting", "scenarios", "deferred"):
+                self.assertIsNone(batch[key])
         self.data["cases"] = []
         result = marginal(self.data)
         self.assertEqual((result["pending"], result["covered"], result["waiting"]), (0, 0, {}))
