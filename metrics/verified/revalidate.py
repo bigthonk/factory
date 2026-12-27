@@ -101,11 +101,16 @@ def check_result(repository, check, workflows):
     current = run[max(run)].get(name)
     if not current:
         return gap("missing_current_job")
+
     for job in (original, current):
+        reason = None
         if job["revision"] != check["revision"] or job["kind"] != check["kind"]:
-            return gap("different_head_or_kind")
-        if check["kind"] == "browser" and job.get("tested_revision") != check["tested_revision"]:
-            return gap("different_or_unknown_checkout")
+            reason = "different_head_or_kind"
+        elif check["kind"] == "browser" and job.get("tested_revision") != check["tested_revision"]:
+            reason = "different_or_unknown_checkout"
+        if reason:
+            return dict(gap(reason), unmatched_job=dict(job_id=job["job_id"],
+                                                        run_attempt=job["run_attempt"]))
 
     result = outcome(current)
     ref["current"] = dict(job_id=current["job_id"], run_attempt=current["run_attempt"],

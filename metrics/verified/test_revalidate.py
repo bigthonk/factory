@@ -103,6 +103,13 @@ class RevalidationTests(unittest.TestCase):
         self.workflow.update(jobs=self.jobs, complete=False)
         self.assertEqual(self.first()["state"], "insufficient_coverage")
 
+        self.workflow["complete"] = True
+        self.jobs[1]["tested_revision"] = "d" * 40
+        check, = self.first()["checks"]
+        self.assertEqual(check["state"], "insufficient_coverage")
+        self.assertIsNone(check["current"])
+        self.assertEqual(check["unmatched_job"], dict(job_id=81, run_attempt=2))
+
     def test_multiple_required_jobs_show_each_result_and_count_issue_once(self):
         gate = dict(self.jobs[0], name="gate", kind="aggregate", job_id=21)
         del gate["tested_revision"]

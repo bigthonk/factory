@@ -27,7 +27,7 @@ Replay the synthetic example from the repository root in an isolated home.
 ```sh
 (set -eu
 export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-trap 'unlink "$HOME/history.json" && rmdir "$HOME"' EXIT
+trap 'if test -f "$HOME/history.json"; then unlink "$HOME/history.json"; fi; rmdir "$HOME"' EXIT
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s metrics/verified
 python3 -m unittest discover -s integrations/github/failure_ownership
@@ -38,6 +38,7 @@ python3 -m metrics.verified.revalidate "$HOME/history.json" "$d/proofs.json" "$d
 )
 ```
 
+Expect 4 replay, 47 verification and 30 ownership tests to pass.
 All **9** historical acceptances remain. Four have recorded jobs. Before
 the reruns all four pass. The current counts are as follows.
 
@@ -70,7 +71,9 @@ the reruns all four pass. The current counts are as follows.
    Finished jobs have `status: completed` or no status. These proof and
    status conventions are local to this command.
 4. Substitute those paths in the last command. Inspect each check's
-   `original` and `current` attempt and job IDs. For browser jobs the
+   `original` and `current` attempt and job IDs. If either job fails
+   the head, kind or checkout comparison, `unmatched_job` identifies it
+   for investigation and `current` stays null. For browser jobs the
    `name_digest` also matches the attempts chronology. Keep files and
    output within one authorized access boundary, outside the checkout.
    Repository, evidence, commit, run and issue identifiers and guessable
