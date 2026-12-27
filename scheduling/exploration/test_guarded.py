@@ -306,22 +306,55 @@ class GuardedExploration(unittest.TestCase):
         self.assertTrue(admitted.reserved)
         self.assertEqual(admitted.disposition, "new")
 
-        # Malformed wrappers and invalid project labels fail closed without leaking objects.
+        # Malformed wrappers, nested foreign objects and invalid labels fail closed
+        # without exposing raw entries or collapsing corrupt history to empty ().
+        foreign_obj = make_proposal("red-unwrapped", project="red")
         for bad_entry in (
-            make_proposal("red-unwrapped", project="red"),
+            foreign_obj,
+            Trial(replace(BASE, candidate=foreign_obj), "refuted"),
+            Trial(BASE, foreign_obj),
+            Trial(replace(BASE, hypothesis_id=foreign_obj), "refuted"),
+            Trial(replace(BASE, evidence_revisions={"report-a": foreign_obj}), "refuted"),
             Trial(replace(BASE, project=None), "refuted"),
             Trial(replace(BASE, project=""), "refuted"),
             None,
         ):
             corrupt = self.ready(cap=4, allocations=allocs, history={"blue": [bad_entry]})
-            self.assertEqual(corrupt.project_history("blue"), ())
+            snapshot = corrupt.project_history("blue")
+            self.assertIsNone(snapshot)
             denied = corrupt.plan(297, "blue", "codex", make_proposal("b-corrupt", project="blue"))
             self.assertFalse(denied.reserved)
             self.assertEqual(denied.status, "review")
             self.assertEqual(denied.disposition, "review")
             self.assertEqual(denied.reason, "invalid trial history")
+            # Round-tripping the exported snapshot into a fresh scheduler fails closed.
+            restored = self.ready(cap=4, allocations=allocs, history={"blue": snapshot})
+            replayed = restored.plan(297, "blue", "codex", BASE)
+            self.assertFalse(replayed.reserved)
+            self.assertEqual(replayed.status, "review")
+            self.assertEqual(replayed.disposition, "missing_evidence")
             with self.assertRaisesRegex(ValueError, "invalid project history"):
                 corrupt.record_trial("blue", Trial(BASE, "outage"))
+
+        # record_trial rejects nested malformed candidates and outcomes.
+        clean_trial = self.ready(cap=4, allocations=allocs)
+        for bad_recorded in (
+            Trial(replace(BASE, candidate=foreign_obj), "refuted"),
+            Trial(BASE, foreign_obj),
+            Trial(BASE, "bogus-outcome"),
+        ):
+            with self.assertRaisesRegex(ValueError, "malformed trial entry"):
+                clean_trial.record_trial("blue", bad_recorded)
+
+        # Incomplete evidence revisions with valid labels remain classified as missing_evidence.
+        incomplete_hist = Trial(replace(BASE, evidence_revisions={"report-a": "r1"}), "refuted")
+        incomplete_trial = self.ready(
+            cap=4, allocations=allocs, history={"blue": [incomplete_hist]},
+        )
+        inc_decision = incomplete_trial.plan(297, "blue", "codex", make_proposal("b-inc"))
+        self.assertFalse(inc_decision.reserved)
+        self.assertEqual(inc_decision.status, "review")
+        self.assertEqual(inc_decision.disposition, "missing_evidence")
 
         # Imported history and record_trial enforce global request-ID uniqueness across projects
         # and prevent raw claim from recommissioning externally registered requests.
@@ -609,6 +642,16 @@ class GuardedExploration(unittest.TestCase):
         self.assertFalse(blocked.reserved)
         self.assertEqual(blocked.disposition, "missing_evidence")
 
+        # 6. Matching measurement takes precedence over an unmeasured trial for the same inputs.
+        mixed_hist = self.ready(history={"blue": [
+            Trial(BASE, "refuted"),
+            Trial(make_proposal("prior-rep"), "checkpoint"),
+        ]})
+        equiv = mixed_hist.plan(297, PROJECT, PROVIDER, make_proposal("fresh"))
+        self.assertFalse(equiv.reserved)
+        self.assertEqual(equiv.status, "equivalent")
+        self.assertEqual(equiv.disposition, "equivalent")
+
     def test_replication_over_conflicting_measurements_and_invalid_flags(self):
         conflict_history = [
             Trial(BASE, "refuted"),
@@ -743,6 +786,23 @@ class GuardedExploration(unittest.TestCase):
         self.assertEqual(blocked.status, "equivalent")
         self.assertEqual(blocked.disposition, "equivalent")
         self.assertEqual(raw_first.ledger.summary()["grants"]["plan"]["committed"], 3)
+
+        # Raw checkpoint continuation refuses externally recorded completions or outages
+        # with zero additional reservation or debit, while preserving normal continuation.
+        for ext_outcome in ("refuted", "outage", None):
+            raw_ext = self.ready(cap=4)
+            self.assertEqual(raw_ext.claim(297, *ROUTE, CANDIDATE), "started")
+            observe(raw_ext, 298)
+            raw_ext.record_trial(PROJECT, Trial(BASE, ext_outcome))
+            self.assertEqual(raw_ext.claim(298, *ROUTE, CANDIDATE), "request changed")
+            self.assertFalse(raw_ext.active)
+            self.assertEqual(raw_ext.ledger.summary()["grants"]["plan"]["committed"], 2)
+
+        raw_ok = self.ready(cap=4)
+        self.assertEqual(raw_ok.claim(297, *ROUTE, CANDIDATE), "started")
+        observe(raw_ok, 298)
+        raw_ok.record_trial(PROJECT, Trial(BASE, "checkpoint"))
+        self.assertEqual(raw_ok.claim(298, *ROUTE, CANDIDATE), "started")
 
         self.assertIsInstance(ExperimentIdentity(
             PROJECT, "retry-1", "h1", "m1", "f1", {"report-a": "r1"},

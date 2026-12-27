@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import count
+import json
 from threading import Lock
 from typing import Mapping
 
@@ -112,23 +113,16 @@ class Scheduler:
                 elif isinstance(entries, (list, tuple)):
                     scoped = []
                     for entry in entries:
-                        if not (isinstance(entry, Trial)
-                                and isinstance(entry.proposal, GuardProposal)):
+                        kind, req_id = self._classify_trial_entry(project, entry)
+                        if kind == "foreign":
+                            continue
+                        if kind == "malformed":
                             self._corrupt_history.add(project)
                             continue
-                        try:
-                            label(entry.proposal.project, "project")
-                        except (TypeError, ValueError):
-                            self._corrupt_history.add(project)
-                            continue
-                        if entry.proposal.project != project:
-                            continue
-                        req_id = self._candidate_request_id(entry.proposal.candidate)
-                        if req_id is not None:
-                            owner = self._request_owners.get(req_id)
-                            if owner is not None and owner[0] != project:
-                                raise ValueError("request ID used by multiple projects")
-                            self._request_owners[req_id] = (project, "external")
+                        owner = self._request_owners.get(req_id)
+                        if owner is not None and owner[0] != project:
+                            raise ValueError("request ID used by multiple projects")
+                        self._request_owners[req_id] = (project, "external")
                         scoped.append(entry)
                     self._trials[project] = scoped
                 else:
@@ -194,10 +188,48 @@ class Scheduler:
         except ValueError:
             return None
 
+    @staticmethod
+    def _classify_trial_entry(project, entry):
+        """Classify an imported trial entry without retaining malformed or foreign objects."""
+        if not (isinstance(entry, Trial) and isinstance(entry.proposal, GuardProposal)):
+            return "malformed", None
+        past = entry.proposal
+        try:
+            label(past.project, "project")
+        except (TypeError, ValueError):
+            return "malformed", None
+        if past.project != project:
+            return "foreign", None
+        if entry.outcome not in (None, "pending", "checkpoint", "outage",
+                                 "supported", "refuted"):
+            return "malformed", None
+        if not isinstance(past.candidate, str):
+            return "malformed", None
+        try:
+            parsed = parse(past.candidate)
+            for field_name in ("hypothesis_id", "model_version", "fixture_revision"):
+                label(getattr(past, field_name), field_name)
+        except (TypeError, ValueError):
+            return "malformed", None
+        revisions = past.evidence_revisions
+        if not isinstance(revisions, Mapping):
+            return "malformed", None
+        refs = set(json.loads(parsed.envelope)["request"]["evidence_refs"])
+        for ref, rev in revisions.items():
+            if not isinstance(ref, str) or ref not in refs:
+                return "malformed", None
+            try:
+                label(rev, "revision")
+            except (TypeError, ValueError):
+                return "malformed", None
+        return "valid", parsed.identity
+
     def project_history(self, project):
-        """Return a read-only snapshot of one project's local trial history."""
+        """Return a read-only snapshot of one project's local trial history, or None if unavailable/corrupt."""
         label(project, "project")
         with self.lock:
+            if project in self._corrupt_history:
+                return None
             entries = self._project_trials(project)
             return None if entries is None else tuple(entries)
 
@@ -208,22 +240,35 @@ class Scheduler:
             raise ValueError("expected a Trial with a Proposal")
         if trial.proposal.project != project:
             raise ValueError("project mismatch")
+        kind, request_id = self._classify_trial_entry(project, trial)
+        if kind != "valid":
+            raise ValueError("malformed trial entry")
         with self.lock:
             if project in self._corrupt_history:
                 raise ValueError("cannot append to invalid project history")
             entries = self._project_trials(project)
             if entries is None:
                 raise ValueError("cannot append to unavailable project history")
-            request_id = self._candidate_request_id(trial.proposal.candidate)
-            if request_id is not None:
-                owner = self._request_owners.get(request_id)
-                if owner is not None and owner[0] != project:
-                    raise ValueError("request ID already used")
-                if request_id in self.active:
-                    raise ValueError("cannot record external trial for an active reservation")
-                if owner is None:
-                    self._request_owners[request_id] = (project, "external")
+            owner = self._request_owners.get(request_id)
+            if owner is not None and owner[0] != project:
+                raise ValueError("request ID already used")
+            if request_id in self.active:
+                raise ValueError("cannot record external trial for an active reservation")
+            if owner is None:
+                self._request_owners[request_id] = (project, "external")
             entries.append(trial)
+
+    def _raw_external_conflict(self, project, request_id):
+        entries = self._trials.get(project)
+        if not entries:
+            return False
+        for trial in entries:
+            if (isinstance(trial, Trial) and isinstance(trial.proposal, GuardProposal)
+                    and trial.proposal.project == project
+                    and self._candidate_request_id(trial.proposal.candidate) == request_id
+                    and trial.outcome in ("supported", "refuted", "outage", None)):
+                return True
+        return False
 
     def _project_trials(self, project):
         if project in self._trials:
@@ -424,6 +469,8 @@ class Scheduler:
                 return "running"
             if job.outcome in ("refuted", "supported"):
                 return "completed"
+            if key in self.jobs and self._raw_external_conflict(project, key):
+                return "request changed"
             status, _ = self._reserve_locked(now, route, candidate, job, limit)
             if status == "started":
                 self._request_owners[key] = (project, "raw")

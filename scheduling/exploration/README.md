@@ -151,8 +151,12 @@ spare or earmarked capacity. Exploration remains off by default when
      starved.
    - `missing_evidence`: unavailable history (`None`), incomplete evidence
      revisions, or a prior trial without a measurement (`pending`,
-     `checkpoint`, `outage`, `None`); held for review and never treated as a
-     negative result (`refuted`).
+     `checkpoint`, `outage`, `None`) when no matching measurement exists for
+     the same material inputs; held for review and never treated as a negative
+     result (`refuted`). Consistent with `experiments/repeat_guard`, if a
+     matching measurement (`refuted` or `supported`) already exists for the
+     same inputs alongside an unmeasured trial, the matching measurement takes
+     precedence and returns `equivalent`.
    - `review`: other guard holds, including a supplied `ReplicationApproval`
      (`approval` is not `None`) that does not match project, metadata or
      canonical candidate, or a supplied matching `ReplicationApproval` with no
@@ -179,19 +183,24 @@ spare or earmarked capacity. Exploration remains off by default when
    row["outcome"]))` so measured work is not recommissioned under a new ID.
    Request IDs remain globally unique across local reservations, imported
    history and recorded trials within one `Scheduler` instance (raw `claim`
-   also refuses request IDs already registered via imported history or
-   `record_trial`), while imported history filters valid foreign-project
-   entries, quarantines malformed entries without exposing them through
-   `project_history`, and enforces project boundaries without leaking foreign
-   metadata or active-reservation state.
+   also refuses request IDs registered via imported history or `record_trial`,
+   as well as local raw checkpoints superseded by an externally recorded
+   completion or outage). Imported history filters valid foreign-project
+   entries, quarantines malformed or nested-invalid entries without retaining
+   them, and returns `None` from `project_history` when a project's imported
+   history was corrupt so re-importing an exported snapshot continues to fail
+   closed rather than appearing empty. `record_trial` rejects malformed
+   entries and enforces project boundaries without leaking foreign metadata or
+   active-reservation state.
 
 Limitations of the guarded composition match both components: it is an offline
 single-process simulation that neither launches jobs nor persists checkpoints
 across process restarts. Starting a fresh `Scheduler` with an external
-`checkpoint` trial refuses to re-run from scratch (`missing_evidence`) rather
-than risking a duplicate debit. Upstream trusted workflows still own access
-control, operator approval issuance, alias detection, revision authenticity
-and durable history storage across runs.
+`checkpoint` trial (and no matching prior measurement for the same inputs)
+refuses to re-run from scratch (`missing_evidence`) rather than risking a
+duplicate debit. Upstream trusted workflows still own access control, operator
+approval issuance, alias detection, revision authenticity and durable history
+storage across runs.
 
 This is a single-process simulation for concurrent worker threads. Only
 the dispatcher advances time. The lock spans all admissions and reconciliation.
