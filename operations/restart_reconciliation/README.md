@@ -120,7 +120,9 @@ repository boundary. Keep all earlier holds in the history even when the
 latest snapshot omits them. The comparison reads only these private files
 and prints an advisory snapshot as of the last report minute.
 
-To replay two synthetic restarts from the repository root, run
+To run the offline checks and replay two synthetic restarts from the
+repository root, run the following. For the replay alone, omit the three
+`unittest` commands.
 
 ```sh
 (
@@ -182,7 +184,9 @@ the preceding report. Order on disk is irrelevant. Identical reimports
 collapse. Conflicting reports for one generation, disconnected histories,
 missing producer stamps, inconsistent lease proposals and fewer than two
 distinct restarts fail with exit 2. Shard and GitHub times are checked at
-each report's own minute. The reader trusts the original report's coverage
+each report's own minute. Comparison recomputes lease hold reasons, so
+a missing reason such as `missing_lease` can be restored even if the
+proposal stays the same. The reader trusts the original report's coverage
 and GitHub attestations. It cannot reconstruct a missing roster, detect
 false input, observe newer events or establish that a worker stopped
 between observations. Do not infer termination from expiry or silence.

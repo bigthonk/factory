@@ -110,6 +110,18 @@ class ComparisonTest(unittest.TestCase):
         for issue in ("9", "10"):
             self.assertEqual(rows[issue]["proposal"], "hold")
 
+    def test_conflicting_workers_on_two_shards_in_either_order(self):
+        self.claim.update(proposal="hold", reasons=["multiple_shard_owners"])
+        for running, exited in (("east", "west"), ("west", "east")):
+            self.claim["leases"] = sorted(
+                [dict(self.lease, shard=running, worker="running"),
+                 dict(self.lease, shard=exited, worker="exited")],
+                key=lambda row: row["shard"])
+            row = self.widgets()["claims"]["10"]
+            self.assertIn("conflicting_worker", row["reasons"])
+            self.assertEqual(row["proposal"], "hold")
+            self.assertEqual(row["stale"], "excluded")
+
     def test_quota_absent_empty_and_conflicting(self):
         self.assertEqual(self.widgets()["quota_unclaimed"], ["11"])
         self.assertEqual(compare(self.history, self.quota)["projects"][PARTS]["quota_unclaimed"], [])
@@ -118,6 +130,7 @@ class ComparisonTest(unittest.TestCase):
         widgets = self.widgets()
         self.assertEqual(widgets["quota_unclaimed"], ["11"])
         self.assertEqual(widgets["quota_conflicts"], ["10"])
+        self.assertEqual(widgets["stale"], {"lower": 0, "upper": 1})
         self.assertEqual(widgets["unique_issues"], 3)
         self.assertEqual(widgets["claims"]["10"]["proposal"], "hold")
         for change in (dict(producer="other"), dict(generation=2), dict(minute=70),
@@ -149,7 +162,8 @@ class ComparisonTest(unittest.TestCase):
         self.claim["leases"] = []
         with self.assertRaises(ValueError):
             self.widgets()
-        self.claim.update(proposal="hold", reasons=["missing_lease"])
+        self.claim.update(proposal="hold", reasons=[])
+        self.assertIn("missing_lease", self.widgets()["claims"]["10"]["reasons"])
         self.assertEqual(self.widgets()["stale"], {"lower": 0, "upper": 1})
 
     def test_private_cli_is_read_only_and_stable(self):

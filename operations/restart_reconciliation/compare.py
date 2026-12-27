@@ -58,7 +58,7 @@ def project_gaps(project, report):
         if (stamp["producer"] != previous["producer"]
                 or stamp["generation"] != report["generation"]
                 or stamp["observed"] <= max(watermark, previous["observed"])
-                or refill.problem(minute - stamp["observed"])):
+                or refill.problem(refill.age(minute, stamp["observed"]))):
             gaps.add("invalid_inventory_stamp")
         else:
             current_shards.add(name)
@@ -110,14 +110,15 @@ def summarize(history, latest, gaps, current_shards, conflict):
         if not claim["attempts"]:
             reasons.add("unknown_binding")
         pulls.update(claim["pulls"] or [])
+        # An exit contradicts a running observation in the same or a later
+        # generation, regardless of which shard sorts first.
+        exited.update(row["attempt_id"] for row in claim["leases"] if row["worker"] == "exited")
         for lease in claim["leases"]:
             attempt = lease["attempt_id"]
             attempts.add(attempt)
             if "pull" in lease:
                 pulls.add(lease["pull"])
-            if lease["worker"] == "exited":
-                exited.add(attempt)
-            elif lease["worker"] == "running" and attempt in exited:
+            if lease["worker"] == "running" and attempt in exited:
                 reasons.add("conflicting_worker")
     if pulls:
         reasons.add("pr_evidence")
