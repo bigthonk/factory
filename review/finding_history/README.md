@@ -160,9 +160,17 @@ follow-up events.
   set -eu
   d=review/finding_history/fixtures
   case_dir="$(mktemp -d)"
-  trap 'unlink "$case_dir/partial.jsonl"; unlink "$case_dir/held.jsonl"; rmdir "$case_dir"' EXIT
+  cleanup() {
+    for file in "$case_dir/partial.jsonl" "$case_dir/held.jsonl"; do
+      if test -f "$file"; then unlink "$file"; fi
+    done
+    rmdir "$case_dir"
+  }
+  trap cleanup EXIT
   sed '$s/,"verdict":"changes-requested"//' "$d/pr118_journal.jsonl" > "$case_dir/partial.jsonl"
-  python3 -m review.finding_history.export "$case_dir/partial.jsonl" "$d/pr118_metadata.json" || test "$?" = 1
+  status=0
+  python3 -m review.finding_history.export "$case_dir/partial.jsonl" "$d/pr118_metadata.json" || status=$?
+  test "$status" = 1
   python3 -m review.finding_history.export "$d/pr118_journal.jsonl" "$d/pr118_metadata.json" --output "$case_dir/held.jsonl"
   python3 review/route.py --held rev-5 "$case_dir/held.jsonl"
   python3 -m review.finding_history.export "$d/pr118_journal.jsonl" "$d/pr118_metadata.json" --follow-up "$d/pr118_disposition.jsonl"

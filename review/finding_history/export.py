@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from metrics.review_yield.report import label, unique_events
+from metrics.review_yield.report import canonical, label, unique_events
 from review import route
 from review.finding_history.ledger import distinct_fields, validated
 
@@ -126,12 +126,17 @@ def prepare(events, metadata):
     replay = []
     for original in events:
         event = accepted.get(original["id"], original)
+        if event["kind"] == "verification" and "findings" in event:
+            # Apply the ledger's alias rules to regression reports alone.
+            # Verification is never a review and cannot consume another round.
+            reports = canonical(dict(kind="review", findings=event["findings"]), state.aliases.copy())
+            event = dict(event, findings=reports["findings"])
         if event["kind"] == "adjudication" and len(event["decisions"]) != len(original["decisions"]):
             gaps.append(event["id"] + ".decisions (unsupported fix)")
         replay.append(event)
     facts = dict(issue=issue, head=head, held=held, missing_or_conflicting=gaps,
                  final_review=reviewers[4]["event"] if len(reviewers) >= 5 else None,
-                 next_inputs=next_inputs(replay, head in state.change.checks),
+                 next_inputs=gaps or next_inputs(replay, head in state.change.checks),
                  review_rounds=len(reviewers), review_rounds_remaining=max(0, 5 - len(reviewers)))
     return facts, project(replay, local) if not gaps else []
 

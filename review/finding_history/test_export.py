@@ -33,7 +33,8 @@ class ExportTests(unittest.TestCase):
 
     def cli(self, *args, status=0, module="review.finding_history.export"):
         result = subprocess.run([sys.executable, "-m", module, *args], text=True,
-                                capture_output=True, env={"HOME": str(self.home)})
+                                capture_output=True, env={"HOME": str(self.home)},
+                                cwd=SAMPLE.resolve().parents[2])
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         return result
 
@@ -85,6 +86,7 @@ class ExportTests(unittest.TestCase):
                           "--output", output, status=1)
         facts = json.loads(result.stdout)
         self.assertIn("r5.verdict", facts["missing_or_conflicting"])
+        self.assertEqual(facts["next_inputs"], facts["missing_or_conflicting"])
         self.assertIn("reviewers[4].verdict_complete (conflict)", facts["missing_or_conflicting"])
         self.assertEqual(facts["review_rounds_remaining"], 0)
         self.assertFalse(facts["held"]["last_review_complete"])
@@ -149,6 +151,14 @@ class ExportTests(unittest.TestCase):
         facts, replay = prepare(self.history + [decision], self.metadata)
         self.assertIn("adj-1.decisions (unsupported fix)", facts["missing_or_conflicting"])
         self.assertFalse(replay)
+
+    def test_verification_regression_uses_canonical_id_without_another_round(self):
+        regression = dict(self.history[-1]["findings"][0], id="write-again", same_as=PENDING[0])
+        self.follow[2]["findings"] = [regression]
+        row = self.run_case(self.follow, self.repaired)
+        self.assertEqual(row["recommendation"], "escalate")
+        self.assertEqual(row["verification"]["findings"][0]["id"], PENDING[0])
+        self.assertEqual([f["id"] for f in row["unresolved"]], PENDING[:4])
 
     def test_missing_and_failed_checks_are_distinct(self):
         row = self.run_case(self.follow[:-1], self.repaired)
