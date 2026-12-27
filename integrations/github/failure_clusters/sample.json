@@ -1,0 +1,80 @@
+{
+  "complete": true,
+  "jobs": [
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "job_id": 11,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search ──────\n    Error: expect(locator).toBeVisible() failed\n    Locator: getByRole('button', { name: 'Back' })\n    Expected: visible\n    Timeout: 5000ms\n    at /work/build-1/tests/home.spec.ts:24:9\n"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 1,
+      "job_id": 12,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "2025-01-01T08:00:05.0000000Z 1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search ──\n2025-01-01T08:00:05.0000000Z     \u001b[31mError:\u001b[0m expect(locator).toBeVisible() failed\n2025-01-01T08:00:05.0000000Z     Locator: getByRole('button', { name: 'Back' })\n2025-01-01T08:00:05.0000000Z     Expected: visible\n2025-01-01T08:00:05.0000000Z     Timeout: 8s\n2025-01-01T08:00:05.0000000Z     at /work/build-2/tests/home.spec.ts:24:9\n"
+    },
+    {
+      "run_id": 103,
+      "run_attempt": 1,
+      "job_id": 13,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search ──────\n    Error: Timed out 6000ms waiting for expect(locator).toBeVisible()\n    Locator: getByRole('button', { name: 'Back' })\n    Expected: visible\n    Timeout: 6000ms\n    at D:\\work\\tests\\home.spec.ts:24:9\n"
+    },
+    {
+      "run_id": 104,
+      "run_attempt": 1,
+      "job_id": 14,
+      "revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search ──────\n    Error: expect(locator).toBeVisible() failed\n    Locator: getByRole('button', { name: 'Back' })\n    Expected: visible\n    Timeout: 5000ms\n    at /work/build-1/tests/home.spec.ts:41:9\n"
+    },
+    {
+      "run_id": 105,
+      "run_attempt": 1,
+      "job_id": 15,
+      "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": false,
+      "log": "1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search ──────\n    Error: expect(locator).toBeVisible() failed\n    Locator: getByRole('button', { name: 'Back' })\n    Expected: visible\n    Timeout: 5000ms\n"
+    },
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "job_id": 16,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "required",
+      "kind": "aggregate",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/home.spec.ts:8:1 › Homepage › Back returns to search ──────\n    Error: expect(locator).toBeVisible() failed\n    Locator: getByRole('button', { name: 'Back' })\n    Expected: visible\n    Timeout: 5000ms\n    at /work/build-1/tests/home.spec.ts:24:9\n"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "job_id": 17,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "success"
+    }
+  ]
+}
