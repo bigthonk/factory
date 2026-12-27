@@ -1,10 +1,11 @@
-"""Print one advisory restart report from two private local files."""
+"""Reconcile a restart or compare private reconciliation reports."""
 import argparse
 import json
 import os
 import stat
 
 from dispatcher.plan import unique
+from .compare import compare
 from .reconcile import reconcile
 
 
@@ -19,12 +20,21 @@ def read(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", help="pre-restart observer claims.json")
-    parser.add_argument("evidence", help="authorized restart evidence")
-    parser.add_argument("--minute", required=True, type=int)
+    parser.add_argument("files", nargs="+", help="snapshot and evidence, or reports with --compare")
+    parser.add_argument("--minute", type=int, help="current minute for one restart")
+    parser.add_argument("--compare", action="store_true", help="compare successive restarts")
+    parser.add_argument("--quota-unclaimed", help="private quota inventory for the last report")
     args = parser.parse_args()
     try:
-        result = reconcile(read(args.snapshot), read(args.evidence), args.minute)
+        if args.compare:
+            if args.minute is not None:
+                parser.error("comparison uses the saved report minutes")
+            quota = read(args.quota_unclaimed) if args.quota_unclaimed is not None else None
+            result = compare([read(path) for path in args.files], quota)
+        else:
+            if len(args.files) != 2 or args.minute is None or args.quota_unclaimed is not None:
+                parser.error("expected snapshot evidence --minute N")
+            result = reconcile(read(args.files[0]), read(args.files[1]), args.minute)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
         parser.error("invalid or unavailable private input")
     print(json.dumps(result, sort_keys=True, indent=2))

@@ -18,6 +18,23 @@ def coverage(source, now, gaps, name):
         gaps.add(f"{name}:{problem}")
 
 
+def lease_key(row, stamp):
+    plan.fields(row, "lease", ("issue", "attempt_id", "state", "expires", "worker"),
+                ("pull",))
+    issue, attempt = row["issue"], row["attempt_id"]
+    plan.names([issue, attempt], "lease IDs")
+    plan.integer(row["expires"], "expiry")
+    if row["state"] not in ("active", "completed", "cancelled", "expired"):
+        raise ValueError("unknown lease state")
+    if row["state"] == "expired" and row["expires"] > stamp["observed"]:
+        raise ValueError("premature expiry")
+    if row["worker"] not in ("running", "exited", None):
+        raise ValueError("unknown worker evidence")
+    if "pull" in row:
+        plan.integer(row["pull"], "published pull", 1)
+    return issue, attempt
+
+
 def inventories(project, previous, generation, watermark, now, gaps):
     """Index positive evidence even from partial shards. Never infer the roster."""
     expected = plan.names(project.get("expected", []), "expected shards")
@@ -48,19 +65,7 @@ def inventories(project, previous, generation, watermark, now, gaps):
         if not isinstance(rows, list):
             raise ValueError("expected attempt list")
         for row in rows:
-            plan.fields(row, "lease", ("issue", "attempt_id", "state", "expires", "worker"),
-                        ("pull",))
-            issue, attempt = row["issue"], row["attempt_id"]
-            plan.names([issue, attempt], "lease IDs")
-            plan.integer(row["expires"], "expiry")
-            if row["state"] not in ("active", "completed", "cancelled", "expired"):
-                raise ValueError("unknown lease state")
-            if row["state"] == "expired" and row["expires"] > stamp["observed"]:
-                raise ValueError("premature expiry")
-            if row["worker"] not in ("running", "exited", None):
-                raise ValueError("unknown worker evidence")
-            if "pull" in row:
-                plan.integer(row["pull"], "published pull", 1)
+            issue, attempt = lease_key(row, stamp)
             # A repeated row in one import cannot create a second decision.
             key = (name, attempt)
             if leases[issue].setdefault(key, row) != row:
@@ -114,6 +119,12 @@ def review(attempts, rows, outcome, covered, now):
     reasons = set()
     if not covered:
         reasons.add("coverage_gap")
+    pulls = associations(outcome, reasons)
+    return assess(attempts, rows, pulls, reasons, now)
+
+
+def assess(attempts, rows, pulls, reasons, now):
+    """Apply the same ownership checks to inventories and saved witnesses."""
     if not attempts:
         reasons.add("missing_attempt_binding")
     seen = {attempt for _, attempt in rows}
@@ -124,7 +135,6 @@ def review(attempts, rows, outcome, covered, now):
     if len(rows) != len(seen):
         reasons.add("multiple_shard_owners")
 
-    pulls = associations(outcome, reasons)
     witnesses = []
     for (name, attempt), row in sorted(rows.items()):
         witness = dict(row, shard=name)
