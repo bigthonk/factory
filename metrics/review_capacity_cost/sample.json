@@ -1,0 +1,51 @@
+{
+  "through": 12,
+  "builds": {
+    "demo/grove#1": {
+      "completed": 2, "builder": "codex", "reviewer": "claude", "route": "claude-plan",
+      "head_sha": "branch-a", "base": "green",
+      "changes": [{"minute": 5, "base": "blue"}],
+      "checks": {"complete": true, "jobs": [
+        {"id": 1, "head_sha": "branch-a", "base": "green", "workflow": "ci", "name": "test", "started": 0, "completed": 2},
+        {"id": 2, "head_sha": "branch-a", "base": "blue", "workflow": "ci", "name": "test", "started": 9, "completed": 11},
+        {"id": 2, "head_sha": "branch-a", "base": "blue", "workflow": "ci", "name": "test", "started": 9, "completed": 11}
+      ]}
+    },
+    "demo/orchard#1": {
+      "completed": 4, "builder": "codex", "reviewer": "claude", "route": "claude-plan",
+      "head_sha": "branch-b", "base": "red",
+      "changes": [{"minute": 7, "base": "amber"}],
+      "checks": {"complete": true, "jobs": [
+        {"id": 1, "head_sha": "branch-b", "base": "red", "workflow": "ci", "name": "test", "started": 1, "completed": 4}
+      ]}
+    },
+    "demo/grove#2": {
+      "completed": 1, "builder": "codex", "reviewer": "claude", "route": "claude-plan",
+      "head_sha": "branch-c", "base": "blue",
+      "changes": [{"minute": 5, "base": "blue"}],
+      "checks": {"complete": true, "jobs": [
+        {"id": 3, "head_sha": "branch-c", "base": "blue", "workflow": "ci", "name": "slow", "started": 5, "completed": 10}
+      ]}
+    },
+    "demo/orchard#2": {
+      "completed": 3, "builder": "codex", "reviewer": "claude", "route": "claude-plan",
+      "head_sha": "branch-d", "base": "red",
+      "changes": null, "checks": null
+    }
+  },
+  "observations": {
+    "demo/grove#1": {"ready": 2, "events": [
+      {"minute": 3, "provider": "claude", "kind": "refused", "reason": "quota"},
+      {"minute": 5, "provider": "claude", "kind": "refused", "reason": "quota"},
+      {"minute": 8, "provider": "claude", "kind": "started"},
+      {"minute": 9, "provider": "claude", "kind": "completed"}
+    ]},
+    "demo/orchard#1": {"ready": 4, "events": [
+      {"minute": 5, "provider": "claude", "kind": "refused", "reason": "provider"}
+    ]},
+    "demo/grove#2": {"ready": 10, "events": [
+      {"minute": 10, "provider": "claude", "kind": "started"}
+    ]},
+    "demo/orchard#2": {"ready": 5, "observed_through": 7, "events": []}
+  }
+}
