@@ -22,13 +22,20 @@ with reproduction evidence and a completed changes-requested review on
 that head. The brief omits the report revision. A new head needs a new
 catalog entry and matching evidence.
 
-Exit 0 selects this plan. The result also carries the three pins,
-`report: "r5"`, `status: "open"` and `reproduced: null`.
+Exit 0 returns this JSON, reformatted for readability.
 
 ```json
 {
-  "test_id": "review.reproduction_catalog.test_journal.Persistence.test_deleted_attempt",
-  "fixture": {"id": "deleted-attempt-v1", "attempt": 1, "delete_before_finish": true}
+  "issue": "pr118-journal",
+  "finding": "b1-final-write",
+  "revision": "rev-5",
+  "report": "r5",
+  "status": "open",
+  "reproduced": null,
+  "plan": {
+    "test_id": "review.reproduction_catalog.test_journal.Persistence.test_deleted_attempt",
+    "fixture": {"id": "deleted-attempt-v1", "attempt": 1, "delete_before_finish": true}
+  }
 }
 ```
 
@@ -71,10 +78,12 @@ review round. These checks establish nothing about the real #118 checkout.
 ## Boundary and maintenance
 
 Use one authorized, synthetic, single-issue ledger in its original access
-boundary. Keep the output there too. Only the CLI reads the export, as
-UTF-8 JSON up to 128 KiB with unique keys. It refuses explicit authorization
-or authentication denials. The upstream ledger drops commands, claims and
-observations. The planner checks the selected records, ignores unrelated
+boundary. Keep the output there too. Give the JSON Lines history to the
+ledger tool. It drops commands, claims and observations. The planner reads
+one ledger object as UTF-8 JSON up to 128 KiB with unique keys and refuses
+explicit authorization or authentication denials in that object.
+It checks the pinned review directly even if a later review is incomplete.
+The planner checks the selected records, ignores unrelated
 test outcomes and emits only catalog values and fixed diagnostics. It cannot
 authenticate a ledger, detect omissions or verify a checkout.
 

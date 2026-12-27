@@ -102,6 +102,18 @@ class Planning(unittest.TestCase):
         del self.report["evidence"]
         self.refused()
 
+    def test_pinned_round_controls_completeness(self):
+        expected = self.run_plan()
+        del self.state["last_review_complete"]
+        self.assertEqual(self.run_plan(), expected)
+        with patch.dict(self.state["rounds"][-1], complete=False):
+            self.refused()
+        self.events.append(dict(id="r6", issue=ISSUE, minute=15, kind="review",
+                                revision=REVISION, reviewer="reader-6"))
+        self.source = ledger(self.events)
+        self.assertIs(self.source["issues"][ISSUE]["last_review_complete"], False)
+        self.assertEqual(self.run_plan(), expected)
+
     def test_ambiguous_source_or_catalog(self):
         for rows in [self.state["unresolved"], self.state["rounds"], self.record["history"]]:
             rows.extend(rows)
@@ -128,6 +140,13 @@ class Planning(unittest.TestCase):
                      raw.replace(b'"round": 1', b'"round": NaN'),
                      b" " * plan.MAX_BYTES + raw]:
             self.refused(raw=data)
+
+    def test_text_stream_refused(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            code = plan.main(SELECTORS, StringIO(json.dumps(self.source)))
+        self.assertEqual(code, 1)
+        self.assertIsNone(json.loads(output.getvalue())["plan"])
 
     def test_no_mixed_issues_or_nested_denial(self):
         with patch.dict(self.source["issues"], other={}):

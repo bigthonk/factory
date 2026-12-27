@@ -48,7 +48,8 @@ def check_report(entry, ledger):
     if set(ledger) != {"issues"} or set(ledger["issues"]) != {issue}:
         raise ValueError
     state = ledger["issues"][issue]
-    if set(state) != {"revision", "unresolved", "last_review_complete", "rounds", "findings"}:
+    # The pinned round controls selection. The latest round can be a different review.
+    if set(state) - {"last_review_complete"} != {"revision", "unresolved", "rounds", "findings"}:
         raise ValueError
     if state["revision"] != revision:
         raise ValueError
@@ -116,7 +117,7 @@ def main(args, stream):
     try:
         issue, finding, revision = args
         raw = stream.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
+        if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
             raise ValueError
         ledger = json.loads(raw.decode("utf-8"), object_pairs_hook=ledger_object,
                             parse_constant=reject_number, parse_float=reject_number)
