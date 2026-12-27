@@ -94,7 +94,92 @@ The first applicable rule wins.
 The local release policy accepts three decimal components of up to six digits
 each, without leading zeros, with an optional `v` prefix. Other formats are
 unknown and omitted as `null`. `all_current` requires a nonempty inventory
-with every row current. Disabled rows count against it.
+with every worker current. Disabled rows count against it. By default this
+only checks runtime delivery. Enable the check below for evidence currency.
+
+## Is the reader still serving an obsolete decision?
+
+Run the synthetic comparison from the repository root.
+
+```sh
+(set -e
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s integrations/exograph/runtime_status
+python3 -m integrations.exograph.runtime_status --fixture --evidence
+)
+```
+
+Two successful polls at seconds 90 and 115 deliver the same two references.
+The fixture varies the independent evidence observed at 119. At 120, the
+last receipt is just five seconds old. Only the unchanged case is clean.
+
+| Case | Transport | Evidence | First stale ID | Owner action |
+| --- | --- | --- | --- | --- |
+| unchanged | fresh | current | none | none |
+| corrected | fresh | pending_reapproval | 2 | review_replacement |
+| withdrawn | fresh | pending_reapproval | 2 | retire_or_replace |
+| expired (at 150) | fresh | expired_approval | 2 | review_expiry |
+| missing inventory | fresh | insufficient_history | unknown | restore_history |
+| switched identity | unverified | insufficient_history | unknown | restore_history |
+
+### Connect the trusted launcher
+
+After the same `capture` call above, pass one private [Inventory](evidence.py)
+per target. For example, for a single reviewed handoff from the existing
+[assignment workflow](../../../workers/assignment_evidence/), use the
+review that actually supplied the assignment, plus the approval time and
+support pin from the owner's record. Retain these separately at launch.
+
+```python
+from integrations.exograph.runtime_status.evidence import Approval, Inventory, Revision
+
+approval = Approval(review.record_id, reviewed_support, approved_at, review.expires_at)
+head = Revision(review.record_id, latest_support, disposition)
+observations = [Inventory(inventory[0], authorized, checked_at, review.checksum,
+                          (approval,), (head,))]
+snapshot = report(inventory, [receipt], now=observed_at, max_age=300,
+                  inventories=observations)
+```
+
+* Verify authorization before collecting anything. Match the entire original
+  `Target`, including attempt, endpoint, project, vault and credential identity.
+  Never reuse an inventory across a switch. For denied or unknown access
+  supply `False` or `None` for `authorized` and omit private details (empty
+  checksum and tuples). Verify access separately before retrying.
+* Use the **approved** note checksum and one approval per required handoff
+  in manifest order. The checksum must match the delivered snapshot, and
+  the distinct record IDs must exactly cover the delivered brief. Do not
+  rebuild approvals from the latest note. For each record, supply one
+  authoritative latest revision of its underlying support, even when
+  withdrawn. These are opaque version strings, independent of the task
+  revision. Compare for equality only. The launcher resolves corrections
+  to the original handoff and supplies `verified` or `withdrawn`.
+* Use whole Unix seconds. Approval must exist by delivery, with an exclusive
+  expiry. Observe support at or after the latest lookup, no later than
+  `now` and within `max_age`. Never redate cached data. Pass `inventories=[]`
+  or `None` for missing inventory. Omitting the keyword entirely preserves
+  the original runtime-only report.
+
+Read `evidence` in the same order as `workers`. Transport measures the age
+of an authenticated successful lookup, including an explicit `no_hits`.
+An empty lookup proves no delivery and cannot establish current support.
+Missing, ambiguous or unverifiable observations give `insufficient_history`.
+A withdrawal takes precedence over expiry. Otherwise expired approvals
+need fresh review, and a changed verified revision needs explicit reapproval.
+Within a worker, `reference_id` is the one-based position in its private
+manifest. `first_stale_id` identifies the first known stale reference even
+if another lacks history. Inspect all `references` for additional failures.
+
+Alert the approval owner when `all_current` is false. Inspect runtime failures
+separately. Every worker and every required reference must be current to
+clear the alert. Review changes or expiry against current evidence and
+retire withdrawn support before considering a replacement. Repeat with a
+new delivery after approval. The observer never approves, sends alerts,
+walks dependencies or changes dispatch. It trusts the launcher to verify
+the complete scoped inventory, chronology and approval provenance. It cannot
+detect omitted corrections, authenticate an export or validate note contents.
 
 ## Rolling upgrade checklist
 
