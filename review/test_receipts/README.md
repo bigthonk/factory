@@ -79,3 +79,99 @@ visible. Use only authorized local files of reasonable size. Inputs are read
 in memory and no paths within them are opened. IDs, selections and times
 remain visible, so keep sensitive data out of those fields and restrict the
 receipt like its sources. No account, network or shared schema change is needed.
+
+## Verify a bounded repair
+
+`verify.py` binds a reported repair to an immutable failing receipt and a
+subsequent receipt produced by `receipt.py`, checking stable case identity
+(`suite`, `case`), reviewed revision and environment (`platform`). It leaves
+all input receipts untouched and emits evidence directly usable by
+[review/route.py](../README.md) without editing it.
+
+From the repository root, try the simulated before/after repair fixtures:
+
+```sh
+d=review/test_receipts
+f="$d/fixtures/repair"
+python3 "$d/verify.py" "$f/repair.json" "$f/before_receipt.json" "$f/filtered_receipt.json"
+python3 "$d/verify.py" "$f/repair.json" "$f/before_receipt.json" "$f/verified_receipt.json"
+python3 -m unittest discover -s review/test_receipts
+python3 -m unittest discover -s examples/replay
+```
+
+The first command deliberately exits 1 with `verdict: "unverified"`,
+`missing_data: true`, `negative_result: false` and `reasons: ["case_filtered"]`:
+the runner executed only `parse::small` and reported zero failures, filtering
+out the previously failing case `parse::large`. The second command exits 0 with
+`verdict: "verified"` and populates `route_evidence` for `review/route.py`.
+Omit the third argument (`verify.py repair.json before_receipt.json`) when no
+subsequent receipt exists yet to record `missing_subsequent_receipt` without
+marking the repair failed.
+
+You can also regenerate the three immutable receipts from the raw reports under
+`fixtures/repair/` using `receipt.py` into a disposable directory and pass
+those files to `verify.py`.
+
+### Use from the existing review workflow
+
+1. Capture the failing run with `receipt.py` on `base_revision` and keep that
+   receipt file immutable within the original access boundary.
+2. Create a local [repair binding](fixtures/repair/repair.json) linking
+   `repair_id`, `issue`, `base_revision`, `reviewed_revision`, `environment`,
+   `failing_run_id` (and optional `subsequent_run_id`), each finding's `id`,
+   inert `command` and failing `(suite, case)` pairs, plus any explicit
+   `case_mappings` (`suite`, `from_case`, `to_case`, `reason`) when a test case
+   was intentionally renamed within the same suite.
+3. After the repair, run `receipt.py` on `reviewed_revision` with a fresh run
+   ID and pass the binding plus both receipts to `verify.py`.
+4. Feed `route_evidence` into [review/route.py](../README.md) without modifying
+   the router:
+   - **Verified (`verdict: "verified"`, exit 0):** copy
+     `route_evidence.review_fixed` into an independent `review` event's `fixed`
+     list (ordinary replay), or copy `route_evidence.held_verification_results`
+     into the `verification` event's `results` list (`--held`). Record a
+     `passed` check event only when `route_evidence.check_kind == "passed"`
+     (which requires `full_run_passed: true`, not merely a targeted rerun).
+   - **Negative result (`verdict: "failed"`, exit 1, `negative_result: true`):**
+     an explicit failure occurred on the matching `reviewed_revision` and
+     `environment` (bound case failed, target suite failed, or a regression
+     occurred in another case or suite). Record `route_evidence.check_kind`
+     (`"failed"`), keep `review_fixed` empty, and in `--held` mode pass
+     `route_evidence.held_verification_results` when present so the router
+     escalates with the failed finding.
+   - **Missing data / withheld (`verdict: "unverified"`, exit 1,
+     `missing_data: true`, `negative_result: false`):** verification is
+     withheld for a missing subsequent receipt, filtered/ignored/skipped/
+     cancelled/absent case, cancelled/absent suite, renamed case without
+     explicit mapping, wrong shard, different revision, different environment,
+     reused run ID, stale timestamp, unbound failing case, or inconsistent
+     suite/case count. Leave `review_fixed` empty, withhold the `--held`
+     `verification` event (so the router stays at `verify` rather than falsely
+     escalating as a failure), and do not emit a `passed` or `failed` check
+     event.
+
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| `verified` | 0 | Every bound failing case passed in a finished suite on the matching revision, environment and shard with consistent suite counts and no regressions. |
+| `failed` | 1 | Negative result observed on the matching revision and environment (`negative_result: true`). Any concurrent coverage gaps stay visible in `reasons`. |
+| `unverified` | 1 | Verification withheld due to missing data, unexecuted status or binding/count/shard/revision/environment mismatch (`negative_result: false`). |
+| No report | 2 | Invalid, tampered, duplicate-key or unreadable JSON input. Check stderr and correct the source. |
+
+### Access boundaries and limitations
+
+- Original receipts and repair bindings are opened read-only and referenced by
+  `run_id`, revision, platform and SHA-256 digest in the output. File paths,
+  raw logs and parser errors are never echoed. Keep the binding, receipts and
+  verification JSON within the same access boundary as the source run.
+- `command` and mapping `reason` fields are inert printable strings carried for
+  auditability and `review/route.py` evidence. `verify.py` never executes
+  commands, inspects Git or reads paths inside input JSON.
+- Verification requires identical suite sets, suite counts and per-suite case
+  counts between the failing receipt and the subsequent receipt (accounting for
+  explicit 1-to-1 `case_mappings` within the same suite). If a repair also adds
+  brand-new test cases, verify the regression rerun against the pinned failing
+  inventory first and track expanded coverage in a separate inventory run.
+- `verify.py` trusts the normalized receipts, timestamps, environment labels
+  and explicit rename justifications supplied by the caller. It cannot prove
+  semantic equivalence of a renamed test, authenticate runner identity or
+  authorize landing a change.

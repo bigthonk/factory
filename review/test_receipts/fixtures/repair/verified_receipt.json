@@ -1,0 +1,36 @@
+{
+  "platform": "linux-x64",
+  "revision": "rev-b",
+  "run_id": "run-12",
+  "suites": {
+    "browser:checkout": {
+      "checks": {
+        "cart": "passed",
+        "pay": "passed"
+      },
+      "ended_at": "2025-01-01T00:09:00Z",
+      "selection": "all",
+      "started_at": "2025-01-01T00:08:35Z",
+      "state": "finished"
+    },
+    "cargo:parser": {
+      "checks": {
+        "parse::large": "passed",
+        "parse::small": "passed"
+      },
+      "ended_at": "2025-01-01T00:08:30Z",
+      "selection": "all",
+      "started_at": "2025-01-01T00:08:00Z",
+      "state": "finished"
+    }
+  },
+  "totals": {
+    "absent": 0,
+    "cancelled": 0,
+    "failed": 0,
+    "filtered": 0,
+    "passed": 4,
+    "skipped": 0
+  },
+  "verdict": "passed"
+}

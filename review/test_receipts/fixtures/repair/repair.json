@@ -1,0 +1,21 @@
+{
+  "repair_id": "edit",
+  "issue": "parser-repair",
+  "base_revision": "rev-a",
+  "reviewed_revision": "rev-b",
+  "environment": "linux-x64",
+  "failing_run_id": "run-10",
+  "findings": [
+    {
+      "id": "large-input",
+      "command": "cargo test --package parser",
+      "cases": [
+        {
+          "suite": "cargo:parser",
+          "case": "parse::large"
+        }
+      ]
+    }
+  ],
+  "case_mappings": []
+}
