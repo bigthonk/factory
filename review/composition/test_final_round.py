@@ -42,9 +42,17 @@ class FinalRoundTests(unittest.TestCase):
         history.write_text("\n".join(map(json.dumps, self.events)))
         path = self.home / "receipt"
         path.write_text(json.dumps(self.receipts[0]))
+        options = ["--issue", self.options["issue"], "--head", self.options["head"]]
+        for key, flag in (("eligible", "--eligible"), ("humans", "--human")):
+            for actor in self.options.get(key, []):
+                options.extend([flag, actor])
+        if "policy" in self.options:
+            policy = self.home / "policy"
+            policy.write_text(json.dumps(self.options["policy"]))
+            options.extend(["--policy", policy])
         run = subprocess.run(
             [sys.executable, "-m", "review.composition.final_round", history,
-             FIXTURES / "inventory.json", path, "--issue", "grid", "--head", "grid-b"],
+             FIXTURES / "inventory.json", path, *options],
             cwd=FIXTURES.parents[2], capture_output=True, text=True, timeout=10,
             env=dict(HOME=str(self.home), PATH=os.defpath, PYTHONDONTWRITEBYTECODE="1",
                      PYTHONNOUSERSITE="1"))
@@ -97,6 +105,19 @@ class FinalRoundTests(unittest.TestCase):
         self.assertEqual(row["reports"], ["r3", "r5"])
         self.assertEqual(row["reason"], "disputed_rating")
 
+    def test_blocker_remains_visible_under_stale_or_missing_evidence_hold(self):
+        self.events[1]["findings"] = [BLOCKER]
+        self.options["head"] = "grid-c"
+        stale = self.check("held")
+        self.assertIn("current_revision", stale["problems"])
+        self.options["head"] = "grid-b"
+        self.receipts.clear()
+        missing = self.check("held")
+        self.assertIn("missing_current_receipt", missing["composition"]["problems"])
+        for result in (stale, missing):
+            self.assertEqual(result["findings"]["B1"]["category"], "independent_review")
+            self.assertEqual(result["disposition"]["unresolved"], ["B1"])
+
     def test_explicit_dispute_even_without_competing_rating(self):
         self.nit["severity_disputed"] = True
         self.check("independent_review")
@@ -108,7 +129,8 @@ class FinalRoundTests(unittest.TestCase):
         self.events.append(dict(id="verify", minute=6, kind="verification", issue="grid",
                                 verifier="checker", revision="grid-b",
                                 findings=[dict(BLOCKER, id="B2")]))
-        result = self.check("independent_review")
+        result = self.check("held")
+        self.assertEqual(result["findings"]["B2"]["category"], "independent_review")
         self.assertEqual(result["findings"]["B2"]["reason"], "verification_regression")
         self.assertEqual(result["disposition"]["status"], "refused")
 
@@ -187,19 +209,23 @@ class FinalRoundTests(unittest.TestCase):
             review="r5", adjudicator="arbiter", disposition="clear",
             decisions=[dict(id="B1", decision="dismiss", reason="Required width works",
                             evidence=PROOF)]))
-        self.assertEqual(self.check("independent_review")["disposition"]["status"], "missing")
+        self.assertEqual(self.check("held")["disposition"]["status"], "missing")
         policy = json.loads((FIXTURES.parents[1] / "disposition_state/policy.json").read_text())
         policy.update(head="grid-b", human_only=True)
         self.options["policy"] = policy
-        gate = self.check("independent_review")["disposition"]
-        self.assertEqual(gate["reason"], "human required")
+        refused = self.check("held")
+        self.assertEqual(refused, self.invoke())
+        self.assertEqual(refused["disposition"]["reason"], "human required")
+        self.assertEqual(refused["findings"]["B1"]["category"], "independent_review")
         policy["human_only"] = False
         agent = self.check("advisory_only")
+        self.assertEqual(agent, self.invoke())
         self.assertEqual(agent["disposition"]["status"], "routed")
         self.assertEqual(agent["findings"]["B1"]["reason"], "dismissed")
         del self.options["policy"]
         self.options["humans"] = ["arbiter"]
         human = self.check("advisory_only")
+        self.assertEqual(human, self.invoke())
         self.assertEqual(human["disposition"]["recommendation"], "check")
         self.assertEqual(human["findings"]["B1"]["reason"], "dismissed")
 

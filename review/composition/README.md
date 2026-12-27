@@ -125,11 +125,15 @@ inventory and receipts as above. From the Factory root, replay the
 [acknowledged nit](fixtures/final.jsonl) with the two passing cases.
 
 ```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'unlink "$HOME/receipt.json"; rmdir "$HOME"' EXIT
 d=review/composition/fixtures
-scratch=$(mktemp -d)
-python3 -m review.test_receipts.receipt "$d/inventory.json" "$d/report.json" > "$scratch/receipt.json"
-python3 -m review.composition.final_round "$d/final.jsonl" "$d/inventory.json" "$scratch/receipt.json" --issue grid --head grid-b
+python3 -m review.test_receipts.receipt "$d/inventory.json" "$d/report.json" > "$HOME/receipt.json"
+python3 -m review.composition.final_round "$d/final.jsonl" "$d/inventory.json" "$HOME/receipt.json" --issue grid --head grid-b
 python3 -m unittest review.composition.test_final_round
+)
 ```
 
 The example reports `advisory_only` for the findings and `missing held
@@ -150,8 +154,9 @@ Read the three parts together.
   the follow-up list. Out-of-scope suggestions and acknowledged nits can
   yield `advisory_only`. With no outstanding findings or follow-ups,
   `no_open_findings` covers both an explicit absence and a history with
-  only resolved rows. Check `problems` even when a known blocker
-  takes priority over missing data.
+  only resolved rows. A held row or any top-level `problems` keep the
+  overall classification `held`. Known blockers remain visible as
+  `independent_review` rows while evidence or policy issues are addressed.
 * **Composition.** The tool reruns the citation comparison in memory.
   A missing receipt produces empty observations. A failed test records
   `failed`. Either keeps the hold. Missing findings, a stale head, an

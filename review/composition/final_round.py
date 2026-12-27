@@ -26,6 +26,8 @@ def classify_finding(reports, blocking, pending, current_reviews, disposition):
         # An accepted review fix can coexist with a later refused disposition.
         judgments = [j for j in blocking["judgments"]
                      if j["event"] in current_reviews or j["event"] == disposition]
+        if not judgments:
+            return dict(result, category="held", reason="missing_resolution_evidence")
         reason = "dismissed" if judgments[-1]["decision"] == "dismiss" else "verified_fix"
         return dict(result, category="resolved", reason=reason, judgments=judgments)
     if disputed:
@@ -106,9 +108,11 @@ def classify(events, inventory, receipts, *, issue, head, eligible=(), humans=()
         for key, rows in reports.items()
     }
     categories = {row["category"] for row in findings.values()}
+    if problems or "held" in categories:
+        return result
     if "independent_review" in categories:
         result["classification"] = "independent_review"
-    elif not problems and "held" not in categories:
+    else:
         result["classification"] = "advisory_only" if "follow_up" in categories else "no_open_findings"
     return result
 
