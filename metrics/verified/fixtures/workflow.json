@@ -1,0 +1,98 @@
+{
+  "repository": "example/widgets",
+  "workflow_id": 7,
+  "complete": true,
+  "jobs": [
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "job_id": 1001,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conclusion": "success"
+    },
+    {
+      "run_id": 101,
+      "run_attempt": 2,
+      "job_id": 81,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conclusion": "failure"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 1,
+      "job_id": 82,
+      "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "conclusion": "success"
+    },
+    {
+      "run_id": 103,
+      "run_attempt": 1,
+      "job_id": 1003,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": "success"
+    },
+    {
+      "run_id": 103,
+      "run_attempt": 2,
+      "job_id": 83,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": null,
+      "status": "in_progress"
+    },
+    {
+      "run_id": 105,
+      "run_attempt": 1,
+      "job_id": 1005,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "conclusion": "success"
+    },
+    {
+      "run_id": 105,
+      "run_attempt": 1,
+      "job_id": 85,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "name": "browser (large)",
+      "kind": "browser",
+      "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "conclusion": "failure"
+    },
+    {
+      "run_id": 107,
+      "run_attempt": 1,
+      "job_id": 1007,
+      "revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "conclusion": "success"
+    },
+    {
+      "run_id": 107,
+      "run_attempt": 2,
+      "job_id": 87,
+      "revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "name": "browser (small)",
+      "kind": "browser",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "conclusion": null
+    }
+  ]
+}
