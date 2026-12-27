@@ -123,9 +123,11 @@ approval, command execution or additional review is involved.
    recover omissions or verify the actual diff.
 3. Run `python3 -m review.finding_history.export HISTORY METADATA`.
    The first JSON line lists held facts, missing or conflicting fields and
-   next inputs before routing. Obtain any missing fifth verdict and explicit
-   findings list from the original reviewer record. Only a ledger verdict
-   with a list and matching completion pin maps to the router's `complete`.
+   next inputs before routing. On a repaired revision, `held` still describes
+   round five before disposition, while `head` names the repair. Obtain any
+   missing fifth verdict and explicit findings list from the original
+   review record. Only a ledger verdict with a list and matching
+   completion pin maps to the router's `complete`.
    An empty list records zero findings. A missing verdict leaves fixes
    unconfirmed. Never infer one from a PR, checks or the pin alone.
 4. If routed, the second line gives the recommendation and current open
@@ -135,7 +137,8 @@ approval, command execution or additional review is involved.
    Exit 0 reports a recommendation, 1 holds for gaps or escalation, and 2
    means invalid or inaccessible inputs or output. Check the exit status
    even if the initial facts were printed. A later router or output error
-   can leave only that line. Discard any output file on exit 2.
+   can leave only that line. On exit 2, ignore the attempted export and
+   leave any pre-existing file untouched.
 5. Add actual subsequent events with `--follow-up FILE`. Supply one
    independent disposition tied to the fifth event and held revision,
    with a reason and evidence per open blocking ID. Include paths and
@@ -163,6 +166,7 @@ follow-up events.
   set -eu
   d=review/finding_history/fixtures
   case_dir="$(mktemp -d)"
+  export HOME="$case_dir"
   cleanup() {
     for file in "$case_dir/partial.jsonl" "$case_dir/held.jsonl"; do
       if test -f "$file"; then unlink "$file"; fi
