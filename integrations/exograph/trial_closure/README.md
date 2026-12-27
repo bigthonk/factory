@@ -48,6 +48,11 @@ trial, change its question or release it to a different recipient.
    order and the exact already scheduled request reference. Verify this
    mapping against the plan before accepting it. The reviewer is responsible
    for the correspondence between private sources and public projects.
+   The scheduled request must keep the [original offer's](../../../experiments/proposal_intake/retry.json)
+   ID and every other field except `evidence_refs`. Replace only those
+   aliases with the reviewed full references. Scheduling a fresh reader
+   candidate would give the request a different ID derived from the new
+   references, so this adapter would withhold the existing trial.
 2. Use the [published reader](https://github.com/bigthonk/exograph/blob/1a75e47499173657a382ac50b988aa8ad31c5d32/examples/exploration/README.md#recover-a-retry-trial-on-another-machine)
    with both topics (`writes` and `search`) on the same authorized snapshot.
    Require complete coverage. Retain each original physical entry in note
@@ -94,13 +99,27 @@ alone permits returning only the opaque reference.
 
 This subset accepts direct dated statements and three original
 `retry_after_ack_loss duplicate_save` findings in distinct projects.
-Copies, extra retry findings, changed private policies, unresolved history
-and other trials need separate review. Supply the reader's ASCII project
+Copies, extra retry findings (including contrary `single_save` reports),
+changed private policies, unresolved history and other trials need
+separate review. Supply the reader's ASCII project
 names and a date no earlier than the snapshot and no later than today.
 The adapter trusts the serial dispatcher, authority, clock and complete
 reader view. It cannot authenticate them, detect consistent omissions,
 lock the register, detect concurrent revocation or ensure a later reader
 will see new lines. Recheck before any separately authorized sharing.
+
+## Dated sample compatibility
+
+The original 2026-03-20 Quill example still uses the three sample references
+and sequence 9 after eight events. Its fixture has no prior closures.
+Use it only with the synthetic inputs from [sample.py](sample.py).
+
+```python
+from integrations.exograph.trial_closure.sample import sample, preview
+
+with sample() as args:
+    response = preview(**args)
+```
 
 ## Optional comparison with the published reader
 
@@ -109,7 +128,9 @@ Linux. Set `reader` to the checkout root. Only this synthetic
 [comparison](verify_reader.py) uses the upstream test harness to stage
 notes in temporary homes. It checks the pending request, copies just the
 notes, discards the writer and invokes the reader in another process.
-Without the harness and binary this comparison remains unverified.
+The default tests pin the exact references and counts measured by this
+reader. They can catch changes to the staged statements without external
+dependencies. A fresh reader run requires the harness and binary.
 
 ```sh
 (

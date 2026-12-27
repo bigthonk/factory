@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from datetime import date
 from hashlib import sha256
 import json
 from unittest import TestCase
@@ -17,6 +18,20 @@ CASES = [
     ("2025-05-07", ("River", "Peak", "Delta"), 10, None),
     ("2026-02-17", ("Elm", "Pine", "Ash"), 40, "idempotent"),
 ]
+
+
+# Measured by verify_reader with the published collector and Exograph 0.2.0.
+# Keep these independent of the preview serializer and fixture builder.
+RECOVERED = {
+    "Peak": ("cd2ba3ba6a8f", "943c23c9ff1f", "0986b1e543b0", [1, 2, 2]),
+    "Ash": ("217077777e99", "03484da6aa8c", "4df41f066890", [1, 1, 1]),
+}
+
+
+class FixtureDate(date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 3, 20)
 
 
 def entry(project, kind, data, day):
@@ -59,6 +74,11 @@ def scenario(day, projects, start, fault):
 
 
 class RegisterTests(TestCase):
+    def setUp(self):
+        clock = patch("integrations.exograph.trial_closure.register.date", FixtureDate)
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def denied(self, args, **changes):
         self.assertEqual(preview_register(**dict(args, **changes)), {"status": "withheld"})
 
@@ -80,11 +100,27 @@ class RegisterTests(TestCase):
                 self.assertEqual(response["closed"]["closed_seq"], case[2] + 8)
                 self.assertEqual(response["closed"]["result"]["outcome"],
                                  "refuted" if case[3] else "supported")
-                for key in ("receipt", "closed"):
-                    line = entry(profile.destination, key, json.dumps(response[key]), profile.day)
+                for key, project in (("receipt", profile.destination), ("closed", "history")):
+                    line = entry(project, key, json.dumps(response[key]), profile.day)
                     self.assertEqual(response["lines"][key], line.quote)
                     if key == "receipt":
                         self.assertEqual(response["closed"]["receipt_ref"], line.ref)
+
+    def test_match_new_home_reader_measurements_after_discarding_fixture(self):
+        for case in CASES:
+            with scenario(*case) as args:
+                destination = args["profile"].destination
+                response = preview_register(**args)
+            self.assertFalse(args["fixture"].exists())
+            request, receipt, closed, counts = RECOVERED[destination]
+            self.assertEqual(response["receipt"]["request_ref"],
+                             f"org/exploration/history.md#^{request}")
+            self.assertEqual(response["receipt"]["attempt"]["counts"], counts)
+            self.assertEqual(response["closed"]["receipt_ref"],
+                             f"org/exploration/{destination}.md#^{receipt}")
+            for key, expected in (("receipt", receipt), ("closed", closed)):
+                raw = response["lines"][key][2:].encode()
+                self.assertEqual(sha256(raw).hexdigest()[:12], expected)
 
     def test_missing_or_changed_authority_prevents_recovery(self):
         with scenario(*CASES[0]) as args, patch(
@@ -103,6 +139,7 @@ class RegisterTests(TestCase):
                            dict(vault="team/other"), dict(approval_id="other"),
                            dict(attempt_id="c" * 32), dict(result_ref="d" * 32),
                            dict(destination="../history"), dict(day="2026-02-30"),
+                           dict(day="2026-03-21"),
                            dict(findings=profile.findings[::-1]), dict(request_ref="invented")):
                 changed = replace(profile, **change)
                 self.denied(args, profile=changed, grant=replace(grant, profile=changed))
@@ -126,9 +163,10 @@ class RegisterTests(TestCase):
             for change in (dict(coverage="incomplete"), dict(prior=[]),
                            dict(prior=args["reader"]["prior"] * 2)):
                 self.denied(args, reader=dict(args["reader"], **change))
-            extra = entry("Elm", "finding", "49 retry_after_ack_loss duplicate_save", CASES[1][0])
-            self.denied(args, records=rows + (extra,),
-                        grant=access(args["profile"], rows + (extra,)))
+            for symptom in ("duplicate_save", "single_save"):
+                extra = entry("Elm", "finding", f"49 retry_after_ack_loss {symptom}", CASES[1][0])
+                self.denied(args, records=rows + (extra,),
+                            grant=access(args["profile"], rows + (extra,)))
 
     def test_ambiguous_or_different_request_even_with_matching_line_id(self):
         with scenario(*CASES[0]) as args:

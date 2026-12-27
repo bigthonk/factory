@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from .preview import preview_register
 from .register import Line
-from .test_register import CASES, scenario
+from .test_register import CASES, RECOVERED, access, scenario
 
 
 def snapshot(writer, projects):
@@ -47,8 +47,14 @@ def verify(vault, case):
                     stream.write(line.quote + "\n")
             writer.sync()
             args["reader"], args["records"] = snapshot(writer, projects)
-            proposed = preview_register(**args)
             profile = args["profile"]
+            grant = access(profile, args["records"])
+            if grant != args["grant"]:
+                raise AssertionError("collector references differ from reviewed originals")
+            args["grant"] = grant
+            proposed = preview_register(**args)
+            if proposed["status"] != "preview":
+                raise AssertionError("verified register preview withheld")
             for key, project in (("receipt", profile.destination), ("closed", "history")):
                 with (writer.directory / f"{project}.md").open("a", encoding="utf-8") as stream:
                     stream.write(proposed["lines"][key] + "\n")
@@ -59,12 +65,15 @@ def verify(vault, case):
         reader.sync()
         view = reader.cli(projects, "--allow-cross-project", actor="person:bob")
         row, = view["prior"]
-        counts = [1, 1, 1] if fault else [1, 2, 2]
+        request, receipt, closed, counts = RECOVERED[profile.destination]
         if (view["coverage"] != "complete" or view["candidates"] != []
                 or row["request_id"] != proposed["request"]["id"]
                 or row["evidence_refs"] != sorted(profile.findings)
                 or row["attempt_id"] != profile.attempt_id
                 or row["result_refs"] != [proposed["closed"]["receipt_ref"]]
+                or row["result_refs"] != [f"org/exploration/{profile.destination}.md#^{receipt}"]
+                or row["recovery"]["closed_ref"] != f"org/exploration/history.md#^{closed}"
+                or row["recovery"]["request_ref"] != f"org/exploration/history.md#^{request}"
                 or row["recovery"]["request_ref"] != profile.request_ref
                 or row["recovery"]["result_ref"] != profile.result_ref
                 or row["recovery"]["counts"] != counts or row["closed_seq"] != start + 8
