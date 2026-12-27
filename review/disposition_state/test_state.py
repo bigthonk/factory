@@ -106,6 +106,7 @@ class DispositionTests(unittest.TestCase):
 
     def test_retest_needs_a_matching_pass(self):
         events = route.load(route.SAMPLE.parent / "finding_history" / "events.jsonl")[:5]
+
         def width():
             result = assess(events, issue="table", head="b", eligible=["other"])
             return result["findings"]["width"]["status"]
@@ -116,6 +117,35 @@ class DispositionTests(unittest.TestCase):
                        {"evidence": {"command": "unrelated", "observed": "ok"}}):
             events[-1]["fixed"] = [dict(original, **change)]
             self.assertEqual(width(), "unresolved")
+
+    def test_repeat_does_not_erase_reproduction_or_bypass_newer_head_rule(self):
+        events = route.load(route.SAMPLE.parent / "finding_history" / "events.jsonl")[:5]
+        repeat = dict(events[1], id="repeat", findings=[dict(events[1]["findings"][1])])
+        repeat["findings"][0].pop("evidence")
+        repeat["findings"][0].pop("reproducible")
+        for revision, index, expected in (("a", 2, "cleared"), ("b", 4, "unresolved")):
+            extra = dict(repeat, revision=revision, minute=events[index]["minute"])
+            result = assess(events[:index] + [extra] + events[index:], issue="table",
+                            head="b", eligible=["other"])
+            self.assertEqual(result["findings"]["width"]["status"], expected)
+
+    def test_two_closing_judgments_agree(self):
+        events = [self.events[0], self.events[1],
+                  dict(self.events[0], id="edit", kind="revised", revision="g2", minute=2)]
+        events.extend(dict(e, revision="g2", findings=[]) for e in self.events[2:6])
+        events[3]["fixed"] = [{"id": "empty", "evidence": {"command": "grid empty", "observed": "ok"}}]
+        events.append(dict(self.decision, revision="g2", decisions=self.decision["decisions"][:1]))
+        events[-1].pop("review")
+        events[-1].pop("disposition")
+        result = report(events, "g2", ["reader", "arbiter"])
+        self.assertEqual(result["status"], "cleared")
+        self.assertEqual(len(result["findings"]["empty"]["judgments"]), 2)
+
+    def test_verifier_cannot_adjudicate_and_unknown_fix_is_a_gap(self):
+        self.events.insert(3, dict(self.events[2], id="v", kind="verification", verifier="arbiter"))
+        self.assertEqual(report(self.events)["ignored"], ["decision"])
+        self.events[2]["fixed"] = [{"id": "absent"}]
+        self.assertEqual(report(self.events)["incomplete_events"], ["r2"])
 
     def test_verification_regressions_and_nonblocking_suggestions(self):
         item = self.events[1]["findings"][0]
@@ -198,3 +228,4 @@ class DispositionTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertNotIn("withheld", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("access unavailable" if "authorized" in data else "invalid review", result.stderr)

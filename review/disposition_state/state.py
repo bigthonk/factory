@@ -8,11 +8,15 @@ from review import route
 from review.finding_history.ledger import distinct_fields
 
 
+class AccessDenied(ValueError):
+    """Export marked as unavailable to this audience."""
+
+
 def check_access(value):
     """Refuse the entire input if any record marks access denied or unknown."""
     if isinstance(value, dict):
         if value.get("authorized", True) is not True:
-            raise ValueError("access unavailable")
+            raise AccessDenied("access unavailable")
         for child in value.values():
             check_access(child)
     elif isinstance(value, list):
@@ -48,19 +52,26 @@ class Finding:
         self.severity = severity
         self.reports = []
         self.reported_on = set()
-        self.proof = None
+        self.retest = None
         self.judgments = []
         self.superseded = []
         self.conflict = False
 
-    def report(self, event, item):
-        if item["severity"] == "blocker":
+    def report(self, event, item, independent, position):
+        if item["severity"] == "blocker" and self.severity != "blocker":
             self.severity = "blocker"
+            self.retest = None
         if any(j["decision"] != "uphold" for j in self.judgments):
             self.conflict = True
         self.reports.append(event["id"])
         self.reported_on.add(event["revision"])
-        self.proof = route.proof(item)
+        proof = route.proof(item)
+        # A weaker repeat cannot replace the independent reproduction.
+        if (independent and proof and item.get("reproducible", True) is True
+                and self.severity == item["severity"]):
+            if not self.retest or (position >= self.retest["position"]
+                                   and self.retest["command"] == proof["command"]):
+                self.retest = dict(proof, event=event["id"], position=position)
 
     def supports_fix(self, item):
         evidence = route.proof(item)
@@ -68,12 +79,15 @@ class Finding:
             return False
         if "retest_of" not in item and "passed" not in item:
             return True  # Original router format.
-        return (item.get("passed") is True and item.get("retest_of") == self.reports[-1]
-                and self.proof is not None and self.proof["command"] == evidence["command"]
-                and self.proof["observed"] != evidence["observed"])
+        target = self.retest
+        return (target is not None and item.get("passed") is True
+                and item.get("retest_of") == target["event"]
+                and target["command"] == evidence["command"]
+                and target["observed"] != evidence["observed"])
 
     def decide(self, event, decision):
-        if any(j["decision"] != decision for j in self.judgments):
+        # Dismissal and a verified fix agree on whether the hold remains.
+        if any((j["decision"] == "uphold") != (decision == "uphold") for j in self.judgments):
             self.conflict = True
         self.judgments.append({"event": event["id"], "decision": decision})
 
@@ -92,6 +106,7 @@ class Assessment:
         # Check roles over the whole PR, including earlier authors and later reviewers.
         authors = {route.identity(e, "author") for e in events if e["kind"] in ("started", "revised")}
         reviewers = {route.identity(e, "reviewer") for e in events if e["kind"] == "review"}
+        reviewers.update(route.identity(e, "verifier") for e in events if e["kind"] == "verification")
         self.independent = {route.identity({"name": name}, "name") for name in eligible} - authors
         self.adjudicators = self.independent - reviewers
         self.authors = authors
@@ -101,6 +116,7 @@ class Assessment:
         self.revisions = []
         self.reviews = []
         self.findings = {}
+        self.reported = set()
         self.current_reviews = []
         self.adjudications = []
         self.objections = []
@@ -132,34 +148,39 @@ class Assessment:
             self.adjudicate(event, current)
 
     def review(self, event, current):
+        verification = event["kind"] == "verification"
+        reviewer = route.identity(event, "verifier" if verification else "reviewer")
+        independent = event.get("authenticated", True) is True and reviewer not in self.authors
         reports = route.entries(event, "findings")
         for item in reports:
             route.choice(item, "scope", ("in", "out"))
             severity = route.choice(item, "severity", route.SEVERITIES)
+            self.reported.add(item["id"])
             if route.holds(item):
-                self.findings.setdefault(item["id"], Finding(severity)).report(event, item)
+                finding = self.findings.setdefault(item["id"], Finding(severity))
+                finding.report(event, item, independent, self.revisions.index(event["revision"]))
         if "findings" not in event:
             self.gaps.append(event["id"])
-        if event["kind"] == "verification":
+        if verification:
             return
 
         self.reviews.append(event)
-        reviewer = route.identity(event, "reviewer")
         verdict = event.get("verdict", "complete")
         complete = ("findings" in event and verdict in ("clean", "changes-requested", "complete")
                     and (verdict != "changes-requested" or bool(reports)))
         if not complete and "findings" in event:
             self.gaps.append(event["id"])
-        authenticated = event.get("authenticated", True) is True
-        if current and complete and authenticated and reviewer not in self.authors:
+        if current and complete and independent:
             self.current_reviews.append(event["id"])
         for item in route.entries(event, "fixed"):
             finding = self.findings.get(item["id"])
             if not finding:
+                if item["id"] not in self.reported:
+                    self.gaps.append(event["id"])
                 continue
             if not current:
                 finding.superseded.append(event["id"])
-            elif (authenticated and complete and reviewer in self.independent and len(self.reviews) <= 5
+            elif (independent and complete and reviewer in self.independent and len(self.reviews) <= 5
                   and self.head not in finding.reported_on and finding.supports_fix(item)):
                 finding.decide(event, "fixed")
             else:
@@ -253,6 +274,10 @@ if __name__ == "__main__":
         with args.export.open(encoding="utf-8") as stream:
             events = (json.loads(line, object_pairs_hook=distinct_fields) for line in stream if line.strip())
             result = assess(events, issue=args.issue, head=args.head, eligible=args.eligible)
-    except (OSError, ValueError, RecursionError):
-        parser.error("unavailable or invalid review history")
+    except AccessDenied:
+        parser.error("export access unavailable")
+    except OSError:
+        parser.error("cannot read export")
+    except (ValueError, RecursionError):
+        parser.error("invalid review history or identifiers")
     print(json.dumps(result, indent=2))

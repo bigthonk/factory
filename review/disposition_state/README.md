@@ -48,8 +48,9 @@ fix at `e17` clears `wide-names`. The author at `e24` cannot dismiss
   `reports`, `judgments` and `superseded` give source event IDs per finding.
   Superseded decisions on other revisions cannot close anything, even if
   the supplied pin matches an earlier revision in the file.
-- `ambiguous` keeps the hold when current judgments disagree or a later
-  report contradicts a resolution. A repair or rejection disposition also
+- `ambiguous` keeps the hold when current judgments disagree about whether
+  to uphold a finding or a later report contradicts a resolution. Dismissal
+  and a verified fix both close it. A repair or rejection disposition also
   keeps the PR in the queue. Consult `objections` and the source history.
 - `no_blockers` records an observed absence. `missing` has a null queue
   answer. For example, a non-author's explicit empty review before the limit
@@ -64,15 +65,18 @@ The [finding history](../finding_history/README.md) conventions for short
 opaque labels, identical redeliveries and `same_as` aliases apply. A review
 with explicit findings may omit its verdict in the original format. An
 explicitly unknown verdict cannot confirm a fix. Before or at round five a
-trusted non-author can report `fixed` with command and observation on a
+non-author listed in `--eligible` can report `fixed` with command and observation on a
 newer revision. When supplying extended retest fields, include a true
-`passed`, `retest_of` pointing to the latest blocking report, the same
-command and a changed observation. Use the ledger for deeper reproduction
+`passed`, `retest_of` pointing to the latest independent reproduction of
+the original command at the current severity, the same command and a
+changed observation. Evidence-free repeats preserve this reference.
+Router evidence counts unless `reproducible` is false or unknown explicitly.
+Use the ledger for deeper reproduction
 checks. Verification can report regressions here. Repair results alone
 cannot carry a clearance onto a new revision.
 
-After five reviews an adjudicator must be eligible and have neither authored
-nor reviewed any revision. Ordinary decisions name a finding, action and
+After five reviews an adjudicator must be eligible and must have no role
+as author, reviewer or verifier on the PR. Ordinary decisions name a finding, action and
 reason. A `fixed` decision needs evidence. The router's held format also
 requires a link to the complete independent fifth review on that head,
 a disposition and evidence for each decision. A partial decision leaves
