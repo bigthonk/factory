@@ -12,6 +12,7 @@ synthetic data, Factory modules from this checkout and the standard library.
   python3 -m unittest discover -s scheduling/exploration
   python3 -m unittest discover -s experiments/repeat_guard
   python3 -m unittest discover -s experiments/proposal_intake -v
+  python3 -m unittest discover -s examples/proposal_roundtrip
   python3 -m experiments.proposal_intake
 )
 ```
@@ -61,6 +62,58 @@ varies the executor's view.
    for review. Only verified measurements can support or refute a claim.
    Revalidate permissions, approval, ownership, capacity and budget
    separately before any future dispatch.
+
+## Before returning a measurement
+
+Use [release.py](release.py) inside the trusted dispatcher. The
+[round-trip test](test_release.py) runs the existing
+[file control](../../examples/proposal_roundtrip) once. An unchanged
+reader gets the reference. At expiry the response is just
+`{"status": "withheld"}`. Offering the same work against the retained
+history gives `equivalent` with no second execution.
+
+1. Before dispatch, keep a private
+   `Approval(approval_id, recipient, proposal, premise, policy, result_ref, expires_at)`.
+   Use a unique approval ID and reserve a unique, immutable result reference.
+   Keep the exact [Proposal](../repeat_guard/guard.py) approved for the
+   destination project, including the candidate envelope, hypothesis,
+   model, fixture revision and evidence revisions. The premise also pins
+   the projects and revisions of decision refs.
+2. Keep the executor report and history private. Index a verified completion
+   as `Result(approval_id, result_ref, sources, trial)` using the recorded
+   bindings, the result's ordered source tuple and the corresponding
+   charged `Trial` from history. Never rebuild these from a release request.
+   Pass `None` if the record or its evidence is missing or ambiguous.
+3. Obtain an independent, explicit destination grant for the authenticated
+   recipient and approval ID. Read that recipient's current policy and
+   currently readable sources afresh. A restricted input must disappear
+   from this snapshot even if its project grant remains. Pass no access
+   snapshot if any authority is unknown. Use one trusted integer clock.
+   For each snapshot, `expires_at` is the **earliest** expiry of the
+   approval and supporting permissions. Both deadlines are exclusive.
+
+```python
+from experiments.proposal_intake.release import Access, release
+
+# Supply these observations independently at the point of delivery.
+current = Access(grant.approval_id, grant.recipient, grant.destination,
+                 reader_policy, readable_sources, observed_at, expires_at)
+response = release(record, approval=original, current=current, now=release_tick)
+```
+
+Only return `response`. A current observation must match the release tick.
+Both policies must cover the destination, all cited projects, test and
+time ceiling. Only a matching `supported` or `refuted` trial can yield
+`{"status": "released", "result_ref": "record-1"}`. Withholding reveals
+no reason, outcome, IDs or evidence. It gives no conclusion about the
+hypothesis and never restores an attempt. Keep even an outage in the
+private guard history. Do not forward the guard's reason to the requester.
+
+This local check trusts the dispatcher, result index, clock and authority
+reader. It cannot authenticate a snapshot, verify result contents, detect
+reuse of an ID by the index or close a race with revocation. Protect the
+referenced data separately and recheck on later reads. No resolver,
+delivery service or persistent history is provided.
 
 ## Local limits
 
