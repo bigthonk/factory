@@ -274,6 +274,8 @@ def project(folder, config, minute):
 
 
 def build(settings):
+    from . import readiness
+
     config = usage.parse_json(settings.read_bytes())
     fields(config, "settings", ("as_of", "minute_zero", "projects"), ("quota",))
     minute = integer(config["as_of"], "as_of")
@@ -283,6 +285,13 @@ def build(settings):
     folder = settings.parent
     path = folder / label(config["quota"]) if config.get("quota") is not None else None
     readings, error = read(path, lambda p: capacity(p, now))
+    views = {}
+    for name, data in projects.items():
+        label(name)
+        require(isinstance(data, dict))
+        if "bundle" in data or "eligibility" in data:
+            views[name] = readiness.project(folder, data, minute, name)
+        else:
+            views[name] = project(folder, data, minute)
     return dict(minute=minute, now=now, capacity=readings or [error + " · capacity unknown"],
-                projects={label(name): project(folder, data, minute)
-                          for name, data in projects.items()})
+                projects=views)
