@@ -24,6 +24,7 @@ from experiments.repeat_guard.guard import Proposal, Trial
 from integrations.exograph.trial_closure.preview import FINDINGS, Handoff, preview, preview_register
 from integrations.exograph.trial_closure.register import Line, Profile
 from integrations.exograph.trial_closure.sample import sample
+# Share the published-reader measurements used by trial_closure.verify_reader.
 from integrations.exograph.trial_closure.test_register import (
     CASES, RECOVERED, FixtureDate, access, entry,
 )
@@ -323,6 +324,9 @@ class ReservationTests(TestCase):
     def test_changes_and_missing_evidence_never_refute(self):
         register = register_snapshot(self.path.parent / "notes", CASES[1])
         args = self.restart("idempotent", register=register)
+        response = recover_preview(self.path, **args)
+        self.assertEqual(response["status"], "preview")
+        self.assertEqual(response["closed"]["result"]["outcome"], "refuted")
         current, result = args["current"], args["result"]
         revised = (replace(SOURCES[0], revision="r2"), *SOURCES[1:])
         records = args["records"]

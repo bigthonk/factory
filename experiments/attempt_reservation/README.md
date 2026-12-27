@@ -29,7 +29,7 @@ The two-register test starts a dispatcher process for each disposable
 register and reopens its ledger after that process exits. Both use the same
 synthetic private IDs so an ID comparison alone cannot catch a swap.
 
-| Receipt project | Sequence | Counts | Preview | Attempts charged / allowed |
+| Receipt project | Sequence | Counts | Outcome | Attempts charged / allowed |
 | --- | --- | --- | --- | --- |
 | Peak | 18 | 1, 2, 2 | supported | 1 / 1 |
 | Ash | 48 | 1, 1, 1 | refuted | 1 / 1 |
