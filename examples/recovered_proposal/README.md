@@ -70,8 +70,10 @@ from replacement inputs. Keep the history, receipt, report and fixture
 inside the original authorized audience. The receipt detects accidental
 changes and cannot authenticate a writer.
 
-In the replacement worker, supply fresh access checks and the original
-outage from the dispatcher. For the unchanged synthetic case
+For private scheduling advice in the replacement worker, supply fresh
+executor access checks and the original outage from the dispatcher.
+Keep the entire result and the demonstration output private. For the
+unchanged synthetic case
 
 ```python
 result = reconcile(OFFER, current=SOURCES, approval=Approval(POLICY, RETRY),
@@ -94,6 +96,67 @@ result = reconcile(OFFER, current=SOURCES, approval=Approval(POLICY, RETRY),
   verification, changed receipts or inaccessible evidence. A changed
   premise requires fresh review, authorization and a fresh request ID for
   new work. This adapter cannot approve or dispatch it.
+
+## Deliver a recovered result
+
+Before the original `run`, retain a separate
+[release approval](../../experiments/proposal_intake/README.md#before-returning-a-measurement)
+with a unique approval ID and reserved result reference. For the retry
+example above, the trusted dispatcher can use
+
+```python
+from examples.proposal_roundtrip.roundtrip import PROJECT
+from examples.recovered_proposal.recovery import DeliveryReceipt, deliver
+from experiments.proposal_intake.__main__ import PREMISE
+from experiments.proposal_intake.intake import check
+from experiments.proposal_intake.release import Access, Approval as ReleaseApproval
+from experiments.repeat_guard.guard import Proposal
+
+candidate = check(OFFER, policy=POLICY, premise=PREMISE, current=SOURCES).candidate
+proposal = Proposal(PROJECT, candidate.envelope, "duplicate-after-retry", "model-1",
+                    RETRY, {s.ref: s.revision for s in SOURCES})
+original = ReleaseApproval("approval-1", "reader", proposal, PREMISE, POLICY, "record-1", 15)
+```
+
+At the outage, save `prepared = DeliveryReceipt(original, receipt)` alongside
+the private history. Keep that pair intact. Never let a requester supply or
+replace the reservation, receipt, clock or access reader.
+
+On **each read** call `deliver` instead of forwarding `reconcile`. The
+dispatcher still needs its own authorized executor inputs. After private
+reconciliation, `read_access()` must independently check the authenticated
+recipient's destination grant, policy and readable sources. Return `None`
+for unknown access. Sample the same trusted clock again at release.
+Here is one synthetic read at tick 11 with restored access.
+
+```python
+def read_access():
+    return Access("approval-1", "reader", PROJECT, POLICY, SOURCES, 11, 14)
+
+response = deliver(OFFER, current=SOURCES, approval=approval, fixture=fixture,
+                   report=report, receipt=prepared, history=history,
+                   read_access=read_access, clock=lambda: 11)
+```
+
+Send only `response`. The [delivery tests](test_recovery.py) count synthetic
+CLI launches and compare the full JSON bytes after a verified rebuild.
+
+| Stage | Recipient output | Additional commands | Private history |
+| --- | --- | ---: | --- |
+| Cleanup interrupted | None | 8 | outage |
+| Atlas revoked before recovery | `{"status": "withheld"}` | 0 | outage, supported |
+| Atlas restored | `{"status": "released", "result_ref": "record-1"}` | 0 | outage, supported |
+
+Both rows belong to one charged request. Each read rechecks the original
+note and the [release policy](../../experiments/proposal_intake/release.py).
+A stale snapshot, changed destination or missing evidence withholds even
+the reference. Withholding says nothing about duplication. A verified
+single save is a negative result and can release its own reference.
+
+This example trusts the private reservation, grant reader and clock.
+Protect the referenced data separately. There is no resolver here and
+the check cannot retract a prior disclosure or prevent a revocation
+between the check and delivery.
 
 This example covers the two fixed note policies only. It assumes a serial
 dispatcher, complete trusted history, trusted directory ancestors and no
