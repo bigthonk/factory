@@ -206,3 +206,98 @@ claim goes to `quota_conflicts` and keeps the hold. Never list a paused
 attempt as unclaimed. This optional projection is local to the comparison.
 It requires no changes to the observer roster (#249) or provider export
 (#233). No comparison releases a lease or grants permission to schedule.
+
+## Inspect first actions after a crash
+
+Run `--actions` alongside the lease review above, before considering a retry.
+Use the saved attempt ID from that workflow and the original assignment
+receipt from the launcher. This mode only compares two kinds of retained
+evidence. It never recommends a retry, changes a lease or affects the
+other recovery commands.
+
+From the repository root, replay the [synthetic inventory](action_example.py)
+with two fresh processes.
+
+```sh
+(
+  set -eu
+  umask 077
+  HOME=$(mktemp -d)
+  export HOME PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  trap 'for sample in actions.json first second; do
+    if test -f "$HOME/$sample"; then unlink "$HOME/$sample"; fi
+  done
+  rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s operations/dispatch_observer
+  python3 -m unittest discover -s operations/restart_reconciliation
+  python3 -m operations.restart_reconciliation.action_example > "$HOME/actions.json"
+  python3 -m operations.restart_reconciliation --actions "$HOME/actions.json" > "$HOME/first"
+  python3 -m operations.restart_reconciliation --actions "$HOME/actions.json" > "$HOME/second"
+  cmp "$HOME/first" "$HOME/second"
+  cat "$HOME/first"
+)
+```
+
+The correction requires blue. The five rows show why the two records matter.
+
+| Attempt | Observed first action | Terminal answer | Status |
+| --- | --- | --- | --- |
+| crash | blue | missing | `pending_report` |
+| current | missing | blue | `missing_receipt` |
+| match | blue | blue | `concordant_completion` |
+| prior | amber | missing | `pending_report` |
+| stale | amber | blue | `confirmed_mismatch` |
+
+### Prepare the private inventory
+
+Use one authorized producer, repository and access scope per file. Keep
+the file and output private as for the other recovery commands. The reader
+rejects unsafe files, duplicate JSON keys and malformed records with exit 2.
+Project only opaque labels and receipts, never task text or raw responses.
+Use two arrays in one local JSON object. Supply `[]` on either side when
+no records survived. Include records even when the other side is missing.
+
+- In `acknowledgements`, use the fields of the observer's retained
+  [FirstAction](../../metrics/decision_gain/first_actions.py) plus
+  `assignment_receipt`. Only ordinal 1 counts. A batch requires an
+  independent observer with an ID, a choice in `observed`, `no_batch=false`
+  and a unique target receipt. Explicit restraint requires `observed="abstain"`,
+  `no_batch=true` and a null target receipt.
+- In `reports`, project the terminal worker answer as `answer` (a choice
+  label such as the [receiver](../../workers/assignment_evidence/receiver.py)'s
+  `answer.pool`, or null if unknown). Include `attempt_id`, `assignment_receipt`,
+  `pair_id`, `task_input_digest` and `revision` from the trusted binding.
+  Exclude interim answers and any action inferred from the worker's text.
+
+Join by exact `attempt_id` and `assignment_receipt`. Use the verified digest
+of the **original full input bytes** including framing, as in the
+[guarded reader](../../examples/guarded_reader/). Its later recheck reply
+has a different receipt. Both assignment and target receipts are 64 lowercase
+hex characters. The [task digest](../../metrics/decision_gain/workflow.py)
+excludes memory and cannot replace the assignment receipt. Pair, task digest
+and barrier revision must also agree or the comparison reports
+`binding_conflict`. The trusted launcher must verify provenance, binding,
+observer independence, order and terminality before projection.
+
+### Interpret the comparison
+
+Each row counts distinct first acknowledgements and terminal reports.
+Identical copies collapse. Conflicting first records or a first receipt
+shared across bindings or ordinals yield `conflicting_acknowledgements`.
+Later actions alone leave the first receipt missing. Multiple
+different final reports yield `conflicting_reports`. If both conflict, the
+first status takes precedence and both counts remain visible. Neither
+conflicting side supplies a choice. Check `receipt` for an explicit
+`no_batch`, a submission, missing evidence, conflict or unverified evidence.
+An incomplete observation can give `unverified_receipt`. A terminal report
+without a known choice gives `unknown_answer` when paired with verified
+evidence.
+
+A missing report leaves the submission unresolved. A missing receipt
+cannot establish that nothing was sent. An assignment with neither record
+is invisible. Compare against the trusted roster separately. Even
+`concordant_completion` means only that the two choices agree. The reader
+cannot prove correctness, timing of a recheck, worker exit or safe replay.
+It does no capture or [scoring](../../metrics/decision_gain/) and cannot
+detect omitted history, forged evidence or changes after collection.
