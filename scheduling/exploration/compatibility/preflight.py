@@ -36,6 +36,11 @@ def check(trial, route, envelope, *, policy, budget_json):
     Use the scheduler's unchanged trusted budget JSON and one serial dispatcher.
     Access to the cited sources and approval of the exact envelope are upstream.
     """
+    if route is None:
+        return dict(status="incomplete", reason="missing_route")
+    if (not isinstance(route, tuple) or len(route) != 2
+            or not all(isinstance(name, str) and name.strip() for name in route)):
+        return dict(status="invalid", reason="route")
     project, provider = route
     if (not isinstance(policy, Policy) or policy.exploration is not True
             or not is_count(policy.max_minutes, 1)

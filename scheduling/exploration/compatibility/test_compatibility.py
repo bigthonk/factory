@@ -111,6 +111,13 @@ class Compatibility(unittest.TestCase):
                 self.assertEqual(plan["shortfalls"], ["grant_seconds"])
                 self.assertEqual(plan["remaining"]["grant_seconds"], 60)
 
+    def test_missing_or_malformed_route(self):
+        trial, budget = self.make()
+        with self.unchanged(trial):
+            for route in (None, "Quill", list(ROUTE), (), ("Quill", []), ("", "codex")):
+                plan = check(trial, route, CANDIDATE, policy=POLICY, budget_json=budget)
+                self.assertEqual(plan["status"], "incomplete" if route is None else "invalid")
+
     def test_route_limits(self):
         trial, budget = self.make()
         trial.allocations[ROUTE] = replace(trial.allocations[ROUTE], seconds=119, tokens=4)
@@ -193,6 +200,11 @@ class Compatibility(unittest.TestCase):
 
     def test_replay(self):
         results = replay()
+        public, = results["public"]["plans"]
+        self.assertEqual(public["status"], "incompatible")
+        self.assertEqual(public["shortfalls"], ["attempts", "request_tokens"])
+        self.assertEqual(results["expired"]["plans"],
+                         [dict(status="denied", reason="grant_expired")])
         for name in ("public", "expired"):
             self.assertEqual(results[name]["attempts"], [])
             self.assertEqual(results[name]["committed"], 0)
