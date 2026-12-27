@@ -22,7 +22,8 @@ system default path, run
 )
 ```
 
-The [demo](demo.py) extends the synthetic coverage history. Different
+The cleanup uses `rmdir` so any unexpected writes to the isolated home
+remain visible. The [demo](demo.py) extends the synthetic coverage history. Different
 builds use the same source commit. The required observer and worker both
 pass in v4. The optional summary has no observation throughout.
 
@@ -107,3 +108,9 @@ files, ambiguous scope and inconsistent saved outputs give exit 2 with a
 generic diagnostic. Unavailable Git history can leave ancestry unknown.
 This comparison cannot authenticate saved reports, detect unstated
 variants or prove probe quality, freshness or upgrade safety.
+
+This local adapter reuses coverage's internal validators to check **both**
+tags before either Git read, and its CLI loader and parser for the same
+file and diagnostic limits. Those helpers may change. Run the comparison
+tests alongside coverage after refactors. A future public validation
+entry point could replace the internal calls without a schema change.

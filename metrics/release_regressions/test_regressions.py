@@ -20,12 +20,46 @@ class UpgradeTests(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.home = Path(home.name).resolve()
         self.repo = self.home / "repo"
+        self.env = dict(HOME=str(self.home), PATH=os.defpath,
+                        PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
         self.inputs = history(self.repo)
         self.spec, self.releases, self.receipts = pair(self.inputs, "v4", "v5")
         self.asset = self.releases[1]["assets"][0]
 
     def result(self):
         return compare(self.repo, self.spec, self.releases, self.receipts)
+
+    def test_demo_matches_documented_pairs(self):
+        output = subprocess.check_output(
+            [sys.executable, "-m", "metrics.release_regressions.demo"],
+            env=self.env, timeout=20)
+        observed = [(r["before"]["tag"], r["after"]["tag"], r["change"], r["regression"])
+                    for r in json.loads(output)]
+        self.assertEqual(observed, [
+            ("v4", "v5", "confirmed_broken", True),
+            ("v4", "v6", "newly_missing", None),
+            ("v5", "v7", "recovered", None),
+            ("v4", "v7", "preserved", False),
+        ])
+
+    def test_all_worker_transitions(self):
+        states = (True, False, None)
+        for old, changes in (
+            (True, ("preserved", "confirmed_broken", "newly_missing")),
+            (False, ("recovered", "still_broken", "now_unknown")),
+            (None, ("newly_verified", "newly_failed", "still_unknown")),
+        ):
+            for new, change in zip(states, changes):
+                with self.subTest(old=old, new=new):
+                    self.receipts[1]["passed"] = old
+                    self.receipts[3]["passed"] = new
+                    expected = {True: False, False: True, None: None}[new] if old is True else None
+                    result = self.result()
+                    for item in (result, result["rows"][1]):
+                        self.assertIs(item["before"]["verified"], old)
+                        self.assertIs(item["after"]["verified"], new)
+                        self.assertEqual(item["change"], change)
+                        self.assertIs(item["regression"], expected)
 
     def test_partial_release_and_recovery_with_exact_references(self):
         self.releases.reverse()
@@ -144,9 +178,7 @@ class UpgradeTests(unittest.TestCase):
             path = self.home / key
             path.write_text(json.dumps(value), encoding="ascii")
             args.extend(["--" + key, path])
-        return subprocess.run([*args, *extra], capture_output=True, timeout=20,
-                              env=dict(HOME=str(self.home), PATH=os.defpath,
-                                       PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1"))
+        return subprocess.run([*args, *extra], capture_output=True, timeout=20, env=self.env)
 
     def test_saved_reports_must_match_replay_and_errors_do_not_disclose_inputs(self):
         paths = []
