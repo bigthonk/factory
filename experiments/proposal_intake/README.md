@@ -1,7 +1,7 @@
 # Can this executor inspect every premise?
 
 Run from the repository root with Python 3.9 or newer. The replay uses
-only synthetic data and the standard library.
+synthetic data, Factory modules from this checkout and the standard library.
 
 ```sh
 (

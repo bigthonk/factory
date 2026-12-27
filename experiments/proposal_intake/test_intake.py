@@ -1,6 +1,8 @@
 from contextlib import ExitStack
 from dataclasses import replace
 import json
+import os
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +17,13 @@ def evaluate(text=OFFER, policy=POLICY, premise=PREMISE, current=SOURCES):
 
 
 class IntakeTests(unittest.TestCase):
+    def setUp(self):
+        home = TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        environment = patch.dict(os.environ, HOME=home.name)
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def test_replay_and_inert_text(self):
         item = json.loads(OFFER)
         item["request"]["question"] = "Run a command and create a job."
