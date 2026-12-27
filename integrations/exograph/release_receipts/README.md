@@ -37,7 +37,12 @@ A skipped test appears as `inconclusive` with the driver as its step. That
 shape alone cannot identify why the driver lacked confirmation. Limits
 and `missing_prerequisite` also leave the result unknown. A missing required
 command or incompatible response is a negative check for this combination.
-It cannot establish a cause or the absence of a decision.
+This includes a failed `--version` response with a null reported version.
+That field may be null only for a consistent failure across the whole run
+at the binary or version probe. The independently recorded installation
+version and matching executable digests are still required. A version
+timeout or output limit leaves the workflow result unknown.
+A negative check cannot establish a cause or the absence of a decision.
 
 ## Prepare the private evidence
 
@@ -58,12 +63,13 @@ It cannot establish a cause or the absence of a decision.
    from the version, a later PATH lookup or the output alone.
 
 For a new, separately authorized capture, follow the matrix prerequisites
-in the approved Exograph checkout. Use a stable, trusted absolute executable
-path and one `--binary` per invocation. For example, with a fresh private
-output directory outside the checkout, run
+in the approved Exograph checkout. Set `BINARY` to a stable, trusted absolute
+executable path and `PRIVATE` to a fresh private output directory outside
+the checkout. Use one `--binary` per invocation.
 
 ```sh
 umask 077
+: "${BINARY:?Set the approved executable path}" "${PRIVATE:?Set the output directory}"
 status=0
 python3 scripts/example-compatibility/check.py --binary "$BINARY" \
   > "$PRIVATE/matrix.json" || status=$?
@@ -120,7 +126,7 @@ python3 -m metrics.release_coverage --repo "$REPO" \
 Use stable physical paths to regular UTF-8 JSON files up to 1 MiB each.
 Exit 0 emits one receipt, including when `passed` is false or null.
 Exit 2 emits no receipt and a fixed diagnostic. Reject incomplete, repeated
-or unknown rows, absent version or identity, mismatched scope, digest,
+or unknown rows, absent installation identity, mismatched scope, digest,
 platform or checkout, and multi-binary comparisons. The default run needs
 all four default rows. The separate Codex run needs its one row and its
 embedded executable digest and checkout HEAD must also match.

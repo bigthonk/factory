@@ -94,6 +94,37 @@ class Receipts(unittest.TestCase):
         self.replace(json.dumps(matrix).encode())
         self.assertIs(self.observe()["passed"], False)
 
+    def test_complete_version_failure_and_limits_through_coverage(self):
+        for probe in ("verify-citations", "codex-workflow"):
+            self.select(probe)
+            matrix = json.loads(self.raw)
+            matrix[0]["version"] = None
+            for step, status, reason in (
+                ("--version", "incompatible_response", "probe_failed"),
+                ("--version timeout", "inconclusive", "result_missing"),
+                ("--version output limit", "inconclusive", "result_missing"),
+                ("binary", "missing_prerequisite", "result_missing"),
+            ):
+                with self.subTest(probe=probe, step=step):
+                    for row in matrix[0]["results"]:
+                        row.update(status=status, step=step)
+                    self.replace(json.dumps(matrix).encode())
+                    results = report(self.repo, self.query, self.releases, self.observe())
+                    self.assertEqual(results[1]["installed_reason"], reason)
+
+    def test_reject_inconsistent_version_failure(self):
+        matrix = json.loads(self.raw)
+        for row in matrix[0]["results"]:
+            row.update(status="incompatible_response", step="--version")
+        self.replace(json.dumps(matrix).encode())  # version was present
+        with self.assertRaises(ValueError):
+            self.observe()
+        matrix[0]["version"] = None
+        matrix[0]["results"][0]["status"] = "inconclusive"
+        self.replace(json.dumps(matrix).encode())
+        with self.assertRaises(ValueError):
+            self.observe()
+
     def test_same_version_different_executable_and_scope_mismatches(self):
         for key, bad in (
             ("binary_sha256", "c" * 64), ("checkout_head", self.query["revision"]),
@@ -175,7 +206,8 @@ class Receipts(unittest.TestCase):
 
     def test_checkout_must_be_a_full_commit_id(self):
         for checkout in ("b" * 39, "b" * 41, "b" * 65, "z" * 40, None):
-            with self.subTest(checkout=checkout), self.assertRaises(ValueError):
+            with self.subTest(checkout=checkout), self.assertRaisesRegex(
+                    ValueError, "^invalid release receipt evidence$"):
                 run = dict(self.run, checkout_head=checkout)
                 collect(self.query, self.install, run, checkout, self.raw)
 
