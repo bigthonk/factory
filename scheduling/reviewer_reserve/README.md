@@ -6,6 +6,7 @@ From the repository root with Python 3.9 or newer, run
 python3 -m scheduling.reviewer_reserve
 python3 -m scheduling.reviewer_reserve --example mixed-repository
 python3 -m scheduling.reviewer_reserve --replay
+python3 -m scheduling.reviewer_reserve --audit
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s scheduling/reviewer_reserve
 ```
@@ -116,3 +117,83 @@ start, including excluded and quota-blocked workers. The reset at minute
 and only the oldest review can move to Gemini. Protecting reviews trades
 builds for earlier acceptance on these short traces. They provide no
 estimate of sustained throughput or live provider behavior.
+
+## Check reservations against later service
+
+Run `python3 -m scheduling.reviewer_reserve --audit` for a synthetic
+comparison of Reserve and [review-aware Unlock](../unlock). To inspect
+or change the local input, run
+
+```sh
+sample="$(mktemp)"
+python3 -c 'import json; from scheduling.reviewer_reserve.replay import audit_fixture; print(json.dumps(audit_fixture(), indent=2))' > "$sample"
+python3 -m scheduling.reviewer_reserve --audit "$sample"
+rm "$sample"
+```
+
+Two projects have one independent reviewer between them. Reserve protects
+existing reviews and admits both builds. Unlock assigns the single review
+slot to Grove and defers Orchard. At minute 11 the reviewer refuses Grove
+for quota, starts at 13 and finishes at 14. Orchard has no start by 15.
+The one-minute start deadline expires at 12 for both.
+
+| Preview | Admitted | Without coverage at assignment | Missed start deadline | Completed | Stranded reviewer-min | Oldest wait (min) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reserve | 2 | 1 | 2 | 1 | 2 | 4 |
+| Unlock | 1 | 0 | 1 | 1 | 1 | 2 |
+
+### From the workflow
+
+Before assignment, save one authorized `snapshot` on a common minute clock.
+After the observation window, add the other fields below and run the audit.
+Only combine projects the reader may see together. Protect the output like
+the input. Keep private data outside this repository. The caller must check
+ownership completeness, author identity, permissions, included usage and
+observation provenance. No event grants access or triggers a fallback.
+
+- Use the `minute`, `policy`, `pressure` and `windows` above. Put current review
+  jobs in `waiting`. Supply the unchanged [dispatcher](../../dispatcher)
+  input as `dispatcher`, prefixing paths by repository. Use unique
+  `repo#key` attempt IDs across both lists.
+- Put Unlock's `observed`, `queue`, `prs`, `builds` and `reviews` in `evidence`.
+  Bind each selected handoff to `build:repo#key` or `review:repo#key`.
+  The adapter checks those bindings before translating build requests for
+  Reserve. It derives Unlock's `free` from the same windows after accounting
+  for existing review assignments. Supply disjoint build and future review
+  pools as required by Unlock. A stale, future or undated export stops builds.
+- Both passes use the full review-aware Unlock ranking, ownership, path
+  holds and build checks. Reserve defers consideration of future review
+  coverage until after build placement. Inspect `unlock.recommended` before
+  the common Reserve pressure and capacity checks and `builds` for gate
+  decisions. Neither pass
+  backfills after gate rejection. The comparison lists admitted IDs in
+  `both`, `reserve_only` and `unlock_only`. Each pass checks simultaneous
+  coverage in admission order after deducting builds and waiting reviews.
+  `reserved` is a projection. `without_coverage` excludes `unknown_coverage`.
+- Set `through` to the inclusive end minute and `max_wait` to the allowed
+  minutes from review readiness to start. Map each attempt ID in
+  `observations` to its review `ready` minute and complete ordered `events`
+  since the snapshot. Each event has `minute`, `provider` and `kind`. A
+  `refused` event adds `reason` of `quota`, `independence` or `provider`.
+  Refusals may precede one `started` and one matching `completed`. Use file
+  order for ties. Only refusals from the selected provider invalidate its
+  reservation. A different reviewer or the builder cannot confirm service.
+  Inspect `waiting[].outcome` separately for existing assignments.
+- Omit an observation or use `null` for incomplete telemetry. An empty
+  event list confirms no service through the horizon. A missing review
+  handoff leaves eligibility unknown even with a recorded start. A missing
+  capacity reading leaves the projection unknown but a known authorized
+  reviewer can still confirm later service. `missed_start` excludes unknown
+  outcomes and still-open deadlines. A late completion never erases a delay.
+- Metrics cover admitted builds in each pass. `oldest_wait` takes the maximum
+  observed wait to a matching start or the horizon. Check `waits_observed`
+  for sample size. `idle` maps each reviewer provider to measured unused
+  included seats per minute from the snapshot up to, excluding, `through`,
+  net of actual work. `stranded_minutes` counts those seats while matching
+  demand waits, capped by that demand each minute. Missing readings needed
+  by the calculation or an unknown wait give `null`. Use `idle: null` if
+  unmeasured.
+
+Both previews use exactly the same later observations. They cannot predict
+how a different dispatch would change service, detect unreported competing
+work or verify approval. Completion here records only review service.
