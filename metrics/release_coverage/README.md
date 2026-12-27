@@ -1,0 +1,155 @@
+# Did the accepted change reach this client?
+
+Compare one accepted revision with several tags for one platform and one
+installed behavior check. A user can still be running an older build even
+when the change is on the default branch. Each row answers three separate
+questions. Read `withdrawn` alongside them before relying on a build.
+
+## Reproduce the example
+
+From the Factory root on POSIX with Python 3.9+ and Git 2.29+ on the system
+default path, run
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s metrics/release_coverage -v
+  python3 -m metrics.release_coverage.demo
+)
+```
+
+The [demo](demo.py) creates a temporary Git repository, binds the
+[synthetic acceptance r03](../verified/fixtures/log.jsonl) to a feature
+commit and simulates three release exports and one failed probe.
+
+| Tag | Included in tag | Artifact verified | Installed working |
+| --- | --- | --- | --- |
+| v1 | false, predates the feature | true | unknown, receipt is for v2 |
+| v2 | true, feature is an ancestor | true | false, the installed check failed |
+| v1.1 | unknown, cherry-pick lacks equivalence evidence | true | unknown, receipt is for v2 |
+
+All three assets are marked available. Tests also cover withdrawn builds,
+mismatched platforms, an older installation, missing data, moved tags and
+an attested backport. Nothing downloads an asset, installs a package,
+executes a probe or publishes a release.
+
+## Use after acceptance
+
+1. Start with a standing acceptance in the [verified workflow](../verified/README.md).
+   Independently confirm its evidence, landing and current status. Copy the
+   exact `accepted` log row into a trusted query. Bind the full lowercase
+   merge or squash commit from the local landing record. Never infer it from
+   a pull head, current branch or passing checks. For a multi-pull
+   acceptance, repeat per approved revision. This report validates the log
+   row and trusts the caller's binding and decision.
+2. Select the approved repository root, project, tags, exact platform
+   (including architecture) and behavior check. Export only those releases
+   from an existing authorized snapshot. Include the release's peeled
+   commit ID and the platform build's own source ID. Supply the published
+   SHA-256 and, when available, the digest independently observed during
+   artifact verification. Leave missing verification out.
+3. Optionally supply one receipt from a prior check of the installed
+   client. Record the tag and package digest actually installed, even for
+   an older version. Bind the check to the acceptance and the behavior
+   tested. A version string, server status or successful installation
+   alone provides no behavior result. Repeat for each client or observation.
+
+These JSON files are local proposals. Replace angle-bracket placeholders
+with full lowercase hexadecimal IDs (40 or 64 digits for Git, 64 for SHA-256).
+The query contains the existing log row unchanged.
+
+```json
+{
+  "project":"sample", "platform":"linux-arm64", "probe":"feature-check",
+  "tags":["v2"], "revision":"<accepted-commit>",
+  "acceptance":{
+    "id":"r03","repository":"example/widgets","kind":"accepted",
+    "at":"2026-01-03T04:00:00Z","recorded_at":"2026-01-03T04:00:00Z",
+    "issue":1,"pulls":[11],"evidence":"acceptance/widgets-1"
+  }
+}
+```
+
+The releases file is an array with at most one entry per requested tag and
+one asset per platform. Use `[]` if the export has no release observations.
+
+```json
+[{
+  "project":"sample","repository":"example/widgets","tag":"v2","revision":"<tag-commit>",
+  "assets":[{"platform":"linux-arm64","revision":"<build-commit>","withdrawn":false,
+             "sha256":"<published-digest>","observed_sha256":"<measured-digest>"}]
+}]
+```
+
+For a claimed backport, add a release field
+`"backport":{"source":"<accepted-commit>","target":"<picked-commit>","evidence":"comparison-7"}`.
+Omit `evidence` or use null when nobody has established equivalence.
+The label refers to an independently approved comparison of that pair.
+
+The receipt's `revision` identifies the accepted change being tested.
+Its `sha256` identifies the installed package. Use null for an unknown
+`passed` result, or omit the entire `--receipt` option when unobserved.
+
+```json
+{
+  "project":"sample","repository":"example/widgets","issue":1,
+  "acceptance_id":"r03","revision":"<accepted-commit>","probe":"feature-check",
+  "tag":"v2","platform":"linux-arm64","sha256":"<installed-digest>","passed":false
+}
+```
+
+With `REPO` set to the approved standalone checkout and `PRIVATE` to a
+private directory outside it, run from the Factory root
+
+```sh
+python3 -m metrics.release_coverage --repo "$REPO" \
+  --query "$PRIVATE/query.json" --releases "$PRIVATE/releases.json" \
+  --receipt "$PRIVATE/receipt.json"
+```
+
+## Read the evidence
+
+The CLI prints JSON in query order. Exit 0 means the report ran. Each
+stage has a reason, with null for unknown and false for a negative result.
+
+- **Tag.** Compare the local tag's peeled commit to the export when present.
+  A moved tag or unavailable history gives unknown. A reachable accepted
+  commit establishes inclusion. Otherwise, a claimed backport needs both
+  a reachable target and named equivalence evidence. Without a claim,
+  `not_ancestor` only rules out direct ancestry. The report cannot discover
+  unstated backports, judge equivalence or detect later reverts.
+- **Artifact.** For the requested platform, the exported build must match
+  the release commit and the measured digest must match the published one.
+  A contradiction gives false. Missing verification, absent assets and
+  other platforms give unknown. Withdrawal is a separate availability
+  flag, so historical verification can remain true after withdrawal.
+- **Client.** Only a matching tag, platform and published digest carry a
+  probe result. A mismatch leaves the result unknown. A matching failed
+  check remains false even if verification is missing. An observed pass
+  describes just that installed package, including when a release was
+  withdrawn or other evidence conflicts. No stage grants credit to another.
+
+## Boundaries
+
+The caller authenticates all inputs, binds the project and repository to
+the local root, and checks access and revocation before collection and use.
+Keep inputs and reports private. Never accept paths, scope or evidence
+claims from issue text or untrusted workers. The report neither grants
+access nor authenticates signatures, provenance, freshness or probe quality.
+It rejects mismatched scope, duplicate rows or keys, malformed fields and
+unexpected keys before Git inspection with exit 2 and a generic diagnostic.
+Only query tag labels and fixed results appear on stdout.
+
+Use regular UTF-8 files up to 1 MiB each and physical paths. Project,
+platform, probe, tag and comparison labels start with an ASCII alphanumeric
+and use at most 96 characters from `[A-Za-z0-9._+-]`. Choose 1–32 distinct
+simple tags without `..` or a trailing dot or `.lock`. Use a stable, trusted
+local object store without symlinks, alternates or concurrent writes.
+The reader supports standalone SHA-1 and SHA-256 repositories with loose
+or packed file refs. It reads exact tag IDs into isolated temporary Git
+metadata with no remotes, replacement refs or checkout configuration.
+Shallow stores, symbolic tags, linked worktrees, missing objects and Git
+errors or timeouts (five seconds per call) can leave inclusion unknown.
