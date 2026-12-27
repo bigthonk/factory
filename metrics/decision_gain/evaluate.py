@@ -1,4 +1,29 @@
-"""Score matched briefing vs no-memory control trials offline. No external actions."""
+"""Score matched briefing vs no-memory control trials offline. No external actions.
+
+From the repository root run python3 -m metrics.decision_gain --aggregate
+for the synthetic example. Add --input pairs.jsonl --format json for local
+matched observations, or pass pair_from_requests rows to evaluate_pairs.
+Run python3 -m unittest metrics.decision_gain.test_inference to reproduce
+the balanced example and check the exact probabilities offline.
+
+Overall and within each task family, net_directional_gain describes utility.
+Its improved_count credits corrections and supported restraint only. Its
+regressed_count includes abstain -> incorrect. The estimate and Newcombe
+interval use all scored pairs, including ties and unsupported abstentions.
+
+The two-sided sign test asks whether upward and downward moves are equally
+likely under the ordering incorrect < abstain < correct. It conditions on
+discordant_pairs (all changed outcomes). When these signs differ from utility,
+sign_test_basis gives the counts and net ordinal change per scored pair.
+In that case utility_discordant_pairs counts only credited moves and losses.
+The p-value and exact-p flag always refer to the signs. This tests neither
+the value of an unsupported abstention nor whether the briefing caused it.
+It assumes independent pairs with exchangeable signs under the null.
+
+All ties give p=1 by convention. Contaminated and incomplete pairs are
+excluded before counting. A delivered incorrect -> abstain with unknown
+support is incomplete. With no scored pairs the estimate and p are missing.
+"""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -625,7 +650,7 @@ def _rate_block(count, total):
     }
 
 
-def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
+def _paired_gain_block(both_yes, improved, regressed, neither, p_key, *, sign_counts=None):
     total = both_yes + improved + regressed + neither
     log10_key = f"{p_key}_log10"
     underflow_key = f"{p_key}_underflow"
@@ -653,8 +678,9 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
         status = "zero"
     estimate = delta / total
     ci = newcombe_paired_ci(both_yes, improved, regressed, neither)
-    log10_p = exact_two_sided_binomial_log10_p(improved, regressed)
-    p_value = exact_two_sided_binomial_p(improved, regressed)
+    up, down = sign_counts if sign_counts is not None else (improved, regressed)
+    log10_p = exact_two_sided_binomial_log10_p(up, down)
+    p_value = exact_two_sided_binomial_p(up, down)
     underflow = p_value is None
     includes_zero = ci[0] <= 0.0 <= ci[1]
     small_sample = total < SMALL_SAMPLE_THRESHOLD
@@ -667,20 +693,31 @@ def _paired_gain_block(both_yes, improved, regressed, neither, p_key):
     if log10_p >= LOG10_0_05:
         flags.append("exact_p_ge_0.05")
 
-    return {
+    block = {
         "status": status,
         "estimate": estimate,
         "newcombe_95": ci,
         p_key: p_value,
         log10_key: log10_p,
         underflow_key: underflow,
-        "discordant_pairs": improved + regressed,
+        "discordant_pairs": up + down,
         "improved_count": improved,
         "regressed_count": regressed,
         "includes_zero": includes_zero,
         "small_sample": small_sample,
         "uncertainty_flags": flags,
     }
+    # Keep the compact report when the utility and ordinal signs coincide.
+    if (up, down) != (improved, regressed):
+        block["utility_discordant_pairs"] = improved + regressed
+        block["sign_test_basis"] = {
+            "ordering": ["incorrect", "abstain", "correct"],
+            "up": up,
+            "down": down,
+            "ties": total - up - down,
+            "estimate": (up - down) / total,
+        }
+    return block
 
 
 def _summarize_group(entries):
@@ -715,6 +752,11 @@ def _summarize_group(entries):
     dir_improved = cat_counts["correct_change"] + cat_counts["supported_restraint"]
     dir_regressed = cat_counts["regression"]
     dir_neutral = cat_counts["unchanged"] + cat_counts["unsupported_abstention"]
+
+    # Reversing any scored transition must reverse its sign, regardless of
+    # whether an abstention earned supported-restraint credit.
+    up = treat_only_correct + trans_counts["incorrect->abstain"]
+    down = ctrl_only_correct + trans_counts["abstain->incorrect"]
 
     scored_models = Counter(e["control_model"] for e in scored)
     all_arm_models = Counter()
@@ -778,6 +820,7 @@ def _summarize_group(entries):
                 dir_regressed,
                 dir_neutral,
                 "sign_test_exact_p",
+                sign_counts=(up, down),
             ),
         },
         "visibility": {
@@ -800,7 +843,32 @@ def _summarize_group(entries):
 
 
 def evaluate_pairs(pairs, *, aggregate=False):
-    """Validate and score matched trial pairs, returning a shareable report dict."""
+    """Score matched pairs from pair_from_requests or load_pairs offline.
+
+    Pass aggregate=True to omit pair rows. Inspect pair_counts, missing_reasons
+    and exclusion_reasons in overall and each by_task_family entry first.
+    Supply only authorized observations with public grouping labels. Missing
+    outcomes stay unknown, and explicit abstentions require an observed outcome.
+
+    For a group with n scored pairs, read metrics["net_directional_gain"]
+    as follows.
+
+    * estimate = (improved_count - regressed_count) / n measures utility.
+      Its status, Newcombe interval and CI flag describe that same quantity.
+    * sign_test_exact_p tests the balance of moves up and down the ordering
+      incorrect < abstain < correct, conditional on discordant_pairs. Ties
+      enter n but contribute no sign. This ordering is an assumption, and
+      the test says nothing about whether an abstention was justified.
+    * When sign_test_basis is present, read its up and down instead of using
+      the utility counts for inference. Otherwise the two sets of counts
+      coincide. With n = 0, status is missing_data and the utility estimate
+      and sign-test p-value are unavailable.
+
+    For example, ten unsupported incorrect -> abstain moves and ten reverse
+    moves give utility -10/20. Only ten moves affect utility. All twenty
+    have a sign, split 10 up and 10 down, so ordinal change is 0/20 and
+    the exact p-value is 1. The utility interval can still exclude zero.
+    """
     return _build_report(_classify_pairs(pairs), aggregate=aggregate)
 
 
@@ -897,7 +965,9 @@ def _md_table(headers, rows):
     return lines
 
 
-def _fmt_uncertainty_flags(flags, scored_count, threshold):
+def _fmt_uncertainty_flags(block, scored_count, threshold):
+    flags = block["uncertainty_flags"]
+    separate_signs = "sign_test_basis" in block
     if not flags:
         return "none"
     labels = []
@@ -907,17 +977,32 @@ def _fmt_uncertainty_flags(flags, scored_count, threshold):
         elif flag == "small_sample":
             labels.append(f"small sample (n={scored_count} < {threshold})")
         elif flag == "ci_includes_zero":
-            labels.append("95% CI includes zero")
+            labels.append(("utility " if separate_signs else "") + "95% CI includes zero")
         elif flag == "exact_p_ge_0.05":
-            labels.append("exact p >= 0.05")
+            labels.append(("ordinal " if separate_signs else "") + "exact p >= 0.05")
         else:
             labels.append(flag)
     return "; ".join(labels)
 
 
+def _fmt_ordinal_sign(block):
+    basis = block["sign_test_basis"]
+    return (
+        f"ordinal change {_fmt_signed_pct(basis['estimate'])} "
+        f"({basis['up']} up, {basis['down']} down, {basis['ties']} tied), "
+        f"exact sign p={_fmt_p_block(block, 'sign_test_exact_p')}"
+    )
+
+
 def _fmt_gain_cell(block, p_key):
     if block["estimate"] is None:
         return "missing data"
+    if "sign_test_basis" in block:
+        return (
+            f"utility {_fmt_signed_pct(block['estimate'])} "
+            f"{_fmt_ci(block['newcombe_95'], signed=True)} ({block['status']}). "
+            f"{_fmt_ordinal_sign(block)}"
+        )
     return (
         f"{_fmt_signed_pct(block['estimate'])} "
         f"{_fmt_ci(block['newcombe_95'], signed=True)}, "
@@ -933,6 +1018,24 @@ def format_markdown(report):
     net_d = overall["metrics"]["net_directional_gain"]
     vis = overall["visibility"]
     threshold = report["small_sample_threshold"]
+
+    if "sign_test_basis" in net_d:
+        directional_lines = [
+            f"- Net directional gain (descriptive utility): {_fmt_signed_pct(net_d['estimate'])} "
+            f"(status: {net_d['status']}, 95% Newcombe {_fmt_ci(net_d['newcombe_95'], signed=True)})",
+            f"- Paired {_fmt_ordinal_sign(net_d)}",
+            f"  The test uses {net_d['discordant_pairs']} changed outcomes ranked incorrect "
+            "below abstain below correct. Both estimates use all scored pairs. "
+            "Unsupported abstentions receive zero utility credit. "
+            "The p-value tests ordinal balance only.",
+        ]
+    else:
+        directional_lines = [
+            f"- Net directional gain (correct changes + supported restraint - regressions): "
+            f"{_fmt_signed_pct(net_d['estimate'])} (status: {net_d['status']}; "
+            f"95% Newcombe {_fmt_ci(net_d['newcombe_95'], signed=True)}; "
+            f"exact sign p={_fmt_p_block(net_d, 'sign_test_exact_p')})",
+        ]
 
     lines = [
         "# Briefing decision gain report",
@@ -954,15 +1057,10 @@ def format_markdown(report):
         f"- Net correct gain: {_fmt_signed_pct(net_c['estimate'])} "
         f"(status: {net_c['status']}; 95% Newcombe {_fmt_ci(net_c['newcombe_95'], signed=True)}; "
         f"exact McNemar p={_fmt_p_block(net_c, 'mcnemar_exact_p')})",
-        f"- Net directional gain (correct changes + supported restraint - regressions): "
-        f"{_fmt_signed_pct(net_d['estimate'])} (status: {net_d['status']}; "
-        f"95% Newcombe {_fmt_ci(net_d['newcombe_95'], signed=True)}; "
-        f"exact sign p={_fmt_p_block(net_d, 'sign_test_exact_p')})",
+        *directional_lines,
         f"- Cited on unchanged-correct pairs: {vis['cited_on_unchanged_correct']}",
-        f"- Uncertainty (net correct gain): "
-        f"{_fmt_uncertainty_flags(net_c['uncertainty_flags'], pc['scored'], threshold)}",
-        f"- Uncertainty (net directional gain): "
-        f"{_fmt_uncertainty_flags(net_d['uncertainty_flags'], pc['scored'], threshold)}",
+        f"- Uncertainty (net correct gain): {_fmt_uncertainty_flags(net_c, pc['scored'], threshold)}",
+        f"- Uncertainty (net directional gain): {_fmt_uncertainty_flags(net_d, pc['scored'], threshold)}",
     ]
 
     lines.extend(["", "## Outcome breakdown (scored pairs)", ""])
@@ -1000,8 +1098,8 @@ def format_markdown(report):
         if fpc["scored"] == 0:
             unc_text = "missing data (not negative)"
         else:
-            c_txt = _fmt_uncertainty_flags(fnc["uncertainty_flags"], fpc["scored"], threshold)
-            d_txt = _fmt_uncertainty_flags(fnd["uncertainty_flags"], fpc["scored"], threshold)
+            c_txt = _fmt_uncertainty_flags(fnc, fpc["scored"], threshold)
+            d_txt = _fmt_uncertainty_flags(fnd, fpc["scored"], threshold)
             unc_text = c_txt if c_txt == d_txt else f"correct: {c_txt} / directional: {d_txt}"
         fam_rows.append([
             family,
@@ -1106,7 +1204,7 @@ class _SafeArgumentParser(argparse.ArgumentParser):
 
 
 def main(argv=None):
-    parser = _SafeArgumentParser(description=__doc__)
+    parser = _SafeArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--input",
         type=Path,
