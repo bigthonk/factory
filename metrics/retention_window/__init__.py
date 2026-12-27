@@ -50,24 +50,25 @@ def _history(claim, start, revisions, samples, decisions):
         key = claim, revision
         value = samples.get(key)
         if value is None:
-            state = "unknown"
+            reason = "unverified" if key in samples else "missing"
+            history.append(dict(slot=slot, state="unknown", reason=reason))
             gaps.append(slot)
+            continue
+        if value == expected:
+            state = "retained" if previous == value else "restoration"
+            replaced = False
         else:
-            if value == expected:
-                state = "retained" if previous == value else "restoration"
-                replaced = False
+            # Only carry an explanation across repeated observations
+            # of the same value in the absence of a new decision.
+            if key in decisions:
+                proof = decisions[key]
+                replaced = proof["authorized"] and proof["value"] == value
             else:
-                # Only carry an explanation across repeated observations
-                # of the same value in the absence of a new decision.
-                if key in decisions:
-                    proof = decisions[key]
-                    replaced = proof["authorized"] and proof["value"] == value
-                else:
-                    replaced = replaced and previous == value
-                state = "replacement" if replaced else "reversal"
-            if state in first and first[state] is None:
-                first[state] = slot
-            previous = value
+                replaced = replaced and previous == value
+            state = "replacement" if replaced else "reversal"
+        if state in first and first[state] is None:
+            first[state] = slot
+        previous = value
         history.append(dict(slot=slot, state=state))
     return dict(history=history, first=first, gaps=gaps,
                 verified=len(history) - len(gaps), planned=len(history))
@@ -97,11 +98,17 @@ def replay(data, *, project, repository, vault):
         if observation is None:
             continue
         claim, revision, _, value = observation
+        if claim not in originals:
+            continue
         require(revision in order)
-        if claim not in originals or order[revision] <= order[originals[claim][0]]:
+        if order[revision] <= order[originals[claim][0]]:
             continue
         key = claim, revision
-        require(samples.setdefault(key, value) == value)
+        if value is None:
+            samples.setdefault(key, None)
+        else:
+            require(samples.get(key) in (None, value))
+            samples[key] = value
 
     decisions = _authorizations(data.get("replacements", []), scope, originals, order)
     reports = []

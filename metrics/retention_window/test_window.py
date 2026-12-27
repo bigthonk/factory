@@ -35,14 +35,41 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(states(window), ["retained", "unknown", "reversal", "unknown",
                                           "replacement", "restoration"])
         self.assertEqual(window["gaps"], [3, 5])
+        self.assertEqual(window["history"][1]["reason"], "missing")
+        self.assertEqual(window["history"][3]["reason"], "unverified")
         self.assertEqual(window["first"], dict(reversal=4, replacement=6, restoration=7))
         self.assertEqual((window["verified"], window["planned"]), (4, 6))
         self.data["samples"] *= 2
+        self.data["replacements"].append(dict(self.data["replacements"][0], authorized=False,
+                                              revision="merge-14", value="absent"))
         self.data["replacements"] *= 2
         rng = random.Random(229)
         for _ in range(10):
             rng.shuffle(self.data["samples"])
+            rng.shuffle(self.data["replacements"])
             self.assertEqual(replay(self.data, **SCOPE), reports)
+
+    def test_inconclusive_redelivery_cannot_erase_a_verified_sample_or_mask_a_conflict(self):
+        unknown = sample(12, None)
+        verified = sample(12, "large")
+        for pair in ([unknown, verified], [verified, unknown]):
+            self.data["samples"] = pair
+            self.assertEqual(states(self.window())[0], "retained")
+            self.assertEqual(self.window()["verified"], 1)
+        self.data["samples"] = [verified, unknown, sample(12, "absent")]
+        with self.assertRaises(ValueError):
+            self.window()
+
+    def test_only_matching_claims_need_a_planned_revision(self):
+        expected = self.window()
+        row = sample(99, "absent")
+        trial = row["outcome"]["trials"][0]
+        trial["actions"][0]["id"] = trial["check"]["artifact"] = "other-pool"
+        self.data["samples"].append(row)
+        self.assertEqual(self.window(), expected)
+        self.data["samples"].append(sample(99, "absent"))
+        with self.assertRaises(ValueError):
+            self.window()
 
     def test_first_change_and_restoration_survive_gaps_and_recurrence(self):
         values = ["absent", None, "large", "absent", "large", "large"]

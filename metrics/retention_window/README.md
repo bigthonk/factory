@@ -63,18 +63,22 @@ The tool cannot authenticate evidence, grant access or update a handoff.
   [synthetic decision](demo.py). Neither an approval alone nor a merge
   proves what happened to the artifact.
 
-The command rejects mixed scopes, ambiguous originals, conflicting values
-for one claim and revision, conflicting decisions, and malformed input
-with exit 2 and a fixed diagnostic. Repeat deliveries of the same value
-or decision count once. Unrelated claims and observations at or before
+The command rejects mixed scopes, ambiguous originals, unlisted landing
+revisions for tracked claims, conflicting verified values for one claim and
+revision, conflicting decisions and malformed input with exit 2 and a fixed
+diagnostic. Repeat deliveries of the same value or decision count once.
+An inconclusive check cannot erase a verified value. After scope and input
+validation, unrelated sample claims and planned observations at or before
 the original are ignored. No input identifiers or artifact values are printed.
 
 ## Read the history
 
 `first` gives the earliest confirmed slot for each event. Null means no
 such observation. Check `verified`, `planned` and `gaps` before interpreting
-a null. A missing or unverified sample yields `unknown` and leaves the
-last verified comparison intact. Complete coverage only covers planned
+a null. An `unknown` slot leaves the last verified comparison intact.
+Its reason is `missing` if no trial can be tied to the claim and revision,
+or `unverified` if matching trials supplied no verified value.
+Complete coverage only covers planned
 checkpoints. Changes between them can go undetected.
 
 A different verified value is a `reversal` (unexplained regression) unless a
