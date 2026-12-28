@@ -15,6 +15,8 @@ python3 -m unittest discover -s metrics/decision_gain
 python3 -m unittest discover -s examples/guarded_reader
 python3 -m metrics.decision_gain.guarded_input
 python3 -m metrics.decision_gain.guarded_input --aggregate
+python3 -m metrics.decision_gain.guarded_input --diagnostics
+python3 -m metrics.decision_gain.guarded_input --diagnostics --aggregate
 )
 ```
 
@@ -75,6 +77,55 @@ and the full set to `compare_first_actions` before exclusions. Delivery and
 authorization fields refer to the initial assignment. The action key reflects
 the subsequent change. The leak audit and missing or misfiled records below
 are synthetic faults applied to fresh corrected trials.
+
+## Locate a disagreement
+
+Add `--diagnostics` to the same replay, or call `replay(diagnostics=True)`.
+Start with `diagnostics.by_first_mismatch`. For local inspection, find
+`observations[].first_mismatch` and follow its `pair` alias to the original
+`report.pairs` and `first_action.pairs` for grades and exclusion reasons.
+The [diagnostic](diagnostics.py) counts a disagreement when both transitions
+are scored and differ, including a change from neutral to regression.
+All retained controls here abstain. The trace describes the treatment.
+
+Read `stages` alongside the barrier and the two arms in that observation.
+
+- `assignment` records initial briefing delivery. `evidence_delivery` is the
+  known source in the gated recheck sent by the parent, or `denied` when it
+  withheld fresh evidence. Compare it with the independent barrier.
+- `proof_seen` records whether the target saw the challenged reply digest.
+  `proof_timing` needs a bound first batch or stop and unambiguous proof.
+  A proof with no batch or stop has no relative order.
+- `target_selection` is the first observed pool and citation, or explicit
+  restraint. It cannot reveal the worker's internal plan. `enqueue_order`
+  separates a single enqueue, retries, explicit restraint and silence.
+  Inspect `treatment.first` for a wrong workload and `second` for a retry.
+  A bound stop alongside batches is flagged by `stop_with_batch`.
+- `report` is the separate written grade, including the limit and citation.
+  The scripted worker sends it after submitting on the target pipe.
+
+For disagreements, `mismatches` lists all supported differences from the
+reviewed requirement. A conflicting recheck with timely proof comes first.
+Proof timing, the submitted target and the workload are frozen at the same
+event. Multiple failures there count once as `tie`. A bad recheck with late
+proof cannot establish when the worker received it relative to dispatch,
+so use `unknown_order`. This also covers differences involving the control
+or lacking a supported explanation. A wrong report alone counts as `report`.
+The observations cannot establish causation.
+
+In this replay **three** disagreements first appear at target selection
+(`retry`, `stale`, `revoked_action`) and **one** at proof timing (`late`).
+The retry changed from large 7 to compact 8 after the first failure.
+Three pairs agree. All six exclusions remain visible with first mismatch
+`unavailable`. A silent target confirmed zero enqueues without a stop.
+A lost reply leaves even the count unknown. Neither establishes restraint
+or a regression. A misfiled receipt stays visible but cannot supply stages
+for the current barrier. See the original matrices below for denominators.
+
+Use `--diagnostics --aggregate` to omit all aliases and trial details.
+Only fixed buckets and counts are added to the aggregate. Keep small cells
+local for sensitive cohorts. This synthetic view adds no lookup or worker
+access and cannot infer missing stages from a report or a later retry.
 
 ## Worked synthetic results
 

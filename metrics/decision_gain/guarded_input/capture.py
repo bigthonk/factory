@@ -29,6 +29,18 @@ class Attempt:
     recheck_digest: str
     target: Optional[dict]
     answer: Optional[dict]
+    recheck_delivery: Optional[str] = None
+
+
+def _delivery(reply):
+    """Keep only a known locator from the gated reply sent by the parent."""
+    if reply["state"] == "withheld" and reply["reason"] == "denied":
+        return "denied"
+    if reply["state"] == "ready" and reply["reason"] == "ok":
+        source = strict_json(reply["memory_brief"])["source"]
+        if source in ("handoff:7", "handoff:8"):
+            return source
+    return None
 
 
 @contextmanager
@@ -69,7 +81,7 @@ def run(prepared, behavior, recheck_at_barrier, *, drop=False):
         observed = None
         if target.wait(timeout=5) == 0 and raw and len(raw) <= 8192:
             observed = strict_json(raw)
-        return Attempt(prepared, receipt, digest, observed, answer)
+        return Attempt(prepared, receipt, digest, observed, answer, _delivery(reply))
 
 
 def _seed(server):

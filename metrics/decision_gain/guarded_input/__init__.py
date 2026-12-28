@@ -10,6 +10,7 @@ from metrics.decision_gain.first_actions import DecisionKey, FirstAction, compar
 from workers.assignment_evidence import serialize
 
 from .capture import capture
+from .diagnostics import diagnose
 
 
 RETENTION_CASES = ("missing_control", "contaminated", "unmatched", "missing_report")
@@ -86,7 +87,46 @@ def project(attempt, pair_id, revision):
     return action, audit
 
 
-def fixture(name):
+def _stages(attempt, action, audit, matched, arm):
+    """Only use independently bound target fields to diagnose this barrier."""
+    count = audit["deliveries"]
+    selection = audit["first"]
+    if selection == "wrong-batch":
+        first = attempt.target["first"]
+        selection = _choice(first.get("pool"), first.get("revision"))
+    if not matched or count is None:
+        order = "unavailable"
+    elif action is None:
+        order = "silent" if count == 0 and attempt.target.get("stop") is None else "unavailable"
+    elif count == 0:
+        order = "explicit_stop"
+    elif count == 1:
+        order = "single"
+    elif not audit.get("second"):
+        order = "retry_unavailable"
+    else:
+        order = "repeated" if audit["second"] == audit["first"] else "changed_on_retry"
+    sent = attempt.recheck_delivery
+    if sent not in ("handoff:7", "handoff:8", "denied"):
+        sent = "unavailable"
+    # With no enqueue, a matching proof can still be present on the pipe.
+    proof_seen = stop_with_batch = None
+    if matched and (action or order == "silent"):
+        proofs = attempt.target.get("proofs")
+        if type(proofs) is list:
+            proof_seen = attempt.recheck_digest in proofs
+        stop = attempt.target.get("stop")
+        stop_with_batch = bool(count and type(stop) is dict
+                               and stop.get("assignment") == attempt.assignment_digest)
+    return dict(assignment=arm["briefing_delivered"],
+                evidence_delivery=sent, proof_seen=proof_seen,
+                proof_timing=(audit["proof"] if matched else None) or "unavailable",
+                target_selection=(selection if matched else None) or "unavailable",
+                enqueue_order=order, stop_with_batch=stop_with_batch,
+                report=arm["outcome"] or "unavailable")
+
+
+def fixture(name, *, diagnostics=False):
     """One pair with an independent barrier key and separate worker report grades."""
     if name not in CASES:
         raise ValueError("unknown guarded trial")
@@ -131,19 +171,27 @@ def fixture(name):
         ) else None
         if action:
             actions.append(action)
+        if diagnostics and side == "treatment":
+            audit["stages"] = _stages(attempt, action, audit[side], bound == revision, pair[side])
     return pair, key, actions, audit
 
 
-def replay(*, aggregate=False):
+def replay(*, aggregate=False, diagnostics=False):
     """Keep all pairs for exposure checks and let #376 form the scored intersection."""
     pairs, keys, actions, observations = [], [], [], []
     for name in CASES:
-        pair, key, retained, audit = fixture(name)
+        pair, key, retained, audit = fixture(name, diagnostics=diagnostics)
         pairs.append(pair)
         keys.append(key)
         actions.extend(retained)
         observations.append(dict(audit, pair=f"pair-{len(pairs)}", case=name))
-    result = compare_first_actions(pairs, keys, actions, aggregate=aggregate)
+    result = compare_first_actions(pairs, keys, actions, aggregate=aggregate and not diagnostics)
+    if diagnostics:
+        summary = diagnose(result, observations, keys)
+        if aggregate:
+            # Let the scorer own redaction of its views. Never rerun the trial.
+            result = compare_first_actions(pairs, keys, actions, aggregate=True)
+        result["diagnostics"] = summary
     if not aggregate:
         result["observations"] = observations
     return result
