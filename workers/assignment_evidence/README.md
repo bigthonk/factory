@@ -120,6 +120,70 @@ bytes. The isolated receiver checks delivery by digest and continues to
 use only the single-anchor format for pool decisions. This replay measures
 delivery alone.
 
+## Keep an approval with its rule and withdrawal
+
+Use [render_packet](packet.py) in place of `render` when particular sources
+must travel together. For example, a stop on a draft and a withdrawal of
+the approved plan can have the same outcome. Only the latter carries the
+authority to stop this batch. Ranking by outcome alone can omit it.
+
+Start from the original request. Number the decisions in the trusted task
+from 1 and require inspection before acting on incomplete evidence. Keep
+affirmative evidence out of the task itself. For each decision, follow the
+access, proposal and allowlist checks above. Establish the required links
+**before** filtering or ranking. Use stable, packet-wide `Report.execution`
+IDs for the exact source versions, with the same ID for interchangeable
+relays. Never derive links from text, rank, or the visible subset.
+
+```python
+from workers.assignment_evidence.packet import Decision, Link, render_packet
+
+link = Link(approval="plan", rule="policy", counterevidence=("correction",))
+packet = render_packet(request, [
+    Decision(plan_results, plan_eligible, link),
+    Decision(sample_results, sample_eligible, None),
+], byte_limit=limit)
+wire = packet.wire
+```
+
+- Use `link=None` only for an independent ordinary decision. Within a link,
+  `counterevidence=()` requires affirmative knowledge that none applies.
+  Use `None` for an incomplete inventory. Keep a known objection linked
+  even if its reference becomes unreadable. Missing sources produce private
+  `unknown` and an inspection notice. A known empty ordinary allowlist gives
+  `no_hits` and no addition.
+- A denied proposal scope yields `withheld` and adds nothing. Skip the
+  entire lookup on global denial. Only supply other decisions if separately
+  authorized. Never split a denied scope or retry with a smaller allowlist.
+  Keep `packet.selections`, source IDs and proposal previews private.
+- The helper retains the cheapest approved relay per execution. It reserves
+  each linked source and covers every remaining outcome. To fit the most
+  decisions it charges an inspection line for each, then replaces notices
+  with complete groups in increasing order of extra cost, breaking ties in
+  task order. Optional references come last in allocation. Output keeps
+  task order and the existing rank order within each decision.
+- An unaffordable group or failed approval check yields `abstain` and only
+  an inspection notice for that decision. Stop on `ValueError`, including
+  reused linked approvals or insufficient room for mandatory notices.
+  Send the exact wire bytes and read the entire field before acting.
+
+The [packet tests](test_packet.py) run with the command at the top. They
+include a relay, an earlier draft stop, a late withdrawal and an independent
+approval. The four essential lines take 127 UTF-8 bytes and 145 bytes inside
+the JSON string. The task takes 365 bytes and framing adds 29.
+
+| Limit | Final bytes | Decision 1 | Decision 2 |
+| ---: | ---: | --- | --- |
+| 538 | 449 | Inspect | Start |
+| 539 | 539 | Stop | Start |
+| 540 | 539 | Stop | Start |
+
+Denial of the first scope leaves 414 bytes at all three limits. The reader
+skips decision 1 and starts decision 2. This synthetic reader checks the
+decoded bytes only. The helper cannot authenticate links, discover omitted
+objections, validate the meaning of approved lines or enforce restraint in
+a worker. It grants no permissions and does no retrieval or launch.
+
 ## What the comparison proves
 
 [The launcher](demo.py) sends the request on standard input to a fixed
