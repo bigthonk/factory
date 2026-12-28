@@ -1,0 +1,84 @@
+# Verify one local batch after a launcher restart
+
+Run from the repository root with Python 3.9+ on POSIX. These offline tests
+use a synthetic CLI, including two capability profiles reporting 0.2.0.
+
+```sh
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s examples/batch_restart -v
+```
+
+## Try an installed executable
+
+Set `BINARY` and `CONTROL` to absolute paths of independently trusted,
+self-contained Exograph executables. Choose an ordered-batch build and a
+same-version build without that command. Each invocation tests exactly one
+selection. No lookup on PATH, download, build, account or service is needed.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'rmdir "$HOME"' EXIT
+python3 -m examples.batch_restart --binary "$BINARY" --temp-parent "$TMPDIR"
+python3 -m examples.batch_restart --binary "$CONTROL" --temp-parent "$TMPDIR" && exit 1 || test "$?" -eq 1
+)
+```
+
+The optional parent must permit execution. The example creates and removes
+a private subdirectory, pins a copy of the selected executable (128 MiB
+maximum) and uses fresh homes and explicit synthetic stores. It passes only
+`HOME` and `TMPDIR` to each CLI process. It never accepts a configured store.
+Version is descriptive. Missing ordered capture/check help yields exit 1,
+`stage=capability`, `outcome=hold` and zero seed or batch writes. Check
+those fields on the control. Other failures return an incomplete hold with
+no claim about how many writes occurred. No hold permits a retry.
+
+## What a verified run measures
+
+The supervisor uses the [synthetic team](../../workers/append_recovery/__main__.py)
+and [lease clock](../../workers/leases.py). Each case gets one separate seed
+with the same text as the batch. After a complete read, the first launcher
+captures the real baseline, binds it, saves a private checkpoint and either
+sends one conditional batch with stdout discarded or stops before sending.
+It exits before any replacement starts. No append receipt enters recovery.
+
+| Case | Replacement | Outcome | CLI calls | Recovery appends |
+| --- | --- | --- | ---: | ---: |
+| Lost reply | Expired lease | hold | 0 | 0 |
+| Lost reply | Current lease, revoked approval | hold | 0 | 0 |
+| Lost reply | Current and approved | matched | 4 | 0 |
+| Lost reply | Capture removed after match | hold | 0 | 0 |
+| Dropped before send | Current and approved | unchanged | 4 | 0 |
+
+Each replacement runs in a fresh interpreter. The four commands are help,
+status, batch check and a detailed read as the original writer. The checker
+uses physical line numbers to distinguish repeated IDs. A separate test
+observer compares the raw note and journal before and after recovery. It
+requires exactly one new write linking both checksums and three ordered
+occurrences (`stated`, `inferred`, `stated`) or the original seed alone in
+the dropped case. It also compares file names and bytes in the store,
+capture and checkpoint across each restore. The observer never supplies
+evidence to the checker. Command counts come from Python subprocess audit
+events in the launchers and exclude setup and subprocesses inside Exograph.
+
+## Use at the existing handoff
+
+Follow [the restart workflow](../../integrations/exograph/batch_recovery/README.md#carry-the-capture-through-a-launcher-restart).
+Keep the selected build, capture and checkpoint in trusted private storage
+outside the store and worker workspace. The supervisor must supply the same
+delivery, caller, destination and approved request independently to both
+launchers. Check current ownership and approval at capture, save and send.
+Supply fresh callbacks to `Checkpoint.restore` and release only the scoped
+outcome to a current, approved owner. A match stops delivery. Only a
+complete, corroborated negative read supports `unchanged`. An in-flight
+write could still land. Missing evidence or authority means hold. Never
+change identity or inspect raw storage to bypass a denial.
+
+This example trusts the selected path and uses fixed synthetic policy and a
+serial local filesystem. It simulates reply loss after a successful command,
+lease expiry and approval withdrawal. It cannot sandbox an executable,
+detect transient changes reversed between snapshots or prove recovery from
+power loss, concurrent replacement, hosted transport or a real crash.
+Only runs with explicitly supplied binaries exercise real CLI behavior.
+Other platforms and builds require separate verification.
