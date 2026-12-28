@@ -136,7 +136,7 @@ class _Lane:
         evidence = _Evidence(poll.readings)
         visits = []
         page = dict(minute=poll.minute, gaps=prepared.gaps, visits=visits, rows=0, checks=0,
-                    indexed=0, stop="unknown")
+                    indexed=0, stop="unknown", pending=None)
         self.pages.append(page)
         if prepared.gaps:
             return
@@ -201,7 +201,7 @@ class _Lane:
             if pending:
                 snapshot = self._snapshot(poll.snapshot)
         page.update(rows=len(visits), checks=evidence.checks, indexed=evidence.indexed,
-                    stop=stop, pending=len(pending))
+                    stop=stop, pending=None if page["gaps"] else len(pending))
 
     def report(self, projects):
         counts = Counter(repo for repo, issue in self.claims)

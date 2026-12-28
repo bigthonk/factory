@@ -2,6 +2,7 @@
 
 Run this synthetic comparison from the repository root with Python 3.9+
 and the standard library. It prints JSON and makes no provider calls.
+The cleanup step expects the temporary home to be empty after the run.
 
 ```sh
 (
@@ -39,6 +40,8 @@ It continues at 15 in that poll. Berry work-00 waits until 64. The exhaustive
 run selects Berry at 60 and Apple at 62. Both count one claim per project,
 with zero final misses. Starting fresh gates on each page costs the bounded
 run an extra lookup here. Each run also indexes 15 local reading entries.
+The bounded run indexes three per poll. The exhaustive run indexes three
+per planner batch, giving 6, 6, 3, 0 and 0 across the five polls.
 
 ## Use with refill
 
@@ -84,7 +87,8 @@ at the front of each remaining batch with room for every row. It shares
 the switch rules and uses separate simulated claims. Compare the two
 `claims` lists for routes and order. `confirmed_missed` and `extra` compare
 final project and issue pairs. The runs can differ under scarce capacity.
-`by_project` counts observed selections only. A gap skips that poll.
+`by_project` counts observed selections only. A gap skips that poll and
+leaves its remaining row count (`pending`) null.
 An unknown decision or gap in either run makes `eligible_missed` null.
 Check `stop`, `pending`, `gaps` and `visits` before interpreting a zero.
 

@@ -45,6 +45,9 @@ class ReplayTests(unittest.TestCase):
                          [(8, 3), (8, 1), (8, 3), (8, 1), (7, 2)])
         self.assertEqual((scan["rows"], scan["checks"], scan["indexed"]), (39, 10, 15))
         self.assertEqual((audit["rows"], audit["checks"], audit["indexed"]), (75, 9, 15))
+        self.assertEqual([p["indexed"] for p in audit["polls"]], [6, 6, 3, 0, 0])
+        self.assertEqual([v["reason"] for v in audit["polls"][0]["visits"]],
+                         ["held"] * 36 + ["eligible"])  # 35 primaries and one alternate
         visited = [v["index"] for p in scan["polls"] for v in p["visits"]]
         self.assertEqual(visited, [0, *range(15), 0, 0, *range(15, 36)])
         self.assertEqual(run(*polls[:2])["confirmed_missed"], [("demo/berry", "work-00")])
@@ -147,6 +150,7 @@ class ReplayTests(unittest.TestCase):
         result = run(missing, example(62))
         self.assertIsNone(result["eligible_missed"])
         self.assertEqual(result["bounded"]["polls"][0]["gaps"], {"candidates": "missing"})
+        self.assertIsNone(result["bounded"]["polls"][0]["pending"])
         self.assertEqual(result["bounded"]["polls"][0]["checks"], 0)
         empty = replace(missing, snapshot=replace(missing.snapshot, backlog=()), alternatives={})
         self.assertEqual(run(empty)["eligible_missed"], 0)
