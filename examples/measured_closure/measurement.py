@@ -76,7 +76,7 @@ def dispatch(root, binary, scheduler, budget):
     return original, counts[1:], inputs
 
 
-def measure(root, binary, reader, records):
+def measure(root, binary, reader, records, *, verifier=None):
     """Return only the checked register payload and synthetic audit summary."""
     approval = Approval("retry", "person:bob", evidence.PROPOSAL, PREMISE, POLICY, uuid4().hex, 12)
     profile = Profile(approval.approval_id, uuid4().hex, approval.result_ref, AUDIENCE,
@@ -111,7 +111,7 @@ def measure(root, binary, reader, records):
         result = Result(approval.approval_id, approval.result_ref, SOURCES, inputs["history"][-1])
         current = Access(approval.approval_id, approval.recipient, PROJECT, POLICY, SOURCES, 10, 11)
         release = dict(approval=approval, result=result, current=current, now=10)
-        checked = retained(root, profile, original, counts, inputs["approval"], release)
+        saved, checked = retained(root, profile, original, counts, inputs["approval"], release)
         context = dict(**release, **original, profile=profile, records=records, reader=reader,
                        grant=Grant(profile, READABLE, 10, 11))
         payload, mismatch = preview(ledger, context, checked)
@@ -120,6 +120,10 @@ def measure(root, binary, reader, records):
     audit = dict(counts=counts, attempts=len(scheduler.history), tokens=attempt["tokens"],
                  seconds=attempt["seconds"], executor_launches=launches,
                  recovery_and_replay_launches=repeats, resubmission=replay["status"])
+    if verifier is not None:
+        # Still inside the authorized private handoff. Use the reserved ref,
+        # never a path or an executable supplied by a register entry.
+        audit["verified_protocol"] = verifier(root / (profile.result_ref + ".json"), saved, checked)
     return payload, audit, mismatch
 
 
@@ -143,7 +147,7 @@ def retained(root, profile, original, counts, execution, release):
     check_join("export_receipt", checked["result"], saved["result"])
     check_join("physical_counts", checked["counts"], counts)
     require_equal(checked["write_ids"], [row["write_id"] for row in measured["evidence"]["writes"]])
-    return checked
+    return saved, checked
 
 
 def preview(ledger, context, checked):
