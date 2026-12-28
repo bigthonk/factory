@@ -186,19 +186,20 @@ class CoverageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay(self.data)
 
-    def test_cli_rejects_mismatched_head_and_duplicate_keys_without_echo(self):
+    def test_cli_replays_samples_and_rejects_invalid_input_without_echo(self):
         with tempfile.TemporaryDirectory() as home:
             runtime = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "SystemRoot")
                        if key in os.environ}
-            for source in [SAMPLE, SAMPLE.replace("a" * 40, "b" * 40, 1),
+            rollup = Path(__file__).with_name("rollup.json").read_text(encoding="utf-8")
+            for source in [SAMPLE, rollup, SAMPLE.replace("a" * 40, "b" * 40, 1),
                            SAMPLE.replace('"pr": 7', '"pr": 7, "pr": 8')]:
                 proc = subprocess.run(
                     [sys.executable, "-m", "operations.github_coverage.report"],
                     env={**runtime, "HOME": home, "PYTHONNOUSERSITE": "1"},
                     input=source, text=True, capture_output=True)
-                if source == SAMPLE:
+                if source in (SAMPLE, rollup):
                     self.assertEqual(proc.returncode, 0)
-                    self.assertEqual(json.loads(proc.stdout), replay(self.data))
+                    self.assertEqual(json.loads(proc.stdout), replay(json.loads(source)))
                 else:
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertEqual(proc.stdout, "")

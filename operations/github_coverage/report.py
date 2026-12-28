@@ -174,6 +174,10 @@ def replay(data):
     for alias, scope in repos.items():
         require(re.fullmatch("p[1-9][0-9]{0,8}", alias))
         fields(scope, ("pr", "head"), ("name_with_owner",))
+        if "name_with_owner" in scope:
+            name = scope["name_with_owner"]
+            require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", name)
+                    and name.split("/")[1] not in (".", ".."))
         number(scope["pr"], 1)
         require(re.fullmatch("[0-9a-f]{40}", scope["head"]))
 
@@ -198,6 +202,7 @@ def replay(data):
             output[alias] = dict(pr=scope["pr"], head=scope["head"])
             # A PR observation cannot fill either REST gap or authorize a retry.
             if reads.get("rollup") is not None:
+                require("name_with_owner" in scope)
                 read = reads["rollup"]
                 fields(read, ("at", "pages"))
                 at = number(read["at"])

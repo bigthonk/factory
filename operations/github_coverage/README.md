@@ -89,7 +89,8 @@ Both contexts are present. The build failed on job 32 and one annotation
 points to line 9 of `src/widget.py`. More annotations exist. Remove the
 second page and the failure remains visible with one missing context.
 In both cases Actions is forbidden, the repository queue and total remain
-unknown, and no retry is proposed.
+unknown, and no retry is proposed. The REST check read is absent, so its
+head verdict stays `unknown` even with the observed GraphQL failure.
 
 1. Use only previously authorized responses within the same frozen scope.
    Add `name_with_owner` to the corresponding repository entry. Retain the
@@ -125,6 +126,9 @@ The reported states are observations, even on partial pages. A context's
 acceptable conclusions apply as above. Annotation coverage is independent.
 An unavailable connection gives `unknown`, while a partial page or redacted
 location gives `incomplete`. Null coordinates indicate unavailable fields.
+Paths may include punctuation such as `@` and `+`. Use printable relative
+Git paths without colons, backslashes or empty, `.`, `..` or `~` components.
+Other paths are suppressed while available line and column numbers remain.
 
 The importer cannot establish required checks, see hidden jobs, or detect
 changes between pages that leave the metadata consistent. It never updates

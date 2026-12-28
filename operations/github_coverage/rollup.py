@@ -15,27 +15,39 @@ def positive(value):
 
 
 def position(point):
-    point = point or {}
+    if not isinstance(point, dict):
+        point = {}
     return dict(line=positive(point.get("line")), column=positive(point.get("column")))
+
+
+def source_path(path):
+    """Keep printable relative Git paths including package and language punctuation."""
+    if (isinstance(path, str) and path.isprintable() and ":" not in path
+            and "\\" not in path and not {"", ".", "..", "~"}.intersection(path.split("/"))):
+        return path
+    return None
 
 
 def annotations(connection):
     """Only retain source coordinates. A hidden annotation is not a zero."""
-    if not connection:
+    if not isinstance(connection, dict) or not connection:
         return dict(coverage="unknown", locations=[])
     nodes = connection.get("nodes")
+    if not isinstance(nodes, list):
+        return dict(coverage="incomplete", locations=[])
     count = connection.get("totalCount")
-    info = connection.get("pageInfo") or {}
-    complete = (isinstance(nodes, list) and type(count) is int and count == len(nodes)
-                and info.get("hasNextPage") is False)
+    info = connection.get("pageInfo")
+    complete = (type(count) is int and count == len(nodes)
+                and isinstance(info, dict) and info.get("hasNextPage") is False)
     locations = []
-    for node in nodes or []:
-        node = node or {}
-        path = node.get("path")
-        if not (isinstance(path, str) and re.fullmatch(r"[\w. -]+(?:/[\w. -]+)*", path)
-                and not {"", ".", ".."}.intersection(path.split("/"))):
-            path = None
-        span = node.get("location") or {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            complete = False
+            continue
+        path = source_path(node.get("path"))
+        span = node.get("location")
+        if not isinstance(span, dict):
+            span = {}
         start, end = position(span.get("start")), position(span.get("end"))
         if not path or not start["line"] or not end["line"]:
             complete = False
@@ -105,9 +117,6 @@ def scoped_rollup(page, scope, gaps):
 
 def import_rollup(pages, scope):
     repository = scope["name_with_owner"]
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
-        raise ValueError("invalid repository")
-
     gaps, totals, states, cursors = set(), set(), set(), set()
     items = {}
     after = None

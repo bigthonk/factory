@@ -143,6 +143,16 @@ class RollupTest(unittest.TestCase):
                 self.assertTrue(row["contexts"][0]["failed"])
                 target[field] = original
 
+    def test_printable_relative_annotation_paths(self):
+        annotations = self.check["annotations"]
+        annotations.update(totalCount=1, pageInfo=dict(hasNextPage=False))
+        for path in ("@internal/widget/src/index.ts", "lib/c++/widget.cpp", "src/[id]/view.ts"):
+            with self.subTest(path=path):
+                annotations["nodes"][0]["path"] = path
+                saved = self.row()["contexts"][0]["annotations"]
+                self.assertEqual(saved["coverage"], "complete")
+                self.assertEqual(saved["locations"][0]["path"], path)
+
     def test_redacted_annotations_and_untrusted_text(self):
         self.check.update(text="omitted", summary="omitted", detailsUrl=self.check["detailsUrl"] + "?omitted")
         self.status.update(description="omitted", targetUrl="omitted")
@@ -157,6 +167,7 @@ class RollupTest(unittest.TestCase):
         self.assertEqual(check["annotations"]["locations"][0]["start"]["line"], 9)
         for value, expected in [
             (None, "unknown"),
+            (dict(totalCount=1, nodes=dict(path="src/widget.py")), "incomplete"),
             (dict(totalCount=1, nodes=[None], pageInfo=dict(hasNextPage=False)), "incomplete"),
             (dict(totalCount=0, nodes=[], pageInfo=dict(hasNextPage=False)), "complete"),
         ]:
@@ -173,6 +184,11 @@ class RollupTest(unittest.TestCase):
         self.assertIsNone(check["attempt_url"])
         self.assertIsNone(check["failed"])
         self.assertTrue(status["failed"])
+
+    def test_rollup_needs_repository_scope(self):
+        del self.data["repositories"]["p1"]["name_with_owner"]
+        with self.assertRaisesRegex(ValueError, "invalid coverage export"):
+            replay(self.data)
 
     def test_future_read_is_rejected(self):
         self.reads["rollup"]["at"] = 121
