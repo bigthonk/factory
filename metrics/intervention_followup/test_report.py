@@ -101,7 +101,7 @@ class FollowUpTests(unittest.TestCase):
             (dict(tested_revision="a" * 40), "unconfirmed_checkout"),
             (dict(kind="aggregate"), "different_job"),
             (dict(name="browser (shard 2)"), "different_job"),
-            (dict(conclusion="cancelled"), "unfinished_or_unsupported"),
+            (dict(conclusion="cancelled"), "cancelled_job"),
             (dict(status="in_progress"), "unfinished_or_unsupported"),
         ]:
             self.attempts[3]["job"] = dict(self.job, **change)

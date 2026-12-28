@@ -37,6 +37,70 @@ One skipped job, one changed test definition and one missing run account
 for the other three gaps. There is **observed** recurrence. These counts
 cannot establish how much repair work the change prevented.
 
+## Follow the benchmark Back caption after landing
+
+Use this stricter import for [issue #430](https://github.com/bigthonk/factory/issues/430).
+It extends the same report and requires a labeled export. Start with the
+[synthetic control](benchmark_back.json) from the repository root.
+
+```sh
+python3 -m metrics.intervention_followup --benchmark-back metrics/intervention_followup/benchmark_back.json
+```
+
+In the control, the journey opens a benchmark detail, goes Back and
+checks that the caption has its original text. Both windows have **one
+failure and one success in two comparable executions**. Job 4 repeats the
+failure on a checkout whose second parent is the repair. Jobs 5–9 cover a
+renamed assertion, unrelated timeout, skip, cancellation and missing motion
+setting. None adds an execution. All identifiers, settings and results are
+fictional. Actual recurrence is unknown without an authorized export.
+
+### Import a sanitized local export
+
+1. Follow [Prepare one comparison](#prepare-one-comparison) below for
+   the existing workflow and job receipts. Use a separate file with
+   `"benchmark_back": "sanitized"`. Never mix observations with the
+   `synthetic` control. Retain only authorized fields and stable, one-to-one
+   identifiers across the join. Omit raw logs, URLs and personal details.
+   The report includes the target suite, case, assertion, source and
+   settings. Keep it as restricted as the input. The label describes
+   provenance supplied by the exporter and performs no sanitization.
+2. Confirm the actual landing of the caption repair identified in #430.
+   Use the commit integrated into the target branch (including the squash
+   commit if applicable), its ordered parents and its landing time. A PR
+   head or green check alone cannot establish landing. Retain the intended
+   `checkout` and observed `job.tested_revision` separately. Trace the
+   latter through the exported parent graph. Exclude the repair itself
+   and later runs on old branches from post-merge exposures.
+3. Pin `target` from the original failing execution. Preserve the precise
+   Back step, locator, matcher and expected caption in the assertion ID.
+   Add `viewport` (positive CSS pixel width and height as `1280x720`, for
+   example) and `motion` (effective `prefers-reduced-motion` value,
+   `reduce` or `no-preference`) to the target and each bound `job.receipt`.
+   Take these from that execution. Never fill unknowns from the target
+   or a default browser configuration. Compare each profile separately.
+   A renamed assertion or changed test tree breaks comparability, even
+   if the repair itself edited the tests. Keep those cases visible as gaps.
+4. Set `EXPORT` to the local file outside the checkout and run
+   `python3 -m metrics.intervention_followup --benchmark-back "$EXPORT"`.
+   The flag rejects an ordinary export. A benchmark label or either
+   target setting also enables these checks without the flag. No
+   collector or shared format changes are required.
+
+Read `failures` and `successes` over `executions` in each window. Each
+observation has one result and a list of unavailable fields
+(`missing_fields`). For example, a missing or unbound receipt appears
+as `receipt`. A malformed or absent viewport or motion setting cannot
+prove execution on matching inputs. Skipped and cancelled jobs need no
+execution receipt and appear separately in `gaps` on eligible checkouts.
+A timeout alone cannot identify the caption failure. Missing checkout
+evidence or unknown ancestry can take precedence in the gap counts. The
+row retains a known job `conclusion` and valid `tested_revision` for audit.
+Required structural data such as target identity and settings, repair
+parents, times and physical job IDs must validate before import. Without
+comparable descendants the result is `unknown`, even for a complete
+inventory. A measured absence of recurrence never proves a fix.
+
 ## Prepare one comparison
 
 These additions are local to this report. Use only a frozen export that
