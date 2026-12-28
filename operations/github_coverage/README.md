@@ -13,6 +13,7 @@ export HOME="$test_home" PYTHONNOUSERSITE=1
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s operations/github_coverage
 python3 -m operations.github_coverage.report < operations/github_coverage/sample.json
+python3 -m operations.github_coverage.report < operations/github_coverage/rollup.json
 rmdir "$test_home"
 )
 ```
@@ -51,7 +52,7 @@ for that question.
 3. Pipe the export to `python3 -m operations.github_coverage.report`.
    Read the final array element for the latest snapshot. Older entries
    reconstruct what was knowable then. A gap still exits successfully.
-   Invalid input such as a foreign head, conflicting copies, duplicate JSON
+   Invalid input such as a foreign REST head, conflicting copies, duplicate JSON
    keys or out-of-order times exits nonzero with a generic error.
 
 Each snapshot ends at `through`. Supply one traversal per observed endpoint
@@ -79,6 +80,60 @@ multi-page traversal, age is since completion. Earlier pages can be older.
   shown in the sample as strings. Retry-After can also be a dated value
   with timezone. For a message-only throttle use `{"message":"rate limit"}`
   as the error body.
+
+## Add a saved PR rollup during an outage
+
+The second command that runs the report uses [two synthetic GraphQL
+pages](rollup.json). At second 120, the PR observation is five seconds old.
+Both contexts are present. The build failed on job 32 and one annotation
+points to line 9 of `src/widget.py`. More annotations exist. Remove the
+second page and the failure remains visible with one missing context.
+In both cases Actions is forbidden, the repository queue and total remain
+unknown, and no retry is proposed. The REST check read is absent, so its
+head verdict stays `unknown` even with the observed GraphQL failure.
+
+1. Use only previously authorized responses within the same frozen scope.
+   Add `name_with_owner` to the corresponding repository entry. Retain the
+   same spelling in `repository.nameWithOwner` and the permitted Actions
+   link. Use consistent aliases for sensitive names, paths and repository
+   coordinates. These metadata fields can themselves contain user input.
+   Review them before replay. Keep the report within the same access boundary.
+2. Add a sibling `rollup` to the endpoint reads with completion time `at`
+   and ordered `pages`. Omit it or use null when unobserved. For each saved
+   GraphQL response keep `data`, mark any nonempty `errors` with `[{}]`,
+   and add the actual `after` used for `contexts(first: …, after: …)`,
+   starting with null. Keep the PR number, `headRefOid`, and the single
+   `commits(last: 1).nodes[].commit` with `oid` and `statusCheckRollup`.
+   Preserve missing data and pagination flags. Never join different reads.
+3. Keep the rollup state, context total, page info and nodes as in the
+   example. Include `__typename` and stable node `id` for both CheckRun and
+   StatusContext. Retain only the first annotation page per check, with
+   its total, next-page flag and locations. Omit prose, logs and raw details.
+   The report accepts only same-repository GitHub Actions run links in
+   `detailsUrl` with optional attempt and job segments and no query or
+   fragment. Other links and unavailable IDs appear as null. Node IDs,
+   cursors, status targets, messages and error bodies stay out of the report.
+
+Read `repositories.p1.rollup` separately for each snapshot. Its `coverage`,
+`seen`, `expected`, `missing` and `gaps` describe only that PR's contexts.
+Pages with a different repository, PR, head or commit contribute no rows.
+A null rollup, GraphQL errors, missing fields, broken cursor chain, changing
+state, duplicate IDs or inconsistent counts leave coverage incomplete.
+Matching copies count once. Conflicting copies invalidate the export.
+Only an intact traversal with zero contexts gives `confirmed_empty`.
+The reported states are observations, even on partial pages. A context's
+`failed` is null for pending or unknown results. For check runs the same
+acceptable conclusions apply as above. Annotation coverage is independent.
+An unavailable connection gives `unknown`, while a partial page or redacted
+location gives `incomplete`. Null coordinates indicate unavailable fields.
+Paths may include punctuation such as `@` and `+`. Use printable relative
+Git paths without colons, backslashes or empty, `.`, `..` or `~` components.
+Other paths are suppressed while available line and column numbers remain.
+
+The importer cannot establish required checks, see hidden jobs, or detect
+changes between pages that leave the metadata consistent. It never updates
+the REST verdict, totals, gap history or recovery plan. Inspect earlier
+array elements for older observations. No additional collection is enabled.
 
 ## Interpret gaps and recovery
 
