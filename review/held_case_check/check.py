@@ -155,7 +155,7 @@ def main(reconcile=None):
         result = (reconcile or check)(read_history(args.history), read_object(args.metadata),
                                       read_object(args.inventory),
                                       [read_object(path) for path in args.receipts], **options)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, StopIteration):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         print("Invalid or unavailable case inputs. Keep the hold.", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))

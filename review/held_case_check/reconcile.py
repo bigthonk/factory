@@ -2,7 +2,7 @@
 
 import sys
 
-from metrics.review_yield.report import unique_events
+from metrics.review_yield.report import canonical, label, unique_events
 from review import route
 from review.disposition_state import state
 from review.finding_history import export
@@ -14,7 +14,9 @@ def referral_gap(case, events):
     problems = case["export_problems"]
     if problems:
         return ("stale" if "(conflict)" in problems[0] else "missing", problems[0])
-    final = next(event for event in events if event["id"] == case["review"])
+    final = next((event for event in events if event["id"] == case["review"]), None)
+    if not final:
+        raise ValueError("inconsistent final review pointer")
     if final["revision"] != case["head"]:
         return "stale", "fifth review on another revision"
     evidence = case["evidence"]
@@ -29,7 +31,12 @@ def referral_gap(case, events):
             if code in ("missing_verdict", "missing_references", "missing_current_receipt"):
                 return "missing", reason
             return "refused", reason
-        row = next(row for row in evidence["cases"] if row["problems"])
+        row = next((row for row in evidence["cases"] if row["problems"]), None)
+        if not row:
+            raise ValueError("inconsistent receipt comparison")
+        if "failed" in row["observed"]:
+            detail = "uncited, failed" if not row["cited"] else "failed"
+            return "refused", f'{row["suite"]}/{row["case"]}: {detail}'
         status = "missing" if not row["cited"] or row["observed"] in ([], ["absent"]) else "refused"
         problem = "absent" if row["observed"] == ["absent"] else row["problems"][0]
         return status, f'{row["suite"]}/{row["case"]}: {problem}'
@@ -46,6 +53,37 @@ def referral_gap(case, events):
     if case["candidate_status"] != "eligible":
         return case["candidate_status"], case["reason"]
     return None
+
+
+def validate_tail(events, follow_up):
+    """Validate deliveries independently of the referral's completeness."""
+    originals = {event["id"]: event for event in events}
+    aliases = {}
+    for event in events:
+        canonical(event, aliases)
+    tail = []
+    for event in unique_events(follow_up):
+        if event["id"] in originals:
+            # Use the exporter's exact redelivery rule across the file boundary.
+            list(unique_events([originals[event["id"]], event]))
+            continue
+        label(event, "issue")
+        kind = route.text(event, "kind")
+        if kind not in ("adjudication", "landed") or event.get("revision") is not None:
+            label(event, "revision")
+        if kind == "adjudication" and event.get("decisions") is not None:
+            for item in route.entries(canonical(event, aliases), "decisions"):
+                if item.get("reason") is not None:
+                    route.text(item, "reason")
+                proof = item.get("evidence")
+                if proof is not None:
+                    if not isinstance(proof, dict):
+                        raise ValueError("expected evidence object")
+                    for field in ("command", "observed"):
+                        if proof.get(field) is not None:
+                            route.text(proof, field)
+        tail.append(event)
+    return tail
 
 
 def match_items(decision, findings):
@@ -74,8 +112,6 @@ def match_items(decision, findings):
         elif item["decision"] == "fixed" and item.get("passed") is None:
             row["missing"] = "passed"
         else:
-            route.text(item, "reason")
-            route.proof(item, required=True)
             row["source"] = dict(event=decision["id"], reported_as=item["reported_as"],
                                  decision=item["decision"])
         if "missing" in row:
@@ -94,6 +130,7 @@ def reconcile(events, metadata, inventory, receipts, *, follow_up=(), candidate,
         raise ValueError("expected trusted actor lists")
     eligible, humans = list(eligible), list(humans)
     events = list(unique_events(events))
+    tail = validate_tail(events, follow_up)
     case = check(events, metadata, inventory, receipts, candidate=candidate,
                  decision_id=decision_id, eligible=eligible, humans=humans, policy=policy)
     findings = {key: dict(status="pending", reports=[]) for key in case["outstanding_ids"]}
@@ -115,14 +152,12 @@ def reconcile(events, metadata, inventory, receipts, *, follow_up=(), candidate,
 
     # A changed head or an extra round invalidates even an earlier clearance.
     # Identical redeliveries do not create another adjudication.
-    tail = list(unique_events(follow_up))
     if any(e["issue"] != case["issue"] or e.get("case", case["case"]) != case["case"]
            for e in tail):
         return stop("refused", "different issue or case")
     if any(e["minute"] < events[-1]["minute"] for e in tail):
         return stop("stale", "follow-up predates referral")
-    combined = list(unique_events(events + tail))
-    tail = combined[len(events):]
+    combined = events + tail
     if any(e["kind"] in ("revised", "review") for e in tail):
         return stop("stale", "revision or review changed after referral")
     if any(e["kind"] not in ("adjudication", "passed", "failed") for e in tail):
@@ -152,8 +187,8 @@ def reconcile(events, metadata, inventory, receipts, *, follow_up=(), candidate,
     if decision.get("decisions") is None:
         return stop("missing", "adjudication.decisions")
 
-    canonical = next(e for e in state.history(combined, case["issue"]) if e["id"] == decision_id)
-    gap = match_items(canonical, findings)
+    by_id = {e["id"]: e for e in state.history(combined, case["issue"])}
+    gap = match_items(by_id[decision_id], findings)
     if gap:
         return stop(*gap)
 

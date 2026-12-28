@@ -99,7 +99,9 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.report(self.decision, dict(self.decision, disposition="reject"))
         self.options["decision_id"] = self.policy["disposition"] = "r5"
-        self.held("refused", "decision ID already used", dict(self.decision, id="r5"))
+        self.held("refused", "decision ID already used")
+        with self.assertRaises(ValueError):
+            self.report(dict(self.decision, id="r5"))
 
     def test_repeated_alias_cannot_substitute_for_second_finding(self):
         self.decision["decisions"][1]["id"] = "empty"
@@ -107,6 +109,20 @@ class ReconciliationTests(unittest.TestCase):
             self.report(self.decision)
         self.decision["decisions"][1]["id"] = "new"
         self.held("refused", "unexpected finding", self.decision)
+
+    def test_invalid_deliveries_take_precedence_over_a_missing_receipt(self):
+        self.receipts.clear()
+        missing_id = self.decision.copy()
+        del missing_id["id"]
+        for tail in ((self.decision, dict(self.decision, disposition="reject")),
+                     (self.decision, dict(self.decision, id="earlier", minute=6)),
+                     (dict(self.decision, id="r5"),), (missing_id,)):
+            with self.subTest(tail=tail), self.assertRaises(ValueError):
+                self.report(*tail)
+        self.held("missing", "missing_current_receipt", self.decision, self.decision)
+        self.decision["decisions"][0]["evidence"]["command"] = " "
+        with self.assertRaises(ValueError):
+            self.report(self.decision)
 
     def test_recheck_owner_and_trust_before_assigning_evidence(self):
         self.history[1]["reviewer"] = self.metadata["reviewers"][0]["reviewer"] = "first"
@@ -168,7 +184,9 @@ class ReconciliationTests(unittest.TestCase):
             report["results"]["rollback"] = "failed"
             path.write_text(json.dumps(report))
             self.receipts = [receipt(DATA / "inventory.json", [path])]
-            self.held("refused", "grid:layout/rollback: conflicting_outcomes", self.decision)
+            self.held("refused", "grid:layout/rollback: failed", self.decision)
+            self.history[-1]["test_refs"].pop()
+            self.held("refused", "grid:layout/rollback: uncited, failed", self.decision)
 
     def test_moved_pin_stale_fifth_and_later_revision(self):
         changed = dict(id="edit2", kind="revised", issue="grid", minute=8,
@@ -207,9 +225,9 @@ class ReconciliationTests(unittest.TestCase):
                     DATA.parents[1] / "disposition_state" / "policy.json", "--follow-up", home / "tail"]
             (home / "receipt").write_text(json.dumps(self.receipts[0]))
 
-            def run(code, *, follow_up=True):
+            def run(code, *, follow_up=True, extra=()):
                 (home / "metadata").write_text(json.dumps(self.metadata))
-                (home / "tail").write_text(json.dumps(self.decision))
+                (home / "tail").write_text("\n".join(map(json.dumps, [self.decision, *extra])))
                 result = subprocess.run(args if follow_up else args[:-2],
                                         cwd=DATA.parents[2], timeout=10, text=True,
                                         capture_output=True, env=dict(HOME=temp, PATH=os.defpath,
@@ -231,6 +249,7 @@ class ReconciliationTests(unittest.TestCase):
             self.decision, = read_history(DATA / "clear.jsonl")
             self.metadata["head"] = "changed"
             run(1)
+            run(2, extra=[dict(self.decision, disposition="reject")])
             for denial in ({"authorized": False}, {"authenticated": None},
                            {"access_boundary": dict(source="public-synthetic",
                                                     target="public-synthetic", redacted=False)}):

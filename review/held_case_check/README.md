@@ -140,11 +140,11 @@ material. Only the existing held handoff can validate the whole disposition.
   and an accepted repair plan gives `repair`. In both cases the individual
   actions are visible and upheld findings remain outstanding.
 * Exit 2 gives no report for unreadable, malformed, conflicting or
-  inaccessible inputs. For example, the router rejects a blank reason as
-  malformed, while an absent or null reason identifies missing evidence.
-  The same access boundary applies recursively to
-  the follow-up, even when the referral is incomplete. Keep IDs and
-  results inside that boundary. On incomplete exports the list of known
+  inaccessible inputs. Blank reasons, commands and observations are
+  malformed. Absent or null values in those fields identify missing
+  evidence. The checker validates event IDs, delivery order within each
+  file and recursive access restrictions even on incomplete referrals.
+  Keep IDs and results inside that boundary. On incomplete exports the list of known
   findings may itself be incomplete.
 
 The tests replay alternative snapshots of the case. Never combine partial
