@@ -256,6 +256,77 @@ process stayed attached after sampling. It reads no files, starts no probes,
 restarts nothing and grants no permissions. Keep the mapping private.
 The fixture simulates capabilities and delivery without an installed reader.
 
+## Did the same reader serve the first action?
+
+Run the offline comparison from the repository root in the isolated shell
+above. The test launches disposable Python scripts with private temporary
+homes. Each advertises 0.2.0 and supports the same command. The test hashes
+the script bytes at launch and uses synthetic selection and approval records.
+
+```sh
+python3 -m unittest -v integrations.exograph.runtime_status.test_continuity
+```
+
+| First action | Process | Image | Served revision | Continuity |
+| --- | --- | --- | --- | --- |
+| Same pipe and reader | same | same | same | confirmed |
+| Reconnected to an identical build in a new process | changed | same | same | broken |
+| Reconnected to a different build | changed | changed | same | broken |
+| Reader returned an older revision | same | same | changed | broken |
+| No action observation | unknown | unknown | unknown | unknown |
+
+### Use the two observations
+
+After confirmed delivery, retain the original `capture` receipt and the
+private inputs to `compare_readers`. At first use, observe the **serving
+connection** as part of that action. For each sample, bind the actual
+assignment ID, selected report, attached `Reader` and fresh `Inventory`
+at collection time. The [local adapter](continuity.py) takes one pair.
+
+```python
+from integrations.exograph.runtime_status.continuity import Observation, compare_use
+
+before = Observation(job_id, assignment, reader, launch_id, connection_id,
+                     approval_inventory, served_revisions)
+action = Observation(action_job_id, action_assignment, action_reader,
+                     action_launch_id, action_connection_id, action_inventory,
+                     action_revisions)
+result = compare_use(before, action, receipt=receipt, now=now, max_age=60)
+```
+
+* Confirm access before each collection and again at comparison. On denied
+  or unknown access, withhold private observations and pass `None` for the
+  sample. An unconfirmed assignment or inventory permission suppresses
+  comparison. Keep all inputs private and share only the fixed states.
+* Use a unique assignment ID, the full worker/session `Target` and the
+  required command. Keep the original selection and approval manifest
+  pinned. A change of assignment, target or command ends the comparison.
+  Give each process incarnation and connection its own non-reusable ID.
+  A PID, version or path alone is insufficient. On restart or reconnect,
+  collect fresh reader evidence and establish a new baseline, even if the
+  executable matches. Continue to rotate attempts on session changes.
+* Use the same whole-second observation time for the reader and authoritative
+  support inventory in each sample. Both samples must be fresh, strictly
+  ordered and no earlier than delivery. A tie cannot establish order.
+  Supply the actual served `(handoff_id, support_revision)` pairs as a tuple,
+  one per approved reference. Never infer them from the latest support
+  inventory or copy the first observation into the second. Pass `None`
+  for missing observations, including when the workflow cannot expose them.
+
+`changes` compares process, connection, selected build, attached image,
+served revision set and approvals independently. Each sample also shows
+the earlier report's checks. `data` checks authoritative support and
+`served` compares the reader's revisions with the approved pins.
+`confirmed` requires every check to pass at both ends. A known change,
+staleness or explicit failure gives `broken` even if another check is
+unknown. With only incomplete evidence the result is `unknown`. When
+samples cannot be joined, inspect `reason` instead of individual checks.
+
+This diagnostic trusts the launcher's attribution, timing and coverage.
+It cannot detect a switch away and back between samples, prove what
+happened after first use or authenticate a replayed observation. It makes
+no calls, restarts no process and changes no worker state or permissions.
+
 ## Rolling upgrade checklist
 
 - [ ] Privately record the prior release, routing, scope IDs within the
