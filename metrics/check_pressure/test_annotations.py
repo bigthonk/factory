@@ -7,7 +7,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from metrics.check_pressure.annotations import report
+from metrics.check_pressure.annotations import report, unique_fields
 
 
 SAMPLE = Path(__file__).parent / "fixtures" / "annotations.json"
@@ -15,7 +15,7 @@ SAMPLE = Path(__file__).parent / "fixtures" / "annotations.json"
 
 class AnnotationTests(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        self.data = json.loads(SAMPLE.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
         self.rows = self.data["checks"]
         self.jobs = {row["job_id"]: row for row in self.rows}
 
@@ -151,6 +151,9 @@ class AnnotationTests(unittest.TestCase):
         self.assertIn("missing completion time", [g["reason"] for g in result["gaps"]])
 
     def test_reject_conflicting_deliveries_run_identity_attempt_and_scope(self):
+        expected = report(self.data)
+        self.rows.append(dict(self.jobs[21], repository=self.data["repository"]))
+        self.assertEqual(report(self.data), expected)
         for change in [dict(run_id=100), dict(job_id=22, run_attempt=2, pr=1),
                        dict(job_id=22), dict(repository="other/widget")]:
             with self.subTest(change=change), self.assertRaises(ValueError):

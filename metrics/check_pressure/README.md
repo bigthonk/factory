@@ -417,6 +417,8 @@ Never broaden access to complete the report.
 - Save `checkRun.name` including matrix and shard, `conclusion`, and
   `completedAt` with timezone at whole-second precision. Combine pages of
   failed jobs' `annotations` into `nodes` with the original `totalCount`.
+  Drop per-page `pageInfo` after a complete join. Either pagination flag
+  left true signals that the combined connection is still incomplete.
   Include only producing jobs in the selected comparison, all attempts and
   outcomes including passes. Set `complete` true only for a complete inventory.
   Mark partial reads, access errors and uncertain joins incomplete.
@@ -431,7 +433,8 @@ Never broaden access to complete the report.
 ### Interpret the ranking
 
 `observed_matches` groups exact path, start position and normalized failure
-(trimmed at the ends). A missing column differs from a known one. Only
+(trimmed at the ends). Preserve path whitespace exactly, since it can be
+part of a filename. A missing column differs from a known one. Only
 `FAILURE` annotations of `FAILURE` checks qualify. Each group counts each
 current PR head once, even across jobs. Within a run the highest attempt
 for each exact job name replaces earlier attempts, including on a partial

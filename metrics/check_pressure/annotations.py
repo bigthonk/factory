@@ -32,6 +32,7 @@ def index_checks(rows, repository):
     for row in rows:
         if row.get("repository", repository) != repository:
             raise ValueError
+        row = dict(row, repository=repository)
         job, run, attempt = (number(row[k]) for k in ("job_id", "run_id", "run_attempt"))
         identity = number(row["pr"]), row.get("head_sha")
         if runs.setdefault(run, identity) != identity:
