@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from experiments.direct_replay.__main__ import ACCESS, APPROVAL, SAMPLES
+from experiments.direct_replay.__main__ import ACCESS, APPROVAL, LostReply, SAMPLES
 from experiments.direct_replay.adapter import Survey, execute, initialize, recover, resolve
 from experiments.proposal_intake.gap_demo import SOUTH
 
@@ -95,6 +95,16 @@ class RecoveryTests(unittest.TestCase):
     def test_kill_after_report(self):
         self.interrupt("after_report", "both-pass")
         self.assertEqual(self.check_restart(), self.unresolved)
+
+    def test_lost_reply_stays_unresolved(self):
+        survey = LostReply(SAMPLES.copy())
+        report = execute(self.path, SOUTH, instrument=survey, approval=APPROVAL,
+                         current=ACCESS, now=10)
+        self.assertEqual(report, {"status": "incomplete"})
+        self.assertEqual(survey.starts, 1)
+        saved = self.path.read_bytes()
+        self.assertEqual(self.check_restart(), self.unresolved)
+        self.assertEqual(self.path.read_bytes(), saved)
 
     def test_kill_after_persist(self):
         self.interrupt("after_persist")

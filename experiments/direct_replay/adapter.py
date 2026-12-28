@@ -212,7 +212,10 @@ def _replay(path, text, approval, current, now, *, operation, instrument=None,
 
 
 def execute(path, text, *, instrument, approval=None, current=None, now=None, checkpoint=None):
-    """Run once. An optional trusted test hook receives each first-run boundary."""
+    """Run once or return the saved report after a fresh access check.
+
+    An optional trusted test hook receives each first-run boundary.
+    """
     return _replay(path, text, approval, current, now, operation="execute",
                    instrument=instrument, checkpoint=checkpoint)
 
