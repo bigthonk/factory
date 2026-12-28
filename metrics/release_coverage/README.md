@@ -7,6 +7,8 @@ questions. Read `withdrawn` alongside them before relying on a build.
 For a feature that needs several changes together, use the
 [capability report](#verify-a-capability-across-releases).
 For an interrupted worker write, see [append recovery](#verify-append-recovery).
+For required jobs on a retained executable, see
+[candidate checks](#reconcile-a-release-candidate).
 
 ## Reproduce the example
 
@@ -23,6 +25,7 @@ default path, run
   python3 -m metrics.release_coverage.demo
   python3 -m metrics.release_coverage.capability_demo
   python3 -m metrics.release_coverage.recovery_demo
+  python3 -m metrics.release_coverage.candidate_demo
 )
 ```
 
@@ -270,6 +273,97 @@ Use trusted local binaries and private temporary storage under the preflight
 assumptions. Check authority before collection and again before use. Keep
 reports private. Nothing installs a client, verifies hosted connectivity,
 authorizes a retry or tests concurrent writers or real network loss.
+
+## Reconcile a release candidate
+
+Run `python3 -m metrics.release_coverage.candidate_demo` from the root in the
+temporary home above. The [synthetic replay](candidate_demo.py) uses the
+rapid-merge checkpoint, job inventories and two builds labeled 1.0. It
+simulates launch evidence. The [tests](test_candidate.py) also exercise
+pinned synthetic probes on Linux with procfs and executable sealed memory.
+
+| Evidence for search | linux-x86_64 | linux-arm64 |
+| --- | --- | --- |
+| Job 15 passed on bravo, candidate is alpha | wrong_artifact (digest) | wrong_artifact (platform) |
+| Job 15 passed on alpha | verified | wrong_artifact (platform) |
+| Remove rerun 15, keep green successor 14 | missing_check (cancelled job 13) | missing_check (cancelled job 13) |
+
+### Use at handoff
+
+1. Independently select one retained manifest in the releases format above.
+   Use executable SHA-256 digests throughout. Keep the approved manifest
+   immutable and bind the build revision to the selected default-branch
+   landing (40 lowercase hex digits). Supply `[]` if the manifest is missing.
+   Provide the same authorized checkpoint, selection and workflow list as
+   for the [cancellation report](../check_pressure/cancelled.py). Bind all
+   requirements before seeing outcomes. Include the exact post-landing
+   validation. Keep one repository, project and access boundary per call.
+2. Prepare a trusted local spec like the one below. Declare 1–32 distinct
+   capability/platform pairs. Each references one selection issue and pull
+   and one expected [probe output](../../examples/verified_binary/README.md).
+   Every required job for that issue must exercise this case on this target.
+   Use separate selections for different requirement sets. Use the same
+   exact lowercase `os-architecture` for manifest platform and artifact target.
+   The existing probe receipt supplies the OS (currently only `linux`).
+3. For each physical job, use `candidate.run_id` below when preparing the
+   test owner's independent `TestPlan` for the existing pinned runner.
+   Bind the trusted workflow ID, run ID, attempt number and job ID. Retain
+   the entire frozen attempt from `observe`, including plan and launch.
+   Omit unavailable attempts. Never relabel a prior observation. Only one
+   attempt per generated ID is allowed. Pass these objects to the
+   [report](candidate.py) in memory after the jobs finish.
+
+```python
+from examples.verified_binary import TestPlan
+from metrics.release_coverage import candidate
+
+spec = dict(project="sample", repository="example/site", tag="v1.0", revision="b"*40,
+            claims=[dict(issue=3, pull=32, capability="search",
+                         platform="linux-x86_64", output="found")])
+claim = spec["claims"][0]
+key = candidate.run_id(spec, claim, 7, 102, 2, 15)
+plan = TestPlan(key, independently_expected_artifact, claim["output"])
+
+# At review, with the retained inputs from that workflow
+rows = candidate.report(spec, releases, checkpoint, selection, workflows,
+                        attempts, access="public-synthetic")
+```
+
+**Equivalence rule.** A separately produced executable qualifies only with
+the same full source revision, exact target and byte-for-byte identity
+under SHA-256. Require both the independently measured `observed_sha256`
+of the selected executable and the pinned launch digest to equal the
+manifest digest. A matching tag, version or source alone gives no credit.
+There is no exception for backports, descendants or different bytes.
+
+Read each row's `reasons` and its `checks` in required order. The summary
+uses the first applicable status below. A green job still needs an exact
+receipt. The receipt must fall between landing and job completion.
+
+| Status | Interpretation |
+| --- | --- |
+| wrong_artifact | Contradictory build, target, digest, revision or launch claim |
+| failed | Withdrawal, required job failure or matching failed probe, identified separately |
+| unresolved_provenance | Missing manifest, measurement, validation, landing or usable attempt |
+| missing_check | Unknown policy or outstanding job, including cancellation and inventory gaps |
+| verified | Available matching asset, validated landing and all required jobs and probes passed |
+
+Job failure describes CI only. Only `probe_failed` establishes a negative
+probe on the manifest build. Inspect `required_index` (zero-based),
+`evidence` and `gaps` alongside the cancellation report. Job IDs and
+attempt numbers describe the latest observation. An earlier failure can
+remain outstanding through a cancellation. Duplicate attempts, conflicting
+scope and denied access stop the report.
+
+Use authorized public synthetic evidence only. Recheck access and revocation
+before use. Keep inputs, temporary storage and results within the original
+boundary. The access label grants no rights. The caller authenticates
+producers, retained inputs, job bindings, clock accuracy, independence of
+measurements and inventory completeness. A deterministic run ID cannot
+prove who ran the test or prevent a consistently rewritten attempt. The
+join regenerates receipts in temporary storage. It never launches a probe,
+rebuilds or publishes a release, checks installed clients or authorizes
+acceptance. These bindings are local to this report.
 
 ## Read the evidence
 
