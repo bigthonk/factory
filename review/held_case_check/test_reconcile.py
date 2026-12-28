@@ -191,9 +191,11 @@ class ReconciliationTests(unittest.TestCase):
         self.history[-1]["findings"][0]["severity_disputed"] = True
         disputed = self.report(self.decision)
         self.assertEqual(disputed["outstanding_ids"], ["zero"])
-        self.assertEqual(disputed["status"], "partial")
-        self.assertEqual(disputed["reason"], "zero.decision")
+        self.assertEqual(disputed["status"], "missing")
+        self.assertEqual(disputed["reason"], "zero: disputed_rating")
         self.assertIsNone(disputed["disposition"])
+        self.decision["decisions"] = read_history(DATA / "clear.jsonl")[0]["decisions"][:1]
+        self.assertEqual(self.report(self.decision), disputed)
 
     def test_cli_redaction_and_access_even_before_referral_is_complete(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -205,10 +207,11 @@ class ReconciliationTests(unittest.TestCase):
                     DATA.parents[1] / "disposition_state" / "policy.json", "--follow-up", home / "tail"]
             (home / "receipt").write_text(json.dumps(self.receipts[0]))
 
-            def run(code):
+            def run(code, *, follow_up=True):
                 (home / "metadata").write_text(json.dumps(self.metadata))
                 (home / "tail").write_text(json.dumps(self.decision))
-                result = subprocess.run(args, cwd=DATA.parents[2], timeout=10, text=True,
+                result = subprocess.run(args if follow_up else args[:-2],
+                                        cwd=DATA.parents[2], timeout=10, text=True,
                                         capture_output=True, env=dict(HOME=temp, PATH=os.defpath,
                                                                      PYTHONNOUSERSITE="1",
                                                                      PYTHONDONTWRITEBYTECODE="1"))
@@ -219,6 +222,7 @@ class ReconciliationTests(unittest.TestCase):
                     self.assertNotIn(text, result.stdout + result.stderr)
                 return result.stdout
 
+            self.assertEqual(json.loads(run(1, follow_up=False)), self.report())
             self.assertEqual(json.loads(run(0)), self.report(self.decision))
             self.decision["decisions"][0]["reason"] = None
             self.assertEqual(json.loads(run(1))["reason"], "empty.reason")

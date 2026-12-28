@@ -21,9 +21,14 @@ def referral_gap(case, events):
     if evidence["status"] != "matched":
         if evidence["problems"]:
             reason = evidence["problems"][0]
-            if "stale" in reason:
+            # Indexed receipt and citation diagnostics have a prefix. A suite
+            # name containing "missing" or "stale" is not a problem code.
+            code = reason.partition(": ")[2] or reason
+            if code in ("stale_inventory", "stale_verdict", "stale_receipt", "stale_reference"):
                 return "stale", reason
-            return ("missing" if "missing" in reason else "refused", reason)
+            if code in ("missing_verdict", "missing_references", "missing_current_receipt"):
+                return "missing", reason
+            return "refused", reason
         row = next(row for row in evidence["cases"] if row["problems"])
         status = "missing" if not row["cited"] or row["observed"] in ([], ["absent"]) else "refused"
         problem = "absent" if row["observed"] == ["absent"] else row["problems"][0]
@@ -31,7 +36,10 @@ def referral_gap(case, events):
     if case["problems"]:
         return "missing", case["problems"][0]
     for key, row in case["findings"].items():
-        if row["category"] == "held":
+        # Only an open blocker or should-fix can receive a held decision.
+        disputed = (row["reason"] == "disputed_rating"
+                    and key not in case["disposition"]["unresolved"])
+        if row["category"] == "held" or disputed:
             return "missing", f'{key}: {row["reason"]}'
     if case["candidate_status"] == "unchecked":
         return "refused", case["disposition"].get("reason") or "invalid referral"

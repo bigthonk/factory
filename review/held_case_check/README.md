@@ -150,8 +150,9 @@ material. Only the existing held handoff can validate the whole disposition.
 The tests replay alternative snapshots of the case. Never combine partial
 decisions into one clearance. Identical deliveries count once, conflicting
 uses of an event ID are invalid and multiple dispositions are refused.
-A disputed advisory item stays pending when the held format cannot cover
-it. Recheck the underlying rating with the responsible reviewer.
+For a disputed advisory item the first gap is `disputed_rating`. The held
+format only accepts decisions on open blockers and should-fixes. Recheck
+the underlying rating with the responsible reviewer.
 
 Use one authenticated PR history per run. The policy binds the start event,
 issue, head, fifth review, disposition and adjudicator. If a follow-up also
