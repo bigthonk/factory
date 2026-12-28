@@ -140,8 +140,22 @@ class HistoryTests(unittest.TestCase):
             self.data["investigations"][0] = replace(item, current=replace(item.current, **changes))
             self.assertEqual(self.report(as_of=120), {"status": "withheld"})
 
+    def test_future_revision_content_is_outside_cutoff_but_scope_is_always_checked(self):
+        later = replace(self.notice, kind="unknown")
+        self.assertEqual(self.report(as_of=120, revisions=(later,)),
+                         self.report(as_of=120, revisions=()))
+        self.assertEqual(self.report(as_of=125, revisions=(later,)), {"status": "withheld"})
+        outside = replace(self.notice, result_ref="outside")
+        self.assertEqual(self.report(as_of=120, revisions=(outside,)), {"status": "withheld"})
+
     def test_output_contains_only_aggregates_and_window(self):
         text = json.dumps(self.report())
-        for value in (self.notice.revision_id, self.notice.result_ref, self.reversal.action_id,
-                      self.reversal.by, self.history.recipient, self.history.repository):
+        for value in (self.history.project, self.history.vault, self.history.recipient,
+                      self.history.repository):
             self.assertNotIn(value, text)
+        for notice in self.history.revisions:
+            for value in (notice.revision_id, notice.result_ref, notice.by):
+                self.assertNotIn(value, text)
+        for review in self.history.reviews:
+            for value in (review.action_id, review.by):
+                self.assertNotIn(value, text)

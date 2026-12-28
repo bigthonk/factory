@@ -41,6 +41,9 @@ decisions, times and measurements are simulated.
 
 Use the local [Python records](followup.py) with a trusted, frozen inventory.
 The replay is also a complete calling example.
+Steps 1–6 describe the original report. For [history](#does-the-accepted-choice-still-stand),
+use `snapshot_at` as the cutoff for eligibility, observation and acceptance.
+Keep `now` at the actual time of the access check.
 
 ```python
 from metrics.investigation_followup.followup import assess
@@ -112,8 +115,9 @@ zero requires an observed comparison. Read `status` as the availability of
 the change rate only. For example, a rejected action with complete evidence
 gives one rejection, zero gaps and no comparison.
 
-This describes differences after delivery. It cannot establish cause,
-savings, correctness outside the review, or retention after acceptance.
+The original report describes differences after delivery. It cannot
+establish cause, savings or correctness outside the review. For evidence
+about standing after acceptance, add the history below.
 The current release gate supports the registered retry investigation only.
 Use one result per task and one reviewed snapshot per result. The trusted
 caller must authenticate typed records, check continuing read permissions
@@ -145,7 +149,7 @@ from metrics.investigation_followup.replay import history_fixture
 
 for cutoff in (120, 130, 145):
     report = assess(**history_fixture(as_of=cutoff))
-    print(report.get("history", report))
+    print(report)
 ```
 
 1. Retain the **exact original inventory** from steps 1–6 above. Set
@@ -165,7 +169,10 @@ for cutoff in (120, 130, 145):
    with a globally unique revision ID, the exact original `result_ref` and
    author. Label copies `report_copy`. Copies have no effect. Exact repeats
    collapse. Conflicting revision IDs or simultaneous material revisions
-   of one result withhold the report.
+   of one result withhold the report. Every record must reference a result
+   in the authorized inventory, even beyond the cutoff. Only revisions
+   through the cutoff are checked for kind and ID conflicts, so a later
+   error in those fields cannot change an earlier view.
 3. For each accepted action, the latest material revision through the
    cutoff must be strictly later than acceptance. Without one the action
    has **missing follow-up**. With one it is **reopened** until a valid
