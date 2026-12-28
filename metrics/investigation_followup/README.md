@@ -13,6 +13,7 @@ calls or external services are needed.
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s metrics/investigation_followup -v
   python3 -m metrics.investigation_followup.replay
+  python3 -m metrics.investigation_followup.replay --history
 )
 ```
 
@@ -120,3 +121,67 @@ and revocations, verify provenance, capture the true first action and supply
 complete histories. The scorer cannot discover omitted tasks, hidden aliases
 or prior exposure. Keep inputs and even small aggregate cells inside the
 authorized audience. The replay exercises no live access controls or dispatch.
+
+## Does the accepted choice still stand?
+
+The `--history` example freezes three accepted choices at second 120.
+Two tasks used the same result. A withdrawal at 125 arrives twice. An
+independent reviewer reverses one of those choices at 145. A separate
+replication and review support the third task, which used another result.
+The original accepted count stays **3/3** and the change rate stays **1/3**.
+
+| Through second | Still supported | Reopened | Reversed | Missing follow-up | Review coverage | Reversals among resolved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 120 | 0 | 0 | 0 | 3 | 0/3 | Unknown |
+| 130 | 1 | 2 | 0 | 0 | 1/3 | 0/1 |
+| 145 | 1 | 1 | 1 | 0 | 2/3 | 1/2 |
+
+Use the same scorer with the optional local [History records](followup.py).
+The [example](replay.py) reads the same simulated history at each cutoff.
+
+```python
+from metrics.investigation_followup.followup import assess
+from metrics.investigation_followup.replay import history_fixture
+
+for cutoff in (120, 130, 145):
+    report = assess(**history_fixture(as_of=cutoff))
+    print(report.get("history", report))
+```
+
+1. Retain the **exact original inventory** from steps 1–6 above. Set
+   `History.snapshot_at` to that report's time. Keep later records in
+   `History` only. Refresh each investigation's `current` access and pass
+   the actual check time as `now`, even for an older view. Independently
+   verify permission to read and join the **entire** export, including
+   revisions and reviews, for the same project, recipient, repository and
+   vault. Supply that scope and check time as `History.readable_at` only
+   on success. A stale check, unknown result ref or failed release withholds
+   the whole report. A withdrawal of evidence can be studied only while
+   access remains authorized. Never backdate grants to replay a snapshot.
+2. Choose an inclusive `as_of` between `snapshot_at` and `now`. Use integer
+   seconds on the original clock. In both history tuples, `recorded_at` is
+   when the record first became known. Preserve it on redelivery. Supply a
+   `Revision` for each `replication`, `withdrawal` or substantive `correction`,
+   with a globally unique revision ID, the exact original `result_ref` and
+   author. Label copies `report_copy`. Copies have no effect. Exact repeats
+   collapse. Conflicting revision IDs or simultaneous material revisions
+   of one result withhold the report.
+3. For each accepted action, the latest material revision through the
+   cutoff must be strictly later than acceptance. Without one the action
+   has **missing follow-up**. With one it is **reopened** until a valid
+   `Reassessment` explicitly says `supported` or `reversed`. Bind that
+   review to the exact result ref, revision ID and original action ID.
+   Require a strictly later record through the cutoff, `independent=True`
+   and a reviewer distinct from the worker, all original writers, the
+   revision author and the original accepting reviewer. Conflicting valid
+   verdicts leave the action reopened. A newer material revision requires
+   fresh review. Replay earlier cutoffs to see superseded verdicts.
+
+The four counts partition **all** accepted actions, including warranted
+abstentions and choices without a baseline. `review_coverage` counts
+supported plus reversed over accepted. `reversal_rate` uses only those
+resolved actions. No resolutions give a null rate and `history.status`
+of `missing_data`. A measured zero applies only to the reviewed subset.
+This reports standing at the cutoff. It cannot authenticate the export,
+detect missing notices or backdating, establish causality, or show that a
+reversal led to a rollback. Keep all records and aggregates restricted.
