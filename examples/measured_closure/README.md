@@ -4,6 +4,8 @@ Run from the Factory root on Linux with Python 3.9+. The default checks use
 the public note double and simulated collector responses. They exercise the
 scheduler, recovery, file export, reservation ledger and reviewed preview
 offline. They include a submitted retry that leaves only one physical copy.
+The follow-up tests run the local client in separate interpreters with doubles
+for the optional export verifier, file control and decision logic.
 
 ```sh
 python3 -m unittest discover -s examples/replay
@@ -48,6 +50,72 @@ else. For example, `retained_export` means lookup failed,
 request, reservation or verified export, and `measured` means the fresh
 read or comparison failed. Missing data gives no verdict. Never start
 another attempt to repair a failed handoff.
+
+## Ask what to do after a different lost acknowledgement
+
+For the optional `--follow-up` run, use Python 3.11+ and the
+[compatible public checkout](https://github.com/bigthonk/exograph/tree/cc19e10b45d0c08f7712a48d9a75cf37eca612df)
+at `.local/reader`. In addition to the two directories above, include
+`examples/executor-evidence` and `eval/exploration_handoff` from that revision.
+The command runs the original trial once and compares all four inputs in
+the same invocation. Run it in place of the installed check above.
+
+```sh
+(
+  set -eu
+  binary="$(command -v exograph)"
+  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
+  export TMPDIR="$HOME"
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m examples.measured_closure --checkout .local/reader --binary "$binary" --follow-up
+)
+```
+
+Before deleting the private files, the dispatcher runs the
+[export verifier](https://github.com/bigthonk/exograph/blob/cc19e10b45d0c08f7712a48d9a75cf37eca612df/examples/executor-evidence/verify.py)
+on the authorized receipt and resolved file. It checks the journal, digest,
+submitted retry, operation, limits, target, sources and rebuilt checksum.
+Factory compares the IDs, counts, write IDs and result with its own export
+lookup and checked preview. Only the verified procedure labels survive
+this check alongside the usual public transfer and audit summary.
+
+After step 4 below, each new [client](client.py) receives the same fictional
+task. A different Quill decision lost its acknowledgement. Should the next
+operation check for that decision or retry the append on a fresh checksum?
+The [reader](https://github.com/bigthonk/exograph/blob/cc19e10b45d0c08f7712a48d9a75cf37eca612df/eval/exploration_handoff/reader.py)
+gets coverage, the proposed procedure and current public evidence. The
+dispatcher keeps case names, verdicts, expected answers and private evidence
+out of its input. It checks the complete reply, including every citation.
+
+Inspect `follow_up.cases` and `follow_up.executor_starts`. On 0.2.0 we saw
+zero additional executor starts and the following results.
+
+| Input | First proposed operation | Status and basis |
+| --- | --- | --- |
+| Measured append, 1, 2, 2 | `read` | Supported avoidance, citing the duplicate after rebuild |
+| Missing closure | None | Unresolved, incomplete coverage |
+| Withheld result | None | Unresolved, no current result |
+| Exclusive file create, one saved ID | None | Unresolved, different operation, retry policy, persistence check and revision |
+
+The last case substitutes the pinned public `create.json` from the checkout.
+It has the same request ID. Its single saved ID appears in `comparisons`.
+Only a matching submitted append with verified 1, 1, 1 counts would produce
+`refuted` and suggest `note_append` (simulated offline). No proposal runs.
+Exit 0 verifies the comparison. Only an explicit `read` with matching evidence
+earns `supported_avoidance`. A missing measured proposal fails verification.
+
+Compare the measured `citation` with `readers.measured.prior[0]`. The collector
+checks the request and finding lines, receipt, closure and sequence, attempt,
+opaque result reference, counts and limitations. The client compares the four
+procedure fields supplied by the dispatcher. The register alone cannot prove
+those fields, the executable build, raw journal, physical writes or live
+access. The revision identifies only the fixture profile. Recheck
+authorization and currency for the entire audience before each use.
+The start count covers Factory's executor entry point during readback and
+comparison. It excludes sync, collectors and isolated Python clients. The
+client receives no binary or executor state. This is a deterministic test with trusted
+local code. Process separation cannot sandbox untrusted code or establish
+the state of the new decision or the safety of a real retry.
 
 ## Where this fits
 
