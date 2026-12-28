@@ -24,6 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--compare", action="store_true", help="match wait and start decisions")
+    mode.add_argument("--fallback", action="store_true", help="compare observed eligible build offers")
     mode.add_argument("--marginal", action="store_true",
                       help="compare single capacity changes on an outstanding snapshot")
     parser.add_argument("export", type=Path, nargs="?")
@@ -36,6 +37,8 @@ def main():
             data = contention_fixture()
         else:
             sample = "cohorts.json" if args.compare else "sample.json"
+            if args.fallback:
+                sample = "fallback.json"
             source = args.export or Path(__file__).with_name(sample)
             data = strict_json(source.read_text(encoding="utf-8"))
     except OSError:
@@ -47,10 +50,20 @@ def main():
     try:
         if args.marginal:
             result = _marginal(data, parser)
+        elif args.fallback:
+            from review.disposition_state.state import AccessDenied
+            from .fallback import fallback
+
+            try:
+                result = fallback(data)
+            except AccessDenied:
+                parser.error("access unavailable")
         else:
             result = compare(data) if args.compare else report(data)
     except ReceiptConflict:
         parser.error("conflicting job receipts in review capacity export")
+    except RecursionError:
+        parser.error("review capacity export nested too deeply")
     except ValueError:
         parser.error("invalid fields or timing in review capacity export")
     print(json.dumps(result, indent=2, sort_keys=True))
