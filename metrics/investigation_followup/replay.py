@@ -1,9 +1,11 @@
 """Synthetic retry investigation and later file-handling choices."""
+import argparse
+from dataclasses import replace
 import hashlib
 import json
 
 from examples.proposal_roundtrip.roundtrip import EXECUTOR_ID
-from experiments.proposal_intake.__main__ import OFFER, POLICY, PREMISE, SOURCES
+from experiments.proposal_intake.__main__ import POLICY, PREMISE, SOURCES
 from experiments.proposal_intake.intake import check
 from experiments.proposal_intake.release import Access, Approval, Result
 from experiments.repeat_guard.guard import Proposal, Trial
@@ -16,25 +18,37 @@ from metrics.decision_gain.workflow import task_input_digest
 from providers.contract import Budget, Request
 from workers.assignment_evidence import Review, serialize
 
-from .followup import Acceptance, Baseline, Delivery, Investigation, Observation, Task, assess
+from .followup import (Acceptance, Baseline, Delivery, History, Investigation, Observation,
+                       Reassessment, Revision, Task, assess)
 
 
-def fixture():
+SHARED = (
+    ("changed", "read-first", "retry", 108, True),
+    ("ignored", "read-first", "read-first", 108, True),
+)
+
+
+def _trial(number, now, cases):
     # The measurement and actors are simulated. Exercise real intake, release,
     # assignment preparation and receipt comparison without launching a worker.
-    candidate = check(OFFER, policy=POLICY, premise=PREMISE, current=SOURCES).candidate
-    proposal = Proposal("Quill", candidate.envelope, "duplicate-after-retry", "model-1",
+    premise = PREMISE
+    if number != 1:
+        offer = json.loads(premise.proposal)
+        offer["request"]["id"] = f"trial-{number}"
+        premise = replace(premise, proposal=json.dumps(offer))
+    candidate = check(premise.proposal, policy=POLICY, premise=premise, current=SOURCES).candidate
+    proposal = Proposal("Quill", candidate.envelope, "duplicate-after-retry", f"model-{number}",
                         EXECUTOR_ID, {s.ref: s.revision for s in SOURCES})
-    ref = "record-1"
-    approval = Approval("grant-1", "reader", proposal, PREMISE, POLICY, ref, 150)
-    result = Result("grant-1", ref, SOURCES, Trial(proposal, "refuted"))
+    ref, grant = f"record-{number}", f"grant-{number}"
+    approval = Approval(grant, "reader", proposal, premise, POLICY, ref, 150)
+    result = Result(grant, ref, SOURCES, Trial(proposal, "refuted"))
 
     def access(tick):
-        return Access("grant-1", "reader", "Quill", POLICY, SOURCES, tick, 150)
+        return Access(grant, "reader", "Quill", POLICY, SOURCES, tick, 150)
 
     repo, vault, path = "sample/files", "demo", "retry.csv"
     claim = Claim("anchor", "exclusive-save-copies", "1")
-    where = Location(note=note_path(repo), vault=vault, checksum="snapshot-1")
+    where = Location(note=note_path(repo), vault=vault, checksum=f"snapshot-{number}")
     document = Document(where, f"- factory-v1 7 experiment r2 {path} copies 2",
                         False, None, False, ())
     review = Review(repo, vault, "r2", where.checksum, 7, path, 2, claim, 140)
@@ -42,15 +56,9 @@ def fixture():
     # using the delivery receipt wire format independently of the receiver.
     pin = json.dumps((review.revision, review.checksum)).encode("ascii")
     snapshot = hashlib.sha256(pin).hexdigest()
-    item = Investigation(approval, result, access(120), "writer", 80, snapshot)
+    item = Investigation(approval, result, access(now), "writer", 80, snapshot)
     tasks, plans, deliveries, observations, acceptances = [], [], [], [], []
-    for issue, prior, choice, acted_at, cited in (
-        ("changed", "read-first", "retry", 108, True),
-        ("ignored", "read-first", "read-first", 108, True),
-        ("early", "read-first", "retry", 103, True),
-        ("held", "retry", "abstain", 108, False),
-        ("unknown", None, "retry", 108, True),
-    ):
+    for issue, prior, choice, acted_at, cited in cases:
         attempt = issue + "-1"
         request = Request(attempt, issue, "default", "Choose a file retry policy.",
                           Budget(10, 10, 4096, 4096), (("case", issue),))
@@ -75,12 +83,44 @@ def fixture():
         acceptances.append(Acceptance(action_id, attempt, ref, "r2", choice, "judge",
                                       True, 115, True))
 
-    tasks.append(tasks[0])  # Repeated handoff of the same task.
-    deliveries.append(deliveries[0])
     return dict(project="Quill", recipient="reader", repository=repo, vault=vault,
-                now=120, max_age=20, investigations=[item], tasks=tasks, baselines=plans,
+                now=now, max_age=20, investigations=[item], tasks=tasks, baselines=plans,
                 deliveries=deliveries, observations=observations, acceptances=acceptances)
 
 
+def fixture():
+    data = _trial(1, 120, SHARED + (
+        ("early", "read-first", "retry", 103, True),
+        ("held", "retry", "abstain", 108, False),
+        ("unknown", None, "retry", 108, True),
+    ))
+    for name in ("tasks", "deliveries"):  # Repeated handoff of the same task.
+        data[name].append(data[name][0])
+    return data
+
+
+def history_fixture(as_of=145):
+    data = _trial(1, 145, SHARED)
+    other = _trial(2, 145, [("unaffected", "retry", "retry", 108, False)])
+    for name in ("investigations", "tasks", "baselines", "deliveries", "observations",
+                 "acceptances"):
+        data[name].extend(other[name])
+    notice = Revision("withdraw", "record-1", "withdrawal", "writer", 125)
+    check_other = Revision("repeat", "record-2", "replication", "replicator", 122)
+    support = Reassessment("repeat", "record-2", "unaffected-action",
+                           "checker", True, 124, "supported")
+    reversal = Reassessment("withdraw", "record-1", "changed-action",
+                            "checker", True, 145, "reversed")
+    data["history"] = History("Quill", "reader", "sample/files", "demo", 145, 120, as_of,
+                              (notice, notice, check_other), (support, reversal))
+    return data
+
+
 if __name__ == "__main__":
-    print(json.dumps(assess(**fixture()), indent=2, sort_keys=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--history", action="store_true", help="replay three follow-up cutoffs")
+    if parser.parse_args().history:
+        output = [assess(**history_fixture(tick)) for tick in (120, 130, 145)]
+    else:
+        output = assess(**fixture())
+    print(json.dumps(output, indent=2, sort_keys=True))

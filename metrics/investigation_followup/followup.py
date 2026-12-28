@@ -76,6 +76,40 @@ class Acceptance:
     accepted: bool
 
 
+@dataclass(frozen=True, repr=False)
+class Revision:
+    revision_id: str
+    result_ref: str
+    kind: str
+    by: str
+    recorded_at: int
+
+
+@dataclass(frozen=True, repr=False)
+class Reassessment:
+    revision_id: str
+    result_ref: str
+    action_id: str
+    by: str
+    independent: bool
+    recorded_at: int
+    verdict: str
+
+
+@dataclass(frozen=True, repr=False)
+class History:
+    """Trusted export authorized for this entire join at readable_at."""
+    project: str
+    recipient: str
+    repository: str
+    vault: str
+    readable_at: int
+    snapshot_at: int
+    as_of: int
+    revisions: tuple[Revision, ...] = ()
+    reviews: tuple[Reassessment, ...] = ()
+
+
 def _digest(value):
     return type(value) is str and re.fullmatch("[a-f0-9]{64}", value) is not None
 
@@ -85,7 +119,7 @@ def _released(item, access, now):
         "status": "released", "result_ref": item.approval.result_ref}
 
 
-def _inventory(items, project, recipient, now):
+def _inventory(items, project, recipient, now, snapshot_at):
     results = {}
     requests, approvals, snapshots = set(), set(), set()
     for item in items:
@@ -93,7 +127,7 @@ def _inventory(items, project, recipient, now):
         if (not isinstance(approval, Approval) or approval.recipient != recipient
                 or not _released(item, item.current, now)
                 or approval.proposal.project != project
-                or not is_count(item.completed_at) or item.completed_at > now
+                or not is_count(item.completed_at) or item.completed_at > snapshot_at
                 or not _digest(item.snapshot) or not is_safe_label(item.writer)):
             return None
         request = parse(approval.proposal.candidate).identity
@@ -181,13 +215,96 @@ def _fraction(n, d):
     return {"count": n, "denominator": d, "rate": n / d if d else None}
 
 
+def _history_report(history, results, accepted, authors):
+    """Index by released result, then decide separately for each accepted action."""
+    revisions, latest = {}, {}
+    ticks = set()
+    for row in history.revisions:
+        if (not isinstance(row, Revision) or not is_count(row.recorded_at)
+                or type(row.result_ref) is not str or row.result_ref not in results):
+            return None
+        if row.recorded_at > history.as_of:
+            continue
+        if (not is_safe_label(row.revision_id) or not is_safe_label(row.by)
+                or row.kind not in ("replication", "withdrawal", "correction", "report_copy")
+                or row.recorded_at <= results[row.result_ref].completed_at):
+            return None
+        if row.revision_id in revisions:
+            if revisions[row.revision_id] != row:
+                return None
+            continue
+        revisions[row.revision_id] = row
+        if row.kind == "report_copy":
+            continue
+        # A result has one revision in force. Never break ties by input order.
+        key = (row.result_ref, row.recorded_at)
+        if key in ticks:
+            return None
+        ticks.add(key)
+        previous = latest.get(row.result_ref)
+        if previous is None or previous.recorded_at < row.recorded_at:
+            latest[row.result_ref] = row
+
+    decisions = defaultdict(set)
+    for review in history.reviews:
+        if (not isinstance(review, Reassessment) or type(review.result_ref) is not str
+                or review.result_ref not in results):
+            return None
+        revision = latest.get(review.result_ref)
+        original = accepted.get(review.action_id) if is_safe_label(review.action_id) else None
+        if (not revision or not original or original.result_ref != review.result_ref
+                or revision.revision_id != review.revision_id
+                or revision.recorded_at <= original.reviewed_at
+                or not is_count(review.recorded_at)
+                or not revision.recorded_at < review.recorded_at <= history.as_of
+                or review.verdict not in ("supported", "reversed")
+                or not _independent(review.by, review.independent,
+                                    authors | {revision.by.casefold(), original.by.casefold()})):
+            continue
+        decisions[review.action_id].add(review.verdict)
+
+    counts = Counter()
+    for action_id, original in accepted.items():
+        revision = latest.get(original.result_ref)
+        if not revision or revision.recorded_at <= original.reviewed_at:
+            counts["missing_followup"] += 1
+        elif len(decisions[action_id]) != 1:
+            counts["reopened"] += 1
+        else:
+            counts[next(iter(decisions[action_id]))] += 1
+
+    resolved = counts["supported"] + counts["reversed"]
+    return {
+        "status": "measured" if resolved else "missing_data",
+        "snapshot_at": history.snapshot_at,
+        "as_of": history.as_of,
+        "still_supported": counts["supported"],
+        "reopened": counts["reopened"],
+        "reversed": counts["reversed"],
+        "missing_followup": counts["missing_followup"],
+        "review_coverage": _fraction(resolved, len(accepted)),
+        "reversal_rate": _fraction(counts["reversed"], resolved),
+    }
+
+
 def assess(*, project, recipient, repository, vault, now, max_age, investigations,
-           tasks, baselines=(), deliveries=(), observations=(), acceptances=()):
+           tasks, baselines=(), deliveries=(), observations=(), acceptances=(), history=None):
     """Return aggregate counts only. Authority failures withhold the inventory."""
     if (not all(type(s) is str and s.strip() for s in (project, recipient, repository, vault))
             or not is_safe_label(recipient) or not is_count(now) or not is_count(max_age, 1)):
         return {"status": "withheld"}
-    inventory = _inventory(investigations, project, recipient, now)
+    snapshot_at = now
+    if history is not None:
+        if (not isinstance(history, History)
+                or not isinstance(history.revisions, tuple) or not isinstance(history.reviews, tuple)
+                or (history.project, history.recipient, history.repository, history.vault)
+                != (project, recipient, repository, vault)
+                or not is_count(history.readable_at) or history.readable_at != now
+                or not is_count(history.snapshot_at) or not is_count(history.as_of)
+                or not history.snapshot_at <= history.as_of <= now):
+            return {"status": "withheld"}
+        snapshot_at = history.snapshot_at
+    inventory = _inventory(investigations, project, recipient, now, snapshot_at)
     if inventory is None:
         return {"status": "withheld"}
     results, requests = inventory
@@ -217,6 +334,7 @@ def assess(*, project, recipient, repository, vault, now, max_age, investigation
 
     followed, compared, changed = set(), set(), set()
     counts, gaps, excluded = Counter(), Counter(), Counter()
+    accepted = {}
     for task_id, rows in groups.items():
         task = rows[0]
         ref = task.result_ref
@@ -228,27 +346,27 @@ def assess(*, project, recipient, repository, vault, now, max_age, investigation
                 or any(s.ref == task_id for s in item.result.sources)):
             excluded["circular"] += 1
             continue
-        if not item.completed_at < task.eligible_at <= now:
+        if not item.completed_at < task.eligible_at <= snapshot_at:
             excluded["not_later"] += 1
             continue
         followed.add(ref)
         counts["eligible"] += 1
         handoffs = entries[task.attempt_id]
         if not handoffs or not all(
-                _delivered(item, task, d, repository, vault, max_age, now) and d == handoffs[0]
+                _delivered(item, task, d, repository, vault, max_age, snapshot_at) and d == handoffs[0]
                 for d in handoffs):
             gaps["unconfirmed_delivery"] += 1
             continue
         delivery = handoffs[0]
         counts["delivered"] += 1
         action = actions.get(task.attempt_id)
-        gap = _observation_gap(task, delivery, action, authors, ids, targets, now)
+        gap = _observation_gap(task, delivery, action, authors, ids, targets, snapshot_at)
         if gap:
             gaps[gap] += 1
             continue
         counts["observed"] += 1
         review = reviews.get(action.action_id)
-        if not _reviewed(task, action, review, authors, now):
+        if not _reviewed(task, action, review, authors, snapshot_at):
             gaps["unverified_acceptance"] += 1
             continue
         counts["reviewed"] += 1
@@ -256,6 +374,7 @@ def assess(*, project, recipient, repository, vault, now, max_age, investigation
             counts["rejected"] += 1
             continue
         counts["accepted"] += 1
+        accepted[review.action_id] = review
         if action.first.observed == "abstain":
             counts["warranted_abstention"] += 1
             continue
@@ -275,7 +394,7 @@ def assess(*, project, recipient, repository, vault, now, max_age, investigation
                 counts["cited_unchanged"] += 1
 
     comparable = counts["confirmed_change"] + counts["unchanged"]
-    return {
+    report = {
         "status": "measured" if comparable else "missing_data",
         "results_with_eligible_tasks": _fraction(len(followed), len(results)),
         "results_with_change": _fraction(len(changed), len(compared)),
@@ -294,3 +413,8 @@ def assess(*, project, recipient, repository, vault, now, max_age, investigation
         "missing_evidence": _fraction(sum(gaps.values()), counts["eligible"]),
         "gaps": dict(gaps),
     }
+    if history is not None:
+        report["history"] = _history_report(history, results, accepted, authors)
+        if report["history"] is None:
+            return {"status": "withheld"}
+    return report
