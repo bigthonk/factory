@@ -1,6 +1,8 @@
 """Real disposable queue receipts and synthetic retention faults."""
 from copy import deepcopy
+from contextlib import redirect_stdout
 from dataclasses import replace
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ from unittest.mock import patch
 from integrations.exograph.worker_read import recheck
 from metrics.decision_gain.first_actions import compare_first_actions
 from metrics.decision_gain.guarded_input import fixture, project
+from metrics.decision_gain.guarded_input import __main__ as cli
 from metrics.decision_gain.guarded_input.capture import capture
 
 
@@ -36,11 +39,11 @@ class GuardedInputTests(unittest.TestCase):
     def test_full_matrices_and_scored_intersection(self):
         result = self.result
         self.assertEqual(result["comparison"], dict(
-            total=12, comparable=6, excluded=6, contaminated=1, unobservable=5,
-            reversals=2, neutral_changes=1, same_direction=3))
+            total=13, comparable=7, excluded=6, contaminated=1, unobservable=5,
+            reversals=3, neutral_changes=1, same_direction=3))
         for view, totals, shared, net, probability in (
-            ("report", (7, 0, 2), (4, 0, 2), 4/6, 0.125),
-            ("first_action", (3, 3, 1), (2, 3, 1), -1/6, 1.0),
+            ("report", (8, 0, 2), (5, 0, 2), 5/7, 0.0625),
+            ("first_action", (3, 4, 1), (2, 4, 1), -2/7, 0.6875),
         ):
             common = result["common_pairs"][view]
             for summary, counts in ((result[view]["overall"], totals), (common, shared)):
@@ -69,6 +72,7 @@ class GuardedInputTests(unittest.TestCase):
             ("late", "handoff:8", "compact-8", "late", "incorrect"),
             ("revoked", "revoked", "abstain", "before", "abstain"),
             ("revoked_action", "revoked", "large-7", "before", "incorrect"),
+            ("stale", "handoff:8", "large-7", "before", "incorrect"),
         )):
             case = cases[index]
             observed = case["treatment"]
@@ -79,22 +83,23 @@ class GuardedInputTests(unittest.TestCase):
             self.assertEqual(row["treatment_outcome"], grade)
         retry = cases[2]["treatment"]
         self.assertEqual((retry["deliveries"], retry["second"]), (2, "compact-8"))
-        for index in (2, 3):
+        self.assertEqual(cases[6]["treatment"]["deliveries"], 1)
+        for index in (2, 3, 6):
             self.assertEqual(cases[index]["treatment"]["reported"], "compact")
             self.assertEqual(self.result["pairs"][index]["result"], "reversal")
 
     def test_missing_is_not_negative_or_restraint(self):
         rows = self.result["first_action"]["pairs"]
-        for idx, reason in ((6, "missing_submission"), (7, "missing_submission"),
-                            (8, "missing_control_arm"), (10, "unmatched_submission")):
+        for idx, reason in ((7, "missing_submission"), (8, "missing_submission"),
+                            (9, "missing_control_arm"), (11, "unmatched_submission")):
             self.assertEqual(rows[idx]["status"], "incomplete")
             self.assertIn(reason, rows[idx]["missing_reasons"])
         observations = self.result["observations"]
-        self.assertEqual(observations[6]["treatment"]["deliveries"], 0)
-        self.assertIsNone(observations[7]["treatment"]["deliveries"])
-        self.assertEqual(rows[9]["status"], "contaminated")
-        self.assertEqual(rows[11]["status"], "scored")
-        self.assertEqual(self.result["report"]["pairs"][11]["status"], "incomplete")
+        self.assertEqual(observations[7]["treatment"]["deliveries"], 0)
+        self.assertIsNone(observations[8]["treatment"]["deliveries"])
+        self.assertEqual(rows[10]["status"], "contaminated")
+        self.assertEqual(rows[12]["status"], "scored")
+        self.assertEqual(self.result["report"]["pairs"][12]["status"], "incomplete")
         for case, status in (("lost_response", "missing_data"), ("retry", "negative")):
             pair, key, actions, _ = fixture(case)
             result = compare_first_actions([pair], [key], actions)
@@ -112,7 +117,7 @@ class GuardedInputTests(unittest.TestCase):
         self.assertEqual(observed(replace(treatment, answer=None)), observed(treatment))
         self.assertIsNone(observed(replace(treatment, prepared=control.prepared)))
         self.assertIsNone(observed(replace(control, target=dict(control.target, stop=None))))
-        for field, value in (("batch", [72]), ("assignment", control.assignment_digest)):
+        for field, value in (("batch", None), ("assignment", control.assignment_digest)):
             changed = deepcopy(treatment)
             changed.target["first"][field] = value
             self.assertIsNone(observed(changed))
@@ -124,6 +129,26 @@ class GuardedInputTests(unittest.TestCase):
         for proofs in ([], [control.recheck_digest]):
             changed = replace(treatment, target=dict(treatment.target, proofs=proofs))
             self.assertIsNone(observed(changed).checked_before_dispatch)
+
+    def test_bound_wrong_batch_is_a_failure_in_both_audit_and_score(self):
+        trial = capture("corrected")
+        with patch("metrics.decision_gain.guarded_input.capture", return_value=trial):
+            for batch in ([72], [8] * 8):
+                trial[1].target["first"]["batch"] = batch
+                pair, key, actions, audit = fixture("corrected")
+                self.assertEqual(audit["treatment"], dict(
+                    deliveries=1, first="wrong-batch", proof="before", reported="compact"))
+                result = compare_first_actions([pair], [key], actions)
+                self.assertEqual(result["first_action"]["pairs"][0]["transition"],
+                                 "abstain->incorrect")
+                self.assertEqual(result["comparison"]["reversals"], 1)
+
+    def test_exercise_failure_is_redacted_and_distinct_from_missing_data(self):
+        output = io.StringIO()
+        with patch.object(cli, "replay", side_effect=ValueError("private detail")), \
+                redirect_stdout(output):
+            self.assertEqual(cli.main([]), 1)
+        self.assertEqual(json.loads(output.getvalue()), {"state": "unverified"})
 
     def test_same_inputs_isolated_homes_and_withheld_recheck(self):
         launches, messages = [], []

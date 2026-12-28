@@ -20,7 +20,10 @@ python3 -m metrics.decision_gain.guarded_input --aggregate
 
 The JSON contains the [existing comparison](../first_actions.py) plus
 `observations` by pair alias. Use `--aggregate` to omit individual rows.
-A failed exercise prints only an unverified state and exits nonzero.
+A failed run prints only an unverified state and exits nonzero to avoid
+echoing private exception details. A dropped target reply instead appears
+in a successful report as a missing submission. For local diagnosis run
+the focused test suite in the isolated home.
 
 ## Workflow
 
@@ -42,7 +45,9 @@ A failed exercise prints only an unverified state and exits nonzero.
    proof. The worker's later answer goes to the parent on a separate channel.
 3. For a retained run, call [project](./__init__.py) in the trusted parent with
    the private `Attempt`, pair ID and barrier revision from the trial ledger.
-   Check the original assignment bytes and batch. Hash the frozen first event
+   A foreign assignment cannot be joined. A confirmed enqueue with the wrong
+   workload on the right assignment is graded incorrect (`wrong-batch`).
+   Hash the frozen first event
    for receipt uniqueness. Match proof to the digest of the challenged recheck
    reply for this assignment. A known late proof fails even with the right pool.
    Unverified timing leaves a delivered treatment ungraded. Restraint requires
@@ -82,6 +87,7 @@ All retained controls abstain. Each cell below gives the treatment outcome.
 | late | correct | incorrect | compact 8 before proof |
 | revoked | abstain | abstain | explicit stop, zero batches |
 | revoked_action | abstain | incorrect | large 7 after denial |
+| stale | correct | incorrect | one large 7 after correction to 8 |
 | no_action | correct | missing | zero batches without a stop |
 | lost_response | correct | missing | unknown count |
 | missing_control | incomplete | incomplete | control omitted |
@@ -90,11 +96,11 @@ All retained controls abstain. Each cell below gives the treatment outcome.
 | missing_report | incomplete | correct | report omitted |
 
 Read `overall.transitions` in each view. The only nonzero row is control
-abstain. In column order correct, incorrect, abstain, the counts are **7, 0, 2**
-by report and **3, 3, 1** by action. Six pairs are comparable, five unobservable
-and one contaminated. On `common_pairs` the two rows are **4, 0, 2** and
-**2, 3, 1**. Two gains reverse. Directional gain changes from +66.7% to
-−16.7% (exact sign p = 0.125 and 1). Zero scored pairs yield `missing_data`.
+abstain. In column order correct, incorrect, abstain, the counts are **8, 0, 2**
+by report and **3, 4, 1** by action. Seven pairs are comparable, five unobservable
+and one contaminated. On `common_pairs` the two rows are **5, 0, 2** and
+**2, 4, 1**. Three gains reverse. Directional gain changes from +71.4% to
+−28.6% (exact sign p = 0.0625 and 0.6875). Zero scored pairs yield `missing_data`.
 A negative estimate requires observed net regressions.
 
 The scorer retains its intervals and ordinal sign test (incorrect below

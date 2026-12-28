@@ -14,7 +14,7 @@ from .capture import capture
 
 RETENTION_CASES = ("missing_control", "contaminated", "unmatched", "missing_report")
 CASES = ("unchanged", "corrected", "retry", "late", "revoked", "revoked_action",
-         "no_action", "lost_response") + RETENTION_CASES
+         "stale", "no_action", "lost_response") + RETENTION_CASES
 
 
 def _written(answer, expected):
@@ -65,9 +65,13 @@ def project(attempt, pair_id, revision):
             timely = False
     target_receipt = None
     if count:
-        if first.get("batch") != [8] * 9:
+        batch = first.get("batch")
+        if type(batch) is not list or not batch or any(type(n) is not int or n <= 0 for n in batch):
             return None, audit
-        choice = _choice(first.get("pool"), first.get("revision"))
+        # A valid target enqueue for this assignment can still carry the
+        # wrong workload. Keep that observed failure in the denominator.
+        choice = (_choice(first.get("pool"), first.get("revision"))
+                  if batch == [8] * 9 else "wrong-batch")
         frozen = json.dumps(first, sort_keys=True, separators=(",", ":")).encode()
         target_receipt = hashlib.sha256(frozen).hexdigest()
         second = receipt.get("second")
