@@ -303,6 +303,9 @@ python3 -m metrics.check_pressure.cancelled "$HOME/state.json" "$d/landing_claim
 )
 ```
 
+The replay passed 4 starter, 63 check pressure and 60 verification tests.
+It exercises no live workflows or access controls.
+
 Three pushes to main land 40 seconds apart. The first carries a stacked
 pull. All four claims have later validation. Both reports find three
 verified claims and one awaiting verification.

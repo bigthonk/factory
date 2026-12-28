@@ -167,19 +167,28 @@ class CancellationTests(unittest.TestCase):
         self.assertEqual(second["missing"], [])
         self.assertEqual(second["post_merge_reason"], "missing_validation")
 
-    def test_scope_duplicates_and_conflicts(self):
+    def test_duplicates_and_foreign_repository(self):
         expected = self.result()
         self.jobs[:] = self.jobs[::-1] * 2
         self.cancellations[:] = self.cancellations[::-1] * 2
         self.assertEqual(self.result(), expected)
         self.workflow["repository"] = "example/other"
         self.assertEqual(self.rows()[0]["missing"][0]["evidence"], "run_unobserved")
+
+    def test_invalid_cancellation_metadata(self):
         original = self.cancellations[0]
         for change in [dict(workflow_id=8), dict(run_attempt=True), dict(cancelled_at="invalid"),
-                       dict(revision="c"*40)]:
+                       dict(revision="invalid")]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.cancellations[0] = dict(original, **change)
                 self.result()
+
+    def test_conflicting_revisions_for_one_run_attempt_are_rejected(self):
+        original = self.cancellations[0]
+        self.assertEqual(original["revision"], "a"*40)
+        self.cancellations.append(dict(original, revision="c"*40))
+        with self.assertRaises(ValueError):
+            self.result()
 
     def test_cli_omits_raw_metadata_and_fails_privately(self):
         path = self.path.with_name("workflow.json")
