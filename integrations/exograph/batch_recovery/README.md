@@ -5,7 +5,8 @@ one marked append. For a local delivery of several observations, keep the
 whole approved request together. This opt-in adapter checks an existing
 [CLI baseline](https://github.com/bigthonk/exograph/blob/main/rattle/rust/crates/exograph/cargo/reconcile.md)
 and corroborates the answer with a complete detailed read by the same caller.
-It has no send, retry, capture or journal operation.
+It has no send, retry or capture operation. An optional private checkpoint
+keeps the binding across launcher replacement.
 
 ## Run from the repository root
 
@@ -96,6 +97,59 @@ owner. No status grants access, approval or permission to retry.
   Never change caller, switch from hosted to local access, recapture,
   resend or split the batch.
 
+## Carry the capture through a launcher restart
+
+Opt in at step 3, **before the original send**. The supervisor assigns one
+stable, unique delivery ID and one new file in a trusted, owner-only
+directory (mode `0700`) outside the store and the disposable workspace.
+Keep the successful CLI capture separately in place. Supply the same
+canonical absolute paths, approved build, caller and delivery ID from
+trusted settings in both processes. A temporary binary removed at launcher
+exit cannot be used here.
+
+```python
+from integrations.exograph.batch_recovery.restart import Checkpoint
+
+# First launcher, after successful capture and bind above
+state = Checkpoint(path, delivery, binary, build, root, actor, baseline)
+if not state.save(attempt, owns=owns, authorized=approved):
+    raise RuntimeError("Hold for review")
+# Recheck authority at the existing sender for the one conditional delivery.
+
+# Replacement launcher, after loss of the reply
+state = Checkpoint(path, delivery, binary, build, root, actor, baseline)
+outcome = state.restore(owns=current_lease, authorized=current_approval)
+```
+
+Each launcher supplies its own bounded callbacks. Both must return literal
+`True`. The lease callback takes the delivery ID and checks the current
+owner and its assignment. With [Leases](../../../workers/leases.py), check
+the dispatcher's task mapping as well as the heartbeat. The approval
+callback takes `(delivery, attempt)` and verifies current delivery authority
+for the exact request, destination, scope and caller against independent
+policy. Only trusted launcher code may inspect the attempt. Restore checks
+the lease before opening state and both callbacks before invoking `check`,
+before each CLI command and before releasing the result. Keep enforcing
+access at the CLI. Give only the scoped outcome to the authorized owner.
+
+The new file (mode `0600`) contains the **private original request bytes**
+and a SHA-256 digest binding them to the delivery, file path, CLI path and
+build, actor, root, configuration and original CLI baseline (including
+its bytes). File identities come from `bind`. No grant or lease is saved.
+Restore rebuilds that binding with the supplied selection and requires
+an exact match. Never log the file or include it in a worker handoff.
+Existing files prevent another save. Stop on failure, even if a file
+remains. Missing, unsafe or conflicting evidence means **hold**. A complete
+checkpoint alone cannot tell whether the send started. Only the two
+corroborating reads described above can establish **unchanged**.
+
+Run `python3 -m unittest integrations.exograph.batch_recovery.test_restart -v`
+from the repository root. A child exits after one synthetic batch write
+without returning a receipt. An expired owner and an unrelated owner each
+get zero CLI calls. The successor checks help, status, the original batch
+and one detailed note read, with zero memory writes. The tests simulate
+the CLI and count every invocation, including on holds.
+
 ## Boundaries
 
 This adapter supports a single local agent using `call`, an existing LF
@@ -112,6 +166,8 @@ Use trusted private directories, a trusted self-contained executable
 (up to 128 MiB) and serial append-only storage. The adapter checks file
 identities around subprocesses. It cannot fence concurrent replacements,
 sandbox executables, bound output before collection or prove which session
-sent an identical request as the same author. This in-memory example
-doesn't persist attempts across launcher loss, exercise hosted permissions
-or simulate process crashes or network failures.
+sent an identical request as the same author. The checkpoint assumes a
+trusted local filesystem with stable file stamps. Its digest cannot prevent
+malicious rewriting or rollback. It records no outcomes and cannot detect
+a later stale read. Storage migration, cleanup, power loss, hosted access
+and real transport failures remain untested.
