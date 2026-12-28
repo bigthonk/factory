@@ -133,8 +133,14 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(self.check(inventories=[replace(self.inventory, authorized=flag)]),
                              hidden)
         disabled = replace(self.assignment.target, enabled=False)
-        self.assertEqual(self.check(assignments=[replace(self.assignment, target=disabled)]),
-                         dict(hidden, runtime="disabled"))
+        off = replace(self.assignment, target=disabled)
+        self.assertEqual(self.check(assignments=[off]), dict(hidden, runtime="disabled"))
+        for flag in (False, None, 1):
+            self.assertEqual(self.check(assignments=[replace(off, authorized=flag)]), hidden)
+            denied = replace(self.inventory, target=disabled, authorized=flag)
+            self.assertEqual(self.check(assignments=[off], inventories=[denied]), hidden)
+        duplicate = compare_readers([off, off], [], [], inventories=[], now=100, max_age=10)
+        self.assertEqual(duplicate["assignments"], [hidden, dict(hidden, assignment=2)])
         for value in (NEW.sha256, self.receipt.checksum, self.reader.target.identity, "result.txt",
                       "JSON Lines", "corrected", self.reader.target.repository, COMMAND, "second"):
             self.assertNotIn(value, json.dumps(self.check()))

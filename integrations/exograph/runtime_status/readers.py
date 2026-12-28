@@ -77,17 +77,17 @@ def compare_readers(assignments, readers, receipts, *, inventories, now, max_age
                    runtime="unknown", data="unknown")
         rows.append(row)
         target = assignment.target
-        if target.enabled is False:
-            row["runtime"] = "disabled"
-            continue
         key = _key(target)
-        if (assignment.authorized is not True or target.enabled is not True
-                or not key or counts[key] != 1
+        if (assignment.authorized is not True or not key or counts[key] != 1
                 or not all(map(_name, (target.repository, target.vault, target.identity)))):
             continue
         scoped = [item for item in inventories if isinstance(item, Inventory)
                   and item.target == target]
         if any(item.authorized is not True for item in scoped):
+            continue
+        if target.enabled is not True:
+            if target.enabled is False:
+                row["runtime"] = "disabled"
             continue
 
         # Keep the existing lookup, ingress, scope and approval checks intact.

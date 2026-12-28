@@ -183,10 +183,11 @@ detect omitted corrections, authenticate an export or validate note contents.
 
 ## Is the worker still attached to an old image?
 
-Run this additional synthetic comparison in the same isolated shell as the
-evidence checks above. It uses only in-memory observations.
+Run these tests and the synthetic comparison in the same isolated shell as
+the evidence checks above. They use only in-memory observations.
 
 ```sh
+python3 -m unittest integrations.exograph.runtime_status.test_readers
 python3 -m integrations.exograph.runtime_status.reader_fixture
 ```
 
@@ -221,7 +222,8 @@ diagnostic = compare_readers([assignment], [reader], [receipt],
 * Check access before collection and again before comparison. On denied
   or unknown access, supply `False` or `None` for `authorized`, leave the
   selected report empty (`None`) and omit private observations. A matching
-  inventory with unconfirmed access also suppresses comparison.
+  inventory with unconfirmed access also suppresses comparison. Even the
+  disabled state requires confirmed access and an unambiguous assignment.
 * Inventory every expected assignment once. Give each attached session a
   unique worker, endpoint and attempt combination. Rotate the attempt on
   a process or scope switch. Duplicate keys leave coverage unknown. Bind
@@ -242,8 +244,9 @@ incomplete or failing overall check cannot give a positive probe.
 is stale relative to that selection, regardless of version or build date.
 `capability` uses only the attached reader's observation of the same command.
 `runtime` retains the existing delivery state. `data` is current only for
-fresh delivery with current support. A known change, withdrawal or expiry
-is stale. Missing history or an old lookup alone leaves currency unknown.
+fresh delivery with current support. A reader on an older release can
+therefore have stale runtime and current data. A known change, withdrawal
+or expiry is stale. Missing history or an old lookup alone leaves currency unknown.
 `all_current` requires nonempty coverage and every column passing in every
 row. Inspect failures separately, even when preflight passed.
 
