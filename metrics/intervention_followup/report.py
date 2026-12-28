@@ -2,20 +2,60 @@
 from collections import Counter, defaultdict
 from graphlib import TopologicalSorter
 import json
+import re
 
 from integrations.github.failure_clusters.clusters import valid_metadata
+from integrations.github.failure_origin.origin import CONCLUSIONS
 from integrations.github.failure_ownership.ownership import scope
 from integrations.github.rerun_comparison.compare import EXECUTED, git_id, observed, receipt
 from metrics.verified.report import is_number, is_plain, is_time
 
 
 IDENTITY = ("suite", "case", "assertion")
+PROFILE = ("viewport", "motion")
+
+
+def missing_profile(record):
+    """Only compare explicit CSS pixel sizes and effective reduced motion settings."""
+    viewport = record.get("viewport")
+    if not isinstance(viewport, str) or not re.fullmatch(r"[1-9][0-9]*x[1-9][0-9]*", viewport):
+        yield "viewport"
+    if record.get("motion") not in ("reduce", "no-preference"):
+        yield "motion"
+
+
+def missing_fields(job, checkout, ancestry, sources):
+    """Name unavailable evidence even when another gap takes precedence."""
+    if not checkout:
+        yield "checkout"
+    elif ancestry == "unknown":
+        yield "parents"
+    if job is None:
+        yield "job"
+        return
+    if not observed(job.get("conclusion")):
+        yield "conclusion"
+    if job.get("conclusion") in ("skipped", "cancelled"):
+        return
+    if not git_id(job.get("tested_revision")):
+        yield "tested_revision"
+    if checkout and checkout not in sources:
+        yield "sources"
+    proof = receipt(job)
+    if not proof:
+        yield "receipt"
+        return
+    for key in (*IDENTITY, "case_result", "assertion_result"):
+        if not observed(proof.get(key)):
+            yield key
+    yield from missing_profile(proof)
 
 
 def check_access(value, repo, workflow):
     """One authorization for the whole export. Reject denials or mixed scopes."""
     if isinstance(value, dict):
         if (value.get("authorized", True) is not True or value.get("repository", repo) != repo
+                or not is_number(value.get("workflow_id", workflow))
                 or value.get("workflow_id", workflow) != workflow):
             raise ValueError
         for child in value.values():
@@ -58,6 +98,10 @@ def observation(job, checkout, sources, target):
         return "different_job"
     if job.get("conclusion") == "skipped":
         return "skipped_job"
+    if job.get("conclusion") == "cancelled":
+        return "cancelled_job"
+    if job.get("conclusion") == "timed_out":
+        return "timed_out_job"
     if job.get("tested_revision") != checkout:
         return "unconfirmed_checkout"
     if (job.get("status", "completed") != "completed"
@@ -76,6 +120,12 @@ def observation(job, checkout, sources, target):
     case, result = proof.get("case_result"), proof.get("assertion_result")
     if "skipped" in (case, result):
         return "skipped_assertion"
+    if "viewport" in target:
+        if any(missing_profile(proof)):
+            return "incomplete_profile"
+        for key in PROFILE:
+            if proof[key] != target[key]:
+                return "different_" + key
     if case not in EXECUTED or result not in EXECUTED or (case == "passed" and result == "failed"):
         return "inconclusive_receipt"
     return result
@@ -90,15 +140,18 @@ def attempts(data, classes):
             or not all(observed(target.get(k)) for k in (*IDENTITY, "name"))
             or not isinstance(data["attempts"], list)):
         raise ValueError
-    jobs, runs = {}, {}
+    jobs, runs, checkouts = {}, {}, {}
     missing = set()
     numbers = defaultdict(dict)
     windows = {"before": [], "after": []}
     excluded = Counter()
     gaps = set()
     for entry in data["attempts"]:
-        issue, at, checkout, job = entry["issue"], entry["at"], entry["checkout"], entry["job"]
-        if not is_number(issue) or not is_time(at) or not git_id(checkout):
+        issue, at, checkout, job = entry["issue"], entry["at"], entry.get("checkout"), entry["job"]
+        if not is_number(issue) or not is_time(at):
+            raise ValueError
+        unknown_checkout = "benchmark_back" in data and checkout is None and job is not None
+        if not unknown_checkout and not git_id(checkout):
             raise ValueError
         row = dict(issue=issue, at=at, checkout=checkout, job_id=None)
         if job is None:
@@ -116,8 +169,10 @@ def attempts(data, classes):
                     raise ValueError
                 continue
             jobs[jid] = entry
-            binding = issue, checkout, job["revision"]
+            binding = issue, job["revision"]
             if runs.setdefault(run, binding) != binding or attempt in numbers[run]:
+                raise ValueError
+            if checkout and checkouts.setdefault(run, checkout) != checkout:
                 raise ValueError
             numbers[run][attempt] = at
             row.update(job_id=jid, run_id=run, run_attempt=attempt)
@@ -128,7 +183,7 @@ def attempts(data, classes):
         period = "before" if at < data["landed_at"] else "after"
         expected = "baseline" if period == "before" else "repaired"
         ancestry = classes.get(checkout, "unknown")
-        if job and job.get("tested_revision") not in (None, checkout):
+        if unknown_checkout or (job and job.get("tested_revision") not in (None, checkout)):
             row["result"] = "unconfirmed_checkout"
         elif ancestry == "unknown":
             row["result"] = "unknown_ancestry"
@@ -137,6 +192,12 @@ def attempts(data, classes):
             continue
         else:
             row["result"] = observation(job, checkout, sources, target)
+        if "benchmark_back" in data:
+            row["missing_fields"] = list(missing_fields(job, checkout, ancestry, sources))
+            if job and job.get("conclusion") in CONCLUSIONS:
+                row["conclusion"] = job["conclusion"]
+            if job and git_id(job.get("tested_revision")):
+                row["tested_revision"] = job["tested_revision"]
         windows[period].append(row)
 
     for seen in numbers.values():
@@ -210,14 +271,22 @@ def summarize(rows):
     gaps = Counter(r["result"] for r in rows if r["result"] not in EXECUTED)
     runs = {r["run_id"] for r in executed}
     return dict(expected=len(rows), executions=len(executed), tasks=sorted(issues),
+                successes=sum(r["result"] == "passed" for r in executed),
                 affected_tasks=sorted(failed), failures=sum(r["result"] == "failed" for r in executed),
                 reruns=len(executed) - len(runs), gaps=dict(gaps), observations=rows)
 
 
-def analyze(data):
+def analyze(data, *, benchmark_back=False):
     if not isinstance(data, dict) or data.get("authorized") is not True or not scope(data):
         raise ValueError
     check_access(data, *scope(data))
+    target = data["target"]
+    if not isinstance(target, dict):
+        raise ValueError
+    benchmark_back = benchmark_back or "benchmark_back" in data or any(k in target for k in PROFILE)
+    if benchmark_back:
+        if data.get("benchmark_back") not in ("synthetic", "sanitized") or any(missing_profile(target)):
+            raise ValueError
     if (not all(is_time(data[k]) for k in ("start", "landed_at", "end"))
             or not data["start"] < data["landed_at"] < data["end"]):
         raise ValueError
@@ -240,9 +309,13 @@ def analyze(data):
         recurrence = "observed"
     elif before["failures"] and after["executions"] and not after["gaps"] and not gaps:
         recurrence = "no_observed_recurrence"
-    return dict(repository=data["repository"], workflow_id=data["workflow_id"],
-                repair=data["repair"], start=data["start"], landed_at=data["landed_at"],
-                end=data["end"], before=before, after=after, previously_blocked=follow_up,
-                verified_as_of=as_of, outcomes_through=watched,
-                excluded=excluded, inventory_gaps=gaps, recurrence=recurrence,
-                causal_effect="unknown")
+    result = dict(repository=data["repository"], workflow_id=data["workflow_id"],
+                  repair=data["repair"], start=data["start"], landed_at=data["landed_at"],
+                  end=data["end"], before=before, after=after, previously_blocked=follow_up,
+                  verified_as_of=as_of, outcomes_through=watched,
+                  excluded=excluded, inventory_gaps=gaps, recurrence=recurrence,
+                  causal_effect="unknown")
+    if benchmark_back:
+        result["benchmark_back"] = data["benchmark_back"]
+        result["target"] = {k: target[k] for k in (*IDENTITY, *PROFILE, "source")}
+    return result

@@ -1,0 +1,231 @@
+{
+  "benchmark_back": "synthetic",
+  "authorized": true,
+  "repository": "example/charts",
+  "workflow_id": 8,
+  "start": "2026-02-01T00:00:00Z",
+  "landed_at": "2026-02-02T00:00:00Z",
+  "end": "2026-02-03T00:00:00Z",
+  "repair": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "target": {
+    "name": "browser (desktop)",
+    "suite": "benchmarks",
+    "case": "open-detail-then-back",
+    "assertion": "back:caption:has-original-text",
+    "viewport": "1280x720",
+    "motion": "no-preference",
+    "source": "ffffffffffffffffffffffffffffffffffffffff"
+  },
+  "parents": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [],
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "dddddddddddddddddddddddddddddddddddddddd": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "cccccccccccccccccccccccccccccccccccccccc": [
+      "dddddddddddddddddddddddddddddddddddddddd",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ]
+  },
+  "sources": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "ffffffffffffffffffffffffffffffffffffffff",
+    "cccccccccccccccccccccccccccccccccccccccc": "ffffffffffffffffffffffffffffffffffffffff"
+  },
+  "complete": true,
+  "attempts": [
+    {
+      "issue": 1,
+      "at": "2026-02-01T01:00:00Z",
+      "checkout": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "job": {
+        "run_id": 101,
+        "run_attempt": 1,
+        "job_id": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": {
+          "job_id": 1,
+          "suite": "benchmarks",
+          "case": "open-detail-then-back",
+          "assertion": "back:caption:has-original-text",
+          "viewport": "1280x720",
+          "motion": "no-preference",
+          "case_result": "failed",
+          "assertion_result": "failed"
+        }
+      }
+    },
+    {
+      "issue": 2,
+      "at": "2026-02-01T02:00:00Z",
+      "checkout": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "job": {
+        "run_id": 102,
+        "run_attempt": 1,
+        "job_id": 2,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": {
+          "job_id": 2,
+          "suite": "benchmarks",
+          "case": "open-detail-then-back",
+          "assertion": "back:caption:has-original-text",
+          "viewport": "1280x720",
+          "motion": "no-preference",
+          "case_result": "passed",
+          "assertion_result": "passed"
+        }
+      }
+    },
+    {
+      "issue": 3,
+      "at": "2026-02-02T03:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 103,
+        "run_attempt": 1,
+        "job_id": 3,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "receipt": {
+          "job_id": 3,
+          "suite": "benchmarks",
+          "case": "open-detail-then-back",
+          "assertion": "back:caption:has-original-text",
+          "viewport": "1280x720",
+          "motion": "no-preference",
+          "case_result": "passed",
+          "assertion_result": "passed"
+        }
+      }
+    },
+    {
+      "issue": 4,
+      "at": "2026-02-02T04:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 104,
+        "run_attempt": 1,
+        "job_id": 4,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "receipt": {
+          "job_id": 4,
+          "suite": "benchmarks",
+          "case": "open-detail-then-back",
+          "assertion": "back:caption:has-original-text",
+          "viewport": "1280x720",
+          "motion": "no-preference",
+          "case_result": "failed",
+          "assertion_result": "failed"
+        }
+      }
+    },
+    {
+      "issue": 5,
+      "at": "2026-02-02T05:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 105,
+        "run_attempt": 1,
+        "job_id": 5,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "failure",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "receipt": {
+          "job_id": 5,
+          "suite": "benchmarks",
+          "case": "open-detail-then-back",
+          "assertion": "back:caption:renamed",
+          "viewport": "1280x720",
+          "motion": "no-preference",
+          "case_result": "failed",
+          "assertion_result": "failed"
+        }
+      }
+    },
+    {
+      "issue": 6,
+      "at": "2026-02-02T06:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 106,
+        "run_attempt": 1,
+        "job_id": 6,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "timed_out",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "issue": 7,
+      "at": "2026-02-02T07:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 107,
+        "run_attempt": 1,
+        "job_id": 7,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "skipped"
+      }
+    },
+    {
+      "issue": 8,
+      "at": "2026-02-02T08:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 108,
+        "run_attempt": 1,
+        "job_id": 8,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "cancelled"
+      }
+    },
+    {
+      "issue": 9,
+      "at": "2026-02-02T09:00:00Z",
+      "checkout": "cccccccccccccccccccccccccccccccccccccccc",
+      "job": {
+        "run_id": 109,
+        "run_attempt": 1,
+        "job_id": 9,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (desktop)",
+        "kind": "browser",
+        "conclusion": "success",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "receipt": {
+          "job_id": 9,
+          "suite": "benchmarks",
+          "case": "open-detail-then-back",
+          "assertion": "back:caption:has-original-text",
+          "viewport": "1280x720",
+          "case_result": "passed",
+          "assertion_result": "passed"
+        }
+      }
+    }
+  ]
+}
