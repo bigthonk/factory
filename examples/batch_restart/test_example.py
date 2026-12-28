@@ -1,4 +1,5 @@
 """Offline CLI substitute. Exercise real process boundaries without an installation."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -8,10 +9,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from examples.batch_restart.__main__ import readback
+from examples.batch_restart.__main__ import child, readback
+from examples.batch_restart.launcher import DELIVERY
 from integrations.exograph.batch_recovery.test_batch_recovery import (
     AUTHOR, BATCH, HELP, PLACE, SEED, SERVER, WRITER, matched, page,
 )
+from integrations.exograph.worker_write.service import CONFIG
+from workers.leases import Leases
 
 
 def fixture(sent):
@@ -134,8 +138,24 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(self.commands, ["--version", "--help"])
 
     def test_partial_help_is_insufficient(self):
-        self.assertEqual(self.exercise("partial")["outcome"], "hold")
+        self.assertEqual(self.exercise("partial"), dict(version="0.2.0", outcome="hold",
+                         stage="capability", seed_writes=0, batch_writes=0))
         self.assertEqual(self.commands, ["--version", "--help"])
+
+    def test_denied_sender_cannot_even_capture(self):
+        home = self.home / "trial"
+        home.mkdir(mode=0o700)
+        (home / "store").mkdir()
+        (home / "store/exograph.toml").write_text(CONFIG)
+        owner = Leases(home).claim(DELIVERY).attempt_id
+        binary = self.home / "exograph"
+        binary.write_text("#!/bin/sh\n: > invoked\n")
+        binary.chmod(0o500)
+        digest = sha256(binary.read_bytes()).hexdigest()
+        with self.assertRaises(subprocess.CalledProcessError):
+            child(home, "send", owner, digest, fixture(False)["loc"]["checksum"], granted=False)
+        self.assertFalse((home / "invoked").exists())
+        self.assertFalse((home / "before").exists())
 
     def test_invalid_capture_stops_before_batch(self):
         self.assertEqual(self.exercise("bad_capture"), dict(outcome="hold", stage="incomplete"))

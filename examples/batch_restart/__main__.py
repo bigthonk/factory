@@ -60,14 +60,14 @@ def readback(root, original, sent):
     return len(records) - 1, len(lines)
 
 
-def child(home, phase, owner, digest, expected):
+def child(home, phase, owner, digest, expected, *, granted):
     # Import from this checkout while keeping cwd and environment disposable.
     code = ("import sys,json; sys.path.insert(0, sys.argv[1]); "
             "from examples.batch_restart.launcher import launch; launch(*json.load(sys.stdin))")
     result = subprocess.run(
         [sys.executable, "-I", "-B", "-c", code, Path(__file__).resolve().parents[2]],
         cwd=home, env={"HOME": str(home), "TMPDIR": str(home)},
-        input=json.dumps([phase, owner, digest, expected]).encode(),
+        input=json.dumps([phase, owner, digest, expected, granted]).encode(),
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=45)
     return strict_json(result.stdout.decode())
 
@@ -87,7 +87,7 @@ def trial(binary, digest, sent):
 
         leases = Leases(home)
         first = leases.claim(DELIVERY).attempt_id
-        sender = child(home, "send" if sent else "drop", first, digest, expected)
+        sender = child(home, "send" if sent else "drop", first, digest, expected, granted=True)
         require(sender == dict(outcome="interrupted",
                                calls=["capture", "note_append"] if sent else ["capture"]))
         leases.advance(LEASE_MINUTES)
@@ -104,7 +104,7 @@ def trial(binary, digest, sent):
 
         def restore(phase, owner, outcome, commands):
             before = snapshot()
-            reply = child(home, phase, owner, digest, expected)
+            reply = child(home, "restore", owner, digest, expected, granted=phase != "revoked")
             require(reply == dict(outcome=outcome, calls=commands) and snapshot() == before)
             reports.append(dict(phase=phase, outcome=reply["outcome"], calls=len(reply["calls"]),
                                 appends=reply["calls"].count("note_append")))
@@ -145,9 +145,11 @@ def run(source, parent=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--binary", type=Path, required=True, help="absolute trusted executable path")
     parser.add_argument("--temp-parent", type=Path)
     args = parser.parse_args()
+    if not args.binary.is_absolute():
+        parser.error("--binary requires an absolute path")
     try:
         report = run(args.binary, args.temp_parent)
     except Exception:

@@ -19,7 +19,7 @@ from workers.leases import Leases
 DELIVERY = "sample/export#7/batch-1"
 
 
-def launch(phase, owner, digest, expected):
+def launch(phase, owner, digest, expected, granted):
     home = Path.cwd()
     leases = Leases(home)
     host = os.uname()
@@ -34,11 +34,14 @@ def launch(phase, owner, digest, expected):
     def owns(delivery):
         return delivery == DELIVERY and leases.heartbeat(owner)
 
-    def approved(delivery, attempt):
-        return (phase != "revoked" and delivery == DELIVERY and attempt.actor == WRITER
-                and attempt.root == root and attempt.request == request
-                and attempt.binary == binary and attempt.baseline == baseline
+    def permitted(delivery, selection, payload):
+        return (granted is True and delivery == DELIVERY and selection.actor == WRITER
+                and selection.root == root and payload == request
+                and selection.binary == binary and selection.baseline == baseline
                 and (root / "exograph.toml").read_text(encoding="utf-8") == CONFIG)
+
+    def approved(delivery, attempt):
+        return permitted(delivery, attempt, attempt.request)
 
     # Observe actual subprocess launches even if restore catches a command error.
     # Never put paths, requests, CLI responses or identifiers in the report.
@@ -62,7 +65,7 @@ def launch(phase, owner, digest, expected):
 
     sys.addaudithook(observe)
     if phase in ("send", "drop"):
-        require(owns(DELIVERY) and (root / "exograph.toml").read_text(encoding="utf-8") == CONFIG)
+        require(owns(DELIVERY) and permitted(DELIVERY, state, request) and owns(DELIVERY))
         env = {"HOME": str(home), "TMPDIR": str(home)}
         capture = subprocess.run(
             [binary, "reconcile-append", "capture", baseline, *flags], input=request,

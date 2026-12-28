@@ -4,15 +4,21 @@ Run from the repository root with Python 3.9+ on POSIX. These offline tests
 use a synthetic CLI, including two capability profiles reporting 0.2.0.
 
 ```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'rmdir "$HOME"' EXIT
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s examples/batch_restart -v
+)
 ```
 
 ## Try an installed executable
 
 Set `BINARY` and `CONTROL` to absolute paths of independently trusted,
 self-contained Exograph executables. Choose an ordered-batch build and a
-same-version build without that command. Each invocation tests exactly one
+same-version build without that command. The control check below expects
+0.2.0. Each invocation tests exactly one
 selection. No lookup on PATH, download, build, account or service is needed.
 
 ```sh
@@ -21,7 +27,15 @@ export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 export TMPDIR="$HOME"
 trap 'rmdir "$HOME"' EXIT
 python3 -m examples.batch_restart --binary "$BINARY" --temp-parent "$TMPDIR"
-python3 -m examples.batch_restart --binary "$CONTROL" --temp-parent "$TMPDIR" && exit 1 || test "$?" -eq 1
+status=0
+control=$(python3 -m examples.batch_restart --binary "$CONTROL" --temp-parent "$TMPDIR") || status=$?
+test "$status" -eq 1
+printf '%s\n' "$control" | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+print(report)
+sys.exit(report != dict(version="0.2.0", outcome="hold", stage="capability",
+                        seed_writes=0, batch_writes=0))'
 )
 ```
 
