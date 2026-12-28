@@ -100,7 +100,11 @@ Read `stages` alongside the barrier and the two arms in that observation.
   restraint. It cannot reveal the worker's internal plan. `enqueue_order`
   separates a single enqueue, retries, explicit restraint and silence.
   Inspect `treatment.first` for a wrong workload and `second` for a retry.
-  A bound stop alongside batches is flagged by `stop_with_batch`.
+  `retry_unavailable` means the count proves a retry but the second choice
+  cannot be verified. `unavailable` means the order itself cannot be joined.
+  A bound stop alongside batches is flagged by `stop_with_batch`. Both
+  `proof_seen` and `stop_with_batch` are nullable booleans. A JSON `null`
+  means the observation is unavailable.
 - `report` is the separate written grade, including the limit and citation.
   The scripted worker sends it after submitting on the target pipe.
 

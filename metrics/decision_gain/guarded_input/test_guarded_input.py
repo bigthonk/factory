@@ -110,18 +110,23 @@ class GuardedInputTests(unittest.TestCase):
     def test_first_supported_mismatch_follows_evidence_not_case_names(self):
         control, treatment, review = capture("corrected")
 
-        def diagnose(attempt):
+        def diagnose(attempt, baseline=control):
             with patch("metrics.decision_gain.guarded_input.CASES", ("corrected",)), \
                     patch("metrics.decision_gain.guarded_input.capture",
-                          return_value=(control, attempt, review)):
+                          return_value=(baseline, attempt, review)):
                 result = replay(diagnostics=True)
             row = result["observations"][0]
             counts = result["diagnostics"]["by_first_mismatch"]
-            self.assertEqual(sum(counts.values()), result["comparison"]["comparable"])
-            if result["comparison"]["comparable"]:
+            self.assertEqual(sum(counts.values()), result["diagnostics"]["disagreements"])
+            if result["diagnostics"]["disagreements"]:
                 self.assertEqual(counts[row["first_mismatch"]], 1)
             return row
 
+        self.assertEqual(diagnose(treatment)["first_mismatch"], "none")
+        split = replace(control, answer=dict(pool="large", citation=None, limit=64))
+        self.assertEqual(diagnose(treatment, split)["first_mismatch"], "unknown_order")
+        partial = replace(treatment, target=dict(treatment.target, deliveries=2))
+        self.assertEqual(diagnose(partial)["stages"]["enqueue_order"], "retry_unavailable")
         bad_report = replace(treatment, answer=dict(treatment.answer, limit=64))
         self.assertEqual(diagnose(bad_report)["first_mismatch"], "report")
         bad_batch = deepcopy(treatment)
