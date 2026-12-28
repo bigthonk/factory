@@ -1,0 +1,16 @@
+{
+  "issue": "grid",
+  "head": "g1",
+  "access_boundary": {"source": "public-synthetic", "target": "public-synthetic", "redacted": false},
+  "revisions": [
+    {"revision": "g0", "author": "writer"},
+    {"revision": "g1", "author": "writer"}
+  ],
+  "reviewers": [
+    {"event": "r1", "round": 1, "reviewer": "reader", "revision": "g0", "verdict_complete": true},
+    {"event": "r2", "round": 2, "reviewer": "reader", "revision": "g1", "verdict_complete": true},
+    {"event": "r3", "round": 3, "reviewer": "reader", "revision": "g1", "verdict_complete": true},
+    {"event": "r4", "round": 4, "reviewer": "reader", "revision": "g1", "verdict_complete": true},
+    {"event": "r5", "round": 5, "reviewer": "reader", "revision": "g1", "verdict_complete": true}
+  ]
+}

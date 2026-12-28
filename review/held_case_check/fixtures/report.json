@@ -1,0 +1,11 @@
+{
+  "run_id": "run-7",
+  "revision": "g1",
+  "platform": "sample",
+  "suite": "grid:layout",
+  "selection": "all",
+  "state": "finished",
+  "started_at": "2026-01-01T00:01:00Z",
+  "ended_at": "2026-01-01T00:01:30Z",
+  "results": {"empty": "passed", "rollback": "passed"}
+}

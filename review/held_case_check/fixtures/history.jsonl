@@ -1,0 +1,7 @@
+{"issue":"grid","id":"start","minute":0,"kind":"started","revision":"g0","author":"writer"}
+{"issue":"grid","id":"r1","minute":1,"kind":"review","revision":"g0","reviewer":"reader","verdict":"changes-requested","findings":[{"id":"empty","scope":"in","severity":"blocker","claim":"Empty input drops a row"},{"id":"width","scope":"in","severity":"should-fix","claim":"The last column is truncated"}]}
+{"issue":"grid","id":"edit","minute":2,"kind":"revised","revision":"g1","author":"writer","claimed":[{"id":"width"}]}
+{"issue":"grid","id":"r2","minute":3,"kind":"review","revision":"g1","reviewer":"reader","verdict":"clean","findings":[]}
+{"issue":"grid","id":"r3","minute":4,"kind":"review","revision":"g1","reviewer":"reader","verdict":"clean","findings":[]}
+{"issue":"grid","id":"r4","minute":5,"kind":"review","revision":"g1","reviewer":"reader","verdict":"clean","findings":[]}
+{"issue":"grid","id":"r5","minute":6,"kind":"review","revision":"g1","reviewer":"reader","verdict":"changes-requested","findings":[{"id":"zero","same_as":"empty","scope":"in","severity":"nit","claim":"Document empty input","acknowledged":true}],"test_refs":[{"run_id":"run-7","platform":"sample","suite":"grid:layout","case":"empty","outcome":"passed"},{"run_id":"run-7","platform":"sample","suite":"grid:layout","case":"rollback","outcome":"passed"}]}
