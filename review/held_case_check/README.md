@@ -87,3 +87,78 @@ missing, with zero review rounds left.
   use follow the exporter's redaction instructions. Nested denials or
   conflicting boundaries reject the entire input. The report still reveals
   IDs, test names, relationships and outcomes. Keep them de-identified.
+
+## Reconcile a referral after round five
+
+Keep the original case inputs, candidate and reserved decision ID from
+`check`. Run `reconcile` once per case with a current trusted head pin,
+fresh eligibility, policy and the actual [held review
+events](../README.md#finish-a-held-change) after the referral. A candidate
+recommendation alone cannot prove that someone decided the case. This
+command repeats the referral check from its inputs in memory.
+
+From the repository root, replay the synthetic [clearance](fixtures/clear.jsonl)
+with the same five reviews and receipts as above.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'if test -f "$HOME/receipt.json"; then unlink "$HOME/receipt.json"; fi; rmdir "$HOME"' EXIT
+d=review/held_case_check/fixtures
+python3 -m review.test_receipts.receipt "$d/inventory.json" "$d/report.json" > "$HOME/receipt.json"
+python3 -m review.held_case_check.reconcile "$d/history.jsonl" "$d/metadata.json" "$d/inventory.json" "$HOME/receipt.json" --candidate arbiter --decision-id decision --eligible arbiter --policy review/disposition_state/policy.json --follow-up "$d/clear.jsonl"
+)
+```
+
+Omit `--follow-up` to see the original hold. The additional input is one
+ordered JSON Lines file with zero or one adjudication and optional check
+events. Use the existing event fields and IDs in the same namespace as
+the case. Minutes cannot go backwards. File order breaks ties. Include
+the original decision rows with reason and command/observation evidence.
+For a fix include the [ledger retest fields](../finding_history/README.md#local-export-fields).
+A new revision or review invalidates this comparison. Use the separate
+held workflow for repairs, verification, checks and any landing decision.
+
+The example returns `cleared`. Look up `findings.empty.reports` to trace
+`empty` from `r1` to `zero` in `r5`. Its `source` points to the row named
+`zero` in event `decision`. The separate `width` dismissal traces back to
+`r1`. These event and row IDs locate the exact reason and evidence without
+copying the text. A source on a pending row only identifies submitted
+material. Only the existing held handoff can validate the whole disposition.
+
+* Exit 0 means the finding hold was cleared on this revision. Even with
+  zero outstanding findings, clearance requires an explicit `clear` with
+  an empty decisions list. It grants no approval and says nothing about
+  whether the head checks passed.
+* Exit 1 keeps the case held. Read `status` and `reason` for the first gap
+  in export pins, review and test evidence, authority or disposition.
+  `missing` includes no available adjudication. `stale` identifies changed
+  pins or outdated evidence. `refused` means a prerequisite or binding
+  failed. `partial` identifies missing rows or proof by canonical ID.
+  These leave all known IDs pending. An accepted `reject` gives `rejected`
+  and an accepted repair plan gives `repair`. In both cases the individual
+  actions are visible and upheld findings remain outstanding.
+* Exit 2 gives no report for unreadable, malformed, conflicting or
+  inaccessible inputs. Blank reasons, commands and observations are
+  malformed. Absent or null values in those fields identify missing
+  evidence. The checker validates event IDs, delivery order within each
+  file and recursive access restrictions even on incomplete referrals.
+  Keep IDs and results inside that boundary. On incomplete exports the list of known
+  findings may itself be incomplete.
+
+The tests replay alternative snapshots of the case. Never combine partial
+decisions into one clearance. Identical deliveries count once, conflicting
+uses of an event ID are invalid and multiple dispositions are refused.
+For a disputed advisory item the first gap is `disputed_rating`. The held
+format only accepts decisions on open blockers and should-fixes. Recheck
+the underlying rating with the responsible reviewer.
+
+Use one authenticated PR history per run. The policy binds the start event,
+issue, head, fifth review, disposition and adjudicator. If a follow-up also
+carries a local `case` field it must match the start event ID. With no policy,
+only an independently confirmed eligible human qualifies. As in `check`,
+supply canonical identities upstream when there is no owner map. The tool
+cannot detect relabelled records, omitted changes or reuse across separate
+exports with colliding IDs. It stores no history, casts no votes, updates
+no routing state and performs no live actions.

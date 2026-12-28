@@ -120,8 +120,15 @@ def check(events, metadata, inventory, receipts, *, decision_id, candidate,
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def read_history(path):
+    with path.open(encoding="utf-8") as stream:
+        return [json.loads(line, object_pairs_hook=unique_object)
+                for line in stream if line.strip()]
+
+
+def main(reconcile=None):
+    parser = argparse.ArgumentParser(description=reconcile.__doc__ if reconcile else __doc__,
+                                     allow_abbrev=False)
     parser.add_argument("history", type=Path)
     parser.add_argument("metadata", type=Path)
     parser.add_argument("inventory", type=Path)
@@ -131,23 +138,29 @@ def main():
     parser.add_argument("--eligible", action="append", default=[])
     parser.add_argument("--human", action="append", default=[])
     parser.add_argument("--policy", type=Path, action="append")
+    if reconcile:
+        parser.add_argument("--follow-up", type=Path, action="append")
     args = parser.parse_args()
     if (len(args.candidate) != 1 or len(args.decision_id) != 1
             or (args.policy and len(args.policy) != 1)):
         parser.error("supply one candidate, decision ID and at most one policy")
     try:
-        with args.history.open(encoding="utf-8") as stream:
-            events = [json.loads(line, object_pairs_hook=unique_object)
-                      for line in stream if line.strip()]
-        result = check(events, read_object(args.metadata), read_object(args.inventory),
-                       [read_object(path) for path in args.receipts],
-                       candidate=args.candidate[0], decision_id=args.decision_id[0],
+        options = dict(candidate=args.candidate[0], decision_id=args.decision_id[0],
                        eligible=args.eligible, humans=args.human,
                        policy=read_object(args.policy[0]) if args.policy else None)
+        if reconcile:
+            if args.follow_up and len(args.follow_up) != 1:
+                parser.error("supply at most one follow-up")
+            options["follow_up"] = read_history(args.follow_up[0]) if args.follow_up else []
+        result = (reconcile or check)(read_history(args.history), read_object(args.metadata),
+                                      read_object(args.inventory),
+                                      [read_object(path) for path in args.receipts], **options)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         print("Invalid or unavailable case inputs. Keep the hold.", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
+    if reconcile:
+        return 0 if result["status"] == "cleared" else 1
     return 0 if result["candidate_status"] == "eligible" else 1
 
 
