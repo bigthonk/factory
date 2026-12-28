@@ -189,7 +189,11 @@ class ReconciliationTests(unittest.TestCase):
         self.decision["decisions"] = []
         self.assertEqual(self.report(self.decision)["status"], "cleared")
         self.history[-1]["findings"][0]["severity_disputed"] = True
-        self.assertEqual(self.report(self.decision)["outstanding_ids"], ["zero"])
+        disputed = self.report(self.decision)
+        self.assertEqual(disputed["outstanding_ids"], ["zero"])
+        self.assertEqual(disputed["status"], "partial")
+        self.assertEqual(disputed["reason"], "zero.decision")
+        self.assertIsNone(disputed["disposition"])
 
     def test_cli_redaction_and_access_even_before_referral_is_complete(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -216,6 +220,11 @@ class ReconciliationTests(unittest.TestCase):
                 return result.stdout
 
             self.assertEqual(json.loads(run(0)), self.report(self.decision))
+            self.decision["decisions"][0]["reason"] = None
+            self.assertEqual(json.loads(run(1))["reason"], "empty.reason")
+            self.decision["decisions"][0]["reason"] = ""
+            run(2)
+            self.decision, = read_history(DATA / "clear.jsonl")
             self.metadata["head"] = "changed"
             run(1)
             for denial in ({"authorized": False}, {"authenticated": None},

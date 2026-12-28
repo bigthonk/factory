@@ -140,7 +140,9 @@ material. Only the existing held handoff can validate the whole disposition.
   and an accepted repair plan gives `repair`. In both cases the individual
   actions are visible and upheld findings remain outstanding.
 * Exit 2 gives no report for unreadable, malformed, conflicting or
-  inaccessible inputs. The same access boundary applies recursively to
+  inaccessible inputs. For example, the router rejects a blank reason as
+  malformed, while an absent or null reason identifies missing evidence.
+  The same access boundary applies recursively to
   the follow-up, even when the referral is incomplete. Keep IDs and
   results inside that boundary. On incomplete exports the list of known
   findings may itself be incomplete.
