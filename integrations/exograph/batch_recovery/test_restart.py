@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from integrations.exograph.batch_recovery import bind
+from integrations.exograph.batch_recovery.__main__ import _files
 from integrations.exograph.batch_recovery.restart import Checkpoint
 from integrations.exograph.batch_recovery.test_batch_recovery import (
     AUTHOR, BATCH, Build, HELP, PLACE, SERVER, WRITER, matched, page,
@@ -82,6 +83,7 @@ class RestartTests(unittest.TestCase):
 
     def recover(self, outcome="hold", calls=0, state=None):
         state = state or selection(self.home)
+        before = _files(state.root)
         output = StringIO()
         replies = [HELP, dict(author=AUTHOR, server=SERVER), self.answer, self.current]
         payloads = [r if isinstance(r, str) else json.dumps(r) for r in replies]
@@ -91,6 +93,7 @@ class RestartTests(unittest.TestCase):
                 result = state.restore(owns=self.owns, authorized=self.authorized)
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(result, outcome)
+        self.assertEqual(_files(state.root), before)
         flags = ["--root", state.root, "--as", WRITER]
         commands = [
             ["reconcile-append", "--help"],
@@ -124,14 +127,12 @@ class RestartTests(unittest.TestCase):
         new = leases.claim(DELIVERY).attempt_id
         other = leases.claim("unrelated").attempt_id
         assignments = {old: DELIVERY, new: DELIVERY, other: "unrelated"}
-        before = writes.read_bytes()
         for owner in (old, other, new):
             self.owns = lambda key: assignments[owner] == key and leases.heartbeat(owner)
             if owner == new:
                 self.recover("matched", 4)
             else:
                 self.recover()
-        self.assertEqual(writes.read_bytes(), before)
 
     def test_conflicting_author_order_or_write_id(self):
         self.assertTrue(self.save())

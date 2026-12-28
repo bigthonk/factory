@@ -14,6 +14,7 @@ from . import _Attempt, _scope, _stamp, bind, check
 
 
 _HEADER = sha256().digest_size
+_MAX_CAPTURE = 150  # Same limit as bind, even if the capture grows after validation.
 
 
 @dataclass(frozen=True, repr=False)
@@ -42,10 +43,15 @@ class Checkpoint:
     def _record(self, attempt):
         # No paths or permissions are taken from disk. Recompute this header
         # from the launcher's selection and the original capture on each open.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.baseline, flags), "rb") as stream:
+            require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode))
+            capture = stream.read(_MAX_CAPTURE + 1)
+            require(0 < len(capture) <= _MAX_CAPTURE)
         binding = ["batch-v1", self.delivery, str(self.path), str(self.binary),
                    self.build.sha256, self.build.system, self.build.machine,
                    str(self.root), self.actor, str(self.baseline), attempt.stamps,
-                   sha256(self.baseline.read_bytes()).hexdigest()]
+                   sha256(capture).hexdigest()]
         header = json.dumps(binding, separators=(",", ":")).encode()
         return sha256(header + b"\n" + attempt.request).digest() + attempt.request
 
