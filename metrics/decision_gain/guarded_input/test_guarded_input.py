@@ -59,6 +59,101 @@ class GuardedInputTests(unittest.TestCase):
             self.assertIn("small_sample", gain["uncertainty_flags"])
             self.assertEqual(result[view]["overall"]["exclusion_reasons"], {"control_memory_leak": 1})
 
+    def test_diagnostics_preserve_both_views_and_all_exclusions(self):
+        result = self.cli("--diagnostics")
+        for field in ("comparison", "pairs", "common_pairs", "first_action", "report"):
+            self.assertEqual(result[field], self.result[field])
+        cases = {row["case"]: row for row in result["observations"]}
+        self.assertEqual(len(cases), 13)
+        for original in self.result["observations"]:
+            row = cases[original["case"]]
+            self.assertEqual({key: row[key] for key in original}, original)
+            self.assertTrue(row["stages"]["assignment"])
+        for name in ("unchanged", "corrected", "revoked"):
+            self.assertEqual(cases[name]["first_mismatch"], "none")
+        for name in ("retry", "stale", "revoked_action"):
+            row = cases[name]
+            self.assertEqual(row["first_mismatch"], "target_selection")
+            self.assertEqual(row["stages"]["target_selection"], "large-7")
+            self.assertEqual(row["stages"]["proof_timing"], "before")
+        self.assertEqual(cases["retry"]["stages"]["evidence_delivery"], "handoff:8")
+        self.assertEqual(cases["retry"]["stages"]["enqueue_order"], "changed_on_retry")
+        self.assertEqual(cases["retry"]["treatment"]["second"], "compact-8")
+        self.assertEqual(cases["stale"]["stages"]["enqueue_order"], "single")
+        self.assertEqual(cases["revoked_action"]["stages"]["evidence_delivery"], "denied")
+        self.assertEqual(cases["revoked_action"]["stages"]["report"], "abstain")
+        self.assertEqual(cases["revoked"]["stages"]["enqueue_order"], "explicit_stop")
+        late = cases["late"]
+        self.assertEqual(late["first_mismatch"], "proof_timing")
+        self.assertEqual(late["stages"]["proof_timing"], "late")
+        self.assertEqual(late["stages"]["target_selection"], "compact-8")
+        for name in ("no_action", "lost_response", "missing_control", "contaminated",
+                     "unmatched", "missing_report"):
+            self.assertEqual(cases[name]["first_mismatch"], "unavailable")
+        for name in ("no_action", "lost_response", "unmatched"):
+            self.assertEqual(cases[name]["stages"]["target_selection"], "unavailable")
+            self.assertEqual(cases[name]["stages"]["proof_timing"], "unavailable")
+        self.assertEqual(cases["no_action"]["stages"]["enqueue_order"], "silent")
+        self.assertTrue(cases["no_action"]["stages"]["proof_seen"])
+        self.assertIsNone(cases["lost_response"]["stages"]["proof_seen"])
+        self.assertEqual(cases["lost_response"]["stages"]["enqueue_order"], "unavailable")
+        self.assertEqual(cases["missing_report"]["stages"]["report"], "unavailable")
+
+        aggregate = self.cli("--aggregate", "--diagnostics")
+        self.assertEqual(aggregate.pop("diagnostics"), result["diagnostics"])
+        self.assertEqual(aggregate, self.cli("--aggregate"))
+        self.assertEqual(result["diagnostics"], dict(
+            disagreements=4, agreements=3, excluded=6,
+            by_first_mismatch=dict(evidence_delivery=0, proof_timing=1, target_selection=3,
+                                   enqueue_order=0, report=0, tie=0, unknown_order=0)))
+
+    def test_first_supported_mismatch_follows_evidence_not_case_names(self):
+        control, treatment, review = capture("corrected")
+
+        def diagnose(attempt, baseline=control):
+            with patch("metrics.decision_gain.guarded_input.CASES", ("corrected",)), \
+                    patch("metrics.decision_gain.guarded_input.capture",
+                          return_value=(baseline, attempt, review)):
+                result = replay(diagnostics=True)
+            row = result["observations"][0]
+            counts = result["diagnostics"]["by_first_mismatch"]
+            self.assertEqual(sum(counts.values()), result["diagnostics"]["disagreements"])
+            if result["diagnostics"]["disagreements"]:
+                self.assertEqual(counts[row["first_mismatch"]], 1)
+            return row
+
+        self.assertEqual(diagnose(treatment)["first_mismatch"], "none")
+        split = replace(control, answer=dict(pool="large", citation=None, limit=64))
+        self.assertEqual(diagnose(treatment, split)["first_mismatch"], "unknown_order")
+        partial = replace(treatment, target=dict(treatment.target, deliveries=2))
+        self.assertEqual(diagnose(partial)["stages"]["enqueue_order"], "retry_unavailable")
+        bad_report = replace(treatment, answer=dict(treatment.answer, limit=64))
+        self.assertEqual(diagnose(bad_report)["first_mismatch"], "report")
+        bad_batch = deepcopy(treatment)
+        bad_batch.target["first"]["batch"] = [72]
+        self.assertEqual(diagnose(bad_batch)["first_mismatch"], "enqueue_order")
+        wrong = deepcopy(treatment)
+        wrong.target["first"]["pool"] = "large"
+        wrong.target["stop"] = dict(assignment=wrong.assignment_digest)
+        row = diagnose(replace(wrong, recheck_delivery="handoff:7"))
+        self.assertEqual(row["first_mismatch"], "evidence_delivery")
+        self.assertTrue(row["stages"]["stop_with_batch"])
+        self.assertEqual(row["mismatches"], ["evidence_delivery", "target_selection"])
+        wrong.target["first"]["proof"] = None
+        row = diagnose(wrong)
+        self.assertEqual(row["first_mismatch"], "tie")
+        self.assertEqual(row["mismatches"], ["proof_timing", "target_selection"])
+        self.assertEqual(diagnose(replace(wrong, recheck_delivery="handoff:7"))["first_mismatch"],
+                         "unknown_order")
+        wrong.target["proofs"] = []
+        row = diagnose(replace(wrong, recheck_delivery="unrecognized detail"))
+        self.assertEqual(row["first_mismatch"], "unavailable")
+        self.assertEqual(row["stages"]["proof_timing"], "unavailable")
+        self.assertEqual(row["stages"]["evidence_delivery"], "unavailable")
+        for value in ("unrecognized detail", wrong.assignment_digest, wrong.recheck_digest,
+                      wrong.prepared.brief.text, wrong.prepared.request.id):
+            self.assertNotIn(value, json.dumps(row))
+
     def test_first_batch_survives_correction_and_late_proof(self):
         cases = self.result["observations"]
         for case in cases:
