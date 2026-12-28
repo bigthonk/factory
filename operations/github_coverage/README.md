@@ -2,15 +2,18 @@
 
 Replay the [synthetic export](sample.json) from the repository root with
 Python 3.9+ and the standard library. The command reads UTF-8 JSON from
-standard input and prints one JSON array. It needs no account.
+standard input and prints one JSON array. It needs no account. The final
+`rmdir` checks that the test home stayed empty and leaves any unexpected
+files in place for inspection.
 
 ```sh
 (set -eu
-export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
-trap 'rmdir "$HOME"' EXIT
+test_home="$(mktemp -d)"
+export HOME="$test_home" PYTHONNOUSERSITE=1
 python3 -m unittest discover -s examples/replay
 python3 -m unittest discover -s operations/github_coverage
 python3 -m operations.github_coverage.report < operations/github_coverage/sample.json
+rmdir "$test_home"
 )
 ```
 
@@ -18,14 +21,16 @@ python3 -m operations.github_coverage.report < operations/github_coverage/sample
 | ---: | ---: | --- | --- | --- | --- |
 | 100 | 0 / 2 | pending | 2 / 2 | 1 | Run 8 failed |
 | 120 | 1 / 2 | passed | 0 / unknown | unknown | Rate limited. Last complete read is 20 seconds old |
-| 200 | 1 / 2 | passed | 2 / 3 | unknown | Page two truncated. Saw 10 queued and 9 failed. Run 8's failure is 100 seconds old |
+| 200 | 1 / 2 | passed | 2 / 3 | unknown | Page two truncated. Run 10 queued and run 9 failed. Run 8's failure is 100 seconds old |
 | 240 | 0 / 2 | passed | 3 / 3 | 0 | Confirmed failures 8 and 9. Run 10 is in progress |
 
 The head's observed checks passed at 115. That evidence survives the quota
 outage. It cannot establish required policy, issue acceptance, landing or
 merge permission. The repository run listing may include unrelated work.
-Even a complete listing with zero runs in status `queued` cannot count
-queued **jobs** inside runs. Use separate [attempt and job evidence](../../metrics/check_pressure/)
+Only literal `queued` runs count toward `queued_runs`. A zero leaves open
+other states such as `waiting`, `requested` and `pending`. A run listing
+cannot count queued **jobs** inside runs. Use separate
+[attempt and job evidence](../../metrics/check_pressure/README.md)
 for that question.
 
 ## Connect retained responses
@@ -83,8 +88,11 @@ consistent totals matching rows seen. A verified zero is `confirmed_empty`.
 `missing` gives the positive shortfall against a stable advertised total,
 zero for complete coverage and null when unresolved. Empty ID arrays
 describe only what was seen. Never add `last_complete` to partial counts.
-It retains the earlier observation and age. `failures_during_gap` dates
-additional failures until a whole traversal replaces the baseline.
+It retains the earlier observation and age. `failures_during_gap` records
+the first and latest observation times and ages of failed IDs absent
+from that baseline's failures. Each ID appears once even if seen repeatedly.
+These observations cannot date the actual failure or distinguish attempts
+with the same ID. A whole traversal replaces the baseline.
 
 A 429 or a 403 with Retry-After, exhausted quota or rate-limit message
 means `rate_limited`. Other 403s and 401s are `forbidden`. Other non-200
@@ -94,9 +102,12 @@ Interruptions, server errors and broken pagination give `incomplete`.
 `recovery` is at most one proposed page-one read for the first incomplete
 or throttled listing in alias and endpoint order. Reassess from a fresh
 export before any further action. No plan is proposed for an unobserved
-endpoint or after denial or unavailability until a whole read is supplied.
+endpoint. After denial or unavailability, a subsequent readable first page
+(200) is required to propose recovery, even if the traversal is incomplete.
 `not_before` honors the latest cutoff, Retry-After and applicable quota
-resets across the history, including exhausted successful responses.
+resets across the history. Even a successful response can exhaust quota
+or carry an explicit retry delay. Both constrain the plan without turning
+that response into a throttle.
 A throttle without timing uses the reader's 60-second fallback. At 120
 the reset at 190 wins over 118 + 60. This is advisory only. The report
 never fetches, retries, changes credentials, writes state or issues workflow

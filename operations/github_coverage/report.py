@@ -150,6 +150,22 @@ def observe(read, endpoint, head, since, through):
     return result, wait
 
 
+def gap_history(row, previous, failures, through):
+    """Date the first and latest sightings of each additional failed ID."""
+    baseline = set()
+    if previous:
+        row["last_complete"] = dict(previous, age_s=through - previous["observed_at"])
+        baseline = set(previous["failure_ids"])
+    for item in set(row["failure_ids"]) - baseline:
+        first, _ = failures.get(item, (row["observed_at"], None))
+        failures[item] = first, row["observed_at"]
+    row["failures_during_gap"] = [
+        dict(id=i, first_seen=first, first_age_s=through - first,
+             last_seen=last, last_age_s=through - last)
+        for i, (first, last) in sorted(failures.items())
+    ]
+
+
 def replay(data):
     fields(data, ("repositories", "snapshots"))
     repos = data["repositories"]
@@ -181,30 +197,24 @@ def replay(data):
             output[alias] = dict(scope)
             for endpoint in ENDPOINTS:
                 key = (alias, endpoint)
-                row, bound = observe(reads.get(endpoint), endpoint, scope["head"], since, through)
+                read = reads.get(endpoint)
+                row, bound = observe(read, endpoint, scope["head"], since, through)
                 resume = max(resume, bound)
                 state = row["coverage"]
                 output[alias][endpoint] = row
                 if state in ("forbidden", "unavailable"):
                     denied.add(key)
-                if state in ("complete", "confirmed_empty"):
+                elif read and read["pages"][0]["page"] == 1 and read["pages"][0]["status"] == 200:
                     denied.discard(key)
+                if state in ("complete", "confirmed_empty"):
                     last_complete[key] = row.copy()
                     partial_failures.pop(key, None)
                 else:
                     gaps += 1
                     if candidate is None and key not in denied and state != "unobserved":
                         candidate = dict(repository=alias, endpoint=endpoint, page=1)
-                    if key in last_complete:
-                        previous = last_complete[key]
-                        row["last_complete"] = dict(previous, age_s=through - previous["observed_at"])
-                    failures = partial_failures.setdefault(key, {})
-                    for item in row["failure_ids"]:
-                        failures[item] = row["observed_at"]
-                    row["failures_during_gap"] = [
-                        dict(id=i, observed_at=at, age_s=through - at)
-                        for i, at in sorted(failures.items())
-                    ]
+                    gap_history(row, last_complete.get(key), partial_failures.setdefault(key, {}),
+                                through)
                 at = row["observed_at"]
                 row["age_s"] = None if at is None else through - at
         if candidate:

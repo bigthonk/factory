@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -36,11 +37,26 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(runs[2]["last_complete"]["age_s"], 100)
         self.assertEqual(runs[2]["last_complete"]["failure_ids"], [8])
         self.assertEqual(runs[2]["failure_ids"], [9])
+        self.assertEqual(runs[2]["failures_during_gap"], [
+            dict(id=9, first_seen=200, first_age_s=0, last_seen=200, last_age_s=0)])
         self.assertEqual(runs[2]["queued_ids"], [10])
         self.assertEqual(runs[3]["failure_ids"], [8, 9])
         self.assertEqual(reports[1]["recovery"], dict(
             repository="p1", endpoint="workflow_runs", page=1, not_before=190))
+        self.assertEqual(reports[2]["recovery"], dict(
+            repository="p1", endpoint="workflow_runs", page=1, not_before=200))
         self.assertIsNone(reports[3]["recovery"])
+
+    def test_repeated_failures_retain_first_sighting_without_recounting_baseline(self):
+        failures = [dict(id=i, status="completed", conclusion="failure") for i in (8, 9)]
+        page = dict(page=1, status=200, end=False, body=dict(total_count=3, workflow_runs=failures))
+        self.snapshots.insert(3, dict(through=210, reads={"p1": {
+            "workflow_runs": dict(at=210, pages=[page])}}))
+        row = replay(self.data)[3]["repositories"]["p1"]["workflow_runs"]
+        self.assertEqual(row["last_complete"]["failure_ids"], [8])
+        self.assertEqual(row["failure_ids"], [8, 9])
+        self.assertEqual(row["failures_during_gap"], [
+            dict(id=9, first_seen=200, first_age_s=10, last_seen=210, last_age_s=0)])
 
     def test_history_is_scoped_and_missing_read_does_not_refresh_it(self):
         self.data["repositories"]["p2"] = self.data["repositories"]["p1"].copy()
@@ -51,7 +67,8 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(old["coverage"], "unobserved")
         self.assertIsNone(old["observed_at"])
         self.assertEqual(old["last_complete"]["age_s"], 140)
-        self.assertEqual(old["failures_during_gap"], [dict(id=9, observed_at=200, age_s=40)])
+        self.assertEqual(old["failures_during_gap"], [
+            dict(id=9, first_seen=200, first_age_s=40, last_seen=200, last_age_s=40)])
         self.assertEqual(report["repositories"]["p2"]["workflow_runs"]["queued_runs"], 0)
         self.assertNotIn("last_complete", replay(self.data)[1]["repositories"]["p2"]["workflow_runs"])
 
@@ -62,7 +79,8 @@ class CoverageTest(unittest.TestCase):
         ]
         _, denied, partial, empty = replay(self.data)
         self.assertIsNone(denied["recovery"])
-        self.assertIsNone(partial["recovery"])
+        self.assertEqual(partial["recovery"], dict(
+            repository="p1", endpoint="workflow_runs", page=1, not_before=200))
         row = denied["repositories"]["p1"]["workflow_runs"]
         self.assertEqual(row["coverage"], "forbidden")
         self.assertIsNone(row["queued_runs"])
@@ -71,6 +89,20 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(row["coverage"], "confirmed_empty")
         self.assertEqual(row["queued_runs"], 0)
         self.assertNotIn("last_complete", row)
+
+    def test_transport_failure_after_denial_does_not_prove_access(self):
+        self.outage["workflow_runs"]["pages"] = [dict(page=1, status=403)]
+        self.partial["workflow_runs"]["pages"] = [dict(page=1, status=503)]
+        self.assertIsNone(replay(self.data)[2]["recovery"])
+
+    def test_literal_queue_status_and_retry_hint_on_success(self):
+        page = self.initial["workflow_runs"]["pages"][0]
+        page["body"]["workflow_runs"][1]["status"] = "waiting"
+        page["headers"] = {"retry-after": "60"}
+        self.initial["check_runs"]["pages"] = [dict(page=1, status=503)]
+        first = replay(self.data)[0]
+        self.assertEqual(first["repositories"]["p1"]["workflow_runs"]["queued_runs"], 0)
+        self.assertEqual(first["recovery"]["not_before"], 160)
 
     def test_partial_green_cannot_clear_a_failed_head(self):
         check = self.initial["check_runs"]["pages"][0]["body"]["check_runs"][0]
@@ -156,11 +188,13 @@ class CoverageTest(unittest.TestCase):
 
     def test_cli_rejects_mismatched_head_and_duplicate_keys_without_echo(self):
         with tempfile.TemporaryDirectory() as home:
+            runtime = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "SystemRoot")
+                       if key in os.environ}
             for source in [SAMPLE, SAMPLE.replace("a" * 40, "b" * 40, 1),
                            SAMPLE.replace('"pr": 7', '"pr": 7, "pr": 8')]:
                 proc = subprocess.run(
                     [sys.executable, "-m", "operations.github_coverage.report"],
-                    env={"HOME": home, "PYTHONNOUSERSITE": "1"},
+                    env={**runtime, "HOME": home, "PYTHONNOUSERSITE": "1"},
                     input=source, text=True, capture_output=True)
                 if source == SAMPLE:
                     self.assertEqual(proc.returncode, 0)
