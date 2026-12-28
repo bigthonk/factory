@@ -77,7 +77,8 @@ if report["status"] in ("measured", "open"):
 ```
 
 The exporter uses read-only `resolve` and exclusively creates
-`<result_ref>.json` with mode 0600. A matching charge with lost or damaged
+`<result_ref>.json` with mode 0600. It syncs the file and its directory
+before returning a receipt. A matching charge with lost or damaged
 readings gives `unresolved` in recovery. Direct resolution of incomplete
 evidence, missing files or failed integrity checks gives `incomplete`.
 Denied authority gives only `withheld`. None of these statuses supplies

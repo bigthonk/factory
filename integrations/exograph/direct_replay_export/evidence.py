@@ -32,7 +32,7 @@ def _require(condition):
 def _reconstruct(text, approval, ref, raw):
     """Reproduce the public adapter's reference and apply the whole observation key."""
     _require(type(raw) is dict and raw.keys() == {"east", "west", "tank"}
-             and all(value in ("pass", "fail") for value in raw.values()))
+             and all(type(value) is str and value in ("pass", "fail") for value in raw.values()))
     charge = _line(dict(approval=asdict(approval), attempts=1, units=2))
     _require(sha256(charge + _line(raw)).hexdigest()[:32] == ref)
 
@@ -82,9 +82,16 @@ def export(ledger, directory, text, result_ref, *, approval=None, current=None, 
         _require(expected == report and len(data) <= LIMIT)
         path = _path(directory, result_ref)
         with open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as stream:
+            os.fchmod(stream.fileno(), 0o600)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        # The receipt may outlive the producer's only copy.
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
         return _receipt(approval, result_ref, data)
     except INVALID:
         return {"status": "incomplete"}

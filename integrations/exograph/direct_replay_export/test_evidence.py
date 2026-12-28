@@ -23,6 +23,10 @@ INCOMPLETE = {"status": "incomplete"}
 WITHHELD = {"status": "withheld"}
 
 
+def setUpModule():
+    unittest.addModuleCleanup(os.umask, os.umask(0o077))
+
+
 def cli(home, module, *args, stdin="", code=0):
     env = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
     result = subprocess.run([sys.executable, "-m", module, *args], env=env, input=stdin,
@@ -108,7 +112,11 @@ class ExportTests(unittest.TestCase):
         return receipt
 
     def test_only_selected_evidence_and_separate_receipt(self):
-        receipt = self.save()
+        previous = os.umask(0o200)
+        try:
+            receipt = self.save()
+        finally:
+            os.umask(previous)
         self.assertEqual(list(self.directory.iterdir()), [self.path])
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         data = self.path.read_bytes()
@@ -127,6 +135,13 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(export(self.ledger, self.directory, SOUTH, self.ref, **self.grant),
                          INCOMPLETE)
         self.assertEqual(self.path.read_bytes(), data)
+
+    def test_directory_sync_failure_returns_no_receipt(self):
+        with patch("os.fsync", side_effect=[None, OSError()]) as sync:
+            self.assertEqual(export(self.ledger, self.directory, SOUTH, self.ref, **self.grant),
+                             INCOMPLETE)
+        self.assertEqual(sync.call_count, 2)
+        self.assertTrue(self.path.exists())
 
     def test_all_combinations_match_original_reference_and_readings(self):
         for index, values in enumerate(product(("pass", "fail"), repeat=3)):
