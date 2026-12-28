@@ -265,7 +265,8 @@ refill, dispatch work, decide findings or establish acceptance.
 
 The completed-build report omits unstarted offers and builds still running.
 Use `--fallback` to follow a frozen cohort from eligibility. Run from the
-repository root with Python 3.9+ and the standard library.
+repository root with Python 3.9+ so Factory's modules are importable.
+The command needs no third-party packages.
 
 ```sh
 (
@@ -293,7 +294,8 @@ an explicit hold. A and D have verified acceptance.
 | Docs fallback | 1/1 | 1 | 4 | 2 / 0 | 0/1 | 0/1 |
 
 The 13 queue minutes are 2 + 6 + 5 across three issues. C is right-censored
-11 minutes after its start. The docs pair has separate reviewers. In the
+11 minutes after its start. The docs pair has separate reviewers and
+reverses the tooling provider assignments across arms. In the
 [missing feed test](test_fallback.py) removing G's trace and hold leaves
 one docs fallback start, unknown review time and holds, and independently
 observed zero verified deliveries.

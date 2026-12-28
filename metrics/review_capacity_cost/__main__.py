@@ -51,9 +51,13 @@ def main():
         if args.marginal:
             result = _marginal(data, parser)
         elif args.fallback:
+            from review.disposition_state.state import AccessDenied
             from .fallback import fallback
 
-            result = fallback(data)
+            try:
+                result = fallback(data)
+            except AccessDenied:
+                parser.error("access unavailable")
         else:
             result = compare(data) if args.compare else report(data)
     except ReceiptConflict:

@@ -10,8 +10,8 @@
     {"attempt":"d", "issue":4, "task_class":"tooling", "minute":0, "provider":"claude", "fallback":false},
     {"attempt":"e", "issue":5, "task_class":"tooling", "minute":0, "provider":"claude", "fallback":false},
     {"attempt":"f", "issue":6, "task_class":"tooling", "minute":0, "provider":"claude", "fallback":false},
-    {"attempt":"g", "issue":7, "task_class":"docs", "minute":1, "provider":"codex", "fallback":true},
-    {"attempt":"h", "issue":8, "task_class":"docs", "minute":1, "provider":"claude", "fallback":false}
+    {"attempt":"g", "issue":7, "task_class":"docs", "minute":1, "provider":"claude", "fallback":true},
+    {"attempt":"h", "issue":8, "task_class":"docs", "minute":1, "provider":"codex", "fallback":false}
   ],
   "starts_through": 12,
   "starts": [
@@ -20,8 +20,8 @@
     {"id":"s3", "kind":"started", "minute":1, "attempt":"c", "issue":3, "provider":"codex"},
     {"id":"s4", "kind":"started", "minute":1, "attempt":"d", "issue":4, "provider":"claude"},
     {"id":"s5", "kind":"started", "minute":2, "attempt":"a", "issue":1, "provider":"codex"},
-    {"id":"s6", "kind":"started", "minute":2, "attempt":"g", "issue":7, "provider":"codex"},
-    {"id":"s7", "kind":"started", "minute":2, "attempt":"h", "issue":8, "provider":"claude"}
+    {"id":"s6", "kind":"started", "minute":2, "attempt":"g", "issue":7, "provider":"claude"},
+    {"id":"s7", "kind":"started", "minute":2, "attempt":"h", "issue":8, "provider":"codex"}
   ],
   "observations": {
     "a": {"ready":3, "reviewer":"grok", "route":"shared",
@@ -39,12 +39,12 @@
           "pools":[{"start":3,"end":12,"distinct":1}],
           "events":[{"minute":3,"provider":"grok","kind":"started"},
                     {"minute":5,"provider":"grok","kind":"completed"}]},
-    "g": {"ready":4, "reviewer":"claude", "route":"west",
+    "g": {"ready":4, "reviewer":"codex", "route":"west",
           "pools":[{"start":4,"end":12,"distinct":1}],
-          "events":[{"minute":6,"provider":"claude","kind":"started"}]},
-    "h": {"ready":4, "reviewer":"codex", "route":"east",
+          "events":[{"minute":6,"provider":"codex","kind":"started"}]},
+    "h": {"ready":4, "reviewer":"claude", "route":"east",
           "pools":[{"start":4,"end":12,"distinct":1}],
-          "events":[{"minute":6,"provider":"codex","kind":"started"}]}
+          "events":[{"minute":6,"provider":"claude","kind":"started"}]}
   },
   "holds": {"a":false,"b":true,"c":false,"d":false,"g":false,"h":false},
   "acceptance_complete": true,

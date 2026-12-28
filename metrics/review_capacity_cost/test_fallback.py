@@ -32,6 +32,7 @@ class FallbackTests(unittest.TestCase):
         # Shared reviewer serves d at 3, a at 5 and b at 9. All ready at 3.
         self.assertEqual(ordinary["first_review_from_start"], dict(observed=1, minutes=2))
         self.assertEqual(ordinary["first_review_from_ready"], dict(observed=1, minutes=0))
+        self.assertEqual(ordinary["wait_minutes"], dict(queue=0, shortage=0, unknown=0))
         self.assertEqual(switched["first_review_from_start"], dict(observed=2, minutes=4 + 8))
         self.assertEqual(switched["first_review_from_ready"], dict(observed=2, minutes=2 + 6))
         self.assertEqual(switched["wait_minutes"], dict(queue=2 + 6 + 5, shortage=4, unknown=0))
@@ -49,6 +50,8 @@ class FallbackTests(unittest.TestCase):
         docs = fallback(self.data)["by_task_class"]["docs"]
         self.assertEqual(docs["ordinary"], docs["fallback"])
         self.assertEqual(docs["ordinary"]["first_review_from_start"], dict(observed=1, minutes=4))
+        self.assertEqual(docs["ordinary"]["first_review_from_ready"], dict(observed=1, minutes=2))
+        self.assertEqual(docs["ordinary"]["wait_minutes"], dict(queue=2, shortage=0, unknown=0))
         self.assertEqual(docs["ordinary"]["verified_delivery"], dict(observed=1, count=0))
         del self.traces["g"]
         self.data["holds"]["g"] = None
@@ -189,6 +192,7 @@ class FallbackTests(unittest.TestCase):
                 fallback(self.data)
             result = run()
             self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertIn("access unavailable", result.stderr)
             self.assertNotIn("grove", result.stderr)
             self.assertNotIn(home, result.stderr)
             self.verified["issues"].pop()
