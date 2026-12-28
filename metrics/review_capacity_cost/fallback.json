@@ -1,0 +1,63 @@
+{
+  "authorized": true,
+  "repository": "demo/grove",
+  "epoch": "2026-01-01T00:00:00Z",
+  "through": 12,
+  "offers": [
+    {"attempt":"a", "issue":1, "task_class":"tooling", "minute":0, "provider":"codex", "fallback":true},
+    {"attempt":"b", "issue":2, "task_class":"tooling", "minute":0, "provider":"codex", "fallback":true},
+    {"attempt":"c", "issue":3, "task_class":"tooling", "minute":0, "provider":"codex", "fallback":true},
+    {"attempt":"d", "issue":4, "task_class":"tooling", "minute":0, "provider":"claude", "fallback":false},
+    {"attempt":"e", "issue":5, "task_class":"tooling", "minute":0, "provider":"claude", "fallback":false},
+    {"attempt":"f", "issue":6, "task_class":"tooling", "minute":0, "provider":"claude", "fallback":false},
+    {"attempt":"g", "issue":7, "task_class":"docs", "minute":1, "provider":"codex", "fallback":true},
+    {"attempt":"h", "issue":8, "task_class":"docs", "minute":1, "provider":"claude", "fallback":false}
+  ],
+  "starts_through": 12,
+  "starts": [
+    {"id":"s1", "kind":"started", "minute":1, "attempt":"a", "issue":1, "provider":"codex"},
+    {"id":"s2", "kind":"started", "minute":1, "attempt":"b", "issue":2, "provider":"codex"},
+    {"id":"s3", "kind":"started", "minute":1, "attempt":"c", "issue":3, "provider":"codex"},
+    {"id":"s4", "kind":"started", "minute":1, "attempt":"d", "issue":4, "provider":"claude"},
+    {"id":"s5", "kind":"started", "minute":2, "attempt":"a", "issue":1, "provider":"codex"},
+    {"id":"s6", "kind":"started", "minute":2, "attempt":"g", "issue":7, "provider":"codex"},
+    {"id":"s7", "kind":"started", "minute":2, "attempt":"h", "issue":8, "provider":"claude"}
+  ],
+  "observations": {
+    "a": {"ready":3, "reviewer":"grok", "route":"shared",
+          "pools":[{"start":3,"end":12,"distinct":1}],
+          "events":[{"minute":5,"provider":"grok","kind":"started"},
+                    {"minute":8,"provider":"grok","kind":"completed"}]},
+    "b": {"ready":3, "reviewer":"grok", "route":"shared",
+          "pools":[{"start":3,"end":12,"distinct":1}],
+          "events":[{"minute":9,"provider":"grok","kind":"started"},
+                    {"minute":12,"provider":"grok","kind":"completed"}]},
+    "c": {"ready":3, "reviewer":"grok", "route":"shared",
+          "pools":[{"start":3,"end":7,"distinct":0},{"start":7,"end":12,"distinct":1}],
+          "events":[]},
+    "d": {"ready":3, "reviewer":"grok", "route":"shared",
+          "pools":[{"start":3,"end":12,"distinct":1}],
+          "events":[{"minute":3,"provider":"grok","kind":"started"},
+                    {"minute":5,"provider":"grok","kind":"completed"}]},
+    "g": {"ready":4, "reviewer":"claude", "route":"west",
+          "pools":[{"start":4,"end":12,"distinct":1}],
+          "events":[{"minute":6,"provider":"claude","kind":"started"}]},
+    "h": {"ready":4, "reviewer":"codex", "route":"east",
+          "pools":[{"start":4,"end":12,"distinct":1}],
+          "events":[{"minute":6,"provider":"codex","kind":"started"}]}
+  },
+  "holds": {"a":false,"b":true,"c":false,"d":false,"g":false,"h":false},
+  "acceptance_complete": true,
+  "verified": {
+    "as_of": "2026-01-01T00:12:00Z",
+    "repositories": {"demo/grove": {"read_at":"2026-01-01T00:12:00Z", "observed_through":"2026-01-01T00:12:00Z"}},
+    "issues": [
+      {"repository":"demo/grove", "issue":1, "state":"accepted", "accepted_at":"2026-01-01T00:10:00Z", "evidence":"audit/1", "evidence_recorded_at":"2026-01-01T00:10:00Z", "pulls":[101]},
+      {"repository":"demo/grove", "issue":2, "state":"not_landed", "accepted_at":null},
+      {"repository":"demo/grove", "issue":3, "state":"not_landed", "accepted_at":null},
+      {"repository":"demo/grove", "issue":4, "state":"accepted", "accepted_at":"2026-01-01T00:07:00Z", "evidence":"audit/4", "evidence_recorded_at":"2026-01-01T00:07:00Z", "pulls":[104]},
+      {"repository":"demo/grove", "issue":7, "state":"unverified", "accepted_at":null},
+      {"repository":"demo/grove", "issue":8, "state":"unverified", "accepted_at":null}
+    ]
+  }
+}

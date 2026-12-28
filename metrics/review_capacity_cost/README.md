@@ -4,6 +4,7 @@ Run from the repository root with Python 3.9 or newer. The first two commands
 read the same [synthetic export](sample.json). The next two run the
 [matched comparison](#compare-waiting-with-starting-another-build).
 For a held queue, [compare one extra turn, reviewer or worker](#which-held-cases-would-gain-a-reviewer).
+For intake, [follow ordinary and fallback offers](#do-more-fallback-starts-reach-independent-review).
 The report uses only the standard library and Factory.
 
 ```sh
@@ -259,3 +260,110 @@ together. Keep inputs and results under the same access controls.
 
 Coverage means a proposed review start. This simulation cannot predict a
 refill, dispatch work, decide findings or establish acceptance.
+
+## Do more fallback starts reach independent review?
+
+The completed-build report omits unstarted offers and builds still running.
+Use `--fallback` to follow a frozen cohort from eligibility. Run from the
+repository root with Python 3.9+ and the standard library.
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  export TMPDIR="$HOME"
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s metrics/review_capacity_cost
+  python3 -m metrics.review_capacity_cost --fallback
+)
+```
+
+In the [synthetic export](fallback.json) all four started tooling issues
+start at 1 and become ready at 3. One reviewer serves D from 3 to 5,
+A from 5 to 8 and B from 9 to 12. A resumes at 2. C has no eligible
+independent reviewer from 3 to 7 and waits from 7 to 12. B still has
+an explicit hold. A and D have verified acceptance.
+
+| Task and offer | Starts / eligible | First reviews | Minutes from start, each | Queue / shortage minutes | Holds / started | Verified / started |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| Tooling ordinary | 1/3 | 1 | 2 | 0 / 0 | 0/1 | 1/1 |
+| Tooling fallback | 3/3 | 2 | 4, 8 | 13 / 4 | 1/3 | 1/3 |
+| Docs ordinary | 1/1 | 1 | 4 | 2 / 0 | 0/1 | 0/1 |
+| Docs fallback | 1/1 | 1 | 4 | 2 / 0 | 0/1 | 0/1 |
+
+The 13 queue minutes are 2 + 6 + 5 across three issues. C is right-censored
+11 minutes after its start. The docs pair has separate reviewers. In the
+[missing feed test](test_fallback.py) removing G's trace and hold leaves
+one docs fallback start, unknown review time and holds, and independently
+observed zero verified deliveries.
+
+### Prepare one local cohort
+
+Pass your export after `--fallback`. This envelope is local to this report.
+Use one repository and one audience. Keep exports and reports outside the
+checkout with the same protections. The output includes issue and attempt
+identifiers. Set `authorized` to true only with permission for the entire
+join. Any explicit denial or unknown authorization anywhere rejects the
+file, including unused records. Authenticate access, identities, exclusions,
+coverage and evidence upstream. The reader cannot check silent omissions.
+
+1. Choose a fixed cohort and inclusive `through` minute on a common clock
+   with `epoch` in UTC. Project the first eligible backlog build visit per
+   issue from local [intake snapshots](../../dispatcher/refill_replay/README.md).
+   In `offers` keep the poll minute, stable attempt, provider, prior
+   `task_class` and positive issue number mapped from the dispatcher key.
+   Set `fallback` true for a confirmed alternate visit after primary
+   exhaustion and false for a known ordinary selection. Never infer the
+   arm from the provider alone. Exclude unknown eligibility and incomplete
+   polls from this sample. The denominator covers only exported offers.
+2. Supply actual build `started` receipts in `starts`, extending the
+   [starter events](../../examples/replay/events.jsonl) with attempt and
+   provider and using the same numeric issue mapping. Simulated claims
+   cannot supply starts. Use stable event IDs and the original attempt
+   on resume. Exact repeats collapse and the earliest start wins. Keep one
+   pinned attempt and revision per issue. Conflicting bindings and multiple
+   initial offers for an issue fail. Set `starts_through` to the last
+   contiguous minute from zero, or null with an empty list for no feed.
+   Unmatched offers remain unknown unless coverage reaches the horizon.
+3. Key `observations` by started attempt. Copy the [Reserve audit](../../scheduling/reviewer_reserve/README.md#check-reservations-against-later-service)
+   readiness and ordered events, selected independent reviewer provider and
+   route as in [the completed-build export](#prepare-a-frozen-export).
+   Bind events to the pinned revision and resolve same-provider routes
+   upstream. Only the first selected `started` qualifies. For a confirmed
+   unassigned case use null reviewer and route and empty events. A null
+   `ready` with those fields and empty pools confirms work still building
+   or in prerequisites. For unknown service, omit the whole observation
+   or use null. For a contiguous prefix stop at `observed_through` before
+   the first missing minute. By default coverage reaches `through`.
+4. Add `pools` as ordered, disjoint half-open intervals within the
+   observed ready period. Supply the count `distinct` of independently
+   eligible reviewer identities after author, role, policy and access
+   exclusions, before busy or seat limits. Deduplicate aliases upstream.
+   Zero identifies a shortage. With any eligible reviewer, elapsed wait
+   counts as queue time regardless of the reason for delay. Leave gaps
+   for unknown rosters, including `[]` for no roster. Never extrapolate
+   a snapshot past its known validity.
+5. In `holds`, record each started attempt's explicit unresolved review
+   hold at the horizon, for example from a pinned
+   [disposition assessment](../../review/disposition_state/README.md).
+   Use false for confirmed clear, null or absent for unknown. Waiting
+   alone cannot establish a hold. In `verified` supply the same repository's
+   [verified report](../verified/README.md) or null. Set `acceptance_complete`
+   true only for complete independent acceptance history through the cutoff.
+   Delivery requires repository watch coverage too. Count standing acceptance
+   through the exact cutoff second as known at `verified_as_of`. Unverified
+   landings count zero. Missing or unclear outcomes stay unknown.
+
+Read `by_task_class` with `attempts`. Counts and first-review minute sums
+include only observed cases. Divide each sum by its own `observed` for a
+mean among reviewed issues. Check `review_status` for missing feeds,
+short prefixes (`partial`) and work still waiting or not ready at cutoff.
+`censored_after` measures elapsed time from start without a first review.
+Unobserved minute ranges are inclusive. Wait intervals are half-open,
+stop at service or the observed endpoint and sum in issue-minutes.
+Overlaps count per issue. Unknown roster minutes stay separate. A null
+total has no usable observations. Differences in follow-up time, selection,
+task difficulty and other demand can skew the comparison. These observations
+cannot establish causation or predict additional capacity. The command
+cannot schedule, switch providers, spend or grant approval.
