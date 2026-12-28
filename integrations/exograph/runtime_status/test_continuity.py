@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from integrations.exograph.runtime_status.continuity import Observation, compare_use
+from integrations.exograph.runtime_status.continuity import WITHHELD, Observation, compare_use
 from integrations.exograph.runtime_status.reader_fixture import NEW, OLD, sample
 
 
@@ -168,6 +168,15 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(self.compare(receipt=receipt)["continuity"], "unknown")
         with self.assertRaises(ValueError):
             self.compare(max_age=True)
+
+    def test_withheld_access_needs_no_private_sample(self):
+        for name in ("preflight", "action"):
+            self.assertEqual(self.compare(**{name: WITHHELD, "receipt": None}),
+                             dict(continuity="unknown", reason="access_unconfirmed"))
+            self.assertEqual(self.compare(**{name: None}),
+                             dict(continuity="unknown", reason="missing_sample"))
+        self.assertEqual(compare_use(WITHHELD, None, receipt=None, now=100, max_age=10),
+                         dict(continuity="unknown", reason="access_unconfirmed"))
 
     def test_access_before_comparison_and_fixed_output(self):
         for name, item in (("preflight", self.before), ("action", self.after)):

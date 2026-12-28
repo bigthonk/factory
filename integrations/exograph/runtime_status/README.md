@@ -273,7 +273,8 @@ python3 -m unittest -v integrations.exograph.runtime_status.test_continuity
 | Reconnected to an identical build in a new process | changed | same | same | broken |
 | Reconnected to a different build | changed | changed | same | broken |
 | Reader returned an older revision | same | same | changed | broken |
-| No action observation | unknown | unknown | unknown | unknown |
+| No action observation | — | — | — | unknown (`missing_sample`) |
+| Access withheld | — | — | — | unknown (`access_unconfirmed`) |
 
 ### Use the two observations
 
@@ -284,7 +285,7 @@ assignment ID, selected report, attached `Reader` and fresh `Inventory`
 at collection time. The [local adapter](continuity.py) takes one pair.
 
 ```python
-from integrations.exograph.runtime_status.continuity import Observation, compare_use
+from integrations.exograph.runtime_status.continuity import WITHHELD, Observation, compare_use
 
 before = Observation(job_id, assignment, reader, launch_id, connection_id,
                      approval_inventory, served_revisions)
@@ -295,9 +296,12 @@ result = compare_use(before, action, receipt=receipt, now=now, max_age=60)
 ```
 
 * Confirm access before each collection and again at comparison. On denied
-  or unknown access, withhold private observations and pass `None` for the
-  sample. An unconfirmed assignment or inventory permission suppresses
-  comparison. Keep all inputs private and share only the fixed states.
+  or unknown access, pass `WITHHELD` for the affected sample and omit the
+  private receipt (`receipt=None`). This returns `access_unconfirmed` even
+  if the other sample is missing. An unconfirmed assignment or inventory
+  permission also suppresses comparison. Reserve `None` as a sample for
+  missing observations (`missing_sample`). Keep all inputs private and
+  share only the fixed states.
 * Use a unique assignment ID, the full worker/session `Target` and the
   required command. Keep the original selection and approval manifest
   pinned. A change of assignment, target or command ends the comparison.

@@ -8,6 +8,9 @@ from . import Target, _Receipt, _name, _seconds
 from .evidence import Inventory
 from .readers import Assignment, Reader, _key, _valid_build, compare_readers
 
+# Callers can report unconfirmed access without supplying any private fields.
+WITHHELD = object()
+
 
 @dataclass(frozen=True, repr=False)
 class Observation:
@@ -85,14 +88,15 @@ def _check(sample, receipt, now, max_age):
 
 
 def compare_use(preflight, action, *, receipt, now, max_age):
-    """Compare one assignment at preflight and first use against its original delivery."""
+    """Compare one delivery. Pass WITHHELD for access restrictions, None for missing samples."""
     if not _seconds(now) or not _seconds(max_age):
         raise ValueError("expected nonnegative seconds")
     pair = preflight, action
+    if any(item is WITHHELD or (isinstance(item, Observation) and not _authorized(item))
+           for item in pair):
+        return dict(continuity="unknown", reason="access_unconfirmed")
     if not all(isinstance(item, Observation) for item in pair):
         return dict(continuity="unknown", reason="missing_sample")
-    if not all(map(_authorized, pair)):
-        return dict(continuity="unknown", reason="access_unconfirmed")
     if not all(map(_bound, pair)):
         return dict(continuity="unknown", reason="unbound_sample")
     if (preflight.assignment_id != action.assignment_id
