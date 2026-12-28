@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from experiments.proposal_intake.gap_demo import GRANTS, SOURCES, SOUTH
-from .adapter import Access, Approval, Survey, execute, initialize, resolve
+from .adapter import Access, Approval, Survey, execute, initialize, recover, resolve
 
 
 APPROVAL = Approval(
@@ -27,6 +27,9 @@ class LostReply(Survey):
 
 
 def demo(path, case):
+    if case == "recover":
+        return recover(path, SOUTH, approval=APPROVAL, current=replace(ACCESS, observed_at=11),
+                       now=11)
     approval = APPROVAL
     samples = SAMPLES.copy()
     if case in ("both-fail", "split"):
@@ -55,7 +58,7 @@ def demo(path, case):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ledger", type=Path)
-    parser.add_argument("case", choices=("init", "both-pass", "both-fail", "split",
+    parser.add_argument("case", choices=("init", "recover", "both-pass", "both-fail", "split",
                                          "control", "missing", "stale", "cost", "lost"))
     args = parser.parse_args()
     if args.case == "init":
