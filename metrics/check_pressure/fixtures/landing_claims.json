@@ -1,0 +1,84 @@
+{
+  "repository": "example/site",
+  "claims": [
+    {
+      "issue": 1,
+      "pull": 31,
+      "complete": true,
+      "required": [
+        {"workflow_id": 7, "run_id": 101, "kind": "aggregate", "name": "gate"},
+        {"workflow_id": 7, "run_id": 101, "kind": "browser", "name": "browser"}
+      ]
+    },
+    {
+      "issue": 2,
+      "pull": 30,
+      "complete": true,
+      "required": [
+        {"workflow_id": 7, "run_id": 101, "kind": "aggregate", "name": "gate"}
+      ]
+    },
+    {
+      "issue": 3,
+      "pull": 32,
+      "complete": true,
+      "required": [
+        {"workflow_id": 7, "run_id": 102, "kind": "browser", "name": "browser"}
+      ]
+    },
+    {
+      "issue": 4,
+      "pull": 33,
+      "complete": true,
+      "required": [
+        {"workflow_id": 7, "run_id": 103, "kind": "browser", "name": "browser"}
+      ]
+    }
+  ],
+  "validations": [
+    {
+      "id": "review-1",
+      "repository": "example/site",
+      "kind": "accepted",
+      "issue": 1,
+      "pulls": [31],
+      "evidence": "validation/1",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-01-03T00:05:00Z",
+      "recorded_at": "2026-01-03T00:05:10Z"
+    },
+    {
+      "id": "review-2",
+      "repository": "example/site",
+      "kind": "accepted",
+      "issue": 2,
+      "pulls": [30],
+      "evidence": "validation/2",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-01-03T00:05:00Z",
+      "recorded_at": "2026-01-03T00:05:10Z"
+    },
+    {
+      "id": "review-3",
+      "repository": "example/site",
+      "kind": "accepted",
+      "issue": 3,
+      "pulls": [32],
+      "evidence": "validation/3",
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "at": "2026-01-03T00:05:00Z",
+      "recorded_at": "2026-01-03T00:05:10Z"
+    },
+    {
+      "id": "review-4",
+      "repository": "example/site",
+      "kind": "accepted",
+      "issue": 4,
+      "pulls": [33],
+      "evidence": "validation/4",
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "at": "2026-01-03T00:05:00Z",
+      "recorded_at": "2026-01-03T00:05:10Z"
+    }
+  ]
+}

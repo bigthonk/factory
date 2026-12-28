@@ -1,0 +1,90 @@
+{
+  "repository": "example/site",
+  "workflow_id": 7,
+  "complete": true,
+  "cancellations": [
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "branch": "main",
+      "event": "push",
+      "cancelled_at": "2026-01-03T00:01:02Z"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 1,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "branch": "main",
+      "event": "push",
+      "cancelled_at": "2026-01-03T00:01:41Z"
+    }
+  ],
+  "jobs": [
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "branch": "main",
+      "event": "push",
+      "job_id": 11,
+      "name": "gate",
+      "kind": "aggregate",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conclusion": "success",
+      "completed_at": "2026-01-03T00:00:43Z"
+    },
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "branch": "main",
+      "event": "push",
+      "job_id": 12,
+      "name": "browser",
+      "kind": "browser",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "conclusion": "cancelled",
+      "completed_at": "2026-01-03T00:01:02Z"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 1,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "branch": "main",
+      "event": "push",
+      "job_id": 13,
+      "name": "browser",
+      "kind": "browser",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": "cancelled",
+      "completed_at": "2026-01-03T00:01:41Z"
+    },
+    {
+      "run_id": 103,
+      "run_attempt": 1,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "branch": "main",
+      "event": "push",
+      "job_id": 14,
+      "name": "browser",
+      "kind": "browser",
+      "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "conclusion": "success",
+      "completed_at": "2026-01-03T00:02:37Z"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "branch": "main",
+      "event": "push",
+      "job_id": 15,
+      "name": "browser",
+      "kind": "browser",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "conclusion": "success",
+      "completed_at": "2026-01-03T00:03:35Z"
+    }
+  ]
+}
