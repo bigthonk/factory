@@ -69,7 +69,9 @@ null. There is no measurement of billing or productive reuse.
    demand by separate request ID. Read `attempts` give the charge per ID.
    No attempt means zero simulated cost. Even a withdrawn result retains
    its charge. Review unresolved work separately. There is no automatic
-   fallback, follow-up estimate or permission to deliver a result.
+   fallback, follow-up estimate or permission to deliver a result in this
+   comparison. Use the [residual replay](residual.md) to simulate follow-up
+   trials with the remaining time and allowance.
 
 ## Limits
 
