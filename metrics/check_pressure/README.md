@@ -372,3 +372,81 @@ the landing or requirements could not be established.
   evidence by itself establishes no failure or need to rerun. Both tools
   trust snapshot completeness, job bindings and clocks. Reports with gaps
   exit 0. Invalid files or conflicting cancellation records exit 2.
+
+## Which assertion is failing across PRs?
+
+After finding an unresolved check in `pressure`, compare its annotations
+across the heads in that snapshot. Run this offline example from the root.
+
+```sh
+(set -e
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s metrics/check_pressure
+python3 -m metrics.check_pressure.annotations metrics/check_pressure/fixtures/annotations.json
+)
+```
+
+In the [synthetic export](fixtures/annotations.json), line 24 of
+`tests/search.spec.ts` affects **3 current heads** (PRs 1, 2 and 3 on three
+bases). The same expectation on line 41 affects only PR 1. Job 51 at 00:01
+UTC is the earliest known occurrence, on a superseded head. Job 11 was
+delivered twice and retried. PR 4 passed on rerun. PR 5 timed out on its
+new head. Of 9 unique jobs, 7 concluded `FAILURE` and 6 supplied usable
+assertions. PR 6 has only an exit code, so coverage is partial.
+
+### Prepare a local snapshot
+
+Use one repository, time window and access boundary per file. Replace the
+sample path with a private UTF-8 JSON file built from already authorized
+saved records. Keep inputs and output outside the checkout and within those
+permissions. The output exposes paths, normalized assertions, commit IDs and
+job links. Sanitize **before** use. Omit raw messages, logs, people and URLs.
+Never broaden access to complete the report.
+
+- Copy the current `heads` array from the head mapping above for the selected
+  `repository` (owner/name). Use full nonzero lowercase 40-hex commit IDs.
+  The single current head per PR comes from this snapshot, never job times.
+- For each entry in `checks`, join the saved [GraphQL CheckRun](https://docs.github.com/en/graphql/reference/checks)
+  with its PR number `pr`, `head_sha`, `base_sha`, actual checkout
+  `tested_revision` and positive Actions `run_id`, `run_attempt` and `job_id`.
+  Use a direct head checkout or supply the verified merge commit's ordered
+  `[base_sha, head_sha]` in `parents` as in the revision report above. Leave
+  unobserved checkout fields absent. Unverified checkouts cannot add matches.
+- Save `checkRun.name` including matrix and shard, `conclusion`, and
+  `completedAt` with timezone at whole-second precision. Combine pages of
+  failed jobs' `annotations` into `nodes` with the original `totalCount`.
+  Include only producing jobs in the selected comparison, all attempts and
+  outcomes including passes. Set `complete` true only for a complete inventory.
+  Mark partial reads, access errors and uncertain joins incomplete.
+- Preserve `annotationLevel`, relative `path` and the assertion's
+  `location.start.line` and optional `column` (one-based). Add a local
+  `normalized_failure` string for an identified assertion. Keep the subject,
+  matcher, negation and expected value stable, removing volatile text such as
+  elapsed time. Leave this field absent for generic process exits, timeouts
+  and other diagnostics. The report never parses raw messages. This local
+  projection requires no change to the reader or shared schema.
+
+### Interpret the ranking
+
+`observed_matches` groups exact path, start position and normalized failure
+(trimmed at the ends). A missing column differs from a known one. Only
+`FAILURE` annotations of `FAILURE` checks qualify. Each group counts each
+current PR head once, even across jobs. Within a run the highest attempt
+for each exact job name replaces earlier attempts, including on a partial
+rerun. A pending replacement leaves a gap. Different runs are independent,
+so a success in another run cannot clear a failure. Identical job deliveries
+collapse. Conflicting identities or duplicate JSON keys fail with exit 2.
+
+Read `evidence` for checkout details and job links, including superseded and
+retried observations. `earliest_known` uses the earliest available check
+completion across that history, or null if none is timed. It approximates
+when the assertion was first seen. Inspect `coverage` and `gaps` first.
+Only complete coverage with no groups affecting multiple heads means no
+shared match in this export. Even then, relocated lines can split matches,
+and different code can fail at the same position. Only the exporter can
+attest completeness and normalization. A shared cause or a common repair
+remains a hypothesis. Compare the linked jobs and diffs under existing
+access. This command reads one file and prints JSON. It never contacts
+GitHub, retries or suppresses checks, or decides whether a check is required.
