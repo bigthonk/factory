@@ -96,11 +96,53 @@ is required. No answer gives operational clearance.
 A split or failed control leaves the question `open`. The private
 `result_ref` still resolves to the complete observation, without a v1
 verdict. Missing or malformed readings, a lost instrument reply or
-incomplete evidence cannot refute the hypothesis. If the reply to the
-dispatcher is lost after saving, repeat `execute` with the original
-approval and fresh access to recover the same report. A charge without
-evidence remains `incomplete` and never launches again. Keep all reports,
+incomplete evidence cannot refute the hypothesis. Keep all reports,
 references and evidence inside the approved audience.
+
+## Recover after executor exit
+
+If the executor exits before replying, keep the original approval, export
+and ledger. Obtain fresh access as in step 2 and use the read-only path.
+It needs neither an instrument nor a result reference.
+
+```python
+from experiments.direct_replay.adapter import recover
+
+report = recover(path, export_text, approval=original, current=fresh_access, now=later_tick)
+```
+
+For `measured` or `open`, use the returned reference with `resolve` and
+recheck access again. Recovery verifies the exact original charge, complete
+readings and digest before looking up the outcome. It never fills in a
+missing reading from a prediction.
+
+* `unresolved` carries only the request and attempt IDs alongside the
+  status. The debit matches but the evidence is missing, incomplete or
+  damaged. The grant stays spent even if the instrument never started.
+  The original `execute` interface still reports `incomplete` in the
+  charge-only case.
+* `withheld` gives no attempt details. Authority or the original charge
+  binding could not be established, including on a fresh ledger.
+* `incomplete` during recovery includes missing or inaccessible storage.
+  Stop and preserve history. None of these statuses authorizes a retry,
+  a replacement grant or a new ledger.
+
+From the repository root, run the [interruption tests](test_recovery.py)
+with `python3 -m unittest discover -s experiments/direct_replay -p test_recovery.py -v`.
+Each executor runs in a disposable home. Its trusted `execute(checkpoint=...)`
+test hook records the actual start count and sends itself `SIGKILL` at
+the selected boundary. The request cannot select a hook.
+
+| Boundary | Starts before exit | Debits (two points each) | Recovery | Extra starts |
+| --- | ---: | ---: | --- | ---: |
+| `after_charge` (synced, before start) | 0 | 1 | unresolved | 0 |
+| `after_report` (readings in memory) | 1 | 1 | unresolved | 0 |
+| `after_persist` (synced, before reply) | 1 | 1 | original supported, refuted or open report | 0 |
+
+To inspect an existing synthetic demo ledger before cleanup, run
+`python3 -m experiments.direct_replay "$ledger" recover`. This uses the
+demo approval and a synthetic access snapshot at tick 11. It omits the
+demo start counter and raw readings.
 
 ## Limits
 
@@ -110,5 +152,7 @@ on read and uses its first 32 hex digits as the local reference.
 Trust the caller to authenticate grants, verify the receipt-to-run mapping,
 serialize revocation and protect the ledger and its ancestors. A checksum
 cannot detect deliberate replacement or rollback to a fresh ledger.
-Stop on storage errors. There is no distributed coordination, live dispatch,
-real depth measurement or test of an external reader.
+Stop on storage errors. The interruption tests cover process death on a
+local filesystem. They cannot establish whether a silent external device
+ran or guarantee recovery after power loss. There is no distributed
+coordination, live dispatch, real depth measurement or test of an external reader.

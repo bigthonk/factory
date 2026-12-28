@@ -146,35 +146,63 @@ def _report(approval, raw, ref):
     return dict(status="measured", result=result)
 
 
-def _replay(path, text, approval, current, now, instrument, *, read_only, result_ref=None):
+def _saved_evidence(charge, tail):
+    """Require one complete original observation and its charge-bound digest."""
+    try:
+        raw = strict_json(tail.partition(b"\n")[0].decode())
+    except ValueError:
+        return None
+    if _complete(raw):
+        record, ref = _record(charge, raw)
+        if tail == record:
+            return raw, ref
+    return None
+
+
+def _replay(path, text, approval, current, now, *, operation, instrument=None,
+            checkpoint=None, result_ref=None):
     if not _authorized(text, approval, current, now):
         return {"status": "withheld"}
     try:
         charge = _canonical(dict(approval=asdict(approval), attempts=1, units=2)).encode() + b"\n"
         if len(charge) > LIMIT // 2:  # Leave room for the header and complete evidence.
             return {"status": "incomplete"}
-        with _ledger(path, write=not read_only) as stream:
+        with _ledger(path, write=operation == "execute") as stream:
             saved = stream.read(LIMIT + 1)
-            if saved == HEADER and not read_only:
-                if not isinstance(instrument, Survey):
+            if saved == HEADER and operation == "execute":
+                if (not isinstance(instrument, Survey)
+                        or (checkpoint is not None and not callable(checkpoint))):
                     return {"status": "incomplete"}
                 # Commit the entire budget before crossing the instrument boundary.
                 _append(stream, charge)
+                if checkpoint is not None:
+                    checkpoint("after_charge")
                 raw = instrument.start()
+                if checkpoint is not None:
+                    checkpoint("after_report")
                 if not _complete(raw):
                     return {"status": "incomplete"}
                 record, ref = _record(charge, raw)
                 _append(stream, record)
+                if checkpoint is not None:
+                    checkpoint("after_persist")
             else:
-                if len(saved) > LIMIT or not saved.startswith(HEADER + charge):
+                if not saved.startswith(HEADER + charge):
                     return {"status": "withheld"}
-                tail = saved[len(HEADER + charge):]
-                raw = strict_json(tail.partition(b"\n")[0].decode())
-                record, ref = _record(charge, raw)
-                if not _complete(raw) or tail != record:
+                if len(saved) > LIMIT:
+                    if operation != "recover":
+                        return {"status": "withheld"}
+                    evidence = None
+                else:
+                    evidence = _saved_evidence(charge, saved[len(HEADER + charge):])
+                if evidence is None:
+                    if operation == "recover":
+                        return dict(status="unresolved", request_id=approval.request_id,
+                                    attempt_id=approval.attempt_id)
                     return {"status": "incomplete"}
+                raw, ref = evidence
             report = _report(approval, raw, ref)
-            if read_only:
+            if operation == "resolve":
                 if result_ref != ref:
                     return {"status": "incomplete"}
                 report["observation"] = raw
@@ -183,12 +211,21 @@ def _replay(path, text, approval, current, now, instrument, *, read_only, result
         return {"status": "incomplete"}
 
 
-def execute(path, text, *, instrument, approval=None, current=None, now=None):
-    """Run once or recover the same private response under a fresh access check."""
-    return _replay(path, text, approval, current, now, instrument, read_only=False)
+def execute(path, text, *, instrument, approval=None, current=None, now=None, checkpoint=None):
+    """Run once or return the saved report after a fresh access check.
+
+    An optional trusted test hook receives each first-run boundary.
+    """
+    return _replay(path, text, approval, current, now, operation="execute",
+                   instrument=instrument, checkpoint=checkpoint)
+
+
+def recover(path, text, *, approval=None, current=None, now=None):
+    """Read a charged attempt without a reply, reference or launch capability."""
+    return _replay(path, text, approval, current, now, operation="recover")
 
 
 def resolve(path, result_ref, *, approval=None, current=None, now=None):
     """Recheck access and the saved binding before returning the raw object."""
-    return _replay(path, SOUTH, approval, current, now, None, read_only=True,
+    return _replay(path, SOUTH, approval, current, now, operation="resolve",
                    result_ref=result_ref)
