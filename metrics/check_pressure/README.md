@@ -282,3 +282,90 @@ known execution. A missing start alone leaves execution unknown while a
 completed wait can still be measured. Null also marks inapplicable job
 metrics such as optional-job wait. Reports with gaps exit 0. Conflicting
 deliveries, overlapping windows and malformed files exit 2.
+
+## Which landing checks are missing after a cancellation?
+
+Run this after the [post-merge check](../verified/README.md#supply-evidence)
+from the repository root. Both commands below use the **same synthetic
+inputs**. Only the GitHub fixture reader writes a temporary checkpoint.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+trap 'if test -f "$HOME/state.json"; then unlink "$HOME/state.json"; fi; rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s metrics/check_pressure
+python3 -m unittest discover -s metrics/verified
+d=metrics/check_pressure/fixtures
+python3 integrations/github/run.py --fixture "$d/rapid_merges.json" --state "$HOME/state.json"
+python3 -m metrics.verified.post_merge "$HOME/state.json" "$d/landing_claims.json" "$d/cancelled_pushes.json"
+python3 -m metrics.check_pressure.cancelled "$HOME/state.json" "$d/landing_claims.json" "$d/cancelled_pushes.json"
+)
+```
+
+Three pushes to main land 40 seconds apart. The first carries a stacked
+pull. All four claims have later validation. Both reports find three
+verified claims and one awaiting verification.
+
+| Claim | Landing pull | Evidence | Missing required checks |
+| --- | --- | --- | --- |
+| 1 | 31 | Job 11 passed 19 seconds before run 101 was cancelled. Job 12 was cancelled. | Only browser on run 101 |
+| 2 | 30 via 31 | The same job 11 covers the only requirement. | None |
+| 3 | 32 | Job 13 was cancelled. Job 15 passed on attempt 2 of run 102. | None |
+| 4 | 33 | Job 14 passed on run 103 before job 15 finished. | None |
+
+Removing job 15 leaves **two** claims missing a browser check. The green
+successor covers only claim 4. The shared job is one observation referenced
+by two claims. Never sum the per-claim rows to count jobs.
+
+### Prepare a local report
+
+* Use one authorized repository and access boundary. Supply the completed
+  GitHub reader checkpoint, [selection](fixtures/landing_claims.json) and
+  one [inventory](fixtures/cancelled_pushes.json) per workflow as for
+  `metrics.verified.post_merge`. Bind requirements independently of outcomes
+  by workflow, run, exact job name (including matrix suffix) and kind.
+  Include all attempts and actual checkout evidence. Omit unavailable
+  inventories or mark partial ones `complete: false`. If run bindings or
+  policy are unknown, leave the claim incomplete.
+* In each inventory optionally add a local `cancellations` array. Include
+  only attempts explicitly concluded cancelled, even those with no jobs.
+  Copy the positive integer `run_id` and `run_attempt`, `event`, `branch`
+  and full lowercase 40-hex `revision` from the run. Supply `cancelled_at`
+  as the terminal cancellation time in UTC to the second, or omit it if
+  unknown. A newer push alone proves neither cancellation nor its cause.
+  Leave job conclusions unchanged. No shared schema changes are needed.
+* Substitute the private paths in the final two commands. Preserve the
+  original permissions and keep all files and output outside the checkout.
+  Identifiers and digests can be sensitive. The report reads local JSON
+  only, needs no logs or accounts and cannot fetch evidence, trigger CI,
+  waive a check or record acceptance.
+
+### Interpret the difference
+
+`post_merge_counts`, `post_merge_state`, `post_merge_reason` and check
+`state` give the original #412 results. For each confirmed landing, use
+`via` and `revision` for the actual default-branch carrier. `missing` lists
+only requirements without usable current success. Match `required_index`
+to the zero-based position in that claim's `required` array. An empty list
+means no missing checks, even if separate validation is absent. Null means
+the landing or requirements could not be established.
+
+* `covered` distinguishes `before_cancellation` (strictly earlier),
+  `verified_rerun` (exact later attempt) and other `passed` checks.
+  A tie or absent cancellation time cannot prove ordering. Inspect
+  `attempts` for prior completions, including a shared success omitted on
+  a selective retry. Like #412, only the latest attempt can verify a job.
+* `run_unobserved` means no usable run rows in this export.
+  `job_unobserved` means a run was seen without that job. A matching
+  `run_cancelled` observation alone cannot establish `cancelled_job`.
+  A queued cancellation may lack checkout evidence. Only a completed
+  exact success can cover a browser check, with matching tested revision.
+  An outstanding `failed` result survives a pending or cancelled retry.
+* Inspect `gaps` before interpreting unknowns. A newer cancellation with no
+  jobs is invisible to #412. This report withholds coverage in that case,
+  or if cancellation identity or chronology conflicts, even when #412
+  shows success. Reconcile the inventory before relying on it. Missing
+  evidence by itself establishes no failure or need to rerun. Both tools
+  trust snapshot completeness, job bindings and clocks. Reports with gaps
+  exit 0. Invalid files or conflicting cancellation records exit 2.
