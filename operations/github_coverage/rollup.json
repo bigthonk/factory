@@ -1,0 +1,59 @@
+{
+  "repositories": {
+    "p1": {"name_with_owner": "example/widget", "pr": 7, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  },
+  "snapshots": [
+    {"through": 120, "reads": {"p1": {
+      "workflow_runs": {"at": 118, "pages": [{"page": 1, "status": 403}]},
+      "rollup": {"at": 115, "pages": [
+        {"after": null, "data": {"repository": {
+          "nameWithOwner": "example/widget",
+          "pullRequest": {
+            "number": 7, "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "commits": {"nodes": [{"commit": {
+              "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "statusCheckRollup": {
+                "state": "FAILURE",
+                "contexts": {
+                  "totalCount": 2,
+                  "pageInfo": {"hasNextPage": true, "endCursor": "first"},
+                  "nodes": [{
+                    "__typename": "CheckRun", "id": "check1", "databaseId": 32,
+                    "name": "build", "status": "COMPLETED", "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/example/widget/actions/runs/8/attempts/2/job/32",
+                    "annotations": {
+                      "totalCount": 2, "pageInfo": {"hasNextPage": true},
+                      "nodes": [{"path": "src/widget.py", "location": {
+                        "start": {"line": 9, "column": 1}, "end": {"line": 9, "column": 5}
+                      }}]
+                    }
+                  }]
+                }
+              }
+            }}]}
+          }
+        }}},
+        {"after": "first", "data": {"repository": {
+          "nameWithOwner": "example/widget",
+          "pullRequest": {
+            "number": 7, "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "commits": {"nodes": [{"commit": {
+              "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "statusCheckRollup": {
+                "state": "FAILURE",
+                "contexts": {
+                  "totalCount": 2,
+                  "pageInfo": {"hasNextPage": false, "endCursor": "second"},
+                  "nodes": [{
+                    "__typename": "StatusContext", "id": "status1",
+                    "context": "style", "state": "SUCCESS"
+                  }]
+                }
+              }
+            }}]}
+          }
+        }}}
+      ]}
+    }}}
+  ]
+}
