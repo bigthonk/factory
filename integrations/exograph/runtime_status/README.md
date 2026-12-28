@@ -181,6 +181,78 @@ walks dependencies or changes dispatch. It trusts the launcher to verify
 the complete scoped inventory, chronology and approval provenance. It cannot
 detect omitted corrections, authenticate an export or validate note contents.
 
+## Is the worker still attached to an old image?
+
+Run this additional synthetic comparison in the same isolated shell as the
+evidence checks above. It uses only in-memory observations.
+
+```sh
+python3 -m integrations.exograph.runtime_status.reader_fixture
+```
+
+Both images report 0.2.0. Each lookup delivers the reviewed correction
+(handoff 8 superseding 7). The selected build passes the requested probe
+for all three assignments. Only the second assignment passes every check.
+
+| Assignment | Probe | Image | Live capability | Runtime | Data |
+| --- | --- | --- | --- | --- | --- |
+| 1 | supported | stale | unsupported | current | current |
+| 2 | supported | current | supported | current | current |
+| 3 | supported | current | unknown | current | current |
+
+### Compare retained observations after delivery
+
+For an assignment that requires a local command, keep the [preflight
+report](../preflight/capabilities.py) from the launcher's current selection.
+Keep a separate [reader snapshot](readers.py) for the process attached to
+the worker. Use the same `Target`, `capture` receipt and approval inventory
+as above. For example, given one authorized assignment and one observation
+of the requested command on that session, the local adapter is
+
+```python
+from integrations.exograph.runtime_status.readers import Assignment, Reader, compare_readers
+
+assignment = Assignment(target, authorized, required_command, selected_report)
+reader = Reader(target, observed_at, retained_build, observed_command, supported)
+diagnostic = compare_readers([assignment], [reader], [receipt],
+                             inventories=[approval_inventory], now=now, max_age=60)
+```
+
+* Check access before collection and again before comparison. On denied
+  or unknown access, supply `False` or `None` for `authorized`, leave the
+  selected report empty (`None`) and omit private observations. A matching
+  inventory with unconfirmed access also suppresses comparison.
+* Inventory every expected assignment once. Give each attached session a
+  unique worker, endpoint and attempt combination. Rotate the attempt on
+  a process or scope switch. Duplicate keys leave coverage unknown. Bind
+  the selected report to the assignment at selection time. Never reuse it
+  after a change. Supply `None` when missing.
+* Record the actual running image's `Build` (SHA-256, system, architecture)
+  from trusted launch provenance. Confirm that session is still attached at
+  `observed_at`. Rehashing a replaced file cannot identify a running image.
+  Record `True` or `False` only for a conclusive observation of that reader's
+  capability. Use `None` for a missing build or inconclusive response. Omit
+  the reader entirely if unobserved. Expect one snapshot per full target
+  within `max_age` of `now`, using the same clock as the delivery checks.
+
+Read the local output in assignment order. `probe` requires conclusive
+preflight for the requested `call` or `reconcile-append` command. An
+incomplete or failing overall check cannot give a positive probe.
+`image` compares the retained build with the approved selection. A mismatch
+is stale relative to that selection, regardless of version or build date.
+`capability` uses only the attached reader's observation of the same command.
+`runtime` retains the existing delivery state. `data` is current only for
+fresh delivery with current support. A known change, withdrawal or expiry
+is stale. Missing history or an old lookup alone leaves currency unknown.
+`all_current` requires nonempty coverage and every column passing in every
+row. Inspect failures separately, even when preflight passed.
+
+This opt-in diagnostic assumes authentic snapshots and complete assignment
+history. It cannot identify a misattributed observation or prove that a
+process stayed attached after sampling. It reads no files, starts no probes,
+restarts nothing and grants no permissions. Keep the mapping private.
+The fixture simulates capabilities and delivery without an installed reader.
+
 ## Rolling upgrade checklist
 
 - [ ] Privately record the prior release, routing, scope IDs within the
