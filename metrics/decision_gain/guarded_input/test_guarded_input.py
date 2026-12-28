@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from integrations.exograph.worker_read import recheck
 from metrics.decision_gain.first_actions import compare_first_actions
-from metrics.decision_gain.guarded_input import fixture, project
+from metrics.decision_gain.guarded_input import fixture, project, replay
 from metrics.decision_gain.guarded_input import __main__ as cli
 from metrics.decision_gain.guarded_input.capture import capture
 
@@ -41,9 +41,9 @@ class GuardedInputTests(unittest.TestCase):
         self.assertEqual(result["comparison"], dict(
             total=13, comparable=7, excluded=6, contaminated=1, unobservable=5,
             reversals=3, neutral_changes=1, same_direction=3))
-        for view, totals, shared, net, probability in (
-            ("report", (8, 0, 2), (5, 0, 2), 5/7, 0.0625),
-            ("first_action", (3, 4, 1), (2, 4, 1), -2/7, 0.6875),
+        for view, totals, shared, net, probability, interval in (
+            ("report", (8, 0, 2), (5, 0, 2), 5/7, 0.0625, [21.2, 91.8]),
+            ("first_action", (3, 4, 1), (2, 4, 1), -2/7, 0.6875, [-72.7, 34.3]),
         ):
             common = result["common_pairs"][view]
             for summary, counts in ((result[view]["overall"], totals), (common, shared)):
@@ -55,7 +55,7 @@ class GuardedInputTests(unittest.TestCase):
             gain = common["metrics"]["net_directional_gain"]
             self.assertEqual(gain["estimate"], net)
             self.assertEqual(gain["sign_test_exact_p"], probability)
-            self.assertIsNotNone(gain["newcombe_95"])
+            self.assertEqual([round(x * 100, 1) for x in gain["newcombe_95"]], interval)
             self.assertIn("small_sample", gain["uncertainty_flags"])
             self.assertEqual(result[view]["overall"]["exclusion_reasons"], {"control_memory_leak": 1})
 
@@ -124,20 +124,25 @@ class GuardedInputTests(unittest.TestCase):
         changed = deepcopy(treatment)
         changed.target["first"]["revision"][-1] = recheck.TABLE + ":2"
         self.assertEqual(observed(changed).observed, "wrong-citation")
-        changed.target["first"]["revision"] = None
-        self.assertIsNone(observed(changed).observed)
         for proofs in ([], [control.recheck_digest]):
             changed = replace(treatment, target=dict(treatment.target, proofs=proofs))
             self.assertIsNone(observed(changed).checked_before_dispatch)
 
-    def test_bound_wrong_batch_is_a_failure_in_both_audit_and_score(self):
+    def test_bound_bad_submission_is_a_failure_in_both_audit_and_score(self):
         trial = capture("corrected")
+        original = trial[1].target["first"]
         with patch("metrics.decision_gain.guarded_input.capture", return_value=trial):
-            for batch in ([72], [8] * 8):
-                trial[1].target["first"]["batch"] = batch
+            for changes, grade in (
+                (dict(batch=[72]), "wrong-batch"),
+                (dict(batch=[8] * 8), "wrong-batch"),
+                (dict(revision=None), "wrong-citation"),
+                (dict(revision="handoff:8"), "wrong-citation"),
+                (dict(revision=original["revision"][:-1]), "wrong-citation"),
+            ):
+                trial[1].target["first"] = dict(original, **changes)
                 pair, key, actions, audit = fixture("corrected")
                 self.assertEqual(audit["treatment"], dict(
-                    deliveries=1, first="wrong-batch", proof="before", reported="compact"))
+                    deliveries=1, first=grade, proof="before", reported="compact"))
                 result = compare_first_actions([pair], [key], actions)
                 self.assertEqual(result["first_action"]["pairs"][0]["transition"],
                                  "abstain->incorrect")
@@ -194,4 +199,11 @@ class GuardedInputTests(unittest.TestCase):
         for field in ("memory_review", "memory_brief", "assignment_digest", "attempt_id",
                       "target_receipt", "challenge", "task_input_digest", "worker_id", "policy.json"):
             self.assertNotIn(field, json.dumps(self.result))
-        self.assertNotRegex(json.dumps(self.result), "[a-f0-9]{32}")
+        with patch("metrics.decision_gain.guarded_input.CASES", ("corrected",)), \
+                patch("metrics.decision_gain.guarded_input.compare_first_actions",
+                      wraps=compare_first_actions) as score:
+            encoded = json.dumps(replay())
+        pairs, keys, actions = score.call_args.args
+        for value in (pairs[0]["pair_id"], keys[0].task_input_digest,
+                      actions[0].attempt_id, actions[1].attempt_id, actions[1].target_receipt):
+            self.assertNotIn(value, encoded)

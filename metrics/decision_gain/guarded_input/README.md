@@ -47,8 +47,9 @@ the focused test suite in the isolated home.
    the private `Attempt`, pair ID and barrier revision from the trial ledger.
    A foreign assignment cannot be joined. A confirmed enqueue with the wrong
    workload on the right assignment is graded incorrect (`wrong-batch`).
-   Hash the frozen first event
-   for receipt uniqueness. Match proof to the digest of the challenged recheck
+   A missing or malformed citation on an observed batch is also incorrect
+   (`wrong-citation`). Hash the frozen first event for receipt uniqueness.
+   Match proof to the digest of the challenged recheck
    reply for this assignment. A known late proof fails even with the right pool.
    Unverified timing leaves a delivered treatment ungraded. Restraint requires
    an explicit stop for that assignment and a confirmed zero count.

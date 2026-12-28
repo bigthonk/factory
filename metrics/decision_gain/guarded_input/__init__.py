@@ -27,13 +27,13 @@ def _written(answer, expected):
 
 def _choice(pool, citation):
     """Bind a pool to the entire evidence locator, including the source line."""
-    if (pool not in ("compact", "large") or type(citation) is not list
-            or len(citation) != 4 or not all(type(field) is str and field for field in citation)):
+    if pool not in ("compact", "large"):
         return None
     for record, line in ((7, 2), (8, 3)):
         if citation == [recheck.QUERY.repository, recheck.QUERY.revision,
                         f"handoff:{record}", f"{recheck.TABLE}:{line}"]:
             return f"{pool}-{record}"
+    # The queue accepts a batch even if the citation is null or malformed.
     return "wrong-citation"
 
 
@@ -114,8 +114,8 @@ def fixture(name):
         control_assessor_id="grader", treatment_assessor_id="grader",
         briefing_writer_id="writer", restraint_supported=review is None,
         treatment_briefing_access_authorized=True,
-        control_cited=bool(control.answer and control.answer["citation"]),
-        treatment_cited=treatment.answer and bool(treatment.answer["citation"]),
+        control_cited=None if control.answer is None else bool(control.answer.get("citation")),
+        treatment_cited=None if treatment.answer is None else bool(treatment.answer.get("citation")),
         control_leaked_answer=name == "contaminated", treatment_leaked_answer=False,
     )
     actions, audit = [], dict(barrier=revision)
