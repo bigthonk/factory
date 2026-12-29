@@ -35,15 +35,15 @@ def lease_key(row, stamp):
     return issue, attempt
 
 
-def inventories(project, previous, generation, watermark, now, gaps):
-    """Index positive evidence even from partial shards. Never infer the roster."""
+def inventory_sources(project, previous, generation, watermark, now, gaps):
+    """Check the same shard fence for restart and observation-gap comparisons."""
     expected = plan.names(project.get("expected", []), "expected shards")
     if not expected:
         gaps.add("missing_roster")
     shards = project.get("shards", {})
     if not isinstance(shards, dict):
         raise ValueError("expected shard map")
-    times, leases = {}, defaultdict(dict)
+    times = {}
     for name in sorted(set(expected).union(shards)):
         plan.names([name], "shard")
         if name not in expected:
@@ -64,7 +64,15 @@ def inventories(project, previous, generation, watermark, now, gaps):
             continue
         if not isinstance(rows, list):
             raise ValueError("expected attempt list")
-        for row in rows:
+    return times
+
+
+def inventories(project, previous, generation, watermark, now, gaps):
+    """Index positive evidence even from partial shards. Never infer the roster."""
+    times = inventory_sources(project, previous, generation, watermark, now, gaps)
+    leases = defaultdict(dict)
+    for name, stamp in times.items():
+        for row in project["shards"][name]["data"] or []:
             issue, attempt = lease_key(row, stamp)
             # A repeated row in one import cannot create a second decision.
             key = (name, attempt)
