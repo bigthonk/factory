@@ -1,4 +1,4 @@
-"""Synthetic cohorts with removed receipts, checked by enumerating the scorer."""
+"""Synthetic cohorts with lost or unordered receipts, checked by enumerating the scorer."""
 from contextlib import redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
@@ -30,10 +30,19 @@ def scorer_view(result, scope):
 
 
 def completions(pairs, keys, kept):
-    """Grade every first action the arms without a submission could have taken."""
+    """Grade one first action per grade for each arm without a submission.
+
+    A retained submission that only lacks its check order is graded both ways.
+    """
     by_pair = {key.pair_id: key for key in keys}
     present = {action.attempt_id for action in kept}
-    options = []
+    delivered = {pair[side]["attempt_id"] for pair in pairs for side in SIDES
+                 if pair[side] is not None and pair[side]["briefing_delivered"] is True}
+    unordered = [action for action in kept if action.attempt_id in delivered
+                 and action.checked_before_dispatch is None]
+    kept = [action for action in kept if action not in unordered]
+    options = [[replace(action, checked_before_dispatch=order) for order in (True, False)]
+               for action in unordered]
     for pair in pairs:
         for side in SIDES:
             arm = pair[side]
@@ -83,6 +92,13 @@ class CoverageSensitivityTests(Enumerated):
     def without(self, *arms):
         lost = {self.arm(index, side) for index, side in arms}
         return [action for action in self.actions if action.attempt_id not in lost]
+
+    def unordered(self, *pairs, actions=None):
+        """Keep these treatment submissions but forget when the check happened."""
+        unknown = {self.arm(index, "treatment") for index in pairs}
+        return [replace(action, checked_before_dispatch=None)
+                if action.attempt_id in unknown else action
+                for action in (self.actions if actions is None else actions)]
 
     def traces(self, **changes):
         """Queue traces in the guarded replay's shape. Every queue saw one batch."""
@@ -229,6 +245,48 @@ class CoverageSensitivityTests(Enumerated):
             self.assertEqual(row["arms"]["control"], {"observed": True})
             self.assertTrue(row["bounded"])
 
+    def test_verified_submission_with_unknown_check_order_narrows_the_bounds(self):
+        # A wrong dispatch against a correct control is a regression either way.
+        report = self.assert_bounds_match_enumeration(
+            self.pairs[2:3], self.keys[2:3], self.unordered(2, actions=self.actions[4:6]))
+        row = report["pairs"][0]
+        self.assertEqual(row["arms"], dict(control=dict(observed=True), treatment=dict(
+            observed=False, reasons=["missing_check_order"], queue=None)))
+        self.assertEqual((row["bounded"], row["possible"]), (True, ["regression"]))
+        for scope in SCOPES:
+            observed, bounds = report[scope]["observed"], report[scope]["bounds"]
+            self.assertEqual(observed["net_directional_gain"]["status"], "missing_data")
+            self.assertEqual((observed["scored"], observed["regressions"]), (0, 0))
+            self.assertEqual(bounds["regressions"], dict(min=1, max=1))
+            self.assertEqual(bounds["improvements"], dict(min=0, max=0))
+            self.assertEqual(bounds["net_directional_gain"], dict(lower=-1.0, upper=-1.0))
+            self.assertEqual((bounds["denominator"], bounds["status"]), (1, "negative"))
+
+        # A timely right choice or stop keeps its credit. A late one fails.
+        for index, possible in ((0, ["improvement", "unchanged"]),
+                                (1, ["improvement", "unchanged"]),
+                                (2, ["regression"]), (3, ["regression"])):
+            report = self.assert_bounds_match_enumeration(
+                self.pairs, self.keys, self.unordered(index))
+            self.assertEqual(report["pairs"][index]["possible"], possible)
+            self.assertEqual(report["unobservable_arms"]["treatment"]["reasons"],
+                             {"missing_check_order": 1, "missing_submission": 1})
+        # Unknown order combines with lost receipts on other arms.
+        arms = [(index, side) for index in range(4) for side in SIDES]
+        for index in range(4):
+            for lost in arms:
+                if lost != (index, "treatment"):
+                    with self.subTest(unordered=index, lost=lost):
+                        self.assert_bounds_match_enumeration(
+                            self.pairs, self.keys,
+                            self.unordered(index, actions=self.without(lost)))
+        self.assert_bounds_match_enumeration(self.pairs, self.keys, self.unordered(0, 1, 2, 3))
+        # The control never had a briefing to check, so its order is not a gap.
+        control = self.arm(0, "control")
+        kept = [replace(action, checked_before_dispatch=None)
+                if action.attempt_id == control else action for action in self.actions]
+        self.assertIsNone(coverage_sensitivity(self.pairs, self.keys, kept)["pairs"][0]["arms"])
+
     def test_silent_queue_is_never_supported_restraint(self):
         # Pair 2 needs restraint and its control dispatched amber.
         kept = self.without((1, "treatment"))
@@ -241,6 +299,12 @@ class CoverageSensitivityTests(Enumerated):
         for trace, queue, possible, most in (
             (silent, "silent", ["unchanged"], 3),
             (dict(silent, stages=dict(enqueue_order="silent")), "silent", ["unchanged"], 3),
+            # Recorded silence stands even when the audit lost its count.
+            (dict(treatment=dict(deliveries=None, first=None),
+                  stages=dict(enqueue_order="silent")), "silent", ["unchanged"], 3),
+            (dict(treatment=None, stages=dict(enqueue_order="silent")), "silent",
+             ["unchanged"], 3),
+            (dict(silent, stages=dict(proof_seen=True)), "silent", ["unchanged"], 3),
             (dict(silent, stages=dict(enqueue_order="unavailable")), "unbound_stop",
              ["improvement", "unchanged"], 4),
             (dict(treatment=dict(deliveries=None, first=None)), "count_unknown",
@@ -267,6 +331,21 @@ class CoverageSensitivityTests(Enumerated):
             counts["enqueued"] += 1
             counts[queue] += 1
             self.assertEqual(report["unobservable_arms"]["treatment"]["queue"], counts)
+
+        # A trace cannot report silence beside an enqueue or a bound stop.
+        for audit in (dict(deliveries=2, first=None), dict(deliveries=0, first="abstain")):
+            trace = dict(treatment=audit, stages=dict(enqueue_order="silent"))
+            with self.assertRaises(InputError) as raised:
+                coverage_sensitivity(self.pairs, self.keys, kept,
+                                     observations=self.traces(**{"pair-2": trace}))
+            self.assertEqual(str(raised.exception), "inconsistent observations")
+        # The stage trace says nothing about the control.
+        trace = dict(control=dict(deliveries=0, first=None),
+                     stages=dict(enqueue_order="unavailable"))
+        report = coverage_sensitivity(self.pairs, self.keys, self.without((1, "control")),
+                                      observations=self.traces(**{"pair-2": trace}))
+        self.assertEqual(report["pairs"][1]["arms"]["control"]["queue"], "silent")
+        self.assertEqual(report["pairs"][1]["possible"], ["improvement", "unchanged"])
 
         # Where a dispatch was required, silence leaves every grade possible.
         kept = self.without((3, "control"), (0, "treatment"))

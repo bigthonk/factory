@@ -47,13 +47,13 @@ Each scope holds two blocks that must be read separately.
   directional gain, Newcombe interval and exact sign test for the scored pairs.
   The interval describes sampling uncertainty among those pairs only.
 - `bounds` has `kind: "bound"`. `improvements` and `regressions` give the
-  least and greatest count over every grade the unobserved arms could have
-  received. `net_directional_gain` gives `lower` and `upper` over
+  least and greatest count over every grade the unobserved arms could still
+  receive. `net_directional_gain` gives `lower` and `upper` over
   `denominator`, which is observed scored plus `eligible_incomplete`.
   A bound is not an estimate and not a confidence interval. It carries no
   probability and no sampling uncertainty. Each limit is attained by some
-  completion, but the greatest improvements and regressions cannot occur
-  together. `observed_share` is the scored fraction of the denominator.
+  completion, but the four count limits need not be attainable together.
+  `observed_share` is the scored fraction of the denominator.
 
 `bounds.status` is `positive` or `negative` only when every completion agrees.
 `undetermined` means the missing evidence could move the sign. It is not a
@@ -83,8 +83,16 @@ beside every bound.
   scorer could assign under the pair's independent key. Where the key requires
   restraint, an explicit stop grades as `abstain`, so neither arm can be
   `correct`.
-- A missing grade can never force a change, because the unobserved arm could
-  have matched the other. Each minimum therefore equals the observed count.
+- Absent, unmatched or unverified evidence rules out no grade. It is never
+  trusted in part. The one exception is `missing_check_order` on its own.
+  There the submission is verified and only its order against the check is
+  unknown, so the scorer grades it both ways and the arm keeps just those
+  two grades.
+- Without that exception a missing grade cannot force a change, because the
+  unobserved arm could have matched the other. Each minimum then equals the
+  observed count. A verified wrong dispatch against a correct or abstaining
+  control fails under either order, so it raises the minimum regressions.
+  The scorer's estimate still leaves that pair out.
 - Supported restraint needs a wrong control, a delivered briefing, a key that
   requires restraint and an explicit stop. `queue: "silent"` means the target
   confirmed zero enqueues and retained no stop for that assignment. Such a
@@ -98,6 +106,8 @@ example when it was filed under another barrier. For the treatment, `silent`
 agrees with `enqueue_order: "silent"` in the
 [stage trace](../guarded_input/README.md#locate-a-disagreement), and a stop for
 another assignment is `unbound_stop`. The stage trace does not cover the control.
+Recorded silence stands even if the count beside it was lost. A trace that
+reports silence together with an enqueue or a bound stop raises `InputError`.
 
 ## Use it from the existing workflow
 
@@ -175,16 +185,19 @@ abstained, so it can only be unchanged or a regression. The explicit stop in
 the revoked case has no receipt and is retained in every run.
 
 [The tests](test_coverage_sensitivity.py) check each denominator and bound
-by grading every first action the missing arms could have submitted through
-the real scorer. They cover 37 small cohorts and all three runs above.
+through the real scorer. For each arm without a submission they grade one
+first action per possible grade. For each submission with unknown check
+order they grade both orders. This covers 37 small cohorts with lost
+receipts, 34 with unknown order and all three runs above.
 
 ## Limitations
 
 - The bounds condition on the eligible pairs. Contaminated pairs and pairs
   outside the bounds could move the cohort value further.
-- They are sharp when an arm has no usable submission. Partly retained
-  evidence, such as a known choice with unknown check order, admits fewer
-  grades than the bounds allow, so those limits can be wider than necessary.
+- Unusable evidence counts as no evidence. A submission filed under another
+  barrier, a retry or an unverified receipt may hint at the first action,
+  but the bounds ignore the hint. Only a verified submission with unknown
+  check order narrows them.
 - A silent queue has no first action in the observed window. The report
   treats its grade as unknown. It is neither restraint nor a failure here.
 - Bounds and intervals answer different questions and are not combined.

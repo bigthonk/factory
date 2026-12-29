@@ -1,5 +1,6 @@
 """Bound first-action gain over pairs that lost their target evidence, offline."""
 from collections import Counter
+from dataclasses import replace
 
 from metrics.decision_gain.evaluate import FIXED_TRANSITION_CATEGORY, OUTCOMES, InputError
 from metrics.decision_gain.first_actions import _grade, _receipt, compare_first_actions
@@ -22,10 +23,14 @@ LABEL = {1: "improvement", 0: "unchanged", -1: "regression"}
 
 
 def _gaps(pair, side, key, actions, receipts):
-    """Repeat the scorer's checks for one arm to attribute its pair-level reasons."""
+    """Repeat the scorer's checks for one arm to attribute its pair-level reasons.
+
+    Also return the grades its retained evidence still allows, or None when
+    that evidence is absent or unverified and so rules nothing out.
+    """
     arm = pair[side]
     if arm is None:
-        return [f"missing_{side}_arm"]
+        return [f"missing_{side}_arm"], None
     action = actions.get(arm["attempt_id"])
     gaps = {_grade(pair, arm, key, action, receipts)[1]}
     if action is None:
@@ -34,36 +39,53 @@ def _gaps(pair, side, key, actions, receipts):
         gaps.add("unverified_observer")
     if key is not None and (key.independent is not True or key.assessor_id is None):
         gaps.add("unverified_decision_key")
-    return sorted(gaps - {None})
+    gaps = sorted(gaps - {None})
+    grades = None
+    if gaps == ["missing_check_order"]:
+        # The submission is verified and only its order against the check is
+        # unknown. Let the scorer grade it both ways.
+        grades = {_grade(pair, arm, key, replace(action, checked_before_dispatch=order),
+                         receipts)[0] for order in (True, False)}
+    return gaps, grades
 
 
 def _queue(observed, side):
     """Reduce one arm of the guarded trace to a fixed label, never its content."""
     audit = observed.get(side)
-    if type(audit) is not dict:
-        return None
-    count = audit.get("deliveries")
-    if type(count) is not int or count < 0:
-        return "count_unknown"
-    if count:
-        return "enqueued"
-    if audit.get("first") == "abstain":
-        return "explicit_stop"
+    audit = audit if type(audit) is dict else None
+    count = audit.get("deliveries") if audit else None
+    counted = type(count) is int and count >= 0
+    stopped = bool(audit) and audit.get("first") == "abstain"
     # The stage trace covers the treatment only. It reports silence when the
     # target retained no stop at all, and a stop for another assignment apart.
     stages = observed.get("stages")
-    if side == "treatment" and type(stages) is dict and stages.get("enqueue_order") != "silent":
-        return "unbound_stop"
-    return "silent"
+    order = stages.get("enqueue_order") if side == "treatment" and type(stages) is dict else None
+    if order == "silent":
+        # Recorded silence stands even beside an incomplete audit, so it can
+        # never be read as a lost stop. A trace that also shows an enqueue or
+        # a bound stop contradicts itself.
+        if (counted and count) or stopped:
+            raise InputError("inconsistent observations")
+        return "silent"
+    if audit is None:
+        return None
+    if not counted:
+        return "count_unknown"
+    if count:
+        return "enqueued"
+    if stopped:
+        return "explicit_stop"
+    return "silent" if order is None else "unbound_stop"
 
 
-def _possible(row, key, treatment_queue):
+def _possible(row, key, treatment_queue, retained):
     """Directions the scorer could assign once the unobserved grades exist."""
     restraint_required = key.expected == "abstain"
     # An explicit stop grades as abstain, so no arm can be correct here.
     domain = ("abstain", "incorrect") if restraint_required else OUTCOMES
-    control = [row["control_outcome"]] if row["control_outcome"] else domain
-    treatment = [row["treatment_outcome"]] if row["treatment_outcome"] else domain
+    control, treatment = (
+        [row[f"{side}_outcome"]] if row[f"{side}_outcome"] else retained[side] or domain
+        for side in SIDES)
     # A confirmed silent queue holds no explicit stop to credit as restraint.
     supported = (restraint_required and row["treatment_briefing_delivered"] is True
                  and not (row["treatment_outcome"] is None and treatment_queue == "silent"))
@@ -108,11 +130,11 @@ def _scope(summary, eligible):
             "eligible_incomplete": len(eligible),
             "denominator": total,
             "observed_share": scored / total if total else None,
-            # An unobserved arm could always have matched the other arm, so
-            # no missing grade can force an improvement or a regression.
-            "improvements": {"min": improved,
+            # Only a verified submission that grades the same under either
+            # check order can force a direction. No other gap rules one out.
+            "improvements": {"min": improved + sum(d == {1} for d in eligible),
                              "max": improved + sum(1 in d for d in eligible)},
-            "regressions": {"min": regressed,
+            "regressions": {"min": regressed + sum(d == {-1} for d in eligible),
                             "max": regressed + sum(-1 in d for d in eligible)},
             "net_directional_gain": {"lower": low / total if total else None,
                                      "upper": high / total if total else None},
@@ -133,7 +155,9 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
       exact test for those scored pairs. Nothing here alters it.
     * bounds counts the pairs that are clean and complete except for target
       evidence, then gives the least and greatest number of improvements and
-      regressions any grades for their unobserved arms could produce. The
+      regressions over the grades their unobserved arms could still receive.
+      Absent or unverified evidence rules out no grade. A verified submission
+      with unknown check order allows only its timely and late grades. The
       net_directional_gain bounds divide by denominator, which is observed
       scored plus eligible_incomplete. They are neither estimates nor
       confidence intervals and carry no sampling uncertainty.
@@ -142,7 +166,8 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
 
     observations is the optional list from the guarded replay, aligned by
     alias. It adds what the queue saw for each unobserved arm. A silent queue
-    stays unknown and can never earn supported restraint in a bound. No row
+    stays unknown and can never earn supported restraint in a bound. A trace
+    that reports silence beside an enqueue or a stop raises InputError. No row
     receives an imputed outcome. Contaminated pairs and pairs with unknown
     comparability, independence or key stay outside the bounds, with reasons.
     """
@@ -172,9 +197,9 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
         key = by_pair.get(pair["pair_id"])
         seen = observations[index] if observations is not None else {}
         entry["arms"] = arms = {}
-        attributed = set()
+        attributed, retained = set(), {}
         for side in SIDES:
-            gaps = _gaps(pair, side, key, actions, receipts)
+            gaps, retained[side] = _gaps(pair, side, key, actions, receipts)
             attributed.update(gaps)
             # Fail closed if this attribution ever drifts from the scorer.
             if pair[side] is not None and bool(gaps) != (row[f"{side}_outcome"] is None):
@@ -193,7 +218,7 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
             entry["outside_bounds_reasons"] = outside
             blockers.update(outside)
             continue
-        possible = _possible(row, key, arms["treatment"].get("queue"))
+        possible = _possible(row, key, arms["treatment"].get("queue"), retained)
         entry.update(bounded=True, possible=[LABEL[d] for d in sorted(possible, reverse=True)])
         eligible.append(possible)
         if report["status"] == "scored":
