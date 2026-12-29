@@ -5,6 +5,7 @@ import sys
 
 CALLS = ("start", "stop", "inspect")
 DECISIONS = (1, 2)
+MAX_PROOFS = 4
 
 
 def unique(pairs):
@@ -26,7 +27,7 @@ def receive(stream):
         if type(message) is not dict:
             raise ValueError
         if set(message) == {"proof"}:
-            if type(message["proof"]) is not str or len(proofs) == 4:
+            if type(message["proof"]) is not str or len(proofs) == MAX_PROOFS:
                 raise ValueError
             proofs.append(message["proof"])
             continue

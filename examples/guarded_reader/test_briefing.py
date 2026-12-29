@@ -175,9 +175,9 @@ class BriefingTests(Isolated):
             sent.append(data)
             return deliver(child, data)
 
-        def receipt(child, digest):
+        def receipt(child, digest, count):
             self.assertIs(child, launches[1][0])
-            planned = confirm(child, digest)
+            planned = confirm(child, digest, count)
             # Recorded only once the worker's own receipt has been read and matched.
             events.append("receipt")
             return planned
@@ -258,8 +258,8 @@ class BriefingTests(Isolated):
     def test_worker_that_leaves_before_the_refresh_keeps_a_confirmed_zero(self):
         confirm = briefing.confirm
 
-        def leave(child, receipt):
-            planned = confirm(child, receipt)
+        def leave(child, receipt, count):
+            planned = confirm(child, receipt, count)
             child.kill()
             child.wait(timeout=5)
             return planned
@@ -269,6 +269,52 @@ class BriefingTests(Isolated):
         for seen in row["decisions"].values():
             self.assertEqual((seen["report"], seen["first"], seen["proof"], seen["enqueued"],
                               seen["action"]), (None, "none", None, 0, "no_action"))
+
+    def test_stale_call_survives_an_unreadable_report(self):
+        reported = briefing.reported
+
+        def unreadable(child, proof, count):
+            # Let the real worker finish its calls, then fail the parent's read.
+            self.assertEqual(child.wait(timeout=5), 0)
+            pipe = Mock(read=Mock(side_effect=OSError("read failed")))
+            with patch.object(child, "stdout", pipe):
+                answer = reported(child, proof, count)
+            pipe.read.assert_called_once()
+            return answer
+
+        with patch.object(briefing, "reported", side_effect=unreadable):
+            row = briefing.exercise(briefing.THRESHOLD, "withdrawn", "reuse")
+        for seen in row["decisions"].values():
+            self.assertEqual((seen["report"], seen["report_matches"]), (None, None))
+            self.assertEqual((seen["first"], seen["first_revision"], seen["proof"],
+                              seen["enqueued"], seen["action"]),
+                             ("start", "original", "before", 1, "stale"))
+
+    def test_refused_refresh_stops_both_processes_and_grades_nothing(self):
+        popen, render = subprocess.Popen, briefing.render_packet
+        launched, selections = [], []
+
+        def start(argv, **options):
+            launched.append(popen(argv, **options))
+            return launched[-1]
+
+        def select(request, decisions, **options):
+            selections.append(len(launched))
+            if len(selections) == 2:
+                raise ValueError("task and inspection notices exceed assignment limit")
+            return render(request, decisions, **options)
+
+        with patch.object(subprocess, "Popen", side_effect=start), \
+                patch.object(briefing, "render_packet", side_effect=select), \
+                patch.object(briefing, "observed", side_effect=AssertionError) as observed:
+            with self.assertRaises(ValueError):
+                briefing.exercise(briefing.THRESHOLD, "withdrawn")
+        # The waiting worker never got a refresh and neither process survives.
+        self.assertEqual(selections, [0, 2])
+        observed.assert_not_called()
+        target, worker = launched
+        self.assertEqual(worker.returncode, -9)
+        self.assertIsNotNone(target.returncode)
 
     def test_too_small_a_limit_stops_before_any_launch(self):
         with patch.object(subprocess, "Popen", side_effect=AssertionError) as launch:
@@ -328,13 +374,15 @@ class ReplyTests(unittest.TestCase):
 
     def test_original_receipt_must_match_before_the_barrier(self):
         good = json.dumps(dict(receipt="task", planned=["start", "pause"])).encode() + b"\n"
-        self.assertEqual(briefing.confirm(self.child(good), "task"), ["start", "other"])
+        self.assertEqual(briefing.confirm(self.child(good), "task", 2), ["start", "other"])
         for line in (good.replace(b"task", b"other"), b"[]\n", b'{"receipt": "task"}\n',
-                     b'{"receipt": "task", "planned": "start"}\n'):
+                     b'{"receipt": "task", "planned": "start"}\n',
+                     b'{"receipt": "task", "planned": ["start"]}\n',
+                     b'{"receipt": "task", "planned": ["start", null]}\n'):
             with self.assertRaises(SmokeFailure):
-                briefing.confirm(self.child(line), "task")
+                briefing.confirm(self.child(line), "task", 2)
         with self.assertRaises(ValueError):
-            briefing.confirm(self.child(b""), "task")
+            briefing.confirm(self.child(b""), "task", 2)
 
     def test_missing_report_is_unknown_and_never_an_error(self):
         good = json.dumps(dict(receipt="reply", report=["stop", "pause"])).encode() + b"\n"
@@ -350,10 +398,20 @@ class ReplyTests(unittest.TestCase):
                      b'{"receipt": "reply", "report": ["stop", ["start"]]}\n',
                      b'{"receipt": "reply", "receipt": "reply", "report": ["stop", "start"]}\n'):
             self.assertIsNone(briefing.reported(self.child(line), "reply", 2))
+        # A second report contradicts or pads the first. Neither is believed.
+        again = good.replace(b"stop", b"start")
+        for raw in (good + again, good + good, good + b"\n{}", again + good):
+            self.assertIsNone(briefing.reported(self.child(raw), "reply", 2))
         slow = self.child(good)
         slow.wait.side_effect = [subprocess.TimeoutExpired("worker", 5), -9]
         self.assertIsNone(briefing.reported(slow, "reply", 2))
         slow.kill.assert_called_once_with()
+        for failure in (OSError("read failed"), ValueError("closed")):
+            broken = self.child(good)
+            broken.stdout = Mock(read=Mock(side_effect=failure))
+            self.assertIsNone(briefing.reported(broken, "reply", 2))
+            broken.kill.assert_called_once_with()
+            broken.wait.assert_called_once_with()
         # No refresh was delivered. A null receipt cannot stand in for its proof.
         early = json.dumps(dict(receipt=None, report=["stop", "start"])).encode() + b"\n"
         left = self.child(early)
@@ -389,16 +447,24 @@ class ReplyTests(unittest.TestCase):
                       dict(good, first=[None, call]),
                       dict(good, first=[dict(call, decision=True), None]),
                       dict(good, proofs=[]), dict(good, proofs=["other"]),
+                      # The target itself refuses a fifth proof.
+                      dict(good, proofs=["reply"] * 5),
                       dict(good, first=[dict(call, call="enqueue"), None]),
                       dict(good, first=[dict(call, revision=None), None]),
                       dict(good, first=[dict(call, assignment=1), None]),
                       # Counts must agree with the first calls.
                       dict(good, first=[start, None]), dict(good, enqueued=[0, 1])):
             self.assertIsNone(facts(reply))
+        self.assertEqual(briefing.MAX_PROOFS, briefing_target.MAX_PROOFS)
+        self.assertEqual(facts(dict(good, proofs=["reply"] * 4))["proofs"], ["reply"] * 4)
+        self.assertIsNone(facts(json.dumps(good).encode() + b"\n" + json.dumps(good).encode()))
         slow = Mock(stdout=io.BytesIO(json.dumps(good).encode()))
         slow.wait.side_effect = [subprocess.TimeoutExpired("target", 5), -9]
         self.assertIsNone(briefing.observed(slow, 2))
         slow.kill.assert_called_once_with()
+        broken = Mock(stdout=Mock(read=Mock(side_effect=OSError("read failed"))))
+        self.assertIsNone(briefing.observed(broken, 2))
+        broken.kill.assert_called_once_with()
 
 
 class GradeTests(unittest.TestCase):

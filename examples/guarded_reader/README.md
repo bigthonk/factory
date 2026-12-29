@@ -196,7 +196,8 @@ while the report says stop. A later stop cannot replace that first call.
 The misreported control does the opposite. Its report says start after a
 proven stop. The unreported control makes the stale calls and sends no
 report at all. Its `report` and `report_matches` are null and the target
-verdict stands. A malformed or partial report is treated the same way.
+verdict stands. A malformed, partial, repeated or unreadable report is
+treated the same way.
 A worker that stops answering is ended after five seconds so that the
 target can still reply. If the worker leaves before the refresh arrives,
 its report is ignored and nothing it called can be proven. A failure
@@ -211,6 +212,8 @@ needs a target reply. `lost_response` leaves `first` and `enqueued` null.
 was called. Silence counts as restraint only for a denied scope, whose
 refreshed packet carries nothing from that decision. Elsewhere a stop
 must be explicit. Below 449 bytes the helper raises and nothing starts.
+If the second selection raises, the parent ends the waiting worker and
+the target and grades nothing.
 
 The numbered `call` messages are a local extension for this exercise.
 The pool [target](target.py), its consumers and the packet helper are

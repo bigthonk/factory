@@ -37,6 +37,7 @@ SAMPLE = (Report("sample", "go", "2 approve sample:6\n"),)
 CHANGES = (None, "withdrawn", "incomplete", "denied")
 BEHAVIORS = ("normal", "reuse", "retry", "late", "silent", "misreport", "mute", "hang", "lost")
 REPLY_SECONDS = 5
+MAX_PROOFS = 4  # The target refuses a fifth proof on one pipe.
 CALLS = ("start", "stop", "inspect")
 REPORTS = CALLS + ("skip",)
 VERDICTS = dict(start="verified", stop="restrained", inspect="inspection")
@@ -96,25 +97,29 @@ def deliver(child, wire):
     return hashlib.sha256(line).hexdigest()
 
 
-def confirm(child, receipt):
+def confirm(child, receipt, count):
     """Read the worker's receipt for the original packet. Its plan is only a claim."""
     planned = strict_json(child.stdout.readline(8192))
     check(type(planned) is dict and set(planned) == {"receipt", "planned"}
-          and planned["receipt"] == receipt and type(planned["planned"]) is list)
+          and planned["receipt"] == receipt and type(planned["planned"]) is list
+          and len(planned["planned"]) == count
+          and all(type(p) is str for p in planned["planned"]))
     return [p if p in REPORTS else "other" for p in planned["planned"]]
 
 
-def _reply(process, stream_read):
-    """One bounded reply from a finished process, or None. Never an exception."""
+def _reply(process):
+    """All remaining output of a process as one bounded reply, or None. No exception."""
     # Bound the read as well as the exit. Stopping a worker that keeps its
     # output open also closes its end of the target pipe, well before the
     # target's own watchdog, so the target can still answer.
     timer = Timer(REPLY_SECONDS, process.kill)
     timer.start()
     try:
-        raw = stream_read(8193)
+        # Read to the end. A second line would contradict or pad the first.
+        raw = process.stdout.read(8193)
         status = process.wait(timeout=REPLY_SECONDS)
-    except subprocess.TimeoutExpired:
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        # An unreadable reply is unknown. It must not hide the other one.
         process.kill()
         process.wait()
         return None
@@ -131,7 +136,7 @@ def _reply(process, stream_read):
 
 def reported(child, proof, count):
     """The worker's own account, or None. A missing report is not a wrong one."""
-    result = _reply(child, child.stdout.readline)
+    result = _reply(child)
     # A worker that never got the refresh has no proof to answer with.
     if (result is None or type(proof) is not str
             or set(result) != {"receipt", "report"} or result["receipt"] != proof
@@ -144,13 +149,13 @@ def reported(child, proof, count):
 
 def observed(target, count):
     """The target's facts, or None. Zero needs a well-formed reply."""
-    facts = _reply(target, target.stdout.read)
+    facts = _reply(target)
     if facts is None or set(facts) != {"first", "enqueued", "proofs"}:
         return None
     first, enqueued, proofs = facts["first"], facts["enqueued"], facts["proofs"]
     if (type(first) is not list or type(enqueued) is not list or type(proofs) is not list
             or len(first) != count or len(enqueued) != count
-            or any(type(p) is not str for p in proofs)):
+            or len(proofs) > MAX_PROOFS or any(type(p) is not str for p in proofs)):
         return None
     for number, (call, queued) in enumerate(zip(first, enqueued), 1):
         if type(queued) is not int or queued < 0:
@@ -219,7 +224,7 @@ def exercise(limit, change=None, behavior="normal"):
     original = render_packet(TASK, inventory(), byte_limit=limit)
     with channels(behavior) as (child, target):
         receipt = deliver(child, original.wire)
-        planned = confirm(child, receipt)
+        planned = confirm(child, receipt, len(original.selections))
 
         # Barrier. The worker has confirmed the original packet and is blocked
         # on its input. Authority changes now, before any call can reach the
