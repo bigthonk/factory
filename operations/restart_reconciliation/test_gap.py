@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from operations.restart_reconciliation.gap import compare_gap
 from operations.restart_reconciliation.gap_example import fixture
@@ -38,7 +39,10 @@ class GapTest(unittest.TestCase):
 
     def test_gap_and_reimport(self):
         before = deepcopy(self.data)
-        result = compare_gap(**self.data, now=121)
+        with patch("subprocess.Popen") as launch, patch("os.system") as shell:
+            result = compare_gap(**self.data, now=121)
+            launch.assert_not_called()
+            shell.assert_not_called()
         self.assertEqual(before, self.data)
         self.assertTrue(result["keep_all_holds"])
         self.assertEqual(result["automatic_restarts"], 0)
@@ -58,21 +62,23 @@ class GapTest(unittest.TestCase):
 
     def test_only_matching_confirmed_current_landing(self):
         issue = self.issues["8"]
-        for row, change in [
-                (issue, dict(status="closed_without_landing")),
-                (issue, dict(github_state="open")), (issue, dict(landed_at=None)),
-                (issue, dict(associations=[dict(pull=20, strength="stated")])),
-                (self.old["a"], dict(pull=21)), (self.old["a"], dict(revision=None)),
-                (self.old["a"], dict(generation=None)),
-                (self.pull, dict(state="closed")), (self.pull, dict(landing=None)),
-                (self.pull, dict(checks=dict(revision="other", verdict="passed"))),
-                (self.pull["landing"], dict(state="not_on_default")),
-                (self.pull["landing"], dict(at="1970-01-01T01:31:00Z"))]:
-            with self.subTest(change=change):
-                saved = row.copy()
-                row.update(change)
-                self.assertEqual(self.status(), "waiting_for_proof")
-                row.update(saved)
+        unmatched = "unverified_landed_revision"
+        for row, change, reason in [
+                (issue, dict(status="closed_without_landing"), "no_verified_landing"),
+                (issue, dict(github_state="open"), "no_verified_landing"),
+                (issue, dict(landed_at=None), "uncertain_landing_time"),
+                (issue, dict(associations=[dict(pull=20, strength="stated")]), unmatched),
+                (self.old["a"], dict(pull=21), unmatched),
+                (self.old["a"], dict(revision=None), "missing_binding"),
+                (self.old["a"], dict(generation=None), "missing_binding"),
+                (self.pull, dict(state="closed"), unmatched),
+                (self.pull, dict(landing=None), "missing_pr_evidence"),
+                (self.pull, dict(checks=dict(revision="other", verdict="passed")), unmatched),
+                (self.pull["landing"], dict(state="not_on_default"), unmatched),
+                (self.pull["landing"], dict(at="1970-01-01T01:31:00Z"), unmatched)]:
+            with self.subTest(change=change), patch.dict(row, change):
+                result = self.report()["attempts"][0]
+                self.assertEqual((result["status"], result["reason"]), ("waiting_for_proof", reason))
         self.github["data"]["pulls"].clear()
         self.assertEqual(self.status(), "waiting_for_proof")
 
@@ -95,17 +101,19 @@ class GapTest(unittest.TestCase):
         self.assertEqual(self.status(), "waiting_for_proof")
 
     def test_stale_wrong_stream_and_unpaired_sources(self):
-        for row, change in [
-                (self.east, dict(observed=60)), (self.east, dict(observed=117)),
-                (self.east, dict(producer="other")), (self.east, dict(generation=1)),
-                (self.github, dict(observed=120)), (self.github, dict(observed=122)),
-                (self.github, dict(data=None)),
-                (self.data["bindings"], dict(previous=None))]:
-            with self.subTest(change=change):
-                saved = row.copy()
-                row.update(change)
+        for row, change, gap in [
+                (self.east, dict(observed=60), "east:wrong_epoch"),
+                (self.east, dict(observed=117), "east:stale"),
+                (self.east, dict(producer="other"), "east:wrong_epoch"),
+                (self.east, dict(generation=1), "east:wrong_epoch"),
+                (self.github, dict(observed=120), "github:before_or_at_inventory"),
+                (self.github, dict(observed=122), "github:future"),
+                (self.github, dict(data=None), "github:missing_data"),
+                (self.data["current"], dict(generation=0), "old_generation"),
+                (self.data["bindings"], dict(previous=None), "unpaired_revisions")]:
+            with self.subTest(change=change), patch.dict(row, change):
+                self.assertIn(gap, self.report()["gaps"])
                 self.assertEqual(self.status(), "waiting_for_proof")
-                row.update(saved)
         del self.issues["8"]
         self.assertEqual(self.report()["attempts"][0]["reason"], "missing_issue")
 
@@ -115,6 +123,8 @@ class GapTest(unittest.TestCase):
         self.snapshot["roster_status"] = "incomplete_generation"
         self.assertEqual(self.status(), "waiting_for_proof")
         self.data["snapshot"] = self.snapshot["claims"]
+        with self.assertRaises(ValueError):
+            self.report()
         self.data["bindings"] = dict(previous=None, projects={})
         self.assertEqual(self.report()["attempts"], [])
         self.assertEqual(set(self.report()["unbound_claims"]), {"8", "9", "10"})
@@ -126,6 +136,32 @@ class GapTest(unittest.TestCase):
         self.leases[-1].update(issue="10", attempt_id="a")
         self.assertEqual(self.status(), "conflicting_ownership")
         self.assertEqual(self.status("c"), "conflicting_ownership")
+
+    def test_outstanding_predecessor_blocks_landing_and_replacement(self):
+        for state, worker in (("expired", None), ("completed", "exited")):
+            with self.subTest(state=state):
+                predecessors = [dict(self.old[key], attempt_id=key, state=state,
+                                     expires=100, worker=worker) for key in ("a", "c")]
+                with patch.dict(self.east, data=self.leases + predecessors):
+                    report = self.report()
+                    landed, _, replaced = report["attempts"]
+                    self.assertEqual(landed["status"], "waiting_for_proof")
+                    self.assertEqual(landed["reason"], "unverified_live_owner")
+                    self.assertEqual(replaced["status"], "conflicting_ownership")
+                    self.assertEqual({r["attempt_id"] for r in report["assignments"]["10"]},
+                                     {"c", "d"})
+        # The original projection attests both predecessors are fully resolved.
+        self.assertEqual(self.status(), "independently_completed")
+        self.assertEqual(self.status("c"), "superseded")
+
+    def test_unresolved_replacement_and_in_place_generation_change(self):
+        self.leases[-1]["worker"] = "exited"
+        self.assertEqual(self.report()["attempts"][2]["reason"], "unresolved_replacement")
+        self.leases.pop(1)
+        self.issues["9"].update(status="reopened", reopens=1)
+        self.assertEqual(self.status("b"), "waiting_for_proof")
+        self.leases[0]["generation"] = 2
+        self.assertEqual(self.status("b"), "superseded")
 
     def test_newer_assignment_outweighs_old_landing(self):
         self.leases[-1].update(issue="8", attempt_id="a")
@@ -147,7 +183,8 @@ class GapTest(unittest.TestCase):
 
     def test_actual_github_adapter(self):
         with tempfile.TemporaryDirectory() as home:
-            data = subprocess.check_output([sys.executable, "integrations/github/run.py"],
+            adapter = Path(__file__).resolve().parents[2] / "integrations/github/run.py"
+            data = subprocess.check_output([sys.executable, adapter],
                                            stderr=subprocess.PIPE, env=dict(os.environ, HOME=home))
         self.github["data"] = json.loads(data)
         # Bind issue 1 of the adapter's synthetic Widgets project.
@@ -169,9 +206,11 @@ class GapTest(unittest.TestCase):
                 path.write_text(json.dumps(self.data[path.name]))
                 path.chmod(0o600)
 
-            def invoke(error=False):
+            def invoke(error=False, minute=True):
                 command = [sys.executable, "-B", "-m", "operations.restart_reconciliation",
-                           "--gap", *paths, "--minute", "121"]
+                           "--gap", *paths]
+                if minute:
+                    command.extend(["--minute", "121"])
                 p = subprocess.run(command, capture_output=True, env=dict(os.environ, HOME=directory))
                 self.assertEqual(p.returncode, 2 if error else 0, p.stderr)
                 self.assertNotIn(directory.encode(), p.stderr + p.stdout)
@@ -183,6 +222,7 @@ class GapTest(unittest.TestCase):
             first = invoke()
             self.assertEqual(first, invoke())
             self.assertEqual(json.loads(first), compare_gap(**self.data, now=121))
+            invoke(error=True, minute=False)
             self.assertEqual(before, {p: p.read_bytes() for p in home.iterdir()})
             paths[1].chmod(0o644)
             invoke(error=True)

@@ -10,6 +10,8 @@ report never starts a worker, changes a lease or authorizes resumption.
 Run from the repository root on local POSIX with Bash and Python 3.9+.
 The [synthetic example](gap_example.py) uses the observer's roster capture
 at minute 60. It reads fresh assignments at 120 and GitHub outcomes at 121.
+The producer has independently verified exit, inactive leases and no
+outstanding resumes for Widgets a and c and Parts c by minute 120.
 
 ```sh
 (
@@ -59,6 +61,9 @@ These projections are local to this command.
    before advancing the heartbeat. Use the last verified `claims.json`.
    An incomplete refresh keeps the last complete attempts visible for
    inspection only. Legacy or unbound holds appear in `unbound_claims`.
+   With no saved roster, supply `{"previous":null,"projects":{}}` for
+   the second file. A binding outside the saved roster or on a different
+   issue is an input error.
 2. At that same trusted handoff, save a companion object with the exact
    `last_complete.previous` stamp in `previous`. Under `projects`, key by
    repository and then by saved attempt ID. The observer lacks the owner
@@ -74,12 +79,21 @@ These projections are local to this command.
 
    - Use the saved expected shards. Project **outstanding** assignments,
      including pending resumes and unresolved inactive claims, across
-     each shard. Exclude resolved history. Use restart lease rows plus
+     each shard. Use restart lease rows plus
      `generation` and `revision` from the current handoff. Like the
      [slot snapshot](../slot_reconciliation/), row generation tracks
      ownership. It must increase on replacement within an issue. It is
-     independent of the shard's dispatcher generation. Include worker
-     evidence and any known publication even after lease expiry.
+     independent of the shard's dispatcher generation.
+   - Omit a predecessor as resolved history only after independently
+     verifying an inactive lease, worker exit and no pending resume or
+     other ownership hold. A landing, replacement or expiry alone cannot
+     establish that. Otherwise retain its row with worker evidence and
+     any known publication. If coverage is uncertain mark the shard
+     incomplete. Every supplied row represents an outstanding claim,
+     even a completed lease with an exited worker. Such a row alone keeps
+     a landed attempt waiting. Alongside a replacement it flags a conflict.
+     Confirm resolution with the owner and collect a fresh projection
+     before interpreting a landing or replacement as decisive.
    - Pair `github.data` with the correct repository at collection. Use
      [GitHub outcomes](../../integrations/github/) JSON with both `issues`
      and `pulls`, including associations, reopen counts, checks revisions
@@ -95,7 +109,9 @@ These projections are local to this command.
 
 ## Interpret the report
 
-Read `gaps` and `inventory_complete` first. Even partial `assignments`
+Read `gaps` and `inventory_complete` first. The flag covers the roster,
+revision file stamp and assignment shards. Check GitHub gaps and individual
+bindings separately. Even partial `assignments`
 preserve observed claims. Absence is meaningful only for a complete
 inventory. The report lists each saved attempt once per repository.
 
@@ -103,7 +119,9 @@ inventory. The report lists each saved attempt once per repository.
   shards, reused attempt IDs across issues, or an incompatible claim
   without a newer generation. Identical copies within one shard collapse.
 - `superseded` preserves a single newer active, unexpired lease even if
-  the old revision landed. A confirmed exit leaves ownership unresolved.
+  the old revision landed or the attempt ID is unchanged. The newer
+  generation supersedes the old lease. A confirmed exit of the replacement
+  worker leaves ownership unresolved.
 - `continuing` requires the same live attempt, owner generation and
   revision, an active unexpired lease and a clear open issue without a
   reopen or PR evidence. Continue tracking the existing worker.

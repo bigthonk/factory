@@ -1,5 +1,6 @@
 """Synthetic private inputs for the observation gap replay."""
 import argparse
+from copy import deepcopy
 import json
 
 from operations.dispatch_observer.roster import refresh
@@ -33,17 +34,20 @@ def fixture():
     at = "1970-01-01T01:30:00Z"
     landed = dict(opened, status="landed", github_state="closed", attempts=1, landed_at=at,
                   associations=[dict(pull=20, strength="confirmed")])
-    reopened = dict(landed, status="reopened", github_state="open", reopens=1, landed_at=None)
+    reopened = dict(deepcopy(landed), status="reopened", github_state="open",
+                    reopens=1, landed_at=None)
     pull = dict(state="merged", landing=dict(state="landed", at=at),
                 checks=dict(revision="head-a"))
     running = dict(issue="9", attempt_id="b", generation=1, revision="head-b",
                    state="active", expires=125, worker="running")
     replacement = dict(running, issue="10", attempt_id="d", generation=2, revision="head-d")
+    # Only b and d remain outstanding after the producer verified the other
+    # workers exited, their leases ended and no pending resumes remained.
     current = dict(generation=2, projects={
         "example/widgets": project({"8": landed, "9": opened, "10": opened.copy()},
                                    {"20": pull}, [running, running.copy(), replacement]),
         "example/parts": project({"10": reopened},
-                                 {"20": dict(pull, checks=dict(revision="head-c"))}, []),
+                                 {"20": dict(deepcopy(pull), checks=dict(revision="head-c"))}, []),
     })
     return dict(snapshot=snapshot, bindings=bindings, current=current)
 
