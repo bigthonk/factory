@@ -7,6 +7,9 @@ every observer hold in force until the existing owner independently
 reconciles it. No report marks work eligible, edits leases, changes the
 observer, matches launches (#196) or dispatches workers.
 
+After a gap in dispatcher visibility, [compare the saved attempts with
+current assignments and landings](gap.md) using `--gap` before any resume.
+
 If a worker may already have submitted a batch, also
 [compare first actions with final answers](#inspect-first-actions-after-a-crash)
 using `--actions`.

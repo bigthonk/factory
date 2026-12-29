@@ -20,15 +20,22 @@ def read(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", nargs="+", help="snapshot and evidence, reports or action inventory")
-    parser.add_argument("--minute", type=int, help="current minute for one restart")
+    parser.add_argument("files", nargs="+", help="private inputs in the selected mode's order")
+    parser.add_argument("--minute", type=int, help="current minute for one restart or gap")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--compare", action="store_true", help="compare successive restarts")
     mode.add_argument("--actions", action="store_true", help="compare first actions and final answers")
+    mode.add_argument("--gap", action="store_true", help="compare saved attempts with current work")
     parser.add_argument("--quota-unclaimed", help="private quota inventory for the last report")
     args = parser.parse_args()
     try:
-        if args.actions:
+        if args.gap:
+            from .gap import compare_gap
+
+            if len(args.files) != 3 or args.minute is None or args.quota_unclaimed is not None:
+                parser.error("expected --gap snapshot bindings current --minute N")
+            result = compare_gap(*(read(path) for path in args.files), now=args.minute)
+        elif args.actions:
             from .actions import compare_actions
 
             if len(args.files) != 1 or args.minute is not None or args.quota_unclaimed is not None:
