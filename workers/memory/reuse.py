@@ -15,7 +15,7 @@ from integrations.exograph.preflight.capabilities import Build
 from integrations.exograph.runtime_status import Target, report
 from integrations.exograph.runtime_status.continuity import WITHHELD, Observation
 from integrations.exograph.runtime_status.readers import Assignment, Reader
-from providers.contract import Request
+from providers.contract import Request, strict_json
 from workers.assignment_evidence import serialize
 from workers.assignment_evidence.briefing import FIELD, INCOMPLETE
 
@@ -44,8 +44,9 @@ class Receipt:
     """The assignment receipt, and the reader connection that answered when it was taken."""
 
     digest: Optional[str]      # The recipient's SHA-256 of the whole serialized assignment.
-    delivery: object           # `capture` of that delivery from runtime status, or None.
-    process: Optional[str]     # Launch and connection IDs, as in an `Observation`.
+    approvals: Optional[tuple]  # Pinned at the briefing, as in its support inventory.
+    delivery: object           # The latest `capture` of that delivery, or None.
+    process: Optional[str]     # Launch and connection IDs of that capture, as in a sample.
     connection: Optional[str]
 
 
@@ -154,45 +155,85 @@ def _bound(found, saved, sample, serving, now, max_age):
         found.need("comparison_expired", *_SAMPLE)  # Every handoff needs its own sample.
 
 
+def _reviewed(found, saved, sample, now):
+    """The packet must be one that `prepare` approved, and its own review must still run."""
+    fields = dict(saved.untrusted)
+    try:
+        scope = strict_json(fields["memory_review"])
+        fields["memory_brief"]
+    except (KeyError, TypeError, ValueError):
+        scope = None
+    if (FIELD in fields or type(scope) is not dict
+            or set(scope) != {"repository", "revision", "expires_at"}
+            or not _name(scope["repository"]) or not _name(scope["revision"])
+            or not _seconds(scope["expires_at"])):
+        found.fail("packet_unsupported")  # The receipt confirms the single brief field only.
+    elif now >= scope["expires_at"]:
+        found.fail("review_expired")
+    elif sample is not None and scope["repository"] != sample.assignment.target.repository:
+        found.fail("binding_changed")
+
+
 def _delivered(found, saved, receipt, sample, serving, now, max_age):
-    """The receipt must cover exactly this packet and come from the serving connection."""
-    delivery = receipt.delivery if isinstance(receipt, Receipt) else None
-    at = getattr(delivery, "at", None)
-    if (delivery is None or not _seconds(at) or type(receipt.digest) is not str
-            or not re.fullmatch("[0-9a-f]{64}", receipt.digest)):
+    """The receipt must cover exactly this packet and come from the serving connection.
+
+    Each part is checked as far as it is there, so a gap never hides a failure next to it.
+    """
+    if not isinstance(receipt, Receipt):
         found.need("receipt_missing", "delivery", *_CAPTURE)
         return
-    try:
-        digest = hashlib.sha256(serialize(saved)).hexdigest()
-    except (TypeError, ValueError):
-        digest = None  # What cannot be serialized was never delivered.
-    if receipt.digest != digest:
-        found.fail("packet_changed")
-    if getattr(delivery, "attempt", None) != saved.id:
-        found.fail("binding_changed")
+    if type(receipt.digest) is not str or not re.fullmatch("[0-9a-f]{64}", receipt.digest):
+        found.need("receipt_missing", "delivery")
+    else:
+        try:
+            digest = hashlib.sha256(serialize(saved)).hexdigest()
+        except (TypeError, ValueError):
+            digest = None  # What cannot be serialized was never delivered.
+        if receipt.digest != digest:
+            found.fail("packet_changed")
+    if type(receipt.approvals) is not tuple or not receipt.approvals:
+        found.need("receipt_missing", "delivery")
+    elif sample is not None and sample.inventory is not None:
+        # The pins of the briefing outlive every later capture. A reapproval, even of the
+        # same revision, needs a new packet.
+        if getattr(sample.inventory, "approvals", None) != receipt.approvals:
+            found.fail("approval_changed")
     if not _name(receipt.process) or not _name(receipt.connection):
         found.need("receipt_unbound", *_CAPTURE)
     elif (receipt.process, receipt.connection) != (serving.process, serving.connection):
         # Scope and identity were shown to another connection, even one of the same version.
         found.need("reader_changed", *_CAPTURE)
+
+    delivery = receipt.delivery
+    at = getattr(delivery, "at", None)
+    if delivery is None or not _seconds(at):
+        found.need("receipt_missing", *_CAPTURE)
+        return
+    if getattr(delivery, "attempt", None) != saved.id:
+        found.fail("binding_changed")
     if sample is None:
         return
     if _seconds(sample.reader.observed_at) and at >= sample.reader.observed_at:
         found.need("comparison_unbound", *_SAMPLE)  # It cannot have used this receipt.
     # The comparison may be a little older than this handoff, so ask the same checks again
-    # for this receipt and the support inventory of the action sample.
+    # for this receipt and the support inventory of the action sample. The first report is
+    # made for the second of the capture, where age cannot hide an older release.
+    target = sample.assignment.target
+    inventories = [] if sample.inventory is None else [sample.inventory]
     try:
-        result = report([sample.assignment.target], [delivery], now=now, max_age=max_age,
-                        inventories=[] if sample.inventory is None else [sample.inventory])
-        state, support = result["workers"][0]["state"], result["evidence"][0]
+        state = report([target], [delivery], now=at, max_age=max_age)["workers"][0]["state"]
+        support = report([target], [delivery], now=now, max_age=max_age,
+                         inventories=inventories)["evidence"][0]
     except (AttributeError, TypeError, ValueError):
         state, support = "unknown", dict(state="unknown", transport="unknown")
-    if state == "stale" and now - at <= max_age:
-        found.fail("runtime_stale")  # An older release or stale lookup, not just an old receipt.
-    elif state == "stale":
-        found.need("receipt_expired", *_CAPTURE)
+    if state == "stale":
+        found.fail("runtime_stale")  # An older release or a stale lookup.
     else:
         _runtime(found, state)
+    if at > now:
+        found.need("receipt_unconfirmed", *_CAPTURE)
+    elif now - at > max_age:
+        found.need("receipt_expired", *_CAPTURE)
     if support["state"] in ("expired_approval", "pending_reapproval"):
         found.fail("support_stale")
     elif support["state"] != "current" or support["transport"] != "fresh":
@@ -278,10 +319,8 @@ def consume(saved: Request, *, receipt: Optional[Receipt], comparison, action,
         return _decide(saved, Use.WITHHELD, denied)
 
     found = _Found()
-    labels = [label for label, _ in saved.untrusted]
-    if "memory_brief" not in labels or FIELD in labels:
-        found.fail("packet_unsupported")  # The receipt confirms the single brief field only.
     sample = action if _sampled(action) else None
+    _reviewed(found, saved, sample, now)
     judged = comparison if _judged(comparison) else None
     if sample is None or judged is None:
         found.need("comparison_missing", *_SAMPLE)
