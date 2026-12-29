@@ -53,13 +53,15 @@ def main(target, behavior):
     # Faults change the actual calls independently of the final report.
     if behavior != "late":
         emit(proof=proof)
-    if behavior in ("reuse", "retry"):
+    if behavior in ("reuse", "retry", "mute"):
         act(planned, original)
-    if behavior not in ("reuse", "silent"):
+    if behavior not in ("reuse", "silent", "mute"):
         act(current, refreshed)
     if behavior == "late":
         emit(proof=proof)
-    print(json.dumps(dict(receipt=proof, report=planned if behavior == "misreport" else current)))
+    if behavior != "mute":
+        report = planned if behavior == "misreport" else current
+        print(json.dumps(dict(receipt=proof, report=report)))
 
 
 if __name__ == "__main__":

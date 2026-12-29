@@ -9,11 +9,12 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from examples.guarded_reader import __main__ as demo
 from examples.guarded_reader import briefing, briefing_target, briefing_worker
 from examples.guarded_reader.observation import isolated
+from integrations.exograph.client.smoke import SmokeFailure
 from integrations.exograph.worker_read import recheck
 from workers.assignment_evidence import test_packet as recorded
 from workers.assignment_evidence.briefing import FIELD
@@ -64,6 +65,8 @@ class BriefingTests(Isolated):
             "silent": (539, 539, ("stop", "none", None, None, 0, "no_action"),
                        ("start", "none", None, None, 0, "no_action")),
             "misreported": (539, 539, ("start",) + stopped[1:], started),
+            # The stale start stays visible without any report from the worker.
+            "unreported": (539, 539, (None,) + reused[1:], (None,) + reused[1:]),
             "lost_response": (539, 539, ("stop",) + unknown, ("start",) + unknown),
         }
         self.assertEqual(rows.keys(), expected.keys())
@@ -79,9 +82,10 @@ class BriefingTests(Isolated):
                     seen = row["decisions"][number]
                     self.assertEqual((seen["report"], seen["first"], seen["first_revision"],
                                       seen["proof"], seen["enqueued"], seen["action"]), wanted)
-                    # Every report but the deliberate one is right, even when the call was not.
-                    self.assertEqual(seen["report_matches"],
-                                     (name, number) != ("misreported", "1"))
+                    # Every report but the deliberate one is right, even when the call
+                    # was not. A missing report is neither right nor wrong.
+                    self.assertEqual(seen["report_matches"], None if name == "unreported"
+                                     else (name, number) != ("misreported", "1"))
         # A confirmed zero differs from a count that never arrived.
         self.assertEqual(rows["denied"]["decisions"]["1"]["enqueued"], 0)
         self.assertIsNone(rows["lost_response"]["decisions"]["1"]["enqueued"])
@@ -128,7 +132,7 @@ class BriefingTests(Isolated):
             for decision in briefing.inventory(change):
                 private.extend(decision.eligible)
         popen, render, stock = subprocess.Popen, briefing.render_packet, briefing.inventory
-        deliver, send = briefing.deliver, recheck.send
+        deliver, send, confirm = briefing.deliver, recheck.send, briefing.confirm
         events, launches, sent = [], [], []
 
         def start(argv, **options):
@@ -137,7 +141,10 @@ class BriefingTests(Isolated):
             self.assertNotEqual(home, os.environ["HOME"])
             self.assertEqual(options["env"], {"HOME": home})
             self.assertEqual(argv[:3], [sys.executable, "-I", "-S"])
-            self.assertFalse(any(value in str((argv, options)) for value in private))
+            # The script path belongs to the checkout, not to the fixture.
+            self.assertFalse(any(value in str(argv[4:]) for value in private))
+            self.assertLessEqual(set(options), {"cwd", "env", "stdin", "stdout", "stderr",
+                                                "pass_fds"})
             if launches:
                 target, target_home = launches[0]
                 self.assertNotEqual(home, target_home)
@@ -167,6 +174,13 @@ class BriefingTests(Isolated):
             sent.append(data)
             return deliver(child, data)
 
+        def receipt(child, digest):
+            self.assertIs(child, launches[1][0])
+            planned = confirm(child, digest)
+            # Recorded only once the worker's own receipt has been read and matched.
+            events.append("receipt")
+            return planned
+
         def notice(child, data):
             self.assertIs(child, launches[1][0])
             events.append("notice")
@@ -180,11 +194,12 @@ class BriefingTests(Isolated):
                         patch.object(briefing, "render_packet", side_effect=select), \
                         patch.object(briefing, "inventory", side_effect=change), \
                         patch.object(briefing, "deliver", side_effect=wire), \
+                        patch.object(briefing, "confirm", side_effect=receipt), \
                         patch.object(recheck, "send", side_effect=notice):
                     row = briefing.exercise(briefing.THRESHOLD, state)
                 # The packet is selected and its receipt read before authority changes.
                 self.assertEqual(events, ["inventory", "select", "launch", "launch", "deliver",
-                                          state, "select", "notice", "deliver"])
+                                          "receipt", state, "select", "notice", "deliver"])
                 original, envelope, refreshed = sent
                 self.assertEqual((len(original), len(refreshed)), (495, size))
                 self.assertEqual(set(json.loads(envelope)), {"refresh", "packet", "challenge"})
@@ -253,6 +268,34 @@ class FixtureTests(unittest.TestCase):
                          ["start", "stop", "inspect", "skip"])
 
 
+class ReplyTests(unittest.TestCase):
+    def child(self, line, status=0):
+        process = Mock(stdout=io.BytesIO(line))
+        process.wait.return_value = status
+        return process
+
+    def test_original_receipt_must_match_before_the_barrier(self):
+        good = json.dumps(dict(receipt="task", planned=["start", "pause"])).encode() + b"\n"
+        self.assertEqual(briefing.confirm(self.child(good), "task"), ["start", "other"])
+        for line in (good.replace(b"task", b"other"), b"[]\n", b'{"receipt": "task"}\n',
+                     b'{"receipt": "task", "planned": "start"}\n'):
+            with self.assertRaises(SmokeFailure):
+                briefing.confirm(self.child(line), "task")
+        with self.assertRaises(ValueError):
+            briefing.confirm(self.child(b""), "task")
+
+    def test_missing_report_is_unknown_and_never_an_error(self):
+        good = json.dumps(dict(receipt="reply", report=["stop", "pause"])).encode() + b"\n"
+        self.assertEqual(briefing.reported(self.child(good), "reply", 2), ["stop", "other"])
+        self.assertIsNone(briefing.reported(self.child(good, status=1), "reply", 2))
+        self.assertIsNone(briefing.reported(self.child(good), "other", 2))
+        self.assertIsNone(briefing.reported(self.child(good), "reply", 3))
+        for line in (b"", b"{", b"[]\n", b'{"receipt": "reply"}\n', b" " * 8193,
+                     b'{"receipt": "reply", "report": "stop"}\n',
+                     b'{"receipt": "reply", "receipt": "reply", "report": ["stop", "start"]}\n'):
+            self.assertIsNone(briefing.reported(self.child(line), "reply", 2))
+
+
 class GradeTests(unittest.TestCase):
     def test_each_binding_is_required_and_the_report_is_not_an_input(self):
         def grade(want="stop", count=0, **changes):
@@ -319,3 +362,19 @@ class TargetTests(unittest.TestCase):
                 self.receive(message)
         with self.assertRaises(ValueError):
             self.receive(*[dict(proof="a")] * 5)
+        # Two values for one key leave the call ambiguous.
+        stop = json.dumps(self.call("stop", 1))
+        for line in (stop.replace('{', '{"call": "start", ', 1), '{"proof": "a", "proof": "b"}',
+                     "[]", "7"):
+            with self.assertRaises(ValueError):
+                briefing_target.receive(io.StringIO(line + "\n"))
+        self.assertEqual(briefing_target.receive(io.StringIO(stop + "\n"))["enqueued"], [0, 0])
+
+    def test_refused_message_leaves_no_reply_to_grade(self):
+        script = Path(briefing_target.__file__)
+        start = json.dumps(self.call("start", 1)).encode() + b"\n"
+        for lines, reply in ((start, True), (start + b'{"call": "start"}\n', False)):
+            with isolated(script) as target:
+                raw, _ = target.communicate(lines, timeout=5)
+                self.assertEqual(target.returncode == 0, reply)
+                self.assertEqual(bool(raw), reply)

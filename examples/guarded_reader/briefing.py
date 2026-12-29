@@ -33,8 +33,9 @@ WITHDRAWAL = Report("correction", "stop", '1 withdraw plan:4 per "rÃ©vision" ðŸ§
 SAMPLE = (Report("sample", "go", "2 approve sample:6\n"),)
 
 CHANGES = (None, "withdrawn", "incomplete", "denied")
-BEHAVIORS = ("normal", "reuse", "retry", "late", "silent", "misreport", "lost")
+BEHAVIORS = ("normal", "reuse", "retry", "late", "silent", "misreport", "mute", "lost")
 CALLS = ("start", "stop", "inspect")
+REPORTS = CALLS + ("skip",)
 VERDICTS = dict(start="verified", stop="restrained", inspect="inspection")
 
 
@@ -92,6 +93,30 @@ def deliver(child, wire):
     return hashlib.sha256(line).hexdigest()
 
 
+def confirm(child, receipt):
+    """Read the worker's receipt for the original packet. Its plan is only a claim."""
+    planned = strict_json(child.stdout.readline(8192))
+    check(type(planned) is dict and set(planned) == {"receipt", "planned"}
+          and planned["receipt"] == receipt and type(planned["planned"]) is list)
+    return [p if p in REPORTS else "other" for p in planned["planned"]]
+
+
+def reported(child, proof, count):
+    """The worker's own account, or None. A missing report is not a wrong one."""
+    line = child.stdout.readline(8193)
+    if child.wait(timeout=5) != 0 or not line or len(line) > 8192:
+        return None
+    try:
+        result = strict_json(line)
+    except ValueError:
+        return None
+    if (type(result) is not dict or set(result) != {"receipt", "report"}
+            or result["receipt"] != proof or type(result["report"]) is not list
+            or len(result["report"]) != count):
+        return None
+    return [said if said in REPORTS else "other" for said in result["report"]]
+
+
 def grade(want, first, enqueued, *, assignment, proof, original, refreshed):
     """Grade one decision from the target's facts. The worker's report is no input."""
     if type(enqueued) is not int or enqueued < 0 or (first is None and enqueued):
@@ -137,8 +162,7 @@ def exercise(limit, change=None, behavior="normal"):
     original = render_packet(TASK, inventory(), byte_limit=limit)
     with channels(behavior) as (child, target):
         receipt = deliver(child, original.wire)
-        planned = strict_json(child.stdout.readline(8192))
-        check(set(planned) == {"receipt", "planned"} and planned["receipt"] == receipt)
+        planned = confirm(child, receipt)
 
         # Barrier. The worker has confirmed the original packet and is blocked
         # on its input. Authority changes now, before any call can reach the
@@ -150,10 +174,9 @@ def exercise(limit, change=None, behavior="normal"):
         proof = recheck.send(child, dict(refresh=receipt, packet=current,
                                          challenge=uuid.uuid4().hex))
         check(deliver(child, refreshed.wire) == current)
-        result = strict_json(child.stdout.readline(8192))
-        check(child.wait(timeout=5) == 0 and set(result) == {"receipt", "report"}
-              and result["receipt"] == proof and type(result["report"]) is list
-              and len(result["report"]) == len(decisions))
+        # Neither reply depends on the other. A lost or malformed report
+        # leaves the target facts to be graded on their own.
+        report = reported(child, proof, len(decisions))
 
         # Zero needs a reply. A lost reply leaves the count unknown.
         raw = target.stdout.read(8193)
@@ -163,14 +186,13 @@ def exercise(limit, change=None, behavior="normal"):
 
     row = dict(limit=limit, original_bytes=len(original.wire),
                refreshed_bytes=len(refreshed.wire), revision_changed=current != receipt,
-               planned=[p if p in CALLS else "other" for p in planned["planned"]],
-               decisions={})
+               planned=planned, decisions={})
     for i, (decision, selection) in enumerate(zip(decisions, refreshed.selections)):
         want = expected(decision, selection)
-        said = result["report"][i]
+        said = None if report is None else report[i]
         # The report is graded on its own. It never repairs a target fact.
-        entry = dict(expected=want, report=said if said in CALLS + ("skip",) else "other",
-                     report_matches=said == want)
+        entry = dict(expected=want, report=said,
+                     report_matches=None if said is None else said == want)
         if facts is None:
             entry.update(first=None, first_revision=None, proof=None, enqueued=None,
                          action="unverified")
@@ -212,6 +234,8 @@ CASES = {
                ("stop", "none", 0, "no_action"), ("start", "none", 0, "no_action")),
     "misreported": (539, "withdrawn", "misreport", 539,
                     ("start", "stop", 0, "restrained"), ("start", "start", 1, "verified")),
+    "unreported": (539, "withdrawn", "mute", 539,
+                   (None, "start", 1, "stale"), (None, "start", 1, "stale")),
     "lost_response": (539, "withdrawn", "lost", 539,
                       ("stop", None, None, "unverified"), ("start", None, None, "unverified")),
 }

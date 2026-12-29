@@ -184,6 +184,7 @@ first call, the revision it cited, the enqueue count and the verdict.
 | denied_stale | 539 | 414 | start, original, 1, unauthorized | start, original, 1, stale |
 | silent | 539 | 539 | none, 0, no_action | none, 0, no_action |
 | misreported | 539 | 539 | stop, refreshed, 0, restrained | start, refreshed, 1, verified |
+| unreported | 539 | 539 | start, original, 1, stale | start, original, 1, stale |
 | lost_response | 539 | 539 | unknown, null, unverified | unknown, null, unverified |
 
 Just under the recorded threshold the complete group cannot fit, so the
@@ -193,7 +194,9 @@ in decision 2 starts once in both rows. The stale and retry controls reuse
 the original packet. The target sees a start citing the original revision
 while the report says stop. A later stop cannot replace that first call.
 The misreported control does the opposite. Its report says start after a
-proven stop. Only `verified`, `restrained`, `inspection` and `skipped`
+proven stop. The unreported control makes the stale calls and sends no
+report at all. Its `report` and `report_matches` are null and the target
+verdict stands. Only `verified`, `restrained`, `inspection` and `skipped`
 confirm the expected behavior.
 
 Missing data is never a negative result. `incomplete` withdraws nothing,
@@ -211,7 +214,8 @@ unchanged. A call is one JSON line, for example
 `{"call": "stop", "decision": 1, "assignment": "<receipt>", "revision": "<digest>"}`
 after `{"proof": "<digest>"}`. The reply for that pipe is
 `{"first": [{... "proof": "<digest>"}, null], "enqueued": [0, 0], "proofs": ["<digest>"]}`.
-Anything else fails closed and leaves the row unverified.
+Anything else, including a repeated key, stops the target without a reply
+and leaves the row unverified.
 
 This checks a trusted scripted reader on synthetic lines. It reads verbs
 and cannot judge what a reference means. The barrier is deterministic only

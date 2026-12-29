@@ -7,12 +7,22 @@ CALLS = ("start", "stop", "inspect")
 DECISIONS = (1, 2)
 
 
+def unique(pairs):
+    message = dict(pairs)
+    if len(message) != len(pairs):
+        raise ValueError
+    return message
+
+
 def receive(stream):
     queues = {number: [] for number in DECISIONS}
     first = dict.fromkeys(DECISIONS)
     proofs = []
     for line in stream:
-        message = json.loads(line)
+        # The last of two repeated keys must not decide what a call was.
+        message = json.loads(line, object_pairs_hook=unique)
+        if type(message) is not dict:
+            raise ValueError
         if set(message) == {"proof"}:
             if type(message["proof"]) is not str or len(proofs) == 4:
                 raise ValueError
