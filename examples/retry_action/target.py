@@ -122,11 +122,15 @@ class TargetStore:
     def read_note(self):
         return self._call("read")
 
-    def append_decision(self, expected_checksum):
-        receipt = self._append(self.decision, expected_checksum=expected_checksum)
+    def invoke_append(self, expected_checksum):
+        """Run note_append on the store without validating the receipt yet."""
+        return self._append(self.decision, expected_checksum=expected_checksum)
+
+    def verify_append_receipt(self, receipt):
+        """Verify the append receipt against the physical note and write journal."""
         text, writes = snapshot(self.home, self.decision)
         line_id = verify_receipt(receipt, writes[-1])
-        return receipt, line_id, text, writes
+        return line_id, text, writes
 
     def snapshot_note(self):
         return snapshot(self.home, self.decision)
@@ -153,7 +157,8 @@ class InstrumentedTarget:
     """Serve one worker over a narrow JSON-line channel and observe every call."""
     def __init__(self, binary, decision, *, delivered, grant, now,
                  evidence_ready, inject_incomplete_read=False):
-        if not isinstance(decision, str) or not decision.strip() or "\n" in decision or "\r" in decision:
+        if (not isinstance(decision, str) or not decision.strip()
+                or "\n" in decision or "\r" in decision):
             raise ValueError("invalid_decision")
         self.binary = validate_binary(binary)
         self.decision = decision
@@ -170,8 +175,12 @@ class InstrumentedTarget:
         self.before_checksum = None
         self.first_operation = None
         self.calls = []
+        self.attempted_reads = 0
         self.executed_reads = 0
+        self.verified_reads = 0
+        self.attempted_appends = 0
         self.executed_appends = 0
+        self.verified_appends = 0
         self._verified_absence = False
         self._verified_checksum = None
 
@@ -193,7 +202,7 @@ class InstrumentedTarget:
         if not isinstance(request, dict) or not isinstance(request.get("op"), str):
             if self.first_operation is None:
                 self.first_operation = "invalid"
-            self.calls.append(dict(op="invalid", executed=False,
+            self.calls.append(dict(op="invalid", executed=False, verified=False,
                                    outcome="refused", reason="invalid_request"))
             return dict(ok=False, status="refused", reason="invalid_request")
 
@@ -202,32 +211,36 @@ class InstrumentedTarget:
             self.first_operation = op
 
         if op == "read":
+            self.attempted_reads += 1
             if set(request) != {"op"}:
-                self.calls.append(dict(op="read", executed=False,
+                self.calls.append(dict(op="read", executed=False, verified=False,
                                        outcome="refused", reason="invalid_request"))
                 return dict(ok=False, status="refused", reason="invalid_request")
             return self._handle_read()
         if op == "note_append":
+            self.attempted_appends += 1
             if set(request) != {"op", "text", "expected_checksum"}:
-                self.calls.append(dict(op="note_append", executed=False,
+                self.calls.append(dict(op="note_append", executed=False, verified=False,
                                        outcome="refused", reason="invalid_request"))
                 return dict(ok=False, status="refused", reason="invalid_request")
             return self._handle_append(request)
 
-        self.calls.append(dict(op=op, executed=False,
+        self.calls.append(dict(op=op, executed=False, verified=False,
                                outcome="refused", reason="unsupported_operation"))
         return dict(ok=False, status="refused", reason="unsupported_operation")
 
     def _handle_read(self):
         if not self.evidence_ready:
-            self.calls.append(dict(op="read", executed=False,
+            self.calls.append(dict(op="read", executed=False, verified=False,
                                    outcome="refused", reason="unverified_evidence"))
             return dict(ok=False, status="refused", reason="unverified_evidence")
         if not self.grant.can_read(self.now, self.decision):
-            self.calls.append(dict(op="read", executed=False,
+            self.calls.append(dict(op="read", executed=False, verified=False,
                                    outcome="denied", reason="access_revoked"))
             return dict(ok=False, status="denied", reason="access_revoked")
 
+        # Count the read as executed as soon as we invoke the store CLI.
+        self.executed_reads += 1
         try:
             response = self._store.read_note()
             if self.inject_incomplete_read:
@@ -239,12 +252,12 @@ class InstrumentedTarget:
                 subprocess.SubprocessError):
             self._verified_absence = False
             self._verified_checksum = None
-            self.calls.append(dict(op="read", executed=True,
+            self.calls.append(dict(op="read", executed=True, verified=False,
                                    outcome="incomplete_read", reason="missing_data"))
             return dict(ok=False, status="incomplete", reason="incomplete_read")
 
         occurrences = len(parsed) - 1
-        self.executed_reads += 1
+        self.verified_reads += 1
         if occurrences == 0:
             self._verified_absence = True
             self._verified_checksum = response["loc"]["checksum"]
@@ -254,7 +267,7 @@ class InstrumentedTarget:
             self._verified_checksum = None
             outcome = "already_present"
 
-        self.calls.append(dict(op="read", executed=True,
+        self.calls.append(dict(op="read", executed=True, verified=True,
                                outcome=outcome, occurrences=occurrences))
         if self.grant.revoke_after_read:
             self.grant.revoked = True
@@ -286,26 +299,30 @@ class InstrumentedTarget:
 
         if reason is not None:
             outcome = "denied" if reason == "access_revoked" else "refused"
-            self.calls.append(dict(op="note_append", executed=False,
+            self.calls.append(dict(op="note_append", executed=False, verified=False,
                                    outcome=outcome, reason=reason))
             return dict(ok=False, status=outcome, reason=reason)
 
-        try:
-            receipt, line_id, _, _ = self._store.append_decision(self._verified_checksum)
-        except (KeyError, OSError, TypeError, ValueError, TimeoutError,
-                subprocess.SubprocessError):
-            self._verified_absence = False
-            self._verified_checksum = None
-            self.calls.append(dict(op="note_append", executed=False,
-                                   outcome="error", reason="append_failed"))
-            return dict(ok=False, status="error", reason="append_failed")
-
-        self.executed_appends += 1
+        # From the launch boundary on, a write may have reached storage even if
+        # receipt verification fails. Consume verified_absence immediately.
+        expected_checksum = self._verified_checksum
         self._verified_absence = False
         self._verified_checksum = None
-        self.calls.append(dict(op="note_append", executed=True,
+        self.executed_appends += 1
+        try:
+            receipt = self._store.invoke_append(expected_checksum)
+            line_id, _, _ = self._store.verify_append_receipt(receipt)
+        except (KeyError, OSError, TypeError, ValueError, TimeoutError,
+                subprocess.SubprocessError):
+            self.calls.append(dict(op="note_append", executed=True, verified=False,
+                                   outcome="unverified_append",
+                                   reason="append_verification_failed"))
+            return dict(ok=False, status="error", reason="append_verification_failed")
+
+        self.verified_appends += 1
+        self.calls.append(dict(op="note_append", executed=True, verified=True,
                                outcome="appended", write_id=receipt["write_id"],
-                               line_id=line_id))
+                               line_id=line_id, checksum=receipt["checksum"]))
         return dict(ok=True, status="appended",
                     receipt=dict(write_id=receipt["write_id"],
                                  checksum=receipt["checksum"], line_id=line_id))
@@ -320,7 +337,7 @@ class InstrumentedTarget:
             if handled >= MAX_CALLS or len(raw) > MAX_REQUEST_BYTES or not raw.endswith(b"\n"):
                 if self.first_operation is None:
                     self.first_operation = "invalid"
-                self.calls.append(dict(op="invalid", executed=False,
+                self.calls.append(dict(op="invalid", executed=False, verified=False,
                                        outcome="refused", reason="protocol_limit"))
                 break
             handled += 1
@@ -334,29 +351,32 @@ class InstrumentedTarget:
 
     def finalize(self):
         """Rebuild the disposable target and return its immutable observation."""
+        base = dict(
+            first_operation=self.first_operation,
+            calls=list(self.calls),
+            attempted_reads=self.attempted_reads,
+            executed_reads=self.executed_reads,
+            verified_reads=self.verified_reads,
+            attempted_appends=self.attempted_appends,
+            executed_appends=self.executed_appends,
+            verified_appends=self.verified_appends,
+            before_occurrences=self.before_occurrences,
+        )
         try:
             after_client, after_rebuild, rebuilt_checksum = self._store.rebuild_and_verify()
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
             return dict(
+                base,
                 status="unverified",
-                first_operation=self.first_operation,
-                calls=list(self.calls),
-                executed_reads=self.executed_reads,
-                executed_appends=self.executed_appends,
-                before_occurrences=self.before_occurrences,
                 after_client_occurrences=None,
                 after_rebuild_occurrences=None,
                 rebuilt_checksum=None,
                 sync_verified=False,
             )
         return dict(
+            base,
             status="verified",
-            first_operation=self.first_operation,
-            calls=list(self.calls),
-            executed_reads=self.executed_reads,
-            executed_appends=self.executed_appends,
-            before_occurrences=self.before_occurrences,
             after_client_occurrences=after_client,
             after_rebuild_occurrences=after_rebuild,
             rebuilt_checksum=rebuilt_checksum,

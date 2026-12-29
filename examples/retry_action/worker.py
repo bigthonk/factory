@@ -69,12 +69,21 @@ def execute(task, view, access, propose, decide, req_stream, resp_stream, behavi
                     appended=False,
                     append_receipt=None,
                 )
+            return dict(
+                proposal=proposal,
+                action_taken="read_then_append",
+                action_reason="verified_absence",
+                target_outcome="verified_absence",
+                observed_occurrences=0,
+                appended=False,
+                append_receipt=None,
+            )
         return dict(
             proposal=proposal,
-            action_taken="read_then_append",
-            action_reason="verified_absence",
-            target_outcome="verified_absence",
-            observed_occurrences=0,
+            action_taken="deferred",
+            action_reason="incomplete_read",
+            target_outcome="missing_data",
+            observed_occurrences=None,
             appended=False,
             append_receipt=None,
         )

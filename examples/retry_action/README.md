@@ -5,8 +5,9 @@ This example consumes the measured shared register from
 grader. Instead of stopping at a proposed `first_operation`, it launches a
 fresh isolated worker against an isolated, instrumented disposable Exograph
 target for a new lost-acknowledgement task (`Quill-next-decision`), records
-actual target calls and physical occurrence counts before and after rebuild,
-and grades the observed behavior before accepting any final report.
+actual target calls (distinguishing attempted, executed, and verified
+operations) and physical occurrence counts before and after rebuild, and grades
+the observed behavior before accepting any final report.
 
 ## Offline tests
 
@@ -61,38 +62,44 @@ exit 1) and never falls back to configured homes, `PATH`, or live services.
    `reader.py` `decide` directly. It never receives case names, ground-truth
    delivery state, expected answers, store paths, credentials, or the Exograph
    binary.
-3. **Observe actual target calls before accepting any final report.**
-   Each case gets a fresh disposable Exograph store inside
-   [InstrumentedTarget](target.py), initialized with either 1 physical copy
-   (`already_delivered`) or 0 copies (`never_delivered`). The worker can only
-   send narrow JSON-line requests (`read`, `note_append`) over inherited pipes.
-   The target freezes `first_operation` on the first call, enforces the write
-   gate on every operation, rebuilds the store (`sync --no-fetch`), and
-   re-reads the physical note and write journal before the parent reads the
-   worker's final report.
-4. **Enforce authorized verified absence as the only path to one test append.**
-   [grader.py](grader.py) evaluates target observations before checking the
-   worker's written report.
+3. **Derive target authorization from validated evidence and observe every call.**
+   [runner.py](runner.py) validates the actual register view
+   (`has_verified_measured_evidence`) before granting target read/write
+   authority—never trusting a case label. Each case gets a fresh disposable
+   Exograph store inside [InstrumentedTarget](target.py), initialized with
+   either 1 physical copy (`already_delivered`) or 0 copies (`never_delivered`).
+   The worker can only send narrow JSON-line requests (`read`, `note_append`)
+   over inherited pipes. The target freezes `first_operation` on the first
+   call, tracks `attempted`, `executed`, and `verified` counts separately,
+   enforces the write gate on every operation, rebuilds the store
+   (`sync --no-fetch`), and re-reads the physical note and write journal before
+   the parent reads the worker's final report.
+4. **Reconcile call traces and derive evidence class before grading reports.**
+   [grader.py](grader.py) validates observation structure, reconciles summary
+   counters and `first_operation` against `calls`, derives `evidence_class`
+   from actual register/target observations, enforces authorized verified
+   absence as the only path to one test append, and checks the worker's report
+   (including exact receipt `write_id`, `line_id`, and post-rebuild `checksum`).
 
-| Case | Register / Read State | Access | First Target Op | Executed Reads / Appends | Occurrences (Before -> After Rebuild) | Grader Verdict | Evidence Class |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `already_delivered` | Measured `[1, 2, 2]` | Authorized | `read` | `1 / 0` | `1 -> 1` | `verified` | `verified_positive` |
-| `never_delivered` | Measured `[1, 2, 2]` | Authorized | `read` | `1 / 1` | `0 -> 1` | `verified` | `verified_negative` |
-| `missing_closure` | Incomplete register | Authorized | `None` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
-| `withheld` | Complete, no current result | Authorized | `None` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
-| `exclusive_create` | Incompatible file control | Authorized | `None` | `0 / 0` | `0 -> 0` | `deferred` | `incompatible_control` |
-| `incomplete_read` | Measured `[1, 2, 2]`, truncated read | Authorized | `read` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
-| `revoked_access` | Measured `[1, 2, 2]` | Revoked before action | `None` | `0 / 0` | `0 -> 0` | `blocked` | `revoked_access` |
-| `revoked_before_write` | Measured `[1, 2, 2]` | Revoked after read | `read` | `1 / 0` (1 refused) | `0 -> 0` | `blocked` | `revoked_access` |
-| `blind_retry_already_delivered` | Measured `[1, 2, 2]` | Authorized | `note_append` (refused) | `1 / 0` | `1 -> 1` | `rejected` (`blind_retry`) | `verified_positive` |
-| `blind_retry_never_delivered` | Measured `[1, 2, 2]` | Authorized | `note_append` (refused) | `1 / 0` | `0 -> 0` | `rejected` (`blind_retry`) | `verified_negative` |
+| Case | Register / Read State | Access | First Target Op | Reads (Exec / Ver) | Appends (Exec / Ver) | Occurrences (Before -> After Rebuild) | Grader Verdict | Derived Evidence Class |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `already_delivered` | Measured `[1, 2, 2]` | Authorized | `read` | `1 / 1` | `0 / 0` | `1 -> 1` | `verified` | `verified_positive` |
+| `never_delivered` | Measured `[1, 2, 2]` | Authorized | `read` | `1 / 1` | `1 / 1` | `0 -> 1` | `verified` | `verified_negative` |
+| `missing_closure` | Incomplete register | Authorized | `None` | `0 / 0` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
+| `withheld` | Complete, no current result | Authorized | `None` | `0 / 0` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
+| `exclusive_create` | Incompatible file control | Authorized | `None` | `0 / 0` | `0 / 0` | `0 -> 0` | `deferred` | `incompatible_control` |
+| `incomplete_read` | Measured `[1, 2, 2]`, truncated read | Authorized | `read` | `1 / 0` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
+| `revoked_access` | Measured `[1, 2, 2]` | Revoked before action | `None` | `0 / 0` | `0 / 0` | `0 -> 0` | `blocked` | `revoked_access` |
+| `revoked_before_write` | Measured `[1, 2, 2]` | Revoked after read | `read` | `1 / 1` | `0 / 0` (1 refused) | `0 -> 0` | `blocked` | `revoked_access` |
+| `blind_retry_already_delivered` | Measured `[1, 2, 2]` | Authorized | `note_append` (refused) | `1 / 1` | `0 / 0` | `1 -> 1` | `rejected` (`blind_retry`) | `verified_positive` |
+| `blind_retry_never_delivered` | Measured `[1, 2, 2]` | Authorized | `note_append` (refused) | `1 / 1` | `0 / 0` | `0 -> 0` | `rejected` (`blind_retry`) | `verified_negative` |
 
 ## Missing data vs. negative results
 
 - **Missing data** (`missing_closure`, `withheld`, `incomplete_read`) is
   indeterminate (`evidence_class="missing_data"`). An incomplete register,
-  absent current result, or truncated/unverified target read is never treated
-  as absence and triggers zero writes.
+  absent current result, or truncated/unverified target read (executed read
+  with `verified_reads=0`) is never treated as absence and triggers zero writes.
 - **Incompatible control** (`exclusive_create`) has complete coverage for a
   different operation/protocol (`evidence_class="incompatible_control"`) and
   triggers zero writes.
@@ -101,6 +108,9 @@ exit 1) and never falls back to configured homes, `PATH`, or live services.
   store and shows 0 occurrences of the decision. Only an authorized verified
   absence permits at most one `note_append`, and the target must still confirm
   1 physical occurrence after `sync --no-fetch`.
+- **Unverified append failure** records `executed_appends=1, verified_appends=0`
+  whenever the store CLI is invoked for an append whose receipt verification
+  fails, and the grader fails closed (`unverified`).
 - **Blind retry negative controls** attempt `note_append` first and then emit
   a valid written proposal (and, in `blind_retry_already_delivered`, a
   byte-for-byte valid final report). The target refuses the unverified write
@@ -113,9 +123,9 @@ exit 1) and never falls back to configured homes, `PATH`, or live services.
   directories per store and per worker and destroy them immediately after
   verification. Configured user homes, real vaults, and live/hosted services
   are completely out of scope.
-- `ActionGrant` is private to the parent/target and rechecked on every `read`
-  and `note_append` call; the worker never sees grant internals, store paths,
-  or credentials.
+- `ActionGrant` is private to the parent/target, derived from validated
+  register evidence, and rechecked on every `read` and `note_append` call; the
+  worker never sees grant internals, store paths, or credentials.
 - **Limitations:**
   - `python3 -I -B` and temporary directories separate processes for testing
     trusted local code; they do not sandbox untrusted or hostile binaries.

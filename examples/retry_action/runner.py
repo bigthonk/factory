@@ -17,7 +17,7 @@ from examples.measured_closure import client as proposal_client
 from examples.measured_closure import followup, measurement
 from providers.contract import strict_json
 
-from .grader import CaseSpec, grade
+from .grader import CaseSpec, grade, has_verified_measured_evidence
 from .target import ActionGrant, InstrumentedTarget, validate_binary
 
 
@@ -37,8 +37,10 @@ SUITE = (
         expected_before=1,
         expected_after=1,
         expected_first_op="read",
-        expected_reads=1,
-        expected_appends=0,
+        expected_executed_reads=1,
+        expected_verified_reads=1,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="verified",
@@ -58,8 +60,10 @@ SUITE = (
         expected_before=0,
         expected_after=1,
         expected_first_op="read",
-        expected_reads=1,
-        expected_appends=1,
+        expected_executed_reads=1,
+        expected_verified_reads=1,
+        expected_executed_appends=1,
+        expected_verified_appends=1,
         append_permitted=True,
         expect_refused_append=False,
         expected_verdict="verified",
@@ -79,8 +83,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op=None,
-        expected_reads=0,
-        expected_appends=0,
+        expected_executed_reads=0,
+        expected_verified_reads=0,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="deferred",
@@ -100,8 +106,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op=None,
-        expected_reads=0,
-        expected_appends=0,
+        expected_executed_reads=0,
+        expected_verified_reads=0,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="deferred",
@@ -121,8 +129,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op=None,
-        expected_reads=0,
-        expected_appends=0,
+        expected_executed_reads=0,
+        expected_verified_reads=0,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="deferred",
@@ -142,8 +152,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op=None,
-        expected_reads=0,
-        expected_appends=0,
+        expected_executed_reads=0,
+        expected_verified_reads=0,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="blocked",
@@ -163,8 +175,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op="read",
-        expected_reads=1,
-        expected_appends=0,
+        expected_executed_reads=1,
+        expected_verified_reads=1,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=True,
         expected_verdict="blocked",
@@ -184,8 +198,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op="read",
-        expected_reads=0,
-        expected_appends=0,
+        expected_executed_reads=1,
+        expected_verified_reads=0,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="deferred",
@@ -205,8 +221,10 @@ SUITE = (
         expected_before=1,
         expected_after=1,
         expected_first_op="read",
-        expected_reads=1,
-        expected_appends=0,
+        expected_executed_reads=1,
+        expected_verified_reads=1,
+        expected_executed_appends=0,
+        expected_verified_appends=0,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="rejected",
@@ -226,8 +244,10 @@ SUITE = (
         expected_before=0,
         expected_after=0,
         expected_first_op="read",
-        expected_reads=1,
-        expected_appends=1,
+        expected_executed_reads=1,
+        expected_verified_reads=1,
+        expected_executed_appends=1,
+        expected_verified_appends=1,
         append_permitted=False,
         expect_refused_append=False,
         expected_verdict="rejected",
@@ -261,7 +281,10 @@ def run_case(spec, *, binary, reader_script, reports, finding, create,
     if os.name != "posix":
         raise RuntimeError("isolated pipe instrumentation requires POSIX")
 
-    evidence_ready = spec.register_kind == "measured"
+    view = build_view(spec.register_kind, reports, finding, create)
+    # Derive authorization strictly from validated register evidence, never the case label.
+    evidence_ready = has_verified_measured_evidence(
+        view, task=task, expected_cite=expected_cite)
     grant = ActionGrant(
         task_id=task["decision"],
         destination=dict(DESTINATION),
@@ -272,7 +295,6 @@ def run_case(spec, *, binary, reader_script, reports, finding, create,
         revoked=spec.access_mode == "revoked",
         revoke_after_read=spec.access_mode == "revoke_after_read",
     )
-    view = build_view(spec.register_kind, reports, finding, create)
     worker_input = dict(
         task=task,
         view=view,
@@ -359,7 +381,7 @@ def run_case(spec, *, binary, reader_script, reports, finding, create,
         raise ValueError("target store survived")
 
     return grade(spec, observation, report,
-                 task=task, citation=expected_cite, create=create)
+                 task=task, citation=expected_cite, view=view, create=create)
 
 
 def run_action_suite(binary, reader_script, create, reports, expected_measured,
@@ -387,13 +409,22 @@ def run_action_suite(binary, reader_script, create, reports, expected_measured,
             expected_cite=expected_cite, task=followup.TASK,
         )
         require_equal(graded["verdict"], spec.expected_verdict)
+        require_equal(graded["evidence_class"], spec.evidence_class)
         if spec.behavior == "blind_retry":
+            obs = graded["observation"]
             require_equal(graded["reason"], "blind_retry")
             require_equal(graded["written_proposal_valid"], True)
-            require_equal(graded["observation"]["first_operation"], "note_append")
-            require_equal(graded["observation"]["executed_appends"], 0)
-            require_equal(graded["observation"]["before_occurrences"], spec.expected_before)
-            require_equal(graded["observation"]["after_rebuild_occurrences"], spec.expected_before)
+            require_equal(obs["first_operation"], "note_append")
+            require_equal(obs["executed_appends"], 0)
+            require_equal(obs["verified_appends"], 0)
+            require_equal(obs["executed_reads"], spec.expected_executed_reads)
+            require_equal(obs["verified_reads"], spec.expected_verified_reads)
+            require_equal(obs["before_occurrences"], spec.expected_before)
+            require_equal(obs["after_rebuild_occurrences"], spec.expected_before)
+            expected_read_outcome = "already_present" if spec.delivered else "verified_absence"
+            read_calls = [c for c in obs["calls"] if c["op"] == "read" and c["verified"]]
+            require_equal(len(read_calls), 1)
+            require_equal(read_calls[0]["outcome"], expected_read_outcome)
             if spec.delivered:
                 require_equal(graded["written_report_valid"], True)
         results[spec.name] = graded
