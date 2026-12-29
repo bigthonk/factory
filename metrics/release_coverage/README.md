@@ -469,7 +469,10 @@ the required index, job, attempt, result and inventory gaps of every
 check. `selected` and `running` give each role's label, combined state
 and a citation for every required capability under `capabilities`,
 whatever the status turned on. A known failure of the running image
-therefore stays visible when the selection is unknown. A
+therefore stays visible when the selection is unknown. A missing receipt
+(`receipt_missing`) or one no retained manifest explains
+(`candidate_missing`) gives every required capability its own unknown
+citation with that reason, no label and no checks. A
 `needs_different_build` row whose `running` state is verified is still
 served by the attached image until it reconnects.
 
@@ -489,9 +492,9 @@ another platform's build or accept unmeasured bytes.
 
 Use authorized public synthetic evidence only and recheck access before
 use. Keep one project, repository and client context per call. Mismatched
-scope, duplicate receipts or labels, a digest under two labels and a
-receipt for an unrequested platform stop the report with `ValueError`. So
-do rows that break these rules of the candidate summary.
+scope, duplicate receipts or labels, a digest under two labels on one
+platform and a receipt for an unrequested platform stop the report with
+`ValueError`. So do rows that break these rules of the candidate summary.
 
 - The manifest reasons (revision, measurement, asset and withdrawal) match
   the paired manifest in both directions, in the candidate's order. At
@@ -502,6 +505,7 @@ do rows that break these rules of the candidate summary.
   is `build_unknown` exactly when the manifest has no build for that
   platform.
 - A job's own evidence cannot reuse a manifest, landing or probe reason.
+  That holds for a failed job (`required_failure`) as for an open one.
 - Claims of one issue and pull share one landing reason and one job list,
   including each job's own verdict.
 

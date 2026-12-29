@@ -105,7 +105,9 @@ def _rows(spec, release, rows):
                 require(reason == check["evidence"] and reason not in FIXED)
                 decided = reason
             elif reason == "required_failure":
-                require(check["status"] == "failed")
+                # A failed job keeps its own evidence under the same rule.
+                _token(check["evidence"])
+                require(check["status"] == "failed" and check["evidence"] not in FIXED)
                 decided = reason
             else:
                 # Only an identified, successful job without gaps reaches the probe.
@@ -203,13 +205,13 @@ def _coverage(role, label, platform, requires, kept):
 
 
 def _observed(role, digest, platform, requires, kept):
-    """Cite each required capability, or the one gap that hides all of them."""
+    """Cite each required capability, also when one gap hides all of them."""
     label = kept.builds.get((platform, digest))
     if label is not None:
         return _coverage(role, label, platform, requires, kept)
     gap = "receipt_missing" if digest is None else "candidate_missing"
-    return [dict(role=role, build=None, capability=None, state="unknown",
-                 status=None, reasons=[gap], checks=[])]
+    return [dict(role=role, build=None, capability=name, state="unknown",
+                 status=None, reasons=[gap], checks=[]) for name in requires]
 
 
 def _state(items):

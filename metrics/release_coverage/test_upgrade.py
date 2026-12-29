@@ -9,7 +9,7 @@ from unittest.mock import patch
 from metrics.release_coverage import upgrade
 from metrics.release_coverage.candidate_demo import ACCESS, REVISION, digest, scenario
 from metrics.release_coverage.upgrade_demo import (
-    ARM, BUILDS, MAC, SCOPE, X86, build, candidates, demo, receipts, request)
+    ARM, BUILDS, MAC, SCOPE, WORKFLOWS, X86, build, candidates, demo, receipts, request)
 
 
 def cite(item):
@@ -22,6 +22,10 @@ def gap(item):
 
 def role(row, name):
     return row[name]["build"], row[name]["state"]
+
+
+def needs(name):
+    return dict(WORKFLOWS)[name]
 
 
 class UpgradeTests(unittest.TestCase):
@@ -120,10 +124,13 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual((row["status"], row["reason"]),
                              ("insufficient_evidence", "running_image_unverified"))
             self.assertEqual(role(row, "selected"), ("rebuild", "verified"))
+            # The unexplained image is still cited once per required capability.
             self.assertEqual([cite(i) for i in row["deciding"]],
-                             [("running", None, None, "unknown", ["candidate_missing"])])
+                             [("running", None, name, "unknown", ["candidate_missing"])
+                              for name in needs(row["workflow"])])
             self.assertEqual([gap(i) for i in row["missing_checks"]],
-                             [("running", None, None, ["candidate_missing"])])
+                             [("running", None, name, ["candidate_missing"])
+                              for name in needs(row["workflow"])])
         # The same holds for a reconciled image whose own probe receipt is missing.
         asked, held = request(ARM), receipts(ARM, "wide", "release")
         wide = build(self.inputs, "wide", {(ARM, "lookup"): "passed",
@@ -150,14 +157,19 @@ class UpgradeTests(unittest.TestCase):
         for row in (read_mac, restore_mac):
             self.assertEqual((row["platform"], row["status"]), (MAC, "insufficient_evidence"))
             self.assertEqual([gap(i) for i in row["missing_checks"]],
-                             [(role, None, None, ["candidate_missing"])
-                              for role in ("selected", "running")])
+                             [(role, None, name, ["candidate_missing"])
+                              for role in ("selected", "running")
+                              for name in needs(row["workflow"])])
         # What is known about the running image survives a missing selection.
         _, restore = self.one(None, "release")
         self.assertEqual((restore["reason"], role(restore, "running")),
                          ("selected_receipt_missing", ("release", "negative")))
         self.assertEqual([gap(i) for i in restore["missing_checks"]],
-                         [("selected", None, None, ["receipt_missing"])])
+                         [("selected", None, name, ["receipt_missing"])
+                          for name in ("lookup", "batch-recovery")])
+        self.assertEqual([cite(i) for i in restore["selected"]["capabilities"]],
+                         [("selected", None, name, "unknown", ["receipt_missing"])
+                          for name in ("lookup", "batch-recovery")])
         known = restore["running"]["capabilities"]
         self.assertEqual([cite(i) for i in known],
                          [("running", "release", "lookup", "verified", []),
@@ -174,6 +186,10 @@ class UpgradeTests(unittest.TestCase):
                                  ("insufficient_evidence", reason))
                 self.assertEqual(row["deciding"][0]["reasons"], ["receipt_missing"])
                 self.assertIn(gap(row["deciding"][0]), map(gap, row["missing_checks"]))
+                # Matched or not, each role names every required capability in order.
+                for name in ("selected", "running"):
+                    self.assertEqual([i["capability"] for i in row[name]["capabilities"]],
+                                     needs(row["workflow"]))
 
     def test_macos_claim_needs_its_own_probe_and_asset(self):
         probes = {(MAC, "lookup"): "passed", (X86, "lookup"): "passed"}
@@ -499,6 +515,10 @@ class UpgradeTests(unittest.TestCase):
             return dict(status="missing_check", reasons=[reason],
                         checks=[dict(waiting, reason=reason, evidence=reason, **extra)])
 
+        def broken(evidence):
+            return dict(status="failed", reasons=["required_failure"],
+                        checks=[dict(failed, reason="required_failure", evidence=evidence)])
+
         refused = [
             # A verified summary cannot sit on a failed, unexplained or relabelled check.
             (good, dict(status="passed")), (good, dict(extra=1)),
@@ -530,6 +550,10 @@ class UpgradeTests(unittest.TestCase):
             (bad, dict(checks=[dict(failed, reason="required_failure", status="wrong_artifact")],
                        reasons=["required_failure"], status="wrong_artifact")),
             (good, dict(checks=[dict(passed, reason="required_failure")])),
+            # A failed job's own evidence cannot borrow another reason or carry free text.
+            *((bad, broken(evidence)) for evidence in (
+                "probe_passed", "withdrawn", "landing_unknown", "required_failure",
+                "Failed job", None)),
             # A job's own evidence cannot borrow a probe result.
             (bad, renamed("probe_failed")), (bad, renamed("attempt_missing")),
             # Withdrawal and landing reasons never come from a check.
@@ -559,6 +583,12 @@ class UpgradeTests(unittest.TestCase):
         for change in (dict(reasons=["missing_validation"] + probe),
                        dict(reasons=probe * 2, checks=[failed, later])):
             self.assertEqual(report(bad, **change)[1]["status"], "needs_different_build")
+        # A failed job with its own evidence stays unknown, as from the candidate report.
+        _, restore = report(bad, **broken("failed"))
+        self.assertEqual((restore["status"], restore["reason"]),
+                         ("insufficient_evidence", "selected_build_unverified"))
+        self.assertEqual(cite(restore["deciding"][1]), (
+            "selected", "bad", "batch-recovery", "unknown", ["required_failure"]))
         _, restore = report(bad, **renamed("cancelled_job", gaps=["unmatched_cancellation"]))
         self.assertEqual(restore["reason"], "selected_build_unverified")
         self.assertEqual(restore["missing_checks"][-1]["checks"][0]["gaps"],
