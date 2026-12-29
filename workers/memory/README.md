@@ -17,7 +17,7 @@ python3 -m unittest discover -s workers
 python3 -m unittest discover -s examples/replay
 ```
 
-Each suite prints `OK`. The memory suite runs 77 tests and the starter replay 4. The
+Each suite prints `OK`. The memory suite runs 83 tests and the starter replay 4. The
 first command runs fictional tasks and prints exactly this.
 
 ```text
@@ -145,16 +145,17 @@ A worker keeps the references of an approved
 [reader comparison](../../integrations/exograph/runtime_status/README.md#did-the-same-reader-serve-the-first-action)
 can tell that the reader behind the worker was replaced since then. [consume](reuse.py) is
 the rule for what follows. Call it at the local handoff, right before the task acts on the
-saved references. It returns the only request to give the task. It is separate from the
-supervisor above and from the runtime status diagnostics, contacts nothing, keeps nothing
-between calls and grants no permission.
+saved references. It returns the only request to give the task: the saved one when
+everything is confirmed, and otherwise the original assignment without any reference. It is
+separate from the supervisor above and from the runtime status diagnostics, contacts
+nothing, keeps nothing between calls and grants no permission.
 
 ```sh
 python3 -m workers.memory.reuse_demo
 python3 -m unittest -v workers.memory.test_reuse
 ```
 
-The 24 tests and the demo launch throwaway reader and recipient scripts in temporary homes.
+The 30 tests and the demo launch throwaway reader and recipient scripts in temporary homes.
 A reader stays alive on its own pipe and answers every status, note and command request
 itself, from the records in its home. Every reader advertises 0.2.0 and its image is the hash
 of the bytes that ran. The packet comes from `prepare`. It is delivered and captured at second
@@ -190,18 +191,23 @@ this. `recipient` is what a fresh process decoded from the request.
 
 ### Call it from the launcher
 
-Keep the saved request, the recipient's digest and the preflight sample from the briefing.
-At each handoff take the action sample, compare, and pass everything on.
+At the briefing keep four records for good: the original assignment from before `prepare`,
+the saved request that `prepare` built from it, and a `Briefing` with the recipient's digest
+of the saved request, the first capture of its delivery and the preflight sample that
+followed. At each handoff take the action sample, compare, and pass everything on.
 
 ```python
 from integrations.exograph.runtime_status.continuity import compare_use
-from workers.memory.reuse import Receipt, Serving, consume
+from workers.memory.reuse import Briefing, Receipt, Serving, consume
 
-# At the briefing. After a refresh only the last three change.
-receipt = Receipt(recipient_digest, briefed, delivery, launch_id, connection_id)
+# Once, at the briefing. No later read replaces any of it.
+briefing = Briefing(recipient_digest, first_delivery, preflight)
 
+# Until a refresh the latest capture is the first one. A refresh replaces the last three.
+receipt = Receipt(briefing, delivery, launch_id, connection_id)
 comparison = compare_use(before, action, receipt=delivery, now=now, max_age=60)
-decision = consume(saved, receipt=receipt, comparison=comparison, action=action,
+decision = consume(saved, original=original, receipt=receipt, comparison=comparison,
+                   action=action,
                    serving=Serving(access_now, launch_id_now, connection_id_now, build_now),
                    now=now, max_age=60)
 request = decision.request      # Give the task this, never `saved`.
@@ -210,77 +216,97 @@ log(decision.summary())         # state, reason and refresh hold no private text
 
 | You supply | Contract |
 | --- | --- |
-| `saved` | The `Request` the worker received, as [prepare](../assignment_evidence/__init__.py) built it, with its references in `memory_brief` and the scope and expiry of their review in `memory_review`. |
-| `Receipt` | Two parts are fixed at the briefing and never rebuilt later: the recipient's SHA-256 of that serialized request, and the preflight sample taken then, with its assignment ID, target, command and the approvals of its support inventory. Three parts describe the latest [capture](../../integrations/exograph/runtime_status/__init__.py) of the delivery, with the saved request as `received`: its result and the launch and connection IDs of the reader that answered it. Use the non-reusable IDs of the comparison. |
-| `comparison`, `action` | The result of `compare_use` and the action sample given to it. Pass `None` for what is missing and `WITHHELD` for a sample that access rules kept back. |
+| `saved` | The `Request` the worker received, as [prepare](../assignment_evidence/__init__.py) built it: the original with `memory_brief` and `memory_review` appended. Keep it for the next handoff. `decision.request` is for the task only. |
+| `original` | The assignment that was given to `prepare`. It must hold no evidence field. It is what the task gets whenever the references are held back, so nothing that was added or copied into `saved` later can reach the task. |
+| `Briefing` | The recipient's SHA-256 of the serialized saved request, the [capture](../../integrations/exograph/runtime_status/__init__.py) of the first delivery, with the saved request as `received`, and the preflight sample taken after it. That sample fixes the job, the target, the command, the approved note checksum and the approvals. |
+| `Receipt` | The briefing, the latest capture and the launch and connection IDs of the reader that answered that capture. Use the non-reusable IDs of the comparison. |
+| `comparison`, `action` | The result of `compare_use` and the action sample given to it. Pass `None` for what is missing and `WITHHELD` for a record that access rules kept back. |
 | `Serving` | The access check made now (`True`, `False` once withdrawn, `None` if unknown) and the process, connection and retained build that will answer, from launch provenance. Do not copy them from a kept sample. An unknown build is `None`. |
 | `now`, `max_age` | Whole seconds on the clock of the samples. |
 
 `decision.request` is the saved request itself only when the state is `actionable`. In every
-other state `memory_brief`, `memory_review` and `evidence_references` are removed and nothing
-else changes, apart from one fixed notice. `decision.text` is empty then.
+other state it is the original assignment, with one fixed notice at most. `decision.text` is
+empty then.
 
 | `state` | Meaning | The task sees |
 | --- | --- | --- |
 | `actionable` | The reader that answers now was confirmed against this very packet | The saved request, unchanged |
-| `refresh` | Data is missing. Repeat the reads in `refresh` and ask again | `memory_notice` with `Evidence incomplete.` |
-| `rejected` | A check failed. No read brings this packet back. Brief the worker again | `memory_notice` with `Evidence rejected.` |
-| `withheld` | Access is withdrawn or unconfirmed. Verify access separately | No evidence and no notice |
+| `refresh` | Data is missing. Repeat the reads in `refresh` and ask again | The original and `memory_notice` with `Evidence incomplete.` |
+| `rejected` | A check failed. No read brings this packet back. Brief the worker again | The original and `memory_notice` with `Evidence rejected.` |
+| `withheld` | Access is withdrawn or unconfirmed. Verify access separately | The original, with no notice |
 
 `refresh` names what to collect again **on the serving connection**, in this order. Then
 compare again and call `consume` again. It is empty in every other state.
 
 | Read | Repeat |
 | --- | --- |
-| `briefing` | Nothing on the connection. Restore the digest and the preflight sample from the launcher's record of the briefing. If that record is gone, brief the worker again |
+| `briefing` | Nothing on the connection. Restore the `Briefing` from the launcher's record of the briefing. If that record is gone or was never complete, brief the worker again |
 | `session` | The launch and connection IDs of the attached reader |
 | `image` | Its retained build and whether it supports the command |
 | `identity` | `status()` |
 | `scope` | `read()` of the note, then `capture` with the saved request as `received` |
 | `revision` | Two new samples after that capture, each with the served revisions and the support inventory |
 
-Every input is checked on its own, as far as it is there. The first finding gives the
-`reason`. A failed check outranks a gap, so a `rejected` packet never asks for reads, and a
-missing input never hides a failure that another input already shows. The reads of all gaps
-are added up.
+### The five rules
+
+1. **Access is asked first.** It is asked for now, for the action sample and for the sample
+   of the briefing. Without it no other input is read, the result holds no reason about the
+   reader, the packet or the receipt, and the task sees the original alone.
+2. **Only a confirmed packet leaves.** The task gets the saved request when every check
+   passed and the original assignment otherwise.
+3. **The briefing is fixed.** The delivered bytes, the first capture, and the job, target,
+   command, note checksum and approvals of its sample are never renewed. The first capture
+   must itself show a confirmed delivery in scope, and no approval may be issued after it.
+   A later capture renews the evidence for identity and scope and nothing else, so a
+   reapproval, an edited packet, another vault, job or command are rejected on the old and
+   on a new connection, even when the new samples agree with each other.
+4. **An input counts for the second and the reader it names.** An action sample older than
+   `max_age`, from before the briefing or from the future is not read at all, whatever it
+   shows, and neither is the comparison that came with it. What a fresh sample says about a
+   reader counts only if it names the process, connection and image that answer now, and
+   the comparison is read only together with such a sample. Its job, target and command
+   count either way, and so does its support inventory if that is as recent itself. A
+   capture on another
+   connection only says whose delivery it is. A capture on the serving connection keeps
+   what it shows of that reader's identity, vault and release at any age, because a running
+   process keeps them. Its lookup, delivery and note checksum are read within `max_age`.
+5. **Every input that counts is checked on its own.** A failure it shows outranks every
+   gap, so a `rejected` packet never asks for reads and a missing input never hides a
+   failure that another input shows. A value that is missing or cannot be read is a gap and
+   is never taken for a changed one.
+
+A clearance therefore belongs to one process on one connection. A matching version never
+shows that the reader is the same, and nothing is remembered, so a kept comparison, a kept
+receipt and a reader of the same version each fail on their own. The release still has to
+be compatible with the expected one. After a switch the comparison alone is not enough: two
+samples on the new connection agree with each other while the receipt still describes the
+old one. Capture again and then sample twice.
+
+The first finding gives the `reason`. The reads of all gaps are added up.
 
 | `reason` | State | When |
 | --- | --- | --- |
 | `confirmed` | actionable | Every check below passed |
-| `reader_changed` | refresh | The comparison saw another process, connection, selection or image, or the receipt was taken on another connection |
-| `comparison_unbound` | refresh | The comparison judged another reader than the one serving now, or cannot have used this receipt |
-| `comparison_missing`, `missing_sample`, `unbound_sample`, `invalid_sample_time` | refresh | There is no usable comparison. An unfamiliar shape counts as missing |
-| `comparison_expired` | refresh | The action sample is older than `max_age` or lies in the future. Such a sample is no evidence either way |
-| `session_unknown`, `image_unknown`, `revision_unknown` | refresh | That part of a sample is missing |
-| `receipt_missing`, `receipt_unbound`, `receipt_unconfirmed`, `receipt_expired` | refresh | A part of the receipt is missing or unreadable, no connection is named for the capture, no delivery in scope is confirmed, or the capture is older than `max_age` |
-| `revision_stale`, `revision_changed` | rejected | The reader served another revision than the one pinned at the briefing |
+| `reader_changed` | refresh | The comparison saw another process, connection, selection or image, or the latest capture was taken on another connection |
+| `comparison_unbound` | refresh | The action sample names another reader than the one serving now, or was taken before the latest capture |
+| `comparison_expired` | refresh | The action sample is older than `max_age`, from before the briefing or from the future |
+| `comparison_missing`, `missing_sample`, `unbound_sample`, `invalid_sample_time` | refresh | There is no usable comparison, or a sample does not name its job, command or target. An unfamiliar shape counts as missing |
+| `session_unknown`, `image_unknown`, `revision_unknown` | refresh | That part of a sample is missing or cannot be read. This includes a support inventory without a checksum, approvals or a single head |
+| `receipt_missing` | refresh | A part of the receipt or of the briefing is missing or cannot be read, or the first capture confirms no delivery |
+| `receipt_unbound`, `receipt_unconfirmed`, `receipt_expired` | refresh | No connection is named for the latest capture, it confirms no delivery in scope or lies outside the time since the briefing, or it is older than `max_age` |
+| `revision_stale`, `revision_changed` | rejected | The serving reader served another revision than the one pinned at the briefing |
 | `support_stale` | rejected | The support was withdrawn or replaced, or a pinned approval ran out |
-| `approval_changed` | rejected | The approvals or the approved note checksum differ from the ones pinned at the briefing, even for the same revision |
+| `approval_changed` | rejected | The approvals or the approved note checksum differ from the ones pinned at the briefing, even for the same revision, a pinned approval was issued after the first delivery, or a capture read another note version or other records |
 | `review_expired` | rejected | The review inside the packet ran out. Its expiry is exclusive and independent of the approvals |
 | `image_unselected`, `command_unsupported` | rejected | The attached image is not the selected one, or cannot run the command |
-| `runtime_stale`, `runtime_incompatible`, `memory_disabled` | rejected | The capture shows an older release or stale lookup, another scope, identity or major release, or memory switched off. Its age and its other fields do not turn these into a gap |
-| `packet_changed`, `packet_unsupported` | rejected | The request differs from the bytes the recipient confirmed at the briefing, or is not a `memory_brief` with its `memory_review` |
-| `binding_changed` | rejected | The action sample, the capture or the review names another job, attempt, target, command or repository than the briefing |
-| `access_withdrawn`, `access_unconfirmed` | withheld | A plain `False`, or anything else that is not `True`, on the handoff, the assignment or the inventory |
+| `runtime_stale`, `runtime_incompatible`, `memory_disabled` | rejected | A capture shows an older release or a stale lookup, another identity, vault or major release, or memory switched off |
+| `packet_changed`, `packet_unsupported` | rejected | The request differs from the bytes the recipient confirmed at the briefing, or is not the original with exactly `memory_brief` and `memory_review` appended |
+| `binding_changed` | rejected | A sample, a capture or the review names another job, attempt, worker, endpoint, target, command or repository than the briefing |
+| `access_withdrawn`, `access_unconfirmed` | withheld | A plain `False`, or anything else that is not `True`, on the handoff, an assignment or an inventory, or a record passed as `WITHHELD` |
 
-Five rules follow from the tables.
-
-- A clearance belongs to one process on one connection. A matching version never shows
-  that the reader is the same, and nothing is remembered, so a kept comparison, a kept
-  receipt and a reader of the same version each fail on their own. The release still has to
-  be compatible with the expected one.
-- After a switch the comparison alone is not enough. Two samples on the new connection
-  agree with each other while the receipt still describes the old one. Capture scope and
-  identity again and then sample twice.
-- Access is asked first. With access gone the result holds no reason about the reader, the
-  packet or the receipt, even when those are missing as well.
-- A comparison computed a little earlier is not trusted blindly. The checks of the receipt
-  and of the support inventory in the action sample run again for `now`, so an approval
-  that ran out in between is rejected.
-- The briefing stays the boundary. A later capture renews the evidence for scope and
-  identity. It never moves the digest, job, target, command, approvals or review of the
-  briefing, so a reapproval, an edited packet or another vault is rejected on the old and on
-  the new connection, even when the new samples agree with each other.
+A comparison computed a little earlier is not trusted blindly. The action sample and the
+latest capture are checked again for `now`, so an approval that ran out in between is
+rejected.
 
 Run the reads of a refresh through `memory.preflight` so that an outage costs a bounded
 wait. A `denied` report is a withdrawal, so pass `authorized=False`. After a `degraded`
@@ -291,17 +317,24 @@ references in both cases.
 
 - It trusts the launcher. It cannot tell that a receipt was labelled with the wrong
   connection, that a comparison does not belong to the sample passed with it, that both were
-  replayed with new times, or that the reader was switched away and back between samples.
+  replayed with new times, that the reader was switched away and back between samples, or
+  that the `Briefing` or the original were rebuilt later.
 - It covers the packet that `prepare` builds and `capture` can confirm, with one
   `memory_brief` and its `memory_review`. A packet of
   [render or render_packet](../assignment_evidence/README.md) with `evidence_references`
   is `packet_unsupported`.
+- A capture cannot tell a reader that now returns other references from a delivery that
+  nobody confirmed. Both are `receipt_unconfirmed`, and such a packet stays in `refresh`
+  until the worker is briefed again. The same holds for a reader that serves other records
+  than the pinned ones.
+- An old observation is no evidence either way. A withdrawal that only a sample older than
+  `max_age` shows is a gap, and the new sample that a refresh asks for decides.
 - It decides what the next request carries. It cannot take back what a worker already read
   and cannot make a worker heed the notice.
-- A receipt and a sample each last `max_age` seconds. A long task has to deliver, capture
-  and sample again before a later handoff.
-- `memory_notice` is a local proposal that no other directory reads. It costs 43 bytes at
-  most in the serialized request. Budget for it when the saved request had no evidence field.
+- A capture and a sample each last `max_age` seconds. A long task has to capture and sample
+  again before a later handoff.
+- `memory_notice` is a local proposal that no other directory reads. It adds 43 bytes at
+  most to the serialized original.
 - Only synthetic records were run. The readers are Python scripts that answer over a pipe
   and the launcher turns their answers into the status and note of the existing fixtures. No
   installed reader, hosted client, live service, credential, model or production access was
@@ -314,6 +347,6 @@ the cause of `unavailable`. `Coordinator.commit` could say when no append was
 sent, which would remove the needless reconciliation above. The receipt of
 `capture` could carry the launch and connection IDs, a digest of the delivered
 request and the approvals it was checked against, and `compare_use` could say why
-a runtime is `stale`. `consume` would
-then need neither the launcher's word for the connection nor a second look at the
-receipt.
+a runtime is `stale` and tell a different brief from an unconfirmed delivery.
+`consume` would then need neither the launcher's word for the connection nor a second
+look at the receipt.

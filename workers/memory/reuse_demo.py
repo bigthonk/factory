@@ -26,7 +26,7 @@ from integrations.exograph.runtime_status.readers import Assignment, Reader
 from integrations.exograph.worker_read.snapshot import Snapshot, note_path
 from providers.contract import Budget, Request
 from workers.assignment_evidence import Review, prepare, serialize
-from workers.memory.reuse import Receipt, Serving, consume
+from workers.memory.reuse import Briefing, Receipt, Serving, consume
 
 COMMAND = "reconcile-append"
 WORKER = "worker-b"
@@ -140,8 +140,7 @@ class Bench:
         self.selected = None  # The build the launcher chose. The first reader by default.
         self.saved = None     # The request the worker received at the briefing.
         self.checksum = None  # Of the note that was reviewed for it.
-        self.digest = None    # What the recipient confirmed at the briefing.
-        self.briefed = None   # The preflight sample of the briefing.
+        self.briefing = None  # The digest, first capture and preflight sample, kept for good.
         self._launches = count(1)
         self._readers = ExitStack()
 
@@ -172,7 +171,7 @@ class Bench:
 
     def brief(self, reader, at, sampled):
         """Review the note this reader returns, build the assignment the worker keeps, deliver
-        it and take the preflight sample. The digest and that sample are fixed from here on."""
+        it and take the preflight sample. Those three records are fixed from here on."""
         _, page = self.look_up(reader)
         review = Review(QUERY.repository, self.target.vault, QUERY.revision,
                         page.location.checksum, 7, TABLE, 4, CATALOG["capacity"],
@@ -180,10 +179,10 @@ class Bench:
         self.saved = prepare(self.original, QUERY, vault=self.target.vault, document=page,
                              catalog=CATALOG, review=review, now=at).request
         self.checksum = page.location.checksum
-        self.digest, _ = recipient(self.saved)
+        digest, _ = recipient(self.saved)
         delivery = self.capture(reader, at)
-        self.briefed = self.sample(reader, sampled)
-        return Receipt(self.digest, self.briefed, delivery, reader.process, reader.connection)
+        self.briefing = Briefing(digest, delivery, self.sample(reader, sampled))
+        return Receipt(self.briefing, delivery, reader.process, reader.connection)
 
     def capture(self, reader, at):
         """Look the note up on this reader now and check it against the saved request."""
@@ -196,9 +195,9 @@ class Bench:
                        document=page, brief=brief, received=self.saved)
 
     def deliver(self, reader, at):
-        """A refresh. Only the capture is new. The digest and the sample of the briefing
-        stay, whatever the launcher holds as saved request or approvals by now."""
-        return Receipt(self.digest, self.briefed, self.capture(reader, at), reader.process,
+        """A refresh. Only the capture is new. The briefing stays as it was recorded,
+        whatever the launcher holds as saved request, target or approvals by now."""
+        return Receipt(self.briefing, self.capture(reader, at), reader.process,
                        reader.connection)
 
     def sample(self, reader, at):
@@ -217,15 +216,16 @@ class Bench:
                                  max_age=MAX_AGE)
         serving = Serving(authorized, reader.process, reader.connection,
                           reader.image if image else None)
-        return consume(self.saved, receipt=receipt, comparison=comparison, action=action,
-                       serving=serving, now=now, max_age=MAX_AGE)
+        return consume(self.saved, original=self.original, receipt=receipt,
+                       comparison=comparison, action=action, serving=serving, now=now,
+                       max_age=MAX_AGE)
 
 
 def briefed(bench, **records):
     """The first reader delivers the packet at 96 and is sampled at 99."""
     reader = bench.start(**records)
     receipt = bench.brief(reader, 96, 99)
-    return reader, receipt, receipt.briefed
+    return reader, receipt, receipt.briefing.sample
 
 
 def unchanged(bench):
