@@ -19,7 +19,7 @@ BUILDS = {
 }
 
 
-def build(inputs, label, probes, measured=True, withdrawn=False):
+def build(inputs, label, probes, measured=True, withdrawn=False, edit=None):
     """Run the unchanged candidate report for one retained manifest labelled 0.2.0."""
     _, _, checkpoint, selection, workflows = inputs
     scope = dict(SCOPE, tag="v0.2.0", revision=REVISION)
@@ -37,6 +37,8 @@ def build(inputs, label, probes, measured=True, withdrawn=False):
                          outcome, output=claim["output"])
                 for claim, outcome in zip(spec["claims"], probes.values()) if outcome]
     releases = [dict(scope, assets=assets)]
+    if edit:
+        edit(releases)
     rows = candidate.report(spec, releases, checkpoint, selection, workflows, attempts,
                             access=ACCESS)
     return dict(label=label, spec=spec, releases=releases, rows=rows)

@@ -9,14 +9,27 @@ from .candidate import _manifest
 
 
 ROLES = ("selected", "running")
+# Candidate statuses in the order its summary applies them.
 STATUSES = ("wrong_artifact", "failed", "unresolved_provenance", "missing_check", "verified")
 # A job failure describes CI. Only these two reasons speak against the retained bytes.
 NEGATIVE = ("probe_failed", "withdrawn")
 CITED = ("required_index", "job_id", "run_attempt", "status", "reason")
+# Reasons the candidate report derives from the manifest, then from the landing.
+MANIFEST = dict(candidate_revision_mismatch="wrong_artifact",
+                build_revision_mismatch="wrong_artifact", digest_mismatch="wrong_artifact",
+                release_missing="unresolved_provenance", asset_missing="unresolved_provenance",
+                platform_mismatch="unresolved_provenance",
+                verification_missing="unresolved_provenance", withdrawn="failed")
+LANDING = dict(landing_unknown="unresolved_provenance", missing_validation="unresolved_provenance",
+               different_landing="wrong_artifact", requirements_unknown="missing_check")
+# The only check reasons that carry a verdict, each with its one status.
+RESULTS = dict(probe_passed="verified", probe_failed="failed", required_failure="failed")
 
 
 def _token(value):
-    require(isinstance(value, str) and re.fullmatch("[a-z0-9_]{1,64}", value))
+    # Short lowercase words only, so no digest or revision can pass as a reason.
+    require(isinstance(value, str) and len(value) <= 64
+            and re.fullmatch("[a-z]{1,24}(_[a-z]{1,24})*", value))
 
 
 def _labels(values):
@@ -42,33 +55,48 @@ def _request(request):
     require(len({w["name"] for w in workflows}) == len(workflows))
 
 
+def _expected(spec, release, platform):
+    """Repeat the manifest reasons of the candidate report, in its order."""
+    build, measured, why = _artifact(release, platform)
+    reasons = []
+    if release and release["revision"] != spec["revision"]:
+        reasons.append("candidate_revision_mismatch")
+    if measured is not True:
+        reasons.append(why)
+    if build and build["withdrawn"]:
+        reasons.append("withdrawn")
+    return reasons
+
+
 def _rows(spec, release, rows):
-    """Accept candidate rows only when they agree with the manifest they are paired with."""
+    """Accept candidate rows only in the shape their own manifest would produce."""
     require(isinstance(rows, list) and len(rows) == len(spec["claims"]))
     indexed = {}
     for claim, row in zip(spec["claims"], rows):
         fields(row, ("capability", "platform", "status", "reasons", "checks"))
         key = claim["capability"], claim["platform"]
-        require((row["capability"], row["platform"]) == key and row["status"] in STATUSES)
+        require((row["capability"], row["platform"]) == key)
         reasons, checks = row["reasons"], row["checks"]
         require(isinstance(reasons, list) and isinstance(checks, list))
-        for reason in reasons:
-            _token(reason)
         for check in checks:
             fields(check, (*CITED, "evidence", "gaps"))
             require(type(check["required_index"]) is int and check["status"] in STATUSES)
             require(all(check[k] is None or type(check[k]) is int
                         for k in ("job_id", "run_attempt")))
             _token(check["reason"])
-        passed = row["status"] == "verified"
-        require(passed == (not reasons))
-        require(not passed or all(check["status"] == "verified" for check in checks))
-        # A relabelled or unmeasured build cannot borrow a verified row.
-        build, measured, why = _artifact(release, key[1])
-        require(measured is True or why in reasons)
-        require(bool(build and build["withdrawn"]) == ("withdrawn" in reasons))
-        require(not release or release["revision"] == spec["revision"]
-                or "candidate_revision_mismatch" in reasons)
+            verdict = check["status"] if check["status"] in RESULTS.values() else None
+            require(RESULTS.get(check["reason"]) == verdict)
+        # The summary lists manifest and landing reasons first, then each open check.
+        unverified = [check for check in checks if check["status"] != "verified"]
+        cut = len(reasons) - len(unverified)
+        require(cut >= 0 and reasons[cut:] == [check["reason"] for check in unverified])
+        level = reasons[:cut]
+        require(all(type(r) is str and (r in MANIFEST or r in LANDING) for r in level)
+                and len(set(level)) == len(level))
+        # A relabelled, unmeasured or withdrawn build cannot borrow another's rows.
+        require([r for r in level if r in MANIFEST] == _expected(spec, release, key[1]))
+        statuses = [{**MANIFEST, **LANDING}[r] for r in level] + [c["status"] for c in unverified]
+        require(row["status"] == next(s for s in STATUSES if s in statuses + ["verified"]))
         indexed[key] = row
     return indexed
 
@@ -145,21 +173,34 @@ def _state(items):
     return next(s for s in ("negative", "unknown", "verified") if s in states)
 
 
-def _alternatives(request, requires, platform, current, rows):
+def _alternatives(request, requires, platform, held, rows):
     """List retained builds verified here and what else each would stop verifying."""
     def state(label, other):
-        return _state(_coverage("alternative", label, platform, other["requires"], rows))
+        return label and _state(_coverage("alternative", label, platform, other["requires"], rows))
 
-    # The asked workflow is negative on the current build, so it never lists itself.
-    kept = [w for w in request["workflows"]
-            if platform in w["platforms"] and state(current, w) == "verified"]
+    # An alternative verifies the asked workflow, so only the others can regress.
+    kept = [(w, [role for role in ROLES if state(held[role], w) == "verified"])
+            for w in request["workflows"] if platform in w["platforms"]]
     found = []
     for label in rows:
         evidence = _coverage("alternative", label, platform, requires, rows)
         if _state(evidence) == "verified":
-            regresses = [dict(workflow=w["name"], state=state(label, w))
-                         for w in kept if state(label, w) != "verified"]
+            regresses = [dict(workflow=w["name"], state=state(label, w), verified_on=roles)
+                         for w, roles in kept if roles and state(label, w) != "verified"]
             found.append(dict(build=label, evidence=evidence, regresses=regresses))
+    return found
+
+
+def _missing(items):
+    """Outstanding reasons and checks only, even beside a negative result."""
+    found = []
+    for item in items:
+        reasons = [r for r in item["reasons"] if r not in NEGATIVE]
+        checks = [c for c in item["checks"]
+                  if c["status"] != "verified" and c["reason"] not in NEGATIVE]
+        if reasons:
+            found.append(dict(role=item["role"], build=item["build"],
+                              capability=item["capability"], reasons=reasons, checks=checks))
     return found
 
 
@@ -168,33 +209,36 @@ def _row(request, workflow, platform, receipts, builds, rows):
     selected, running = (
         _observed(role, digest, platform, workflow["requires"], builds, rows)
         for role, digest in zip(ROLES, digests))
+    held = {role: dict(build=items[0]["build"], state=_state(items))
+            for role, items in zip(ROLES, (selected, running))}
+    chosen, live = held["selected"]["state"], held["running"]["state"]
     alternatives = []
-    if _state(selected) == "negative":
+    if chosen == "negative":
         status, reason = "needs_different_build", "selected_build_negative"
         deciding = [item for item in selected if item["state"] == "negative"]
-        alternatives = _alternatives(request, workflow["requires"], platform,
-                                     selected[0]["build"], rows)
-    elif _state(selected) == "unknown":
+        labels = {role: held[role]["build"] for role in ROLES}
+        alternatives = _alternatives(request, workflow["requires"], platform, labels, rows)
+    elif chosen == "unknown":
         status = "insufficient_evidence"
         reason = "selected_build_unverified" if digests[0] else "selected_receipt_missing"
         deciding = [item for item in selected if item["state"] == "unknown"]
-    elif digests[1] is None:
-        status, reason, deciding = "insufficient_evidence", "running_receipt_missing", running
-    elif _state(running) == "verified":
+    elif live == "verified":
         status = "verified_usable"
         reason = ("running_selected_build" if digests[0] == digests[1]
                   else "running_other_verified_build")
         deciding = selected + running
+    elif live == "negative":
+        # Both images are reconciled, and only the running one fails the workflow.
+        status, reason = "needs_reconnect", "running_image_negative"
+        deciding = selected + [item for item in running if item["state"] == "negative"]
     else:
-        status = "needs_reconnect"
-        reason = "running_image_" + ("negative" if _state(running) == "negative"
-                                     else "unverified")
-        deciding = selected + [item for item in running if item["state"] != "verified"]
-    missing = [item for item in selected + running if item["state"] == "unknown"]
-    held = {role: dict(build=items[0]["build"], state=_state(items))
-            for role, items in zip(ROLES, (selected, running))}
+        # A differing digest alone says nothing about what the running image supports.
+        status = "insufficient_evidence"
+        reason = "running_image_unverified" if digests[1] else "running_receipt_missing"
+        deciding = [item for item in running if item["state"] == "unknown"]
     return dict(workflow=workflow["name"], platform=platform, status=status, reason=reason,
-                **held, deciding=deciding, missing_checks=missing, alternatives=alternatives)
+                **held, deciding=deciding, missing_checks=_missing(selected + running),
+                alternatives=alternatives)
 
 
 def report(request, candidates, receipts, *, access):

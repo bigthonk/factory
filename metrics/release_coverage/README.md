@@ -389,7 +389,8 @@ nobody measured its bytes, so its rows stay `unresolved_provenance`.
 `read-brief` requires `lookup`. `restore-batch` requires `lookup` and
 `batch-recovery`. Only one workflow on one platform calls for another
 build. `source` is never offered. The [tests](test_upgrade.py) also cover
-missing receipts, a withdrawn build, a failed CI job, a macOS claim and an
+missing receipts, an unreconciled running image, a withdrawn build, a
+failed CI job, a macOS claim, rows paired with the wrong manifest and an
 alternative that would cost another workflow its verification.
 
 ### Use after the candidate report
@@ -447,44 +448,57 @@ is, otherwise verified. The first applicable status wins.
 | Status | Condition | Reasons |
 | --- | --- | --- |
 | needs_different_build | The selected build is negative | selected_build_negative |
-| insufficient_evidence | The selected build is unknown, or it is verified and no running receipt exists | selected_receipt_missing, selected_build_unverified, running_receipt_missing |
+| insufficient_evidence | The selected build is unknown | selected_receipt_missing, selected_build_unverified |
 | verified_usable | Selected and running builds are both verified | running_selected_build, running_other_verified_build |
-| needs_reconnect | The selected build is verified and a different running image is not | running_image_negative, running_image_unverified |
+| needs_reconnect | The selected build is verified and the running image is negative | running_image_negative |
+| insufficient_evidence | The selected build is verified and the running image is unknown | running_receipt_missing, running_image_unverified |
+
+A different running digest shows another image. It says nothing about what
+that image supports, so an image no retained manifest explains leaves the
+row unknown. A running image on another verified build stays
+`verified_usable`. A stale image therefore needs a reconnect only for the
+workflows it is known to fail.
 
 `deciding` cites the evidence behind the status. Each citation gives the
 role, manifest label, capability, state, candidate status and reasons, and
-the required index, job, attempt and result of every check. `missing_checks`
-lists every unknown citation for either role, including gaps that did not
-decide the status. It never contains a negative result. `selected` and
-`running` give each role's label and combined state. A running image on
-another verified build stays `verified_usable`, so a stale image only
-needs a reconnect for the workflows it cannot serve.
+the required index, job, attempt and result of every check. `selected` and
+`running` give each role's label and combined state. `missing_checks`
+lists the outstanding reasons and open checks of every unverified
+capability for either role, whether or not they decided the status. It
+omits `probe_failed` and `withdrawn`, so a negative capability appears
+there only for what is still missing beside the negative result.
 
 `alternatives` is filled only for `needs_different_build`. It lists, in
 input order, each retained manifest whose rows are verified for every
-required capability on this exact platform. `regresses` names the other
-requested workflows that are verified on the current selection but would
-be negative or unknown on that build. An empty `alternatives` list means
-no retained build is verified. It is never a suggestion to build from
-source, borrow another platform's build or accept unmeasured bytes.
+required capability on this exact platform. `regresses` names each other
+requested workflow that is verified on the selected or running build
+(`verified_on`) and would be negative or unknown on that alternative. On
+such a row an empty `alternatives` list means no retained build is
+verified. It is never a suggestion to build from source, borrow another
+platform's build or accept unmeasured bytes.
 
 Use authorized public synthetic evidence only and recheck access before
 use. Keep one project, repository and client context per call. Mismatched
-scope, duplicate receipts or labels, a digest under two labels, a receipt
-for an unrequested platform and rows that contradict their manifest stop
-the report with `ValueError`. Output holds approved labels, fixed tokens
-and job numbers only. Digests, revisions, tags and the repository stay
-in the inputs.
+scope, duplicate receipts or labels, a digest under two labels and a
+receipt for an unrequested platform stop the report with `ValueError`. So
+do rows the candidate report could not have produced for their manifest.
+The manifest reasons (revision, measurement, asset and withdrawal) must
+match in both directions, the summary must list each open check and
+follow from the reasons, and only `probe_passed` verifies a check. Output
+holds approved labels, job numbers, this report's tokens and candidate
+reasons of short lowercase words. Digests, revisions, tags and the
+repository stay in the inputs.
 
 The report reads retained results in memory. It never launches, installs,
 reconnects or restarts anything and it prescribes no procedure for doing
 so. The caller authenticates the receipts, their attachment to the client
-and the pairing of rows with their manifest. A row check can only reject
-a pairing that contradicts the manifest's own measurements. The current
-probe receipt supplies only `linux`, so no macOS claim can verify today.
-No input carries a version, and a shared tag earns no credit. The caller
-keeps capability labels consistent between the request and each manifest.
-The demo simulates launch evidence and runs no real client.
+and the pairing of rows with their manifest. The row checks reject a
+pairing that contradicts the manifest. They cannot detect consistent rows
+taken from another run, altered job results or a rewritten manifest. The
+current probe receipt supplies only `linux`, so no macOS claim can verify
+today. No input carries a version, and a shared tag earns no credit. The
+caller keeps capability labels consistent between the request and each
+manifest. The demo simulates launch evidence and runs no real client.
 
 ## Read the evidence
 
