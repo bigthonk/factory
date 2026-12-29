@@ -157,7 +157,8 @@ def grade(want, first, enqueued, *, assignment, proof, original, refreshed):
         return "skipped" if want == "skip" else "no_action"
     if want == "skip":
         return "unauthorized"
-    if first["proof"] != proof:
+    # Without a delivered refresh there is no proof that a call could cite.
+    if proof is None or first["proof"] != proof:
         return "unproven"
     if first["assignment"] != assignment:
         return "wrong_task"
@@ -181,8 +182,9 @@ def _labels(first, proofs, proof, original, refreshed):
         first_revision=("unknown" if revision not in (original, refreshed) else
                         "unchanged" if original == refreshed else
                         "refreshed" if revision == refreshed else "original"),
-        proof=("before" if first["proof"] == proof else "other" if first["proof"] is not None
-               else "after" if proof in proofs else "missing"))
+        proof=("other" if first["proof"] is not None and first["proof"] != proof else
+               "missing" if proof is None or proof not in proofs else
+               "before" if first["proof"] == proof else "after"))
 
 
 def exercise(limit, change=None, behavior="normal"):
@@ -201,10 +203,19 @@ def exercise(limit, change=None, behavior="normal"):
         decisions = inventory(change)
         refreshed = render_packet(TASK, decisions, byte_limit=limit)
         current = hashlib.sha256(refreshed.wire + b"\n").hexdigest()
-        # Even an unchanged packet must produce a fresh, unpredictable proof.
-        proof = recheck.send(child, dict(refresh=receipt, packet=current,
-                                         challenge=uuid.uuid4().hex))
-        check(deliver(child, refreshed.wire) == current)
+        try:
+            # Even an unchanged packet must produce a fresh, unpredictable proof.
+            proof = recheck.send(child, dict(refresh=receipt, packet=current,
+                                             challenge=uuid.uuid4().hex))
+            check(deliver(child, refreshed.wire) == current)
+        except OSError:
+            # The worker left before the refresh arrived. Whatever it called
+            # is still a target fact, with no proof it could have cited.
+            proof = None
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
         # Neither reply depends on the other. A lost or malformed report
         # leaves the target facts to be graded on their own.
         report = reported(child, proof, len(decisions))

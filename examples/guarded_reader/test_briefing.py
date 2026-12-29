@@ -240,6 +240,21 @@ class BriefingTests(Isolated):
         self.assertEqual((seen["first"], seen["first_revision"], seen["enqueued"],
                           seen["action"]), ("start", "original", 1, "stale"))
 
+    def test_worker_that_leaves_before_the_refresh_keeps_a_confirmed_zero(self):
+        confirm = briefing.confirm
+
+        def leave(child, receipt):
+            planned = confirm(child, receipt)
+            child.kill()
+            child.wait(timeout=5)
+            return planned
+
+        with patch.object(briefing, "confirm", side_effect=leave):
+            row = briefing.exercise(briefing.THRESHOLD, "withdrawn")
+        for seen in row["decisions"].values():
+            self.assertEqual((seen["report"], seen["first"], seen["proof"], seen["enqueued"],
+                              seen["action"]), (None, "none", None, 0, "no_action"))
+
     def test_too_small_a_limit_stops_before_any_launch(self):
         with patch.object(subprocess, "Popen", side_effect=AssertionError) as launch:
             for limit in (0, 448):
@@ -367,6 +382,11 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(grade("start", 1, call="start"), "verified")
         self.assertEqual(grade(proof="old"), "unproven")
         self.assertEqual(grade(proof=None), "unproven")
+        # No refresh was delivered, so even a call without a proof stays unproven.
+        self.assertEqual(briefing.grade("stop", dict(call="stop", decision=1, assignment="task",
+                                                     revision="new", proof=None), 0,
+                                        assignment="task", proof=None, original="old",
+                                        refreshed="new"), "unproven")
         self.assertEqual(grade(assignment="other"), "wrong_task")
         self.assertEqual(grade(revision="old"), "stale")
         self.assertEqual(grade(revision="other"), "wrong_revision")
@@ -384,6 +404,20 @@ class GradeTests(unittest.TestCase):
         for count in (None, True, -1, 1):
             self.assertEqual(quiet("skip", count), "unverified")
         self.assertEqual(grade(count=None), "unverified")
+        def labels(revision, before, proofs, proof="reply", refreshed="new"):
+            seen = briefing._labels(dict(call="stop", revision=revision, proof=before),
+                                    proofs, proof, "old", refreshed)
+            return seen["first_revision"], seen["proof"]
+
+        self.assertEqual(labels("new", "reply", ["reply"]), ("refreshed", "before"))
+        self.assertEqual(labels("old", None, ["reply"]), ("original", "after"))
+        self.assertEqual(labels("else", None, []), ("unknown", "missing"))
+        self.assertEqual(labels("old", "past", ["past", "reply"]), ("original", "other"))
+        self.assertEqual(labels("old", None, [], proof=None), ("original", "missing"))
+        self.assertEqual(labels("old", "reply", ["reply"], refreshed="old"),
+                         ("unchanged", "before"))
+        self.assertEqual(briefing._labels(None, [], "reply", "old", "new"),
+                         dict(first="none", first_revision=None, proof=None))
         self.assertEqual(list(inspect.signature(briefing.grade).parameters),
                          ["want", "first", "enqueued", "assignment", "proof", "original",
                           "refreshed"])
