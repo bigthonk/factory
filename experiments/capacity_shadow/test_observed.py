@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from examples.guarded_reader import __main__ as guarded
-from scheduling.exploration.portfolio_replay.__main__ import GRANTS, PORTFOLIO, SOURCES
+from scheduling.exploration.portfolio_replay.__main__ import GRANTS, PORTFOLIO, SOURCES, envelope
 from scheduling.exploration.portfolio_replay import replay as portfolio
 from scheduling.exploration.portfolio_replay.replay import compare as baseline_trials
 
@@ -30,7 +30,12 @@ PREDICTED = tuple(
     evidence.Read(g.question, cost, 10, "refuted", 360)
     for g, cost in zip(GRANTS, (1, 0, 1))
 )
-BINDING = dict(scope=asdict(portfolio.SET), sources=[asdict(src) for src in SOURCES])
+BINDING = dict(
+    scope=asdict(portfolio.SET),
+    separate=PORTFOLIO[0].separate,
+    shared=PORTFOLIO[0].shared,
+    sources=[asdict(src) for src in SOURCES],
+)
 
 
 def make_obs(index, requests, outcome="refuted", expires=360,
@@ -292,7 +297,9 @@ class ObservedReplayTests(unittest.TestCase):
                 self.assertEqual(res_b3["observed"]["paths"]["read"]["questions"]["audit"], "withheld")
                 self.assertEqual(res_b3["comparison"]["per_question"]["audit"]["requests"], 0)
 
-        grants_partial = (GRANTS[0], replace(GRANTS[1], expires=1), GRANTS[2])
+        # N1: Partial known duration of 65s advances lower bound to minute 2, so expires=2
+        # (not merely expires=1) is provably expired and review stays withheld.
+        grants_partial = (GRANTS[0], replace(GRANTS[1], expires=2), GRANTS[2])
         for include_review in (True, False):
             with self.subTest(case="partial_request_duration", include_review=include_review):
                 obs_partial = [
@@ -306,6 +313,32 @@ class ObservedReplayTests(unittest.TestCase):
                 res_partial = compare(PORTFOLIO, grants_partial, PREDICTED, obs_partial)
                 self.assertEqual(res_partial["observed"]["paths"]["read"]["questions"]["review"], "withheld")
                 self.assertEqual(res_partial["comparison"]["per_question"]["review"]["requests"], 0)
+
+        # Round 4 S2: Omitted admitted edit advances minimum clock by 1 minute so expires=1 stays withheld.
+        grants_omitted = (GRANTS[0], replace(GRANTS[1], expires=1), GRANTS[2])
+        res_omit_clk = compare(PORTFOLIO, grants_omitted, PREDICTED, ())
+        self.assertEqual(res_omit_clk["observed"]["paths"]["read"]["questions"]["edit"], "missing")
+        self.assertEqual(res_omit_clk["observed"]["paths"]["read"]["questions"]["review"], "withheld")
+
+        # Round 4 S4: Known 400s lower bound inside unknown-duration lookup establishes window
+        # overrun and zero protected priority minute while keeping total seconds and wait unknown.
+        obs_lb = (
+            make_obs(0, [
+                RequestLog("status", True, 1, 400),
+                RequestLog("receipt", True, 1, None),
+            ]),
+        )
+        res_lb = compare(PORTFOLIO, GRANTS, PREDICTED, obs_lb, arrival=75, allowance=14)
+        for pname in ("read", "read_then_shared", "read_then_separate"):
+            path_lb = res_lb["observed"]["paths"][pname]
+            self.assertEqual(path_lb["tokens"], 2)
+            self.assertIsNone(path_lb["seconds"])
+            self.assertIsNone(path_lb["priority_wait_seconds"])
+            cap_lb = res_lb["comparison"]["per_path"][pname]["priority_capacity"]
+            self.assertTrue(cap_lb["overran_window"])
+            self.assertEqual(cap_lb["remaining_window_seconds"], 0)
+            self.assertEqual(cap_lb["priority_minute_protected_seconds"], 0)
+            self.assertEqual(cap_lb["priority_tokens_protected"], 1)
 
     def test_omitted_observations_propagate_unknown_counts_vs_confirmed_unattempted(self):
         # S2 & S3: Omitted observation for admitted edit propagates unknown counts & costs;
@@ -331,28 +364,30 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertIsNone(omitted["comparison"]["ranking"]["observed_recommended"])
         self.assertEqual(omitted["observed"]["paths"]["read_then_shared"]["covered"], [])
 
-        # Round 3 S1: Omitting observations for already-stopped lookups never corrupts settled counts.
-        stopped_omitted = compare(
-            PORTFOLIO, GRANTS, PREDICTED,
-            (make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=10)]),),
-            arrival=75,
+        # Round 3 S1 & Round 4 S3: Stopped lookups neither corrupt settled counts nor inspect
+        # duplicate, withheld, or mismatched observation bindings.
+        edit_unknown = make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=10)])
+        review_valid = make_obs(1, [RequestLog("receipt", True, tokens=1, seconds=10)])
+        review_mismatched = ObservedRead(
+            replace(PORTFOLIO[1], recipient="other"), "refuted", 360,
+            (RequestLog("receipt", True, tokens=1, seconds=10),),
         )
-        stopped_supplied = compare(
-            PORTFOLIO, GRANTS, PREDICTED,
-            (
-                make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=10)]),
-                make_obs(1, [RequestLog("receipt", True, tokens=1, seconds=10)]),
-                make_obs(2, [RequestLog("receipt", True, tokens=1, seconds=10)]),
-            ),
-            arrival=75,
-        )
-        for rep in (stopped_omitted, stopped_supplied):
-            rp = rep["observed"]["paths"]["read"]
-            self.assertEqual(rp["seconds"], 10)
-            self.assertEqual((rp["requests"], rp["failed_requests"], rp["repeated_requests"]),
-                             (1, 0, 0))
-            self.assertEqual(rp["questions"],
-                             dict(edit="refuted", review="unknown cost", audit="unknown cost"))
+        for label, obs_seq in (
+            ("omitted", (edit_unknown,)),
+            ("supplied", (edit_unknown, review_valid,
+                          make_obs(2, [RequestLog("receipt", True, tokens=1, seconds=10)]))),
+            ("duplicate", (edit_unknown, review_valid, review_valid)),
+            ("withheld_marker", (edit_unknown, WithheldObservation(PORTFOLIO[1]))),
+            ("mismatched", (edit_unknown, review_mismatched)),
+        ):
+            with self.subTest(stopped_case=label):
+                rep = compare(PORTFOLIO, GRANTS, PREDICTED, obs_seq, arrival=75)
+                rp = rep["observed"]["paths"]["read"]
+                self.assertEqual(rp["seconds"], 10)
+                self.assertEqual((rp["requests"], rp["failed_requests"], rp["repeated_requests"]),
+                                 (1, 0, 0))
+                self.assertEqual(rp["questions"],
+                                 dict(edit="refuted", review="unknown cost", audit="unknown cost"))
 
         # Explicitly unattempted observations report confirmed zero costs and request counts.
         unattempted = tuple(make_obs(i, (), outcome=None, expires=None, unattempted=True)
@@ -598,13 +633,55 @@ class ObservedReplayTests(unittest.TestCase):
                          dict.fromkeys(KEYS, "disputed"))
 
     def test_requires_explicit_source_pins_and_blocks_cross_revision_reuse(self):
+        # Round 4 S1: Omitting grants fails closed (empty authorization set); grants=None raises.
+        self.assertEqual(
+            import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO), (),
+        )
+        self.assertEqual(
+            import_observations(
+                json.dumps([dict(question="edit", outcome="private-marker", requests="malformed")]),
+                PORTFOLIO,
+            ),
+            (),
+        )
+        with self.assertRaises(ValueError):
+            import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO, grants=None)
+
+        # Round 4 B1: Changed request wording with unchanged ID, recipient, scope and source pins
+        # cannot be closed by a retained JSON receipt from the original wording.
+        reworded_q0 = replace(PORTFOLIO[0], separate=envelope("edit", "Different question wording?"))
+        reworded_portfolio = (reworded_q0,) + PORTFOLIO[1:]
+        reworded_grants = (replace(GRANTS[0], question=reworded_q0),) + GRANTS[1:]
+        reworded_predicted = (
+            evidence.Read(reworded_q0, 1, 10, "refuted", 360),
+        ) + PREDICTED[1:]
+        imp_reworded = import_observations(
+            synthetic_exercises()["direct_receipt"], reworded_portfolio, grants=reworded_grants,
+        )
+        self.assertEqual(imp_reworded[0], WithheldObservation(reworded_q0))
+        res_reworded = compare(
+            reworded_portfolio, reworded_grants, reworded_predicted, imp_reworded, arrival=75,
+        )
+        self.assertEqual(res_reworded["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
+        self.assertEqual(res_reworded["observed"]["paths"]["read"]["covered"], ["review", "audit"])
+
         no_sources = json.dumps([dict(
             question="edit", recipient="editor", scope=asdict(portfolio.SET),
+            separate=PORTFOLIO[0].separate, shared=PORTFOLIO[0].shared,
             outcome="refuted", expires=360,
             requests=[dict(kind="receipt", ok=True, tokens=1, seconds=10)],
         )])
         with self.assertRaises(ValueError):
             import_observations(no_sources, PORTFOLIO, grants=GRANTS)
+
+        no_separate = json.dumps([dict(
+            question="edit", recipient="editor", scope=asdict(portfolio.SET),
+            shared=PORTFOLIO[0].shared, sources=[asdict(src) for src in SOURCES],
+            outcome="refuted", expires=360,
+            requests=[dict(kind="receipt", ok=True, tokens=1, seconds=10)],
+        )])
+        with self.assertRaises(ValueError):
+            import_observations(no_separate, PORTFOLIO, grants=GRANTS)
 
         r2_sources = tuple(replace(src, revision="r2") for src in SOURCES)
         r2_portfolio = tuple(replace(q, sources=r2_sources) for q in PORTFOLIO)
@@ -719,6 +796,7 @@ class ObservedReplayTests(unittest.TestCase):
 
         bad_sources = json.dumps([dict(
             question="edit", recipient="editor", scope=asdict(portfolio.SET),
+            separate=PORTFOLIO[0].separate, shared=PORTFOLIO[0].shared,
             sources=[dict(ref="decision-a", project="blue", revision="r99")],
             outcome="refuted", expires=360,
             requests=[dict(kind="receipt", ok=True, tokens=1, seconds=10)],
@@ -735,6 +813,8 @@ class ObservedReplayTests(unittest.TestCase):
         dup_ok = (
             '{"observations": [{"question": "edit", "recipient": "editor", '
             + '"scope": ' + json.dumps(asdict(portfolio.SET)) + ', '
+            + '"separate": ' + json.dumps(PORTFOLIO[0].separate) + ', '
+            + '"shared": ' + json.dumps(PORTFOLIO[0].shared) + ', '
             + '"sources": ' + json.dumps([asdict(s) for s in SOURCES]) + ', '
             + '"outcome": "refuted", "expires": 360, '
             + '"requests": [{"kind": "receipt", "ok": false, "ok": true, '
@@ -743,6 +823,8 @@ class ObservedReplayTests(unittest.TestCase):
         dup_sources = (
             '{"observations": [{"question": "edit", "recipient": "editor", '
             + '"scope": ' + json.dumps(asdict(portfolio.SET)) + ', '
+            + '"separate": ' + json.dumps(PORTFOLIO[0].separate) + ', '
+            + '"shared": ' + json.dumps(PORTFOLIO[0].shared) + ', '
             + '"sources": [{"ref": "x", "project": "blue", "revision": "r0"}], '
             + '"sources": ' + json.dumps([asdict(s) for s in SOURCES]) + ', '
             + '"outcome": "refuted", "expires": 360, '
@@ -770,6 +852,8 @@ class ObservedReplayTests(unittest.TestCase):
             )])),
             '{"observations": [{"question": "edit", "recipient": "editor", '
             + '"scope": ' + json.dumps(asdict(portfolio.SET)) + ', '
+            + '"separate": ' + json.dumps(PORTFOLIO[0].separate) + ', '
+            + '"shared": ' + json.dumps(PORTFOLIO[0].shared) + ', '
             + '"sources": ' + json.dumps([asdict(s) for s in SOURCES]) + ', '
             + '"outcome": "refuted", "expires": 360, '
             + '"requests": [{"kind": "receipt", "ok": true, "tokens": NaN}]}]}',

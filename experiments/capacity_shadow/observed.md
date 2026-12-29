@@ -69,11 +69,12 @@ rankings unknown rather than inventing zero cost or a fake conversion.
    inputs. Keep all inputs and outputs inside the trusted dispatcher.
 2. Collect retained per-read observations from an isolated exercise (such
    as a disposable loopback reader run). Supply one record per question
-   with its separate request ID, recipient, explicit `scope` and `sources`
-   pin bindings (never inherited from the incoming portfolio), outcome
-   (`supported`, `refuted`, `disputed`, `access_refused`, `expired`, or
-   `null` for missing data), exclusive deadline in seconds or `null`, and
-   ordered `requests` entries (`kind` from the closed vocabulary
+   with its separate request ID, recipient, explicit `scope`, `separate`
+   and `shared` request envelopes, and `sources` pin bindings (never
+   inherited from the incoming portfolio), outcome (`supported`,
+   `refuted`, `disputed`, `access_refused`, `expired`, or `null` for
+   missing data), exclusive deadline in seconds or `null`, and ordered
+   `requests` entries (`kind` from the closed vocabulary
    `status`/`permission`/`provenance`/`open` and evidence-bearing
    `receipt`/`copy`/`index`/`journal`/`source`/`read`, `ok` as `true`,
    `false`, or `null` when unknown, `tokens`, `seconds`, optional
@@ -85,29 +86,32 @@ rankings unknown rather than inventing zero cost or a fake conversion.
    `import_observations(payload, questions, grants=grants)` from
    [experiments.capacity_shadow.observed](observed.py). Whole-document
    JSON decoding and syntax validation (rejecting non-finite numbers and
-   duplicate object keys) run first; once decoded into records, passing
-   `grants` checks authorization using only the routing question ID before
-   inspecting record contents, ambiguous duplicate routing IDs collapse
-   into one payload-free `WithheldObservation` marker before payload
-   parsing, and minimal binding fields (`recipient`, `scope`, `sources`)
-   are verified against the authorized question before parsing requests or
-   outcomes. To adapt a count-only phase from
-   `examples.guarded_reader --profile`, use `from_guarded_profile(...)`,
-   which preserves only calls actually recorded in `by_purpose` with
-   `ok=None`, `token_unit="calls"`, `seconds=None` and `target=""` so
-   incomparable units, targetless evidence calls and unconfirmed request
-   status stay explicitly unknown.
+   duplicate object keys) run first; once decoded into records,
+   authorization is always enforced (`grants` defaults to empty so omitted
+   grants fail closed, and `grants=None` raises) using only the routing
+   question ID before inspecting record contents. Ambiguous duplicate
+   routing IDs collapse into one payload-free `WithheldObservation` marker
+   before payload parsing, and complete question bindings (`recipient`,
+   `scope`, `separate`, `shared`, `sources`) are verified against the
+   authorized question before parsing requests or outcomes. To adapt a
+   count-only phase from `examples.guarded_reader --profile`, use
+   `from_guarded_profile(...)`, which preserves only calls actually
+   recorded in `by_purpose` with `ok=None`, `token_unit="calls"`,
+   `seconds=None` and `target=""` so incomparable units, targetless
+   evidence calls and unconfirmed request status stay explicitly unknown.
 4. Call `compare(questions, grants, predicted_reads, observed_reads,
    arrival=75, allowance=14)`. The returned `predicted` key preserves the
    exact #466 `residual.compare(...)` output without modifying the
    scheduler or immediate trial baselines. Admission requires a unique
    matching declared prediction in `predicted_reads` (missing predictions
    stay `unknown predicted cost` and duplicate/mismatched predictions stay
-   `withheld`). Omitted observations for admitted reads propagate unknown
-   request counts, tokens and seconds (`null`), whereas explicitly
-   confirmed `unattempted=True` records report confirmed zero costs, and
-   lookups skipped after capacity is already unknown do not alter settled
-   counts.
+   `withheld`). Omitted observations for admitted reads advance the
+   minimum scheduling clock and propagate unknown request counts, tokens
+   and seconds (`null`), whereas explicitly confirmed `unattempted=True`
+   records report confirmed zero costs. Once capacity or timing is already
+   unknown, subsequent authorized lookups stop immediately as
+   `unknown cost` without inspecting observation bindings or altering
+   settled counts.
 5. Inspect `comparison.per_path`, `comparison.per_question`,
    `comparison.answer_equivalence`, `comparison.ranking` and
    `comparison.unresolved`:
@@ -117,10 +121,15 @@ rankings unknown rather than inventing zero cost or a fake conversion.
      and `priority_capacity` (`priority_tokens_protected`,
      `review_tokens_protected`, `reserve_shortfall_tokens`,
      `priority_minute_protected_seconds`, `remaining_window_seconds` and
-     `overran_window`). Repeated requests are identified only by an
-     explicit `repeated=True` flag, a repeated `(kind, target)` with a
-     non-empty target, or a repeated targetless administrative check
-     (`status`, `permission`, `provenance`, `open`) within one lookup.
+     `overran_window`). When total duration is unknown, any known
+     comparable request-duration lower bound still establishes
+     `overran_window=True`, `remaining_window_seconds=0`, or
+     `priority_minute_protected_seconds=0` whenever provably exceeded,
+     while exact total duration and priority wait remain `null`. Repeated
+     requests are identified only by an explicit `repeated=True` flag, a
+     repeated `(kind, target)` with a non-empty target, or a repeated
+     targetless administrative check (`status`, `permission`,
+     `provenance`, `open`) within one lookup.
    - `answer_equivalence` reports whether each observed path matches the
      predicted question map and flags any answer conflicts against the
      predicted path or immediate trials (`has_conflicts`).
@@ -137,21 +146,21 @@ rankings unknown rather than inventing zero cost or a fake conversion.
 ## Access boundaries and missing vs negative results
 
 - Whole-document JSON decoding validates JSON structure first; once
-  records are decoded, dispatcher grant checks (`_can_read`) run before
-  reading or validating record payloads when `grants` are passed to
-  `import_observations`, and before inspecting observations inside
-  `compare`. When duration becomes unknown, authorization checks advance
-  the established simulation-time lower bound by at least one scheduling
-  minute and by any known comparable request durations, and never move
-  backwards. Missing grants, `share=False`, expired or withdrawn grants,
-  mismatched recipient/scope/source pins and duplicate observation records
-  all produce `withheld` with zero requests credited and zero private
-  strings exported. Exceptions use static messages without echoing
-  untrusted values. If access is lost before completion — or completion
-  time is unknown so completion authorization cannot be verified — settled
-  numerical accounting is retained while observation-derived outcomes and
-  string metadata (`requests_by_kind`, `incomparable_units`) are
-  suppressed.
+  records are decoded, dispatcher grant checks (`_can_read`) always run
+  before reading or validating record payloads in `import_observations`
+  (omitted `grants` fail closed), and before inspecting observations inside
+  `compare`. When duration becomes unknown (including omitted observations),
+  authorization checks advance the established simulation-time lower bound
+  by at least one scheduling minute and by any known comparable request
+  durations, and never move backwards. Missing grants, `share=False`,
+  expired or withdrawn grants, mismatched recipient/scope/envelope/source
+  bindings and duplicate observation records all produce `withheld` with
+  zero requests credited and zero private strings exported. Exceptions use
+  static messages without echoing untrusted values. If access is lost
+  before completion — or completion time is unknown so completion
+  authorization cannot be verified — settled numerical accounting is
+  retained while observation-derived outcomes and string metadata
+  (`requests_by_kind`, `incomparable_units`) are suppressed.
 - Only `supported` and `refuted` close a question, and only when at least
   one evidence-bearing request (`receipt`, `copy`, `index`, `journal`,
   `source`, or `read`) is confirmed `ok=True`, every failed request had a

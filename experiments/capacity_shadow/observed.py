@@ -23,8 +23,8 @@ ADMIN_KINDS = frozenset({"status", "permission", "provenance", "open"})
 EVIDENCE_KINDS = frozenset({"receipt", "copy", "index", "journal", "source", "read"})
 REQUEST_KINDS = ADMIN_KINDS | EVIDENCE_KINDS
 RECORD_FIELDS = frozenset({
-    "question", "recipient", "scope", "sources", "outcome", "expires",
-    "requests", "source_kind", "exercise_id", "unattempted",
+    "question", "recipient", "scope", "separate", "shared", "sources",
+    "outcome", "expires", "requests", "source_kind", "exercise_id", "unattempted",
 })
 REQUEST_FIELDS = frozenset({
     "kind", "ok", "tokens", "seconds", "token_unit", "time_unit", "repeated", "target",
@@ -209,19 +209,24 @@ def _parse_sources(raw):
     return tuple(sources)
 
 
-def import_observations(records, questions, *, grants=None, now=0):
+def import_observations(records, questions, *, grants=(), now=0):
     """Import retained per-read observations from JSON text or dict records.
 
-    When grants are provided, authorization is checked using only the minimal
-    question routing ID before inspecting record contents. Minimal binding
-    fields (recipient, scope, sources) are verified against the authorized
-    question before parsing requests or outcomes; mismatched records return a
-    payload-free WithheldObservation marker without disclosing unauthorized data.
+    Fails closed: ``grants`` defaults to an empty authorization set (passing
+    ``grants=None`` raises). Authorization is always checked using only the
+    minimal question routing ID before inspecting record contents. Ambiguous
+    duplicate routing IDs collapse into one payload-free WithheldObservation
+    before payload parsing. Complete question bindings (recipient, scope,
+    separate envelope, shared envelope, sources) are verified against the
+    authorized question before parsing requests or outcomes; mismatches return
+    a payload-free WithheldObservation marker without disclosing unauthorized data.
     """
+    if grants is None:
+        raise ValueError("grants required")
     if not natural(now):
         raise ValueError("invalid now minute")
     questions_tuple = tuple(questions)
-    grants_tuple = () if grants is None else tuple(grants)
+    grants_tuple = tuple(grants)
     indexed, approvals = portfolio._index(questions_tuple, grants_tuple)
 
     if isinstance(records, str):
@@ -253,7 +258,7 @@ def import_observations(records, questions, *, grants=None, now=0):
             question = indexed.get(key) if key is not None else None
             if question is None:
                 continue
-            if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+            if not evidence._can_read(question, approvals.get(key), now * 60):
                 continue
             if key_counts[key] > 1:
                 if key not in emitted_ambiguous:
@@ -268,7 +273,7 @@ def import_observations(records, questions, *, grants=None, now=0):
             question = indexed.get(key) if key is not None else None
             if question is None:
                 continue
-            if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+            if not evidence._can_read(question, approvals.get(key), now * 60):
                 continue
             if key_counts[key] > 1:
                 if key not in emitted_ambiguous:
@@ -285,14 +290,12 @@ def import_observations(records, questions, *, grants=None, now=0):
             raise ValueError("expected dict or ObservedRead")
         raw_key = item.get("question")
         if not isinstance(raw_key, str) or not raw_key.strip() or raw_key != raw_key.strip():
-            if grants is not None:
-                continue
-            raise ValueError("invalid question key")
+            continue
         question = indexed.get(raw_key)
         if question is None:
             continue
         # Gate on dispatcher authorization before reading any other payload fields.
-        if grants is not None and not evidence._can_read(question, approvals.get(raw_key), now * 60):
+        if not evidence._can_read(question, approvals.get(raw_key), now * 60):
             continue
         # Ambiguous duplicate routing IDs become one payload-free withheld marker before parsing.
         if key_counts[raw_key] > 1:
@@ -301,14 +304,18 @@ def import_observations(records, questions, *, grants=None, now=0):
                 emitted_ambiguous.add(raw_key)
             continue
 
-        # Validate minimal binding fields before inspecting requests, outcome or extras.
-        for binding_field in ("recipient", "scope", "sources"):
+        # Validate complete question bindings before inspecting requests, outcome or extras.
+        for binding_field in ("recipient", "scope", "separate", "shared", "sources"):
             if binding_field not in item:
                 raise ValueError("missing observation field")
         recipient = _nonempty_str(item["recipient"], "recipient")
         scope = _parse_scope(item["scope"])
+        separate = _nonempty_str(item["separate"], "separate")
+        shared = _nonempty_str(item["shared"], "shared")
         sources = _parse_sources(item["sources"])
-        if (recipient, scope, sources) != (question.recipient, question.scope, question.sources):
+        if (recipient, scope, separate, shared, sources) != (
+            question.recipient, question.scope, question.separate, question.shared, question.sources
+        ):
             imported.append(WithheldObservation(question))
             continue
 
@@ -563,6 +570,15 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         if not evidence._can_read(question, grant, start):
             continue
 
+        # Simulation already stopped admitting reads; skip without inspecting observation bindings.
+        if tokens_unknown or clock_unknown:
+            status[key] = "unknown cost"
+            continue
+
+        if minute >= portfolio.END:
+            status[key] = "pending"
+            continue
+
         # Require a unique matching declared prediction for admission; never fabricate 0.
         if key in pred_present:
             pred = pred_by_key.get(key)
@@ -570,6 +586,13 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
                 continue
         else:
             status[key] = "unknown predicted cost"
+            continue
+
+        if allowance is None:
+            status[key] = "unknown allowance"
+            continue
+        if headroom < 0 or tokens_spent > headroom or tokens_spent + pred.tokens > headroom:
+            status[key] = "insufficient headroom"
             continue
 
         matched = obs_buckets.get(key, ())
@@ -580,20 +603,6 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             if isinstance(matched[0], WithheldObservation) or matched[0].question != question:
                 continue
 
-        if tokens_unknown or clock_unknown:
-            # Simulation already stopped admitting reads; do not inspect or corrupt settled counts.
-            status[key] = "unknown cost"
-            continue
-        if minute >= portfolio.END:
-            status[key] = "pending"
-            continue
-        if allowance is None:
-            status[key] = "unknown allowance"
-            continue
-        if headroom < 0 or tokens_spent > headroom or tokens_spent + pred.tokens > headroom:
-            status[key] = "insufficient headroom"
-            continue
-
         # Omitted retained observation for an admitted lookup propagates unknown counts & costs.
         if not matched:
             status[key] = "missing"
@@ -601,6 +610,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             clock_unknown = True
             requests_unknown = True
             failed_unknown = True
+            minute += 1
             _add_reasons(unknown_reasons, ["missing_observation"])
             per_question_meta[key] = dict(
                 observed_tokens=None, observed_seconds=None,
@@ -637,6 +647,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             failed_unknown = True
 
         end = None if obs_seconds is None else start + obs_seconds
+        min_end = end if end is not None else start + summary["known_seconds_lower_bound"]
         # Completion authorization requires a known completion time verified against the grant.
         completed_authorized = end is not None and evidence._can_read(question, grant, end)
 
@@ -667,6 +678,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             minute=minute,
             start_second=start,
             end_second=end,
+            min_end_second=min_end,
             tokens=obs_tokens,
             seconds=obs_seconds,
             requests=summary["requests"],
@@ -680,10 +692,14 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         if obs_seconds is None:
             clock_unknown = True
             # Advance the established lower bound using any known comparable request durations.
-            min_end = start + summary["known_seconds_lower_bound"]
             minute = max(minute + 1, (min_end + 59) // 60)
             if arrival is not None and not priority_resolved:
-                if start < (priority_slot + 1) * 60:
+                if start < (priority_slot + 1) * 60 and min_end >= (priority_slot + 1) * 60:
+                    # Provably occupies the entire priority minute; exact wait remains unknown.
+                    wait = None
+                    priority_minute_protected = 0
+                    priority_resolved = True
+                elif start < (priority_slot + 1) * 60:
                     wait = None
                     priority_minute_protected = None
                 else:
@@ -896,7 +912,20 @@ def _priority_capacity(path, allowance, arrival):
         shortfall = max(0, reserve - remaining)
 
     if seconds is None:
-        rem_window = overran = None
+        min_ends = [
+            a["min_end_second"] for a in path["attempts"]
+            if a.get("min_end_second") is not None
+        ]
+        max_min_end = max(min_ends) if min_ends else 0
+        if max_min_end > WINDOW_SECONDS:
+            overran = True
+            rem_window = 0
+        elif max_min_end == WINDOW_SECONDS:
+            overran = None
+            rem_window = 0
+        else:
+            overran = None
+            rem_window = None
     else:
         ends = []
         for a in path["attempts"]:
@@ -1230,19 +1259,20 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
 
 
 def synthetic_exercises():
-    """Return synthetic retained JSON exports with explicit scope and source bindings."""
-    from scheduling.exploration.portfolio_replay.__main__ import SOURCES
+    """Return synthetic retained JSON exports with complete question bindings."""
+    from scheduling.exploration.portfolio_replay.__main__ import PORTFOLIO
 
-    binding = dict(
-        scope=asdict(portfolio.SET),
-        sources=[asdict(src) for src in SOURCES],
-    )
+    by_key = {parse(q.separate).identity: q for q in PORTFOLIO}
 
     def record(question, recipient, source_kind, outcome, expires, requests):
+        q = by_key[question]
         return dict(
             question=question,
             recipient=recipient,
-            **binding,
+            scope=asdict(q.scope),
+            separate=q.separate,
+            shared=q.shared,
+            sources=[asdict(src) for src in q.sources],
             source_kind=source_kind,
             outcome=outcome,
             expires=expires,
