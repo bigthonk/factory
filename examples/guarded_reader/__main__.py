@@ -17,7 +17,7 @@ from integrations.exograph.worker_read.snapshot import note_path
 from integrations.exograph.worker_write.service import LocalTeam, Relay, TeamMemory, TeamService
 from providers.memory.settings import MemoryConfig, Secret
 
-from . import INDEX, trial
+from . import INDEX, briefing, trial
 from .profiling import Profile
 
 
@@ -219,9 +219,15 @@ def main(argv=None):
     mode.add_argument("--exograph", type=Path, help="also test a trusted portable team server")
     mode.add_argument("--profile", action="store_true", help="measure a shadow shortcut on fixtures only")
     mode.add_argument("--observe", action="store_true", help="check first batches on local queues")
+    mode.add_argument("--briefing", action="store_true",
+                      help="check first calls after a bounded packet is refreshed")
     args = parser.parse_args(argv)
     rows = {}
     try:
+        if args.briefing:
+            # No memory service or reader credential takes part in this mode.
+            print(json.dumps(briefing.replay(), indent=2))
+            return 0
         cases = {name: ("ok", reason) for name, reason in PROFILE_CASES.items()} if args.profile else CASES
         if args.observe:
             cases = {name: ("ok", case[1]) for name, case in ACTION_CASES.items()}
