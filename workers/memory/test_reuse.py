@@ -8,6 +8,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
+from integrations.exograph.preflight import Status
 from integrations.exograph.preflight.capabilities import Report
 from integrations.exograph.runtime_status.continuity import WITHHELD, compare_use
 from integrations.exograph.runtime_status.evidence import Approval, Revision
@@ -285,17 +286,50 @@ class DisposableTests(Case):
 
     def test_denied_access_shows_the_recipient_nothing(self):
         bench, reader = self.live, self.reader
-        action = bench.sample(reader, 100)
+        asked = reader.asked
+        self.assertGreater(asked, 0)
         for authorized, reason in ((False, "access_withdrawn"), (None, "access_unconfirmed")):
-            decision = bench.hand_off(self.receipt, self.before, action, reader, now=100,
-                                      authorized=authorized)
+            decision = bench.refuse(reader, authorized, now=100)
             self.held_back(decision, Use.WITHHELD, reason)
             self.assertEqual(serialize(decision.request), serialize(bench.original))
             digest, visible = self.shown(decision)
             self.assertEqual(visible, {})
             self.assertNotEqual(digest, self.receipt.briefing.digest)
+        # The access boundary also holds while collecting: the reader was sent nothing.
+        self.assertEqual(reader.asked, asked)
+        reader.stop()  # Any request would fail from here on.
+        self.held_back(bench.refuse(reader, False, now=100), Use.WITHHELD, "access_withdrawn")
+
+    def test_a_capture_of_a_third_reader_is_not_about_the_serving_one(self):
+        bench, first = self.live, self.reader
+        first.stop()
+        second = bench.start(identity="agent:other-reader")
+        receipt = bench.deliver(second, 101)  # Another identity, on the second connection.
+        second.stop()
+        third = bench.start()
+        before, action = bench.sample(third, 102), bench.sample(third, 103)
+        alone = compare_use(before, action, receipt=receipt.delivery, now=103, max_age=MAX_AGE)
+        self.assertEqual(alone["action"]["runtime"], "incompatible")
+        # The third reader was never asked who it is. That is owed, and nothing is known yet.
+        decision = bench.hand_off(receipt, before, action, third, now=103)
+        self.held_back(decision, Use.REFRESH, "reader_changed", CAPTURE, INCOMPLETE)
+        receipt = bench.deliver(third, 104)
+        before, action = bench.sample(third, 105), bench.sample(third, 106)
+        self.assertEqual(bench.hand_off(receipt, before, action, third, now=106).state,
+                         Use.ACTIONABLE)
+
+    def test_a_result_holds_for_one_handoff(self):
+        bench = self.bench()
+        reader, receipt, before = briefed(bench, served=["measured", "superseded", "measured"])
+        decision = bench.hand_off(receipt, before, bench.sample(reader, 100), reader, now=100)
+        self.held_back(decision, Use.REJECTED, "revision_stale", (), REJECTED)
+        # Nothing is remembered. Retiring a rejected packet is up to the launcher.
+        before, action = bench.sample(reader, 101), bench.sample(reader, 102)
+        self.assertEqual(bench.hand_off(receipt, before, action, reader, now=102).state,
+                         Use.ACTIONABLE)
 
     def test_an_edited_packet_carries_no_reference_past_a_refusal(self):
+        # The samples were taken while access held. It is withdrawn right before the handoff.
         bench, reader = self.live, self.reader
         action = bench.sample(reader, 100)
         comparison = compare_use(self.before, action, receipt=self.receipt.delivery, now=100,
@@ -438,8 +472,28 @@ class RuleTests(Case):
         comparison["preflight"].update(image="stale", capability="unsupported")
         self.held_back(self.decide(comparison=comparison), Use.REFRESH, "reader_changed",
                        CAPTURE, INCOMPLETE)
+        # Nor does what the earlier reader served, or that the two served differently.
+        comparison["preflight"]["served"] = "stale"
+        comparison["changes"]["revision"] = "changed"
+        self.held_back(self.decide(comparison=comparison), Use.REFRESH, "reader_changed",
+                       CAPTURE, INCOMPLETE)
         comparison["preflight"]["data"] = "stale"
         self.assertEqual(self.decide(comparison=comparison).reason, "support_stale")
+        # A comparison that was computed with a capture of another connection says nothing
+        # about the runtime or the data of this one.
+        elsewhere = replace(self.receipt, connection="pipe-9")
+        for section in ("preflight", "action"):
+            for name, value in (("runtime", "incompatible"), ("runtime", "disabled"),
+                                ("data", "stale")):
+                comparison = deepcopy(self.comparison)
+                comparison[section][name] = value
+                decision = self.decide(comparison=dict(comparison, continuity="broken"),
+                                       receipt=elsewhere)
+                self.held_back(decision, Use.REFRESH, "reader_changed", CAPTURE, INCOMPLETE)
+        comparison = deepcopy(self.comparison)
+        comparison["action"]["served"] = "stale"  # That is what the serving reader served.
+        self.assertEqual(self.decide(comparison=comparison, receipt=elsewhere).reason,
+                         "revision_stale")
 
     def test_a_gap_never_hides_a_failure_next_to_it(self):
         delivery, briefed = self.receipt.delivery, self.receipt.briefing.sample
@@ -447,6 +501,8 @@ class RuleTests(Case):
         repinned = replace(briefed, inventory=replace(
             briefed.inventory, approvals=(Approval(7, "later", 98, 150),)))
         elsewhere = (delivery.scope[0], "team/other", delivery.scope[2])
+        unanswered = dict(version=None, identity=None, delivered=False, checksum=None,
+                          records=())
         moved = replace(briefed.assignment,
                         target=replace(briefed.assignment.target, vault="team/other"))
         for receipt, reason in (
@@ -481,6 +537,22 @@ class RuleTests(Case):
                 (self.brief(delivery=replace(delivery, identity="agent:other-reader")),
                  "runtime_incompatible"),
                 (self.brief(delivery=replace(delivery, version="0.1.0")), "runtime_stale"),
+                # Without its time the first capture still shows whose it is and who answered.
+                (self.brief(delivery=replace(delivery, at=None, worker="worker-c")),
+                 "binding_changed"),
+                (self.brief(delivery=replace(delivery, at=None, identity="agent:other-reader")),
+                 "runtime_incompatible"),
+                (self.brief(delivery=replace(delivery, at=None, version="0.1.0")),
+                 "runtime_stale"),
+                (self.brief(delivery=replace(delivery, at=None, checksum="sha256:" + "a" * 64)),
+                 "approval_changed"),
+                # A lookup that says memory is behind or off needs no release next to it.
+                (self.captured(**unanswered, lookup=Status.STALE), "runtime_stale"),
+                (self.captured(**unanswered, lookup=Status.DISABLED), "memory_disabled"),
+                (self.brief(delivery=replace(delivery, **unanswered, lookup=Status.STALE)),
+                 "runtime_stale"),
+                (self.brief(delivery=replace(delivery, **unanswered, at=None,
+                                             lookup=Status.DISABLED)), "memory_disabled"),
                 # Unreadable pins leave the job, scope and command of the briefing readable.
                 (self.brief(sample=replace(briefed, assignment_id="job-b", inventory=replace(
                     briefed.inventory, approvals=()))), "binding_changed"),
@@ -526,6 +598,41 @@ class RuleTests(Case):
                                serving=replace(serving(self.reader), image=rebuilt))
         self.held_back(decision, Use.REJECTED, "image_unselected", (), REJECTED)
 
+        # A sample that does not name its vault still shows what its reader cannot do,
+        # serves or runs, and the briefing does so without a usable first capture.
+        nameless = retarget(action, vault="")
+        for sample, reason in (
+                (replace(nameless, reader=replace(nameless.reader, supported=False)),
+                 "command_unsupported"),
+                (replace(nameless, served=((7, "superseded"),)), "revision_stale"),
+                (replace(nameless, assignment=replace(nameless.assignment, selected=Report(
+                    "supported", rebuilt, supported=("reconcile-append",)))),
+                 "image_unselected")):
+            decision = self.decide(action=sample, comparison=self.compared(sample))
+            self.held_back(decision, Use.REJECTED, reason, (), REJECTED)
+        for sample, reason in (
+                (replace(briefed, reader=replace(briefed.reader, supported=False)),
+                 "command_unsupported"),
+                (replace(briefed, served=((7, "superseded"),)), "revision_stale"),
+                (replace(briefed, reader=replace(briefed.reader, image=rebuilt)),
+                 "image_unselected")):
+            for first in (None, replace(delivery, at=None), replace(delivery, delivered=False),
+                          replace(delivery, identity=None)):
+                decision = self.decide(receipt=self.brief(sample=sample, delivery=first))
+                self.held_back(decision, Use.REJECTED, reason, (), REJECTED)
+        # A capture is held to the target of a fresh sample as well, so a briefing that
+        # does not name its worker or its identity does not hide another one.
+        for names, changes, reason in (
+                (dict(worker=""), dict(worker="worker-c"), "binding_changed"),
+                (dict(identity=None), dict(identity="agent:other-reader"),
+                 "runtime_incompatible"),
+                (dict(expected_release=None), dict(version="0.1.0"), "runtime_stale")):
+            unnamed = self.brief(sample=retarget(briefed, **names))
+            for receipt in (replace(unnamed, delivery=replace(delivery, **changes)),
+                            replace(unnamed, briefing=replace(
+                                unnamed.briefing, delivery=replace(delivery, **changes)))):
+                self.held_back(self.decide(receipt=receipt), Use.REJECTED, reason, (), REJECTED)
+
     def test_fresh_samples_cannot_move_the_job_or_the_command(self):
         call = Report("supported", self.reader.image, supported=("call",))
 
@@ -552,9 +659,17 @@ class RuleTests(Case):
 
         for move, state, reason in (
                 (unnamed, Use.REFRESH, "unbound_sample"),
-                (lambda sample: retarget(sample, vault=""), Use.REFRESH, "unbound_sample"),
-                (lambda sample: retarget(sample, local_executable=None), Use.REFRESH,
+                (lambda sample: replace(sample, assignment_id=False), Use.REFRESH,
                  "unbound_sample"),
+                (lambda sample: replace(sample, assignment_id=7), Use.REFRESH, "unbound_sample"),
+                (lambda sample: retarget(sample, vault=False), Use.REFRESH, "unbound_sample"),
+                (lambda sample: retarget(sample, enabled="yes"), Use.REFRESH, "unbound_sample"),
+                (lambda sample: retarget(sample, vault=""), Use.REFRESH, "unbound_sample"),
+                (lambda sample: retarget(sample, local_executable=7), Use.REFRESH,
+                 "unbound_sample"),
+                # No local executable is a target of its own, as it is for the comparison.
+                (lambda sample: retarget(sample, local_executable=None), Use.REJECTED,
+                 "binding_changed"),
                 (lambda sample: retarget(sample, vault="team/other"), Use.REJECTED,
                  "binding_changed"),
                 (lambda sample: retarget(sample, worker="worker-c"), Use.REJECTED,
@@ -572,8 +687,76 @@ class RuleTests(Case):
                 self.held_back(decision, state, reason, (), REJECTED)
         # A briefing that does not name its job is a gap in that record.
         decision = self.decide(receipt=self.brief(sample=unnamed(self.before)))
-        self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",) + SAMPLE,
-                       INCOMPLETE)
+        self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",), INCOMPLETE)
+        # A capture field that cannot be read is not another worker, endpoint, attempt,
+        # identity, vault or release. The existing report would take some of these for one.
+        elsewhere = self.receipt.delivery.scope[:2]
+        for labels in (dict(worker=False), dict(endpoint=None), dict(attempt=7),
+                       dict(worker=" "), dict(identity=7), dict(identity=object()),
+                       dict(scope=elsewhere), dict(scope=elsewhere + (3,)), dict(scope="x"),
+                       dict(version="0.2"), dict(version="v0.2.0"), dict(version=2),
+                       dict(lookup="ok"), dict(delivered="yes"), dict(delivered=1),
+                       dict(records=[7]), dict(records=(7, 7)), dict(records=(0,)),
+                       # It says that it delivered, but not after which lookup or what.
+                       dict(lookup=Status.NO_HITS), dict(lookup=Status.TIMEOUT),
+                       dict(lookup=None), dict(checksum=None), dict(records=())):
+            self.held_back(self.decide(receipt=self.captured(**labels)), Use.REFRESH,
+                           "receipt_unconfirmed", CAPTURE, INCOMPLETE)
+            decision = self.decide(receipt=self.brief(
+                delivery=replace(self.receipt.delivery, **labels)))
+            self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",), INCOMPLETE)
+
+    def test_the_briefing_must_itself_be_a_confirmed_observation(self):
+        delivery, briefed = self.receipt.delivery, self.receipt.briefing.sample
+        inventory, target = briefed.inventory, briefed.assignment.target
+        other = replace(target, vault="team/other")
+        gaps = (
+            # It does not say which reader it sampled.
+            replace(briefed, process=None), replace(briefed, connection=" "),
+            # The inventory, or the reader, of the briefing belongs to another target.
+            replace(briefed, inventory=replace(inventory, target=other)),
+            replace(briefed, reader=replace(briefed.reader, target=other)),
+            replace(briefed, reader=replace(briefed.reader, command="call")),
+            # The inventory is of another second than the sample.
+            replace(briefed, inventory=replace(inventory, observed_at=98)),
+            replace(briefed, inventory=replace(inventory, revisions=None)),
+            replace(briefed, served=None),
+            replace(briefed, reader=replace(briefed.reader, image=None)),
+            replace(briefed, reader=replace(briefed.reader, supported=None)),
+            replace(briefed, assignment=replace(briefed.assignment, selected=None)))
+        firsts = (
+            # The first capture does not say which note version and records it delivered.
+            replace(delivery, checksum=None, records=()),
+            replace(delivery, checksum=None),
+            replace(delivery, records=()),
+            replace(delivery, scope=None),
+            replace(delivery, identity=None),
+            replace(delivery, lookup=None),
+            replace(delivery, lookup=Status.NO_HITS, delivered=False),
+            replace(delivery, lookup=Status.TIMEOUT, delivered=False))
+        # The latest capture and both new samples are valid and agree with each other.
+        late = self.captured(at=97)
+        for receipt in ([self.brief(sample=sample) for sample in gaps]
+                        + [self.brief(delivery=first) for first in firsts]
+                        + [replace(late, briefing=replace(late.briefing, delivery=first))
+                           for first in firsts]):
+            comparison = self.compared(self.action, receipt=receipt)
+            self.assertEqual(comparison["continuity"], "confirmed")
+            decision = self.decide(receipt=receipt, comparison=comparison)
+            self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",), INCOMPLETE)
+        # What the briefing shows to be wrong is a failure, as it would be at a handoff.
+        rebuilt = replace(self.reader.image, sha256="c" * 64)
+        for sample, reason in (
+                (replace(briefed, served=((7, "superseded"),)), "revision_stale"),
+                (replace(briefed, reader=replace(briefed.reader, supported=False)),
+                 "command_unsupported"),
+                (replace(briefed, reader=replace(briefed.reader, image=rebuilt)),
+                 "image_unselected"),
+                (replace(briefed, inventory=replace(
+                    inventory, revisions=(Revision(7, "measured", "withdrawn"),))),
+                 "support_stale")):
+            self.held_back(self.decide(receipt=self.brief(sample=sample)), Use.REJECTED, reason,
+                           (), REJECTED)
 
     def test_a_pinned_approval_runs_out_without_any_inventory(self):
         bench = self.bench()
@@ -705,6 +888,13 @@ class RuleTests(Case):
                 (dict(receipt=replace(self.receipt, briefing=WITHHELD)), "access_unconfirmed"),
                 (dict(receipt=replace(self.receipt, delivery=WITHHELD)), "access_unconfirmed"),
                 (dict(receipt=WITHHELD), "access_unconfirmed"),
+                # A reader that refused the lookup of a capture withdrew access as plainly.
+                (dict(receipt=self.captured(lookup=Status.DENIED, delivered=False)),
+                 "access_withdrawn"),
+                (dict(receipt=self.brief(delivery=replace(
+                    self.receipt.delivery, lookup=Status.DENIED))), "access_withdrawn"),
+                (dict(receipt=replace(self.captured(lookup=Status.DENIED), connection="pipe-9"),
+                      now=150), "access_withdrawn"),
                 (dict(receipt=self.brief(sample=closed), action=None, comparison=None),
                  "access_withdrawn")):
             for saved in (self.saved, replace(self.saved, id="other")):
@@ -768,6 +958,15 @@ class RuleTests(Case):
                 (dict(receipt=self.captured(at=101)), "receipt_unconfirmed", CAPTURE),
                 (dict(receipt=self.captured(at=95)), "receipt_unconfirmed", CAPTURE),
                 (dict(receipt=self.captured(delivered=False)), "receipt_unconfirmed", CAPTURE),
+                # A lookup that found nothing or did not finish confirms no delivery.
+                (dict(receipt=self.captured(lookup=Status.NO_HITS, delivered=False,
+                                            checksum=None, records=())),
+                 "receipt_unconfirmed", CAPTURE),
+                (dict(receipt=self.captured(lookup=Status.TIMEOUT, delivered=False,
+                                            checksum=None, records=())),
+                 "receipt_unconfirmed", CAPTURE),
+                (dict(receipt=self.captured(lookup=None, delivered=False)),
+                 "receipt_unconfirmed", CAPTURE),
                 (dict(receipt=self.captured(version=None)), "receipt_unconfirmed", CAPTURE),
                 (dict(action=replace(self.action, inventory=None)), "revision_unknown",
                  ("revision",))):
@@ -789,12 +988,15 @@ class RuleTests(Case):
             # turn what it showed of them into a gap.
             decision = bench.hand_off(receipt, before, action, reader, now=111)
             self.held_back(decision, Use.REJECTED, reason, (), REJECTED)
-        # What it saw of the note belongs to its second and is not read once it is old.
-        receipt = self.captured(checksum="sha256:" + "a" * 64)
-        self.held_back(self.decide(receipt=receipt), Use.REJECTED, "approval_changed", (),
-                       REJECTED)
-        decision = bench.hand_off(receipt, before, action, reader, now=111)
-        self.held_back(decision, Use.REFRESH, "receipt_expired", CAPTURE, INCOMPLETE)
+        # What it saw of the note and of the lookup belongs to its second and is not read
+        # once it is old.
+        for changes, reason in ((dict(checksum="sha256:" + "a" * 64), "approval_changed"),
+                                (dict(lookup=Status.STALE), "runtime_stale"),
+                                (dict(lookup=Status.DISABLED), "memory_disabled")):
+            receipt = self.captured(**changes)
+            self.held_back(self.decide(receipt=receipt), Use.REJECTED, reason, (), REJECTED)
+            decision = bench.hand_off(receipt, before, action, reader, now=111)
+            self.held_back(decision, Use.REFRESH, "receipt_expired", CAPTURE, INCOMPLETE)
 
     def test_an_approval_that_ran_out_since_the_comparison_is_noticed(self):
         bench = self.bench()

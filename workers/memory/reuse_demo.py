@@ -20,7 +20,7 @@ from integrations.exograph.client.model import ProtocolError, document, status
 from integrations.exograph.preflight import Claim, Query
 from integrations.exograph.preflight.capabilities import Build, Report
 from integrations.exograph.runtime_status import Target, capture
-from integrations.exograph.runtime_status.continuity import Observation, compare_use
+from integrations.exograph.runtime_status.continuity import WITHHELD, Observation, compare_use
 from integrations.exograph.runtime_status.evidence import Approval, Inventory, Revision
 from integrations.exograph.runtime_status.readers import Assignment, Reader
 from integrations.exograph.worker_read.snapshot import Snapshot, note_path
@@ -89,6 +89,7 @@ class Attached:
         path.write_bytes(source.encode())
         self.image = Build(sha256(path.read_bytes()).hexdigest(), "fixture", "generic")
         self.process, self.connection = f"launch-{number}", f"pipe-{number}"
+        self.asked = 0  # Requests sent down the pipe so far.
         self._child = subprocess.Popen(
             [sys.executable, "-I", "-S", str(path)], cwd=home, text=True,
             env={"HOME": str(home), "TMPDIR": str(home)}, stdin=subprocess.PIPE,
@@ -96,6 +97,7 @@ class Attached:
 
     def ask(self, request):
         """Send one request down the pipe and wait for its one answer."""
+        self.asked += 1
         guard = Timer(5, self._child.kill)
         guard.start()
         try:
@@ -210,11 +212,20 @@ class Bench:
                            reader.process, reader.connection, inventory,
                            tuple(map(tuple, answer["served"])))
 
-    def hand_off(self, receipt, before, action, reader, *, now, authorized=True, image=True):
-        """Compare the two samples and ask whether the saved references may be used."""
+    def refuse(self, reader, authorized, *, now):
+        """Access is asked before anything else. Without it the launcher sends the reader
+        nothing, compares nothing and hands none of its private records on."""
+        serving = Serving(authorized, reader.process, reader.connection, reader.image)
+        return consume(self.saved, original=self.original, receipt=WITHHELD,
+                       comparison=WITHHELD, action=WITHHELD, serving=serving, now=now,
+                       max_age=MAX_AGE)
+
+    def hand_off(self, receipt, before, action, reader, *, now, image=True):
+        """With access confirmed, compare the two samples and ask whether the saved
+        references may be used."""
         comparison = compare_use(before, action, receipt=receipt.delivery, now=now,
                                  max_age=MAX_AGE)
-        serving = Serving(authorized, reader.process, reader.connection,
+        serving = Serving(True, reader.process, reader.connection,
                           reader.image if image else None)
         return consume(self.saved, original=self.original, receipt=receipt,
                        comparison=comparison, action=action, serving=serving, now=now,
@@ -259,9 +270,9 @@ def unknown_image(bench):
 
 
 def denied(bench):
-    reader, receipt, before = briefed(bench)
-    return bench.hand_off(receipt, before, bench.sample(reader, 100), reader, now=100,
-                          authorized=False)
+    """Access was withdrawn after the briefing. The reader is not asked again."""
+    reader, _, _ = briefed(bench)
+    return bench.refuse(reader, False, now=100)
 
 
 CASES = (

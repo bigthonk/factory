@@ -8,13 +8,17 @@ keeps no clearance between calls and grants no permission. Five rules decide.
 2. The task gets the saved request only when everything is confirmed. Otherwise it gets the
    original assignment, which never held evidence, with at most one fixed notice.
 3. The briefing is fixed: the delivered bytes, the first capture, and the job, target,
-   command and approvals of the preflight sample. Later inputs are held to them.
+   command and approvals of the preflight sample. It must itself have been a confirmed
+   observation, and later inputs are held to it.
 4. An input counts for the second and the reader it names. An action sample older than
-   `max_age` is not read. What a sample or a capture says about a reader counts only for the
-   reader that answers now. A capture keeps what it shows of that reader's identity, vault
-   and release, since a running process keeps them, and loses the rest with age.
+   `max_age` is not read. What a sample, a capture or a comparison says about a reader
+   counts only for the reader that answers now. A capture keeps what it shows of that
+   reader's identity, vault and release, since a running process keeps them, and loses the
+   rest with age.
 5. Every input that counts is checked on its own. A failure it shows outranks any gap, and
    a missing or unreadable value is never taken for a changed one.
+
+Nothing is remembered between calls, so a result holds for one handoff.
 """
 import hashlib
 import re
@@ -22,6 +26,7 @@ from dataclasses import dataclass, field, fields, replace
 from enum import Enum
 from typing import Optional
 
+from integrations.exograph.preflight import Status
 from integrations.exograph.preflight.capabilities import Build
 from integrations.exograph.runtime_status import Target, report
 from integrations.exograph.runtime_status.continuity import WITHHELD, Observation
@@ -42,6 +47,9 @@ _CAPTURE = ("identity", "scope", "revision")     # A capture, and the samples th
 _CHANGES = ("process", "connection", "selection", "image", "revision", "approvals")
 _CHECKS = ("probe", "image", "capability", "runtime", "data", "served")
 _UNJOINED = ("missing_sample", "unbound_sample", "invalid_sample_time")
+# A fixed well-formed target. With it the existing reader check judges the image and the
+# command of a sample without needing the sample's own target to be named.
+_NEUTRAL = Target("worker", "endpoint", "attempt", "repository", "vault", "identity", "0.0.0")
 
 
 class Use(str, Enum):
@@ -121,7 +129,8 @@ class _Pins:
     """The readable parts of a briefing. None marks a part that is missing or unreadable."""
 
     digest: Optional[str] = None
-    first: object = None              # The first capture.
+    first: object = None              # The first capture, and its second if that is readable.
+    first_at: Optional[int] = None
     sample: Optional[Observation] = None
     checksum: Optional[str] = None    # Of the approved note.
     approvals: Optional[dict] = None  # (revision, approved_at, expires_at) by record.
@@ -168,10 +177,67 @@ def _binding(sample):
                 job=sample.assignment_id, command=sample.assignment.command)
 
 
-def _differs(seen, pinned):
+def _differs(seen, pinned, readable=None):
     """Whether two readable values differ. A value that cannot be read differs from nothing."""
-    readable = all(_name(value) or type(value) is bool for value in (seen, pinned))
-    return readable and seen != pinned
+    readable = readable or _name
+    return readable(seen) and readable(pinned) and seen != pinned
+
+
+def _flag(value):
+    return type(value) is bool
+
+
+def _optional(value):
+    return value is None or _name(value)
+
+
+# How each part of a binding is read. No local executable is a value like any other.
+_READ = dict(enabled=_flag, local_executable=_optional)
+
+
+def _moved(seen, pinned):
+    """Whether one binding names another job, command or target than the other."""
+    return any(_differs(seen[name], pinned[name], _READ.get(name, _name)) for name in seen)
+
+
+def _blank(binding, other):
+    """Whether a binding lacks a readable value where it is not equal to the other one."""
+    return any(not _READ.get(name, _name)(value)
+               for name, value in binding.items() if value != other[name])
+
+
+def _lookup(delivery):
+    lookup = getattr(delivery, "lookup", None)
+    return lookup.value if isinstance(lookup, Status) else None
+
+
+def _wellformed(delivery):
+    """Whether every field of a capture has the shape that `capture` gives it, and a
+    confirmed delivery says what was delivered. Only then is the existing report asked."""
+    get = delivery.__dict__.get if hasattr(delivery, "__dict__") else dict().get
+    version, identity, scope, lookup = (get(name) for name in ("version", "identity", "scope",
+                                                                "lookup"))
+    checksum, records, delivered = get("checksum"), get("records"), get("delivered")
+    return (all(_name(get(name)) for name in ("worker", "endpoint", "attempt"))
+            and _seconds(get("at"))
+            and (version is None or (_release(version) and version[0] != "v"))
+            and (identity is None or _name(identity))
+            and (scope is None or (type(scope) is tuple and len(scope) == 3
+                                   and all(map(_name, scope))))
+            and (lookup is None or isinstance(lookup, Status))
+            and type(delivered) is bool and (checksum is None or _name(checksum))
+            and type(records) is tuple and len(set(records)) == len(records)
+            and all(_seconds(item) and item for item in records)
+            and (not delivered or (lookup is Status.OK and _name(checksum) and bool(records))))
+
+
+def _own(sample):
+    """The support inventory of a sample, if it is for the same target and second."""
+    inventory = sample.inventory
+    if (getattr(inventory, "target", None) != sample.assignment.target
+            or getattr(inventory, "observed_at", None) != sample.reader.observed_at):
+        return None
+    return inventory
 
 
 def _release(value):
@@ -208,10 +274,12 @@ def _access(serving, receipt, comparison, action):
             flags.append(getattr(sample.assignment, "authorized", None))
             if sample.inventory is not None:
                 flags.append(getattr(sample.inventory, "authorized", None))
-    if any(flag is False for flag in flags):
+    captures = [getattr(receipt, "delivery", None), getattr(briefing, "delivery", None)]
+    # A reader that refused a lookup of the receipt withdrew access as plainly.
+    if any(flag is False for flag in flags) or any(_lookup(item) == "denied"
+                                                     for item in captures):
         return "access_withdrawn"
-    held = [action, comparison, receipt, briefing, briefed,
-            getattr(receipt, "delivery", None), getattr(briefing, "delivery", None)]
+    held = [action, comparison, receipt, briefing, briefed] + captures
     if (any(flag is not True for flag in flags) or any(item is WITHHELD for item in held)
             or (type(comparison) is dict and comparison.get("reason") == "access_unconfirmed")):
         return "access_unconfirmed"
@@ -227,13 +295,16 @@ def _pins(found, receipt):
     digest = briefing.digest
     if type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest):
         digest = None
-    first = briefing.delivery if _seconds(getattr(briefing.delivery, "at", None)) else None
+    first = briefing.delivery
+    first_at = getattr(first, "at", None) if _seconds(getattr(first, "at", None)) else None
     sample = briefing.sample if _sampled(briefing.sample) else None
-    checksum, approvals = _manifest(sample.inventory) if sample else (None, None)
-    pins = _Pins(digest, first, sample, checksum, approvals)
+    # Only the inventory of the sample's own target and second pins anything.
+    checksum, approvals = _manifest(_own(sample)) if sample else (None, None)
+    pins = _Pins(digest, first, first_at, sample, checksum, approvals)
     # The preflight sample names what it is bound to and follows the delivery it belongs to.
-    if (None in (digest, first, sample, checksum, approvals) or not _seconds(pins.sampled)
-            or first.at > pins.sampled
+    if (None in (digest, first_at, sample, checksum, approvals) or not _seconds(pins.sampled)
+            or first_at > pins.sampled or not _name(sample.process)
+            or not _name(sample.connection)
             or not all(_name(value) for name, value in _binding(sample).items()
                        if name not in ("enabled", "local_executable"))):
         found.need("receipt_missing", "briefing")
@@ -246,7 +317,7 @@ def _fresh(at, pins, now, max_age):
             and (not _seconds(pins.sampled) or at >= pins.sampled))
 
 
-def _packet(found, saved, original, digest, target, now):
+def _packet(found, saved, original, digest, targets, now):
     """The saved request must be the bytes the recipient confirmed, the original with the
     two fields `prepare` adds, and carry a review that still runs."""
     if digest is not None:
@@ -272,16 +343,16 @@ def _packet(found, saved, original, digest, target, now):
         return
     if now >= scope["expires_at"]:
         found.fail("review_expired")
-    if target is not None and _differs(scope["repository"], target.repository):
+    if any(_differs(scope["repository"], target.repository) for target in targets):
         found.fail("binding_changed")
 
 
-def _labelled(found, saved, target, delivery):
+def _labelled(found, saved, targets, delivery):
     """Whose delivery a capture is. This holds whichever reader answered it, at any age."""
     names = "worker", "endpoint", "attempt"
     if _differs(getattr(delivery, "attempt", None), saved.id) or any(
-            _differs(getattr(delivery, name, None), getattr(target, name, None))
-            for name in names):
+            _differs(getattr(delivery, name, None), getattr(target, name))
+            for name in names for target in targets):
         found.fail("binding_changed")  # A capture for another worker, endpoint or attempt.
 
 
@@ -291,34 +362,67 @@ def _matched(found, pins, delivery):
     checksum, records = getattr(delivery, "checksum", None), getattr(delivery, "records", None)
     if _name(checksum) and pins.checksum is not None and checksum != pins.checksum:
         found.fail("approval_changed")
-    if (type(records) is tuple and records and all(map(_seconds, records))
+    if (type(records) is tuple and records and all(_seconds(item) and item for item in records)
             and pins.approvals is not None and set(records) != set(pins.approvals)):
         found.fail("approval_changed")
 
 
-def _reader(found, target, delivery):
+def _reader(found, targets, delivery):
     """What a capture shows to be wrong about the reader that answered it. A process keeps
-    its identity, vault and release, so neither age nor a missing field makes this a gap."""
+    its identity, vault and release, so neither age nor a missing field makes this a gap.
+    It is held to the target of the briefing and to the one of a fresh sample."""
     identity, scope = getattr(delivery, "identity", None), getattr(delivery, "scope", None)
-    try:
-        expected = target.endpoint, target.vault, note_path(target.repository)
-    except (TypeError, ValueError):
-        expected = ()
-    elsewhere = (type(scope) is tuple and len(scope) == len(expected)
-                 and any(_differs(seen, wanted) for seen, wanted in zip(scope, expected)))
     actual = _release(getattr(delivery, "version", None))
-    wanted = _release(target.expected_release)
-    if (_differs(identity, target.identity) or elsewhere
-            or (actual and wanted and (actual[0] != wanted[0] or actual > wanted))):
-        found.fail("runtime_incompatible")
-    elif actual and wanted and actual < wanted:
-        found.fail("runtime_stale")
-    else:
-        return False
-    return True
+    reasons = []
+    for target in targets:
+        try:
+            expected = target.endpoint, target.vault, note_path(target.repository)
+        except (TypeError, ValueError):
+            expected = ()
+        elsewhere = (type(scope) is tuple and len(scope) == len(expected)
+                     and any(_differs(seen, wanted) for seen, wanted in zip(scope, expected)))
+        wanted = _release(target.expected_release)
+        if (_differs(identity, target.identity) or elsewhere
+                or (actual and wanted and (actual[0] != wanted[0] or actual > wanted))):
+            reasons.append("runtime_incompatible")
+        elif actual and wanted and actual < wanted:
+            reasons.append("runtime_stale")
+    for reason in sorted(set(reasons)):
+        found.fail(reason)
+    return bool(reasons)
 
 
-def _confirmed(found, target, delivery, max_age, reason, *reads):
+def _reading(found, sample, approvals):
+    """What one sample shows to be wrong about the reader it names: the revisions it served,
+    its image and its command. The existing reader check is asked with a neutral target,
+    so that this needs neither a named target nor a capture, inventory or time."""
+    if approvals is not None and _served(sample, approvals) == "stale":
+        found.fail("revision_stale")
+    assignment, reader = sample.assignment, sample.reader
+    if reader.target != assignment.target or assignment.authorized is not True:
+        return  # That observation is not of this assignment.
+    try:
+        row = compare_readers(
+            [replace(assignment, target=_NEUTRAL)],
+            [replace(reader, target=_NEUTRAL, observed_at=0)], [], inventories=[], now=0,
+            max_age=0)["assignments"][0]
+    except (AttributeError, TypeError, ValueError):
+        return
+    if row.get("image") == "stale":
+        found.fail("image_unselected")
+    if "unsupported" in (row.get("probe"), row.get("capability")):
+        found.fail("command_unsupported")
+
+
+def _looked(found, delivery):
+    """A lookup that itself says that memory is off or behind. This needs no other field."""
+    reason = dict(disabled="memory_disabled", stale="runtime_stale").get(_lookup(delivery))
+    if reason:
+        found.fail(reason)
+    return bool(reason)
+
+
+def _confirmed(found, target, delivery, max_age):
     """Only the existing report confirms a capture. It is asked for the second of the capture,
     because the age is judged by the caller."""
     try:
@@ -330,67 +434,97 @@ def _confirmed(found, target, delivery, max_age, reason, *reads):
         found.fail(dict(incompatible="runtime_incompatible", disabled="memory_disabled",
                         stale="runtime_stale")[state])
     elif state != "current":
-        found.need(reason, *reads)
+        found.need("receipt_unconfirmed", *_CAPTURE)
 
 
-def _pinned(found, saved, pins, target, now):
+def _briefed(found, saved, pins, targets, now):
     """What the briefing shows by itself, whatever is captured or sampled later."""
-    if target is not None:
-        if _differs(target.attempt, saved.id):
-            found.fail("binding_changed")
-        if target.enabled is False:
-            found.fail("memory_disabled")
-    first = pins.first
+    first, sample = pins.first, pins.sample
+    if sample is not None and _differs(sample.assignment.target.attempt, saved.id):
+        found.fail("binding_changed")
+    if any(target.enabled is False for target in targets):
+        found.fail("memory_disabled")
+    if sample is not None:
+        _reading(found, sample, pins.approvals)
     if pins.approvals is not None:
         if any(now >= expires for _, _, expires in pins.approvals.values()):
             found.fail("support_stale")
-        if first is not None and any(start > first.at for _, start, _ in pins.approvals.values()):
+        if pins.first_at is not None and any(start > pins.first_at
+                                             for _, start, _ in pins.approvals.values()):
             found.fail("approval_changed")  # Issued after the worker already had the packet.
     if first is None:
         return
-    _labelled(found, saved, target, first)
+    # What the first capture shows to be wrong needs neither its time nor the sample.
+    _labelled(found, saved, targets, first)
     _matched(found, pins, first)
-    if target is not None and not _reader(found, target, first):
-        _confirmed(found, target, first, 0, "receipt_missing", "briefing")
+    _reader(found, targets, first)
+    _looked(found, first)
+    if (sample is None or pins.first_at is None or not _seconds(pins.sampled)
+            or pins.first_at > pins.sampled):
+        return
+    if not _wellformed(first):
+        found.need("receipt_missing", "briefing")
+        return
+    # The briefing was a confirmed observation only if the existing checks pass for the
+    # first capture and the preflight sample, judged for the second of that sample. This
+    # also rejects an inventory or a reader of another target and an unconfirmed delivery.
+    inventory = _own(sample)
+    try:
+        row = compare_readers(
+            [sample.assignment], [sample.reader], [first],
+            inventories=[] if inventory is None else [inventory], now=pins.sampled,
+            max_age=pins.sampled - pins.first_at)["assignments"][0]
+    except (AttributeError, TypeError, ValueError):
+        row = {}
+    row = {name: row.get(name, "unknown") for name in _CHECKS}
+    row["served"] = "unknown" if pins.approvals is None else _served(sample, pins.approvals)
+    _checks(found, row, record=True)
 
 
-def _captured(found, saved, pins, target, receipt, serving, now, max_age):
+def _captured(found, saved, pins, targets, receipt, serving, now, max_age):
     """The latest capture must confirm this packet in its scope on the serving connection.
-    Returns it when it has a time that a sample can be joined to."""
+    Returns it when it is of that connection and has a time a sample can be joined to, and
+    whether it is fresh as well, so that its lookup still counts."""
     if not isinstance(receipt, Receipt):
         found.need("receipt_missing", *_CAPTURE)
-        return None
+        return None, False
     delivery = receipt.delivery
     if delivery is not None:
-        _labelled(found, saved, target, delivery)
+        _labelled(found, saved, targets, delivery)
     if not _name(receipt.process) or not _name(receipt.connection):
         found.need("receipt_unbound", *_CAPTURE)
-        return None
+        return None, False
     if (receipt.process, receipt.connection) != (serving.process, serving.connection):
         # Scope and identity were shown to another connection, even one of the same version.
         # What that capture says about its reader is not about the one that answers now.
         found.need("reader_changed", *_CAPTURE)
-        return None
+        return None, False
     if delivery is None:
         found.need("receipt_missing", *_CAPTURE)
-        return None
-    wrong = target is not None and _reader(found, target, delivery)
+        return None, False
+    wrong = _reader(found, targets, delivery)
     at = getattr(delivery, "at", None)
     if not _seconds(at):
         found.need("receipt_missing", *_CAPTURE)
-        return None
-    if at > now or (pins.first is not None and at < pins.first.at):
+        return None, False
+    if at > now or (pins.first_at is not None and at < pins.first_at):
         found.need("receipt_unconfirmed", *_CAPTURE)
-        return None
+        return None, False
     if now - at > max_age:
         found.need("receipt_expired", *_CAPTURE)  # Its lookup and note are no longer read.
-        return delivery
+        return (delivery if _wellformed(delivery) else None), False
     _matched(found, pins, delivery)
-    if target is None:
+    wrong = _looked(found, delivery) or wrong
+    if not _wellformed(delivery):
+        # A field that cannot be read is a gap. The report is not asked, since it would take
+        # an unreadable identity, scope or release for another one.
+        found.need("receipt_unconfirmed", *_CAPTURE)
+        return None, False
+    if not targets:
         found.need("receipt_unconfirmed", *_CAPTURE)
     elif not wrong:
-        _confirmed(found, target, delivery, max_age, "receipt_unconfirmed", *_CAPTURE)
-    return delivery
+        _confirmed(found, targets[0], delivery, max_age)
+    return delivery, True
 
 
 def _observed(found, saved, pins, sample, now, max_age):
@@ -399,13 +533,18 @@ def _observed(found, saved, pins, sample, now, max_age):
     target = sample.assignment.target
     seen = _binding(sample)
     pinned = _binding(pins.sample) if pins.sample is not None else seen
-    if _differs(target.attempt, saved.id) or any(
-            _differs(seen[name], pinned[name]) for name in seen):
+    if _differs(target.attempt, saved.id) or _moved(seen, pinned):
         found.fail("binding_changed")  # Another job, scope, identity or command.
-    elif seen != pinned:
-        found.need("unbound_sample", *_SAMPLE)  # A name is missing, which is not a change.
+    else:
+        # A name that is missing on one side is not a change. Ask the side that lacks it.
+        if _blank(seen, pinned):
+            found.need("unbound_sample", *_SAMPLE)
+        if _blank(pinned, seen):
+            found.need("receipt_missing", "briefing")
+    # The inventory counts if it is fresh itself and is for this target or the briefed one.
     inventory = sample.inventory
-    if (getattr(inventory, "target", None) != target
+    wanted = [target] + ([pins.sample.assignment.target] if pins.sample is not None else [])
+    if (getattr(inventory, "target", None) not in wanted
             or not _fresh(getattr(inventory, "observed_at", None), pins, now, max_age)):
         return
     checksum, approvals = _manifest(inventory)
@@ -457,13 +596,11 @@ def _served(sample, approvals):
 def _answered(found, pins, delivery, sample, now, max_age):
     """Check the sample of the serving reader on its own, so that what it shows does not
     depend on a comparison that could be joined."""
+    _reading(found, sample, pins.approvals)
     at = sample.reader.observed_at
     if delivery is not None and delivery.at >= at:
         found.need("comparison_unbound", *_SAMPLE)  # It cannot have used this receipt.
-    inventory = sample.inventory
-    if (getattr(inventory, "target", None) != sample.assignment.target
-            or getattr(inventory, "observed_at", None) != at):
-        inventory = None  # As in the comparison, both belong to one second.
+    inventory = _own(sample)  # As in the comparison, both belong to one second.
     try:
         row = compare_readers(
             [sample.assignment], [sample.reader], [] if delivery is None else [delivery],
@@ -475,37 +612,50 @@ def _answered(found, pins, delivery, sample, now, max_age):
     # The capture is judged where its age and its release can be told apart, and missing
     # pins are already a gap in the briefing.
     served = "current" if pins.approvals is None else _served(sample, pins.approvals)
-    _checks(found, dict(row, served=served, runtime="current"), True)
+    _checks(found, dict(row, served=served, runtime="current"))
 
 
-def _checks(found, row, attached):
-    """Sort one sample's checks into passed, failed or missing."""
-    for name, reason in (("served", "revision_stale"), ("data", "support_stale")):
-        if row[name] == "stale":
-            found.fail(reason)
-        elif row[name] != "current":
-            found.need("revision_unknown", "revision")
+def _checks(found, row, *, reader=True, joined=True, record=False):
+    """Sort one sample's checks into passed, failed or missing. `reader` says whether the
+    sample is about the serving reader and `joined` whether the capture it was joined with
+    is a fresh one of that reader. For the sample of the briefing every gap is a gap in
+    that record."""
+    def need(reason, *reads):
+        found.need(*(("receipt_missing", "briefing") if record else (reason,) + reads))
+
+    if row["served"] == "stale" and reader:
+        found.fail("revision_stale")
+    elif row["served"] != "current":
+        need("revision_unknown", "revision")
+    if row["data"] == "stale" and joined:
+        found.fail("support_stale")
+    elif row["data"] != "current":
+        need("revision_unknown", "revision")
     # A comparison cannot say why a receipt is stale, so there it only counts as a gap.
-    if row["runtime"] in ("incompatible", "disabled"):
+    if row["runtime"] in ("incompatible", "disabled") and joined:
         found.fail("runtime_incompatible" if row["runtime"] == "incompatible"
                    else "memory_disabled")
+    elif row["runtime"] == "stale" and record:
+        found.fail("runtime_stale")  # The first capture is judged for its own second.
     elif row["runtime"] != "current":
-        found.need("receipt_unconfirmed", *_CAPTURE)
-    if not attached:
+        need("receipt_unconfirmed", *_CAPTURE)
+    if not reader:
         return
     if row["image"] == "stale":
         found.fail("image_unselected")
     elif row["image"] != "current":
-        found.need("image_unknown", "image")
+        need("image_unknown", "image")
     for name in ("probe", "capability"):
         if row[name] == "unsupported":
             found.fail("command_unsupported")
         elif row[name] != "supported":
-            found.need("image_unknown", "image")
+            need("image_unknown", "image")
 
 
-def _compared(found, judged):
-    """Sort every check of the comparison. Failures are kept apart from gaps."""
+def _compared(found, judged, joined):
+    """Sort every check of the comparison. Failures are kept apart from gaps. `joined` says
+    whether the capture it was computed with is a fresh one of the serving connection. What
+    it derived from any other capture is not about the reader that answers now."""
     if "reason" in judged:
         if judged["reason"] == "binding_changed":
             found.fail("binding_changed")
@@ -525,10 +675,10 @@ def _compared(found, judged):
         found.need("session_unknown", "session")
     if any(value not in ("same", "changed") for value in session[2:]):
         found.need("image_unknown", "image")
-    _checks(found, after, True)
+    _checks(found, after, joined=joined)
     # After a switch the earlier sample describes another reader, so only its data counts.
-    _checks(found, before, not switched)
-    if changes["revision"] == "changed":
+    _checks(found, before, reader=not switched, joined=joined)
+    if changes["revision"] == "changed" and not switched:
         found.fail("revision_changed")
     if any(changes[name] not in ("same", "changed") for name in ("revision", "approvals")):
         found.need("revision_unknown", "revision")
@@ -575,20 +725,19 @@ def consume(saved: Request, *, original: Request, receipt: Optional[Receipt], co
         sample = None
     else:
         attached = _attached(found, sample, serving)
-    # Without the sample of the briefing, a fresh sample still says which target is meant.
-    target = None
-    if pins.sample is not None or sample is not None:
-        target = (pins.sample or sample).assignment.target
+    # The target of the briefing comes first. A fresh sample names one as well, and what a
+    # capture or the review shows to differ from either is a failure.
+    targets = [item.assignment.target for item in (pins.sample, sample) if item is not None]
 
-    _packet(found, saved, original, pins.digest, target, now)
+    _packet(found, saved, original, pins.digest, targets, now)
     if sample is not None:
         _observed(found, saved, pins, sample, now, max_age)
-    _pinned(found, saved, pins, target, now)
-    delivery = _captured(found, saved, pins, target, receipt, serving, now, max_age)
+    _briefed(found, saved, pins, targets, now)
+    delivery, joined = _captured(found, saved, pins, targets, receipt, serving, now, max_age)
     if attached:
         _answered(found, pins, delivery, sample, now, max_age)
         if _judged(comparison):
-            _compared(found, comparison)
+            _compared(found, comparison, joined)
         else:
             found.need("comparison_missing", *_SAMPLE)
 
