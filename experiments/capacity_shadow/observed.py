@@ -82,32 +82,37 @@ class RequestLog:
         _validate_cost(self.seconds, self.time_unit, "seconds", "seconds")
 
 
+def _failures_explicitly_retried(requests):
+    """Every failed request must have a non-empty target cleared by an explicit later retry."""
+    for idx, req in enumerate(requests):
+        if req.ok is False:
+            if not req.target.strip():
+                return False
+            sig = (req.kind, req.target)
+            if not any(
+                later.repeated is True
+                and (later.kind, later.target) == sig
+                and later.ok is True
+                for later in requests[idx + 1:]
+            ):
+                return False
+    return True
+
+
 def _has_verified_evidence(requests):
-    """True when at least one evidence read succeeded and no failure went unretried."""
+    """True when evidence retrieval is confirmed ok and all failures were explicitly retried."""
     if not any(req.kind in EVIDENCE_KINDS and req.ok is True for req in requests):
         return False
     if any(req.ok is None for req in requests):
         return False
-    for idx, req in enumerate(requests):
-        if req.ok is False:
-            sig = (req.kind, req.target)
-            if not any((later.kind, later.target) == sig and later.ok is True
-                       for later in requests[idx + 1:]):
-                return False
-    return True
+    return _failures_explicitly_retried(requests)
 
 
 def _allows_verified_outcome(requests):
-    """Allow confirmed evidence or count-only (ok=None) records; reject confirmed failures."""
+    """Allow confirmed evidence or count-only (ok=None) records; reject unretried failures."""
     if not any(req.kind in EVIDENCE_KINDS and req.ok is not False for req in requests):
         return False
-    for idx, req in enumerate(requests):
-        if req.ok is False:
-            sig = (req.kind, req.target)
-            if not any((later.kind, later.target) == sig and later.ok is True
-                       for later in requests[idx + 1:]):
-                return False
-    return True
+    return _failures_explicitly_retried(requests)
 
 
 @dataclass(frozen=True)
@@ -144,11 +149,31 @@ class ObservedRead:
             raise ValueError("verified answer requires successful evidence retrieval")
 
 
+@dataclass(frozen=True)
+class WithheldObservation:
+    """Payload-free marker for an observation rejected on binding mismatch."""
+
+    question: portfolio.Question
+
+    def __post_init__(self):
+        if not isinstance(self.question, portfolio.Question):
+            raise ValueError("expected a frozen Question")
+
+
 def _parse_json(text):
-    def reject(_token):
+    def reject_constant(_token):
         raise ValueError("non-finite JSON constant")
 
-    return json.loads(text, parse_constant=reject)
+    def reject_duplicates(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate JSON field")
+            obj[key] = value
+        return obj
+
+    return json.loads(text, parse_constant=reject_constant,
+                      object_pairs_hook=reject_duplicates)
 
 
 def _parse_scope(raw):
@@ -186,8 +211,10 @@ def import_observations(records, questions, *, grants=None, now=0):
     """Import retained per-read observations from JSON text or dict records.
 
     When grants are provided, authorization is checked using only the minimal
-    question routing ID before inspecting or validating record contents.
-    Every dict record must supply explicit scope and source pin bindings.
+    question routing ID before inspecting record contents. Minimal binding
+    fields (recipient, scope, sources) are verified against the authorized
+    question before parsing requests or outcomes; mismatched records return a
+    payload-free WithheldObservation marker without disclosing unauthorized data.
     """
     if not natural(now):
         raise ValueError("invalid now minute")
@@ -206,12 +233,25 @@ def import_observations(records, questions, *, grants=None, now=0):
 
     imported = []
     for item in records:
-        if isinstance(item, ObservedRead):
-            key = parse(item.question.separate).identity
-            question = indexed.get(key)
+        if isinstance(item, WithheldObservation):
+            key = _routing_key(item)
+            question = indexed.get(key) if key is not None else None
             if question is None:
                 continue
             if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+                continue
+            imported.append(WithheldObservation(question))
+            continue
+
+        if isinstance(item, ObservedRead):
+            key = _routing_key(item)
+            question = indexed.get(key) if key is not None else None
+            if question is None:
+                continue
+            if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+                continue
+            if item.question != question:
+                imported.append(WithheldObservation(question))
                 continue
             imported.append(item)
             continue
@@ -230,15 +270,23 @@ def import_observations(records, questions, *, grants=None, now=0):
         if grants is not None and not evidence._can_read(question, approvals.get(raw_key), now * 60):
             continue
 
-        if set(item) - RECORD_FIELDS:
-            raise ValueError("unexpected observation fields")
-        for required in ("question", "recipient", "scope", "sources", "outcome", "expires", "requests"):
-            if required not in item:
+        # Validate minimal binding fields before inspecting requests, outcome or extras.
+        for binding_field in ("recipient", "scope", "sources"):
+            if binding_field not in item:
                 raise ValueError("missing observation field")
-
         recipient = _nonempty_str(item["recipient"], "recipient")
         scope = _parse_scope(item["scope"])
         sources = _parse_sources(item["sources"])
+        if (recipient, scope, sources) != (question.recipient, question.scope, question.sources):
+            imported.append(WithheldObservation(question))
+            continue
+
+        if set(item) - RECORD_FIELDS:
+            raise ValueError("unexpected observation fields")
+        for required in ("outcome", "expires", "requests"):
+            if required not in item:
+                raise ValueError("missing observation field")
+
         raw_requests = item["requests"]
         if not isinstance(raw_requests, (list, tuple)):
             raise ValueError("invalid requests sequence")
@@ -264,9 +312,8 @@ def import_observations(records, questions, *, grants=None, now=0):
                 target=req.get("target", ""),
             ))
 
-        bound = replace(question, recipient=recipient, scope=scope, sources=sources)
         imported.append(ObservedRead(
-            question=bound,
+            question=question,
             outcome=item["outcome"],
             expires=item["expires"],
             requests=tuple(parsed_requests),
@@ -327,7 +374,8 @@ def _summarize_requests(obs):
 
     reqs = obs.requests
     by_kind = Counter()
-    seen = set()
+    seen_targeted = set()
+    seen_admin = set()
     failed = repeated = 0
     unknown_status = False
     for req in reqs:
@@ -336,10 +384,19 @@ def _summarize_requests(obs):
             unknown_status = True
         elif not req.ok:
             failed += 1
-        signature = (req.kind, req.target)
-        if req.repeated or signature in seen:
+        # Identify repeated requests via explicit retry flag, matching non-empty
+        # target identity, or repeated administrative check within one lookup.
+        has_target = bool(req.target.strip())
+        if req.repeated:
             repeated += 1
-        seen.add(signature)
+        elif has_target and (req.kind, req.target) in seen_targeted:
+            repeated += 1
+        elif not has_target and req.kind in ADMIN_KINDS and req.kind in seen_admin:
+            repeated += 1
+        if has_target:
+            seen_targeted.add((req.kind, req.target))
+        elif req.kind in ADMIN_KINDS:
+            seen_admin.add(req.kind)
 
     unknown_reasons = []
     incomparable = {"tokens": [], "seconds": []}
@@ -428,10 +485,9 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         pred_present.add(key)
 
     for obs in observed_reads:
-        if not isinstance(obs, ObservedRead):
+        if not isinstance(obs, (ObservedRead, WithheldObservation)):
             raise ValueError("expected ObservedRead")
 
-    # Group observations by minimal routing key only for authorized lookup below.
     obs_buckets = {}
     for obs in observed_reads:
         key = _routing_key(obs)
@@ -443,6 +499,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
     tokens_spent = 0
     tokens_unknown = False
     clock_unknown = False
+    requests_unknown = False
     failed_unknown = False
     minute = 0
     reserve = evidence.PRIORITY + evidence.REVIEW
@@ -461,7 +518,8 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
     for key, question in questions.items():
         if not clock_unknown and priority_slot is not None and minute == priority_slot:
             minute += 1
-        start = 0 if clock_unknown else minute * 60
+        # Never move the established lower bound on simulation time backwards.
+        start = minute * 60
         grant = approvals.get(key)
 
         # Preserve access boundaries before inspecting any observation or prediction.
@@ -481,19 +539,24 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         if len(matched) > 1:
             # Ambiguous duplicate observations stay withheld without disclosing contents.
             continue
-        if len(matched) == 1 and matched[0].question != question:
-            # Mismatched recipient, scope or source pins stay withheld.
-            continue
+        if len(matched) == 1:
+            if isinstance(matched[0], WithheldObservation) or matched[0].question != question:
+                continue
 
         if tokens_unknown or clock_unknown:
-            status[key] = "missing" if not matched else "unknown cost"
             if not matched:
+                status[key] = "missing"
+                requests_unknown = True
+                failed_unknown = True
                 _add_reasons(unknown_reasons, ["missing_observation"])
                 per_question_meta[key] = dict(
-                    requests=0, failed_requests=None, repeated_requests=0,
+                    observed_tokens=None, observed_seconds=None,
+                    requests=None, failed_requests=None, repeated_requests=None,
                     requests_by_kind={}, unknown_reasons=["missing_observation"],
                     incomparable_units={},
                 )
+            else:
+                status[key] = "unknown cost"
             continue
         if minute >= portfolio.END:
             status[key] = "pending"
@@ -505,15 +568,17 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             status[key] = "insufficient headroom"
             continue
 
-        # Omitted retained observation for an admitted lookup propagates unknown cost.
+        # Omitted retained observation for an admitted lookup propagates unknown counts & costs.
         if not matched:
             status[key] = "missing"
             tokens_unknown = True
             clock_unknown = True
+            requests_unknown = True
             failed_unknown = True
             _add_reasons(unknown_reasons, ["missing_observation"])
             per_question_meta[key] = dict(
-                requests=0, failed_requests=None, repeated_requests=0,
+                observed_tokens=None, observed_seconds=None,
+                requests=None, failed_requests=None, repeated_requests=None,
                 requests_by_kind={}, unknown_reasons=["missing_observation"],
                 incomparable_units={},
             )
@@ -529,6 +594,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         if obs.unattempted:
             status[key] = "missing"
             per_question_meta[key] = dict(
+                observed_tokens=0, observed_seconds=0,
                 requests=0, failed_requests=0, repeated_requests=0,
                 requests_by_kind={}, unknown_reasons=[], incomparable_units={},
             )
@@ -545,12 +611,10 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             failed_unknown = True
 
         end = None if obs_seconds is None else start + obs_seconds
-        completed_authorized = (
-            evidence._can_read(question, grant, end) if end is not None
-            else (grant.withdrawn is None and grant.expires > portfolio.END)
-        )
+        # Completion authorization requires a known completion time verified against the grant.
+        completed_authorized = end is not None and evidence._can_read(question, grant, end)
 
-        # Suppress observation-derived string metadata if access is lost before completion.
+        # Suppress observation-derived string metadata unless completion authorization is verified.
         exported_kinds = dict(summary["requests_by_kind"]) if completed_authorized else {}
         exported_incomparable = (
             {k: list(v) for k, v in summary["incomparable_units"].items()}
@@ -562,6 +626,8 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
                 incomparable_units[unit_kind].update(units)
 
         per_question_meta[key] = dict(
+            observed_tokens=obs_tokens,
+            observed_seconds=obs_seconds,
             requests=summary["requests"],
             failed_requests=summary["failed_requests"],
             repeated_requests=summary["repeated_requests"],
@@ -593,15 +659,8 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
                     priority_minute_protected = None
                 else:
                     priority_resolved = True
-            if not completed_authorized:
-                status[key] = "withheld"
-            elif obs.outcome in ("access_refused", "expired", "disputed"):
-                status[key] = obs.outcome
-            elif obs.outcome is None:
-                status[key] = "missing"
-            else:
-                # Unknown completion time cannot verify cutoff, expiry or grant at finish.
-                status[key] = "unknown cost"
+            # Completion authorization cannot be verified without completion time; suppress outcome.
+            status[key] = "withheld"
             continue
 
         if arrival is not None and start <= arrival < end:
@@ -650,9 +709,11 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
 
     total_tokens = None if tokens_unknown else tokens_spent
     total_seconds = None if clock_unknown else sum(a["seconds"] for a in attempts)
-    total_requests = sum(a["requests"] for a in attempts)
-    total_failed = None if failed_unknown else sum(a["failed_requests"] for a in attempts)
-    total_repeated = sum(a["repeated_requests"] for a in attempts)
+    total_requests = None if requests_unknown else sum(a["requests"] for a in attempts)
+    total_failed = None if (requests_unknown or failed_unknown) else sum(
+        a["failed_requests"] for a in attempts
+    )
+    total_repeated = None if requests_unknown else sum(a["repeated_requests"] for a in attempts)
     kind_totals = Counter()
     for a in attempts:
         kind_totals.update(a["requests_by_kind"])
@@ -844,15 +905,19 @@ def _rank_paths(paths, allowance, arrival, *, names=PATHS):
     unranked = []
     for name in names:
         path = paths[name]
-        if path["tokens"] is None or path["seconds"] is None:
+        cap = _priority_capacity(path, allowance, arrival)
+        reasons = list(path.get("unknown_reasons", []))
+        if allowance is None and "unknown_allowance" not in reasons:
+            reasons.append("unknown_allowance")
+        if (path["tokens"] is None or path["seconds"] is None
+                or cap["reserve_shortfall_tokens"] is None):
             unranked.append(dict(
                 path=name,
                 covered_count=len(path["covered"]),
-                unknown_reasons=list(path.get("unknown_reasons", [])),
+                unknown_reasons=reasons,
             ))
             continue
-        cap = _priority_capacity(path, allowance, arrival)
-        shortfall = cap["reserve_shortfall_tokens"] or 0
+        shortfall = cap["reserve_shortfall_tokens"]
         wait = path["priority_wait_seconds"]
         wait_key = (1, 0) if (arrival is not None and wait is None) else (0, wait or 0)
         key = (-len(path["covered"]), shortfall, path["tokens"], path["seconds"], wait_key)
@@ -1007,28 +1072,32 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
         pred_a = pred_read_attempts.get(key)
         obs_a = obs_read_attempts.get(key)
         meta = per_question_meta.get(key)
+        obs_tok = meta["observed_tokens"] if meta is not None else (obs_a["tokens"] if obs_a else None)
+        obs_sec = meta["observed_seconds"] if meta is not None else (obs_a["seconds"] if obs_a else None)
         per_question[key] = dict(
             predicted_status=predicted["paths"]["read"]["questions"][key],
             observed_status=obs_read["questions"][key],
             predicted_tokens=pred_a["tokens"] if pred_a else None,
-            observed_tokens=obs_a["tokens"] if obs_a else None,
+            observed_tokens=obs_tok,
             predicted_seconds=pred_a["seconds"] if pred_a else None,
-            observed_seconds=obs_a["seconds"] if obs_a else None,
-            requests=meta["requests"] if meta else 0,
-            failed_requests=meta["failed_requests"] if meta else 0,
-            repeated_requests=meta["repeated_requests"] if meta else 0,
-            requests_by_kind=dict(meta["requests_by_kind"]) if meta else {},
-            unknown_reasons=list(meta["unknown_reasons"]) if meta else [],
-            incomparable_units={k: list(v) for k, v in meta["incomparable_units"].items()} if meta else {},
+            observed_seconds=obs_sec,
+            requests=meta["requests"] if meta is not None else 0,
+            failed_requests=meta["failed_requests"] if meta is not None else 0,
+            repeated_requests=meta["repeated_requests"] if meta is not None else 0,
+            requests_by_kind=dict(meta["requests_by_kind"]) if meta is not None else {},
+            unknown_reasons=list(meta["unknown_reasons"]) if meta is not None else [],
+            incomparable_units={k: list(v) for k, v in meta["incomparable_units"].items()} if meta is not None else {},
         )
 
-    pred_ranked, _ = _rank_paths(predicted["paths"], allowance, arrival)
+    pred_ranked, pred_unranked = _rank_paths(predicted["paths"], allowance, arrival)
     obs_ranked, obs_unranked = _rank_paths(obs_paths, allowance, arrival)
     pred_rank_map = {row["path"]: row["rank"] for row in pred_ranked}
     obs_rank_map = {row["path"]: row["rank"] for row in obs_ranked}
-    pred_rec = _recommended(pred_ranked, predicted["full_coverage"])
+    pred_rec = None if pred_unranked else _recommended(pred_ranked, predicted["full_coverage"])
 
-    comparable_names = [name for name in PATHS if name in obs_rank_map]
+    comparable_names = [
+        name for name in PATHS if name in pred_rank_map and name in obs_rank_map
+    ]
     sub_pred, _ = _rank_paths(predicted["paths"], allowance, arrival, names=comparable_names)
     sub_obs, _ = _rank_paths(obs_paths, allowance, arrival, names=comparable_names)
     sub_pred_map = {row["path"]: row["rank"] for row in sub_pred}
@@ -1047,13 +1116,13 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
         },
     )
 
-    if obs_unranked:
+    if pred_unranked or obs_unranked:
         ranking_status = "unknown"
         obs_rec = None
         ranking_changed = None
         recommended_changed = None
         rank_shifts = {
-            name: dict(predicted_rank=pred_rank_map[name], observed_rank=None, shift=None)
+            name: dict(predicted_rank=pred_rank_map.get(name), observed_rank=None, shift=None)
             for name in PATHS
         }
     else:
