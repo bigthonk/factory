@@ -453,3 +453,140 @@ attest completeness and normalization. A shared cause or a common repair
 remains a hypothesis. Compare the linked jobs and diffs under existing
 access. This command reads one file and prints JSON. It never contacts
 GitHub, retries or suppresses checks, or decides whether a check is required.
+
+## Which failing heads predate a repair on main?
+
+After the ranking above points to a shared assertion and its repair passes on
+main, the failing PR checks stay red. A PR job tests the head, or a merge
+commit created when its run was requested. Rerunning that run tests the same
+tree again. Place each affected head relative to the repair before deciding
+what to verify next. Run this offline example from the root.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s metrics/check_pressure
+d=metrics/check_pressure/fixtures
+python3 -m metrics.check_pressure.post_repair "$d/post_repair_checks.json" "$d/post_repair.json"
+)
+```
+
+In the **synthetic** [snapshot](fixtures/post_repair_checks.json) and
+[repair evidence](fixtures/post_repair.json), main moves from `a0…` to the
+repair `a1…` and then `a2…`. The main `web` job passes on the repair at
+00:30. Six PRs showed the assertion at line 357.
+
+| PR | Tested checkout | Saved result | State | Next step |
+| --- | --- | --- | --- | --- |
+| 1 | Merge of the old base and the head | Failed at 00:05. A rerun of the same merge failed again at 00:50 | `pre_fix_head` | `update_then_verify` |
+| 2 | Head rebased onto the repair | Failed at 00:45 with the repaired file | `failing_descendant` | `investigate_recurrence` |
+| 3 | Head on later main that edits the test | Failed at 00:55 with a different file | `failing_descendant` | `compare_changed_test` |
+| 4 | Old merge, then a merge with the repaired base | Failed at 00:10. Its own job passed at 00:40 | `cleared` | `none` |
+| 5 | Merge whose base and head ancestry is unsaved | Failed at 00:15 | `unknown_ancestry` | `collect_parents` |
+| 6 | Old head, then a rebased head | The old head failed. The new head passed at 00:48 | `cleared` | `none` |
+
+PR 7 never showed the assertion and is not listed. The ranking above still
+counts five current heads, including PR 4. Here one head is stale, two fail
+with the repair, two cleared on their own results and one cannot be placed.
+The main pass changed no PR state.
+
+### Add it to the existing workflow
+
+1. Find the unresolved check with `pressure` and the shared assertion with
+   `annotations`, as above. Keep that snapshot format unchanged.
+2. When a repair lands, take a new snapshot of the same repository in the
+   same format. Cover the earlier failures and every later result of the
+   producing jobs, including passes, reruns and new runs. A PR appears here
+   only if some job in the snapshot reported the exact assertion.
+3. Write a second private file like the [sample](fixtures/post_repair.json)
+   from records you are already authorized to read.
+   - `repository` must match the snapshot. `repair` holds the repair's
+     `commit` on the default branch and the `path`, `line`, optional `column`
+     and `normalized_failure` exactly as the ranking printed them.
+   - `parents` maps a commit to its **full** ordered parent list, as in the
+     [failure origin](../../integrations/github/failure_origin/README.md)
+     export. Include the repair, each tested head and enough history to
+     connect every fork point to the repair's ancestors. Use `[]` only for a
+     true root commit. Leave unknown commits out. Verified merge checkouts
+     still belong in the snapshot's own `parents`. Both maps must agree.
+   - `main_checks` lists saved main results as `run_id`, `run_attempt`,
+     `job_id`, the actual `tested_revision` and the `checkRun` name,
+     conclusion and completion time. Include every attempt you hold.
+   - Optionally give the Git blob ID of `path` at the repair (`fixed_blob`),
+     at its first parent (`prior_blob`) and at tested checkouts
+     (`tested_blobs`, keyed by tested revision).
+4. Substitute both private paths in the last command. Keep inputs and output
+   outside the checkout. The output repeats commit IDs, job links and the
+   assertion. This local file format changes no shared schema.
+5. Carry out each `next_step` under your own process and approvals. Then
+   take a new snapshot and run the report again. The command reads two files
+   and prints JSON. It never contacts GitHub, reruns a job, updates a branch
+   or decides whether a PR may merge.
+
+### Read the states
+
+For each job name that reported the assertion on any head of a PR, the
+report reads the latest attempt of every run on the **current** head. The
+result with the latest completion time decides. Results with equal or
+unknown times all decide, and the worst one wins in the order below. Each
+observation shows `decides`, its `checkout` and where its `tree` stands.
+
+- `failing_descendant`: the repair is an ancestor of the tested tree and the
+  assertion still failed. `investigate_recurrence` asks for a comparison with
+  the main job. `compare_changed_test` replaces it when the tested file is
+  known to differ from the repaired version (`test` is `changed`, or `prior`
+  when the head restored the old file).
+- `unknown_ancestry`: the checkout is unverified or the walk reached a commit
+  with no saved parents. The gap lists those commits. This is missing data.
+- `pre_fix_head`: every path from the tested tree ends in a known ancestor of
+  the repair or a root. This is a negative result. `update_then_verify` needs
+  a new tested tree. `confirm_repair_on_main` replaces it when no saved main
+  result for that job name establishes a pass. `await_current_checks`
+  replaces both while a run on a tree with the repair is still pending.
+- `no_current_result`: the deciding result is pending, absent, or ended
+  without a pass and without this assertion. `same_file_failures` lists other
+  assertions the ranking saw in the same file, which may be a moved line.
+- `cleared`: the PR's own latest result for that job is `SUCCESS`. Read its
+  `tree`. A pass on a tree that lacks the repair did not test the repair.
+
+A main job counts as passed only when at least one saved result tested a tree
+containing the repair and every such result succeeded. It only selects the
+step for a stale head. It never moves a PR to `cleared`, and no step
+proposes rerunning an unchanged checkout.
+
+Read `coverage` and `gaps` before any count. Gaps repeat those of the ranking
+and add missing parents, unknown file identity, absent or failed main
+results and heads with no deciding result. An empty `prs` list is a negative
+result only when `coverage.complete` is true. `unmapped_prs` showed the
+assertion but have no current head in the snapshot. Reports with gaps exit
+0. Malformed files, duplicate keys, conflicting parent lists and a repair
+recorded as its own ancestor exit 2.
+
+### Compare with the public example and know the limits
+
+The scenario follows bigthonk/exograph#1449. Its public record shows a repair
+to one shared status test, a passing push run 52213769192 on main for the
+repair's merge commit, and other PRs still failing at line 357. Those facts
+map to `repair.commit`, one `main_checks` row and PR 1 above. This
+repository holds no export from that example. Its public description does
+not give each PR's tested checkout or parents, so **0** of its PR heads were
+classified here. Of the six synthetic replays, only the stale head mirrors a
+publicly described case. Recurrence, changed test, corrected merge, missing
+parent and rebase are extensions that no live record has confirmed.
+
+- Ancestry follows commit IDs. A cherry-picked or squashed copy of the fix
+  reads as lacking the repair, and a later revert still reads as containing
+  it. File identity covers one path, so other files of a repair go unseen.
+- Matching is exact. A moved line or reworded assertion leaves the group,
+  and a PR whose failures all fall outside the snapshot is never listed.
+- Completion time stands in for request order. A slow older run that
+  finishes last is read as the latest. Job names are compared without their
+  workflow, so split a snapshot where two workflows share a name.
+- Main results carry no assertions. A later unrelated main failure of the
+  same job withholds the main pass until you scope the saved rows.
+- The exporter attests completeness, checkout evidence and full parent
+  lists. A truncated parent list can turn missing data into a false
+  negative. The report cannot see base branches, required checks or
+  approvals, and `cleared` describes one job, never the whole PR.

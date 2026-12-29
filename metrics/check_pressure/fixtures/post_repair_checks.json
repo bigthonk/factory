@@ -1,0 +1,32 @@
+{
+  "repository": "sample/widget",
+  "complete": true,
+  "heads": [
+    {"repository": "sample/widget", "pr": 1, "head_sha": "1111111111111111111111111111111111111111"},
+    {"repository": "sample/widget", "pr": 2, "head_sha": "2222222222222222222222222222222222222222"},
+    {"repository": "sample/widget", "pr": 3, "head_sha": "3333333333333333333333333333333333333333"},
+    {"repository": "sample/widget", "pr": 4, "head_sha": "4444444444444444444444444444444444444444"},
+    {"repository": "sample/widget", "pr": 5, "head_sha": "5555555555555555555555555555555555555555"},
+    {"repository": "sample/widget", "pr": 6, "head_sha": "6666666666666666666666666666666666666666"},
+    {"repository": "sample/widget", "pr": 7, "head_sha": "7777777777777777777777777777777777777777"}
+  ],
+  "parents": {
+    "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "1111111111111111111111111111111111111111"],
+    "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "4444444444444444444444444444444444444444"],
+    "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f": ["a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", "4444444444444444444444444444444444444444"],
+    "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e": ["c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5", "5555555555555555555555555555555555555555"],
+    "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "6060606060606060606060606060606060606060"]
+  },
+  "checks": [
+    {"pr": 1, "run_id": 101, "run_attempt": 1, "job_id": 11, "head_sha": "1111111111111111111111111111111111111111", "base_sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "tested_revision": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:05:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 1, "run_id": 101, "run_attempt": 2, "job_id": 12, "head_sha": "1111111111111111111111111111111111111111", "base_sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "tested_revision": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:50:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 2, "run_id": 201, "run_attempt": 1, "job_id": 21, "head_sha": "2222222222222222222222222222222222222222", "base_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "tested_revision": "2222222222222222222222222222222222222222", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:45:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 3, "run_id": 301, "run_attempt": 1, "job_id": 31, "head_sha": "3333333333333333333333333333333333333333", "base_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", "tested_revision": "3333333333333333333333333333333333333333", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:55:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 4, "run_id": 401, "run_attempt": 1, "job_id": 41, "head_sha": "4444444444444444444444444444444444444444", "base_sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "tested_revision": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:10:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 4, "run_id": 402, "run_attempt": 1, "job_id": 42, "head_sha": "4444444444444444444444444444444444444444", "base_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", "tested_revision": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f", "checkRun": {"name": "web", "conclusion": "SUCCESS", "completedAt": "2025-03-01T00:40:00Z"}},
+    {"pr": 5, "run_id": 501, "run_attempt": 1, "job_id": 51, "head_sha": "5555555555555555555555555555555555555555", "base_sha": "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5", "tested_revision": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:15:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 6, "run_id": 601, "run_attempt": 1, "job_id": 61, "head_sha": "6060606060606060606060606060606060606060", "base_sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "tested_revision": "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e", "checkRun": {"name": "web", "conclusion": "FAILURE", "completedAt": "2025-03-01T00:12:00Z", "annotations": {"totalCount": 1, "nodes": [{"annotationLevel": "FAILURE", "path": "tests/status/search_check.test.ts", "location": {"start": {"line": 357, "column": 5}}, "normalized_failure": "expect(region).toBeEmptyDOMElement()"}]}}},
+    {"pr": 6, "run_id": 602, "run_attempt": 1, "job_id": 62, "head_sha": "6666666666666666666666666666666666666666", "base_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", "tested_revision": "6666666666666666666666666666666666666666", "checkRun": {"name": "web", "conclusion": "SUCCESS", "completedAt": "2025-03-01T00:48:00Z"}},
+    {"pr": 7, "run_id": 701, "run_attempt": 1, "job_id": 71, "head_sha": "7777777777777777777777777777777777777777", "base_sha": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "tested_revision": "7777777777777777777777777777777777777777", "checkRun": {"name": "web", "conclusion": "SUCCESS", "completedAt": "2025-03-01T00:08:00Z"}}
+  ]
+}
