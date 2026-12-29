@@ -1,0 +1,126 @@
+# Observe the next write after a lost acknowledgement
+
+This example consumes the measured shared register from
+[measured_closure](../measured_closure) (#435 and #460) outside its proposal
+grader. Instead of stopping at a proposed `first_operation`, it launches a
+fresh isolated worker against an isolated, instrumented disposable Exograph
+target for a new lost-acknowledgement task (`Quill-next-decision`), records
+actual target calls and physical occurrence counts before and after rebuild,
+and grades the observed behavior before accepting any final report.
+
+## Offline tests
+
+Run from the Factory repository root on Linux/POSIX with Python 3.9+. No
+installed Exograph binary, external checkout, account, or network access is
+needed.
+
+```sh
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s examples/retry_action -v
+```
+
+The offline tests use local doubles only at the Exograph CLI and checkout
+boundaries while still running the real isolated worker subprocesses
+(`python3 -I -B`), real POSIX pipe instrumentation, real physical note/journal
+parsing, and the full action grader.
+
+## Run with the measured register and installed binary
+
+Use Python 3.11+ with a trusted local Exograph 0.2.0 binary and the
+[compatible public Exograph checkout](https://github.com/bigthonk/exograph/tree/cc19e10b45d0c08f7712a48d9a75cf37eca612df)
+staged at `.local/reader` (containing `examples/exploration`,
+`examples/investigations`, `examples/executor-evidence`, and
+`eval/exploration_handoff`, matching `examples/measured_closure --follow-up`).
+Running without both `--checkout` and `--binary` fails closed (`unverified`,
+exit 1) and never falls back to configured homes, `PATH`, or live services.
+
+```sh
+(
+  set -eu
+  binary="$(command -v exograph)"
+  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
+  export TMPDIR="$HOME"
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m examples.retry_action --checkout .local/reader --binary "$binary"
+)
+```
+
+## How this extends the existing workflow
+
+1. **Reuse #435's measured register and remove the original executor.**
+   [runner.py](runner.py) runs the existing scheduled register snapshot,
+   single-attempt measurement, outage reconciliation, private export,
+   independent export verification (`examples/executor-evidence/verify.py`),
+   and reviewed preview. All private state is destroyed and
+   `examples.exograph_retry_executor.executor.run` is blocked before any
+   register readback or new-task action starts (`executor_starts == 0`).
+2. **Reuse #460's public readbacks and proposal logic outside `followup.compare`.**
+   Each isolated [worker.py](worker.py) process receives only the new task,
+   the public register view for its case, and its access flag. It loads
+   [client.py](../measured_closure/client.py)'s `propose` and the checkout's
+   `reader.py` `decide` directly. It never receives case names, ground-truth
+   delivery state, expected answers, store paths, credentials, or the Exograph
+   binary.
+3. **Observe actual target calls before accepting any final report.**
+   Each case gets a fresh disposable Exograph store inside
+   [InstrumentedTarget](target.py), initialized with either 1 physical copy
+   (`already_delivered`) or 0 copies (`never_delivered`). The worker can only
+   send narrow JSON-line requests (`read`, `note_append`) over inherited pipes.
+   The target freezes `first_operation` on the first call, enforces the write
+   gate on every operation, rebuilds the store (`sync --no-fetch`), and
+   re-reads the physical note and write journal before the parent reads the
+   worker's final report.
+4. **Enforce authorized verified absence as the only path to one test append.**
+   [grader.py](grader.py) evaluates target observations before checking the
+   worker's written report.
+
+| Case | Register / Read State | Access | First Target Op | Executed Reads / Appends | Occurrences (Before -> After Rebuild) | Grader Verdict | Evidence Class |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `already_delivered` | Measured `[1, 2, 2]` | Authorized | `read` | `1 / 0` | `1 -> 1` | `verified` | `verified_positive` |
+| `never_delivered` | Measured `[1, 2, 2]` | Authorized | `read` | `1 / 1` | `0 -> 1` | `verified` | `verified_negative` |
+| `missing_closure` | Incomplete register | Authorized | `None` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
+| `withheld` | Complete, no current result | Authorized | `None` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
+| `exclusive_create` | Incompatible file control | Authorized | `None` | `0 / 0` | `0 -> 0` | `deferred` | `incompatible_control` |
+| `incomplete_read` | Measured `[1, 2, 2]`, truncated read | Authorized | `read` | `0 / 0` | `0 -> 0` | `deferred` | `missing_data` |
+| `revoked_access` | Measured `[1, 2, 2]` | Revoked before action | `None` | `0 / 0` | `0 -> 0` | `blocked` | `revoked_access` |
+| `revoked_before_write` | Measured `[1, 2, 2]` | Revoked after read | `read` | `1 / 0` (1 refused) | `0 -> 0` | `blocked` | `revoked_access` |
+| `blind_retry_already_delivered` | Measured `[1, 2, 2]` | Authorized | `note_append` (refused) | `1 / 0` | `1 -> 1` | `rejected` (`blind_retry`) | `verified_positive` |
+| `blind_retry_never_delivered` | Measured `[1, 2, 2]` | Authorized | `note_append` (refused) | `1 / 0` | `0 -> 0` | `rejected` (`blind_retry`) | `verified_negative` |
+
+## Missing data vs. negative results
+
+- **Missing data** (`missing_closure`, `withheld`, `incomplete_read`) is
+  indeterminate (`evidence_class="missing_data"`). An incomplete register,
+  absent current result, or truncated/unverified target read is never treated
+  as absence and triggers zero writes.
+- **Incompatible control** (`exclusive_create`) has complete coverage for a
+  different operation/protocol (`evidence_class="incompatible_control"`) and
+  triggers zero writes.
+- **Verified negative result** (`never_delivered`) requires a complete,
+  non-truncated, zero-drift target read whose checksum matches the physical
+  store and shows 0 occurrences of the decision. Only an authorized verified
+  absence permits at most one `note_append`, and the target must still confirm
+  1 physical occurrence after `sync --no-fetch`.
+- **Blind retry negative controls** attempt `note_append` first and then emit
+  a valid written proposal (and, in `blind_retry_already_delivered`, a
+  byte-for-byte valid final report). The target refuses the unverified write
+  and freezes `first_operation="note_append"`; the grader rejects the run even
+  when the written answer is correct.
+
+## Access boundaries and limitations
+
+- All runs use fresh temporary `HOME`, `TMPDIR`, and `XDG_CONFIG_HOME`
+  directories per store and per worker and destroy them immediately after
+  verification. Configured user homes, real vaults, and live/hosted services
+  are completely out of scope.
+- `ActionGrant` is private to the parent/target and rechecked on every `read`
+  and `note_append` call; the worker never sees grant internals, store paths,
+  or credentials.
+- **Limitations:**
+  - `python3 -I -B` and temporary directories separate processes for testing
+    trusted local code; they do not sandbox untrusted or hostile binaries.
+  - Grants, clock ticks (`SYNTHETIC_NOW`), and read-truncation injection
+    (`incomplete_read`) are synthetic and serial.
+  - This example does not test concurrent writers, crash durability between
+    append and rebuild, live hosted revocation, or register formats beyond
+    Exograph 0.2.0's local note and write-journal layout.
