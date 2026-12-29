@@ -243,10 +243,11 @@ Four readiness states stay strictly separate:
   outstanding findings awaiting an explicit disposition. An empty finding
   list never grants automatic clearance.
 - `blocked`: verified negative result or mismatch — stale revision, stale
-  snapshot or checks, rejected or repair disposition, unresolved findings
-  awaiting disposition, disputed rating, unacknowledged nit, failed receipt,
-  refused authority/ownership, failed/flaky/pending required check,
-  composition failure or conflict, unmergeable branch or unmet dependency.
+  snapshot or checks, export identity or metadata conflict, rejected or repair
+  disposition, unresolved findings awaiting disposition, disputed rating,
+  unacknowledged nit, failed receipt, refused authority/ownership,
+  failed/flaky/pending required check, composition failure or conflict,
+  unmergeable branch or unmet dependency.
 - `unavailable_evidence`: missing or incomplete data that cannot establish a
   pass or a negative result — missing reconciliation, missing landing checks,
   missing/absent receipt or proof field, missing policy metadata, missing
@@ -269,11 +270,13 @@ declarations reject the entire input. Keep inputs and reports inside the
 original access boundary.
 
 **Limitations:** This read-only join trusts the supplied `#461` outputs,
-landing snapshot, check results and access labels. It validates internal
-consistency of each reconciliation record and runs `review.landing_order`
-validation, but cannot authenticate upstream producers, detect omitted cases,
-verify check execution or run git, tests, approvals or merges. Refresh and
-rerun whenever a tip, policy, disposition or check changes.
+landing snapshot, check results and access labels. It checks structural
+invariants of each reconciliation record (such as disposition requirements,
+event-ID ordering, alias ownership and partial-field vocabulary) and runs
+`review.landing_order` validation, but cannot authenticate upstream producers,
+replay raw event histories, detect omitted cases, verify check execution or
+run git, tests, approvals or merges. Refresh and rerun whenever a tip, policy,
+disposition or check changes.
 
 ## Isolation and limits
 

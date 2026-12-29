@@ -297,7 +297,17 @@ class ClosureReadinessTests(unittest.TestCase):
         swapped_alias = deepcopy(cleared_with_findings)
         swapped_alias["findings"]["empty"]["source"]["reported_as"] = "empty"
         swapped_alias["findings"]["width"]["source"]["reported_as"] = "zero"
-        for bad_prov in (dup_prov, empty_reports, swapped_alias):
+        cyclic_order = deepcopy(cleared_with_findings)
+        cyclic_order["findings"]["width"]["reports"] = [
+            {"event": "r5", "reported_as": "width"},
+            {"event": "r1", "reported_as": "width"},
+        ]
+        after_fifth = deepcopy(cleared_with_findings)
+        after_fifth["findings"]["width"]["reports"] = [
+            {"event": "r5", "reported_as": "width"},
+            {"event": "r6", "reported_as": "width"},
+        ]
+        for bad_prov in (dup_prov, empty_reports, swapped_alias, cyclic_order, after_fifth):
             bad_bundle = self.bundle([{"branch": "bad-prov", "reconciliation": bad_prov}],
                                      [self.head_row("bad-prov", "h3")])
             with self.assertRaises(ValueError):
@@ -519,6 +529,66 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(row_omb["unmet_condition"]["evidence"]["missing_pins"], ["base"])
         self.assertEqual(row_omb["required_checks"]["failed"], ["lint"])
 
+        # Stale check revision with missing results must still report required_checks.status == "stale".
+        stale_no_results = deepcopy(fixture)
+        stale_no_results["landing"]["heads"][1]["checks"]["revision"] = "h2-old"
+        del stale_no_results["landing"]["heads"][1]["checks"]["results"]
+        row_snr = {r["branch"]: r for r in summarize(stale_no_results)["cases"]}["grid-complete"]
+        self.assertEqual(row_snr["readiness"], "blocked")
+        self.assertEqual(row_snr["unmet_condition"]["condition"], "stale_checks")
+        self.assertFalse(row_snr["tested_revision"]["checks_match_head"])
+        self.assertEqual(row_snr["required_checks"]["status"], "stale")
+        self.assertIsNone(row_snr["required_checks"]["results"])
+        self.assertEqual(row_snr["required_checks"]["missing"], ["integration", "lint"])
+
+        # Incomplete snapshot with conflicting repo must report scope_mismatch, never composition_failed.
+        inc_scope = deepcopy(fixture)
+        inc_scope["landing"]["snapshot"]["repo"] = "other"
+        del inc_scope["landing"]["snapshot"]["generation"]
+        inc_scope["landing"]["reports"][0].update(status="failed", exit=1)
+        inc_scope_report = summarize(inc_scope)
+        self.assertEqual(inc_scope_report["landing_status"], "scope_mismatch")
+        row_is = {r["branch"]: r for r in inc_scope_report["cases"]}["grid-complete"]
+        self.assertEqual(row_is["readiness"], "blocked")
+        self.assertEqual(row_is["unmet_condition"]["condition"], "landing_scope_mismatch")
+        self.assertEqual(row_is["unmet_condition"]["evidence"]["snapshot_repo"], "other")
+        self.assertEqual(row_is["unmet_condition"]["evidence"]["current_repo"], "demo")
+
+        # Export metadata conflicts (reviewer identity vs verdict_complete vs head revision).
+        bad_reviewer_meta = deepcopy(self.base_meta)
+        bad_reviewer_meta["reviewers"][0]["reviewer"] = "other-reviewer"
+        rev_conflict = self.make_reconciliation("grid-id-conf", "h1", meta=bad_reviewer_meta)
+        self.assertEqual((rev_conflict["status"], rev_conflict["reason"]),
+                         ("stale", "reviewers[0].reviewer (conflict)"))
+        bad_verdict_meta = deepcopy(self.base_meta)
+        bad_verdict_meta["reviewers"][0]["verdict_complete"] = False
+        verdict_conflict = self.make_reconciliation("grid-meta-conf", "h2", meta=bad_verdict_meta)
+        self.assertEqual((verdict_conflict["status"], verdict_conflict["reason"]),
+                         ("stale", "reviewers[0].verdict_complete (conflict)"))
+        bad_head_meta = deepcopy(self.base_meta)
+        bad_head_meta["head"] = "h3-other"
+        head_conflict = self.make_reconciliation("grid-head-conf", "h3", meta=bad_head_meta)
+        self.assertEqual((head_conflict["status"], head_conflict["reason"]),
+                         ("stale", "head (conflict)"))
+        conf_rows = {r["branch"]: r for r in summarize(self.bundle(
+            [
+                {"branch": "c1", "reconciliation": rev_conflict},
+                {"branch": "c2", "reconciliation": verdict_conflict},
+                {"branch": "c3", "reconciliation": head_conflict},
+            ],
+            [self.head_row("c1", "h1"), self.head_row("c2", "h2"), self.head_row("c3", "h3")],
+        ))["cases"]}
+        self.assertEqual((conf_rows["c1"]["readiness"], conf_rows["c1"]["unmet_condition"]["category"],
+                          conf_rows["c1"]["unmet_condition"]["condition"]),
+                         ("blocked", "authority", "identity_conflict"))
+        self.assertEqual(conf_rows["c1"]["unmet_condition"]["reason"], "reviewers[0].reviewer (conflict)")
+        self.assertEqual((conf_rows["c2"]["readiness"], conf_rows["c2"]["unmet_condition"]["category"],
+                          conf_rows["c2"]["unmet_condition"]["condition"]),
+                         ("blocked", "missing_validation", "metadata_conflict"))
+        self.assertEqual((conf_rows["c3"]["readiness"], conf_rows["c3"]["unmet_condition"]["category"],
+                          conf_rows["c3"]["unmet_condition"]["condition"]),
+                         ("blocked", "stale_revision", "stale_reconciliation"))
+
         scope_bad = self.bundle(
             [{"branch": "b", "reconciliation": self.make_reconciliation("grid-scope", "h1")}],
             [self.head_row("b", "h1")],
@@ -623,7 +693,8 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(rows["b5"]["unmet_condition"]["evidence"]["missing_fields"],
                          {"empty": "evidence.observed"})
 
-        # Simultaneous source and missing evidence, missing accounting, or mismatched partial reason fail.
+        # Simultaneous source and missing evidence, missing accounting, mismatched partial reason,
+        # ineligible candidate, null fifth review, or invented missing field fail validation.
         contradictory = deepcopy(partial_rec)
         contradictory["findings"]["empty"]["source"] = dict(
             event="decision", reported_as="zero", decision="dismiss",
@@ -633,23 +704,30 @@ class ClosureReadinessTests(unittest.TestCase):
         del mismatched_reason["findings"]["width"]["source"]
         unaccounted = deepcopy(partial_rec)
         del unaccounted["findings"]["width"]["source"]
-        for bad_rec in (contradictory, mismatched_reason, unaccounted):
+        ineligible_partial = deepcopy(partial_rec)
+        ineligible_partial["candidate_status"] = "refused"
+        invented_missing = deepcopy(partial_rec)
+        invented_missing["findings"]["empty"]["missing"] = "invented_field"
+        invented_missing["reason"] = "empty.invented_field"
+        null_review_partial = deepcopy(partial_rec)
+        null_review_partial["review"] = None
+        for bad_rec in (contradictory, mismatched_reason, unaccounted,
+                        ineligible_partial, invented_missing, null_review_partial):
             bad_partial = self.bundle([{"branch": "b5", "reconciliation": bad_rec}],
                                       [self.head_row("b5", "h5")])
             with self.assertRaises(ValueError):
                 summarize(bad_partial)
             self.invoke(bad_partial, code=2)
 
-        # Unacknowledged advisory nit with empty findings preserves prior dissent.
+        # Unacknowledged advisory nit from real producer output preserves prior dissent.
         unack_hist = deepcopy(self.base_history)
         unack_hist[1].update(verdict="clean", findings=[])
         del unack_hist[2]["claimed"]
         del unack_hist[-1]["findings"][0]["same_as"]
         del unack_hist[-1]["findings"][0]["acknowledged"]
         unack_rec = self.make_reconciliation("grid-unack", "h9", history=unack_hist, follow_up=[])
-        unack_rec["findings"] = {}
-        unack_rec["outstanding_ids"] = []
-        unack_rec["reason"] = "spacing: unacknowledged_nit"
+        self.assertEqual((unack_rec["status"], unack_rec["reason"], unack_rec["outstanding_ids"]),
+                         ("missing", "zero: unacknowledged_nit", ["zero"]))
         row_unack = summarize(self.bundle(
             [{"branch": "b9", "reconciliation": unack_rec}],
             [self.head_row("b9", "h9")],
@@ -658,7 +736,22 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(row_unack["unmet_condition"]["category"], "unresolved_objection")
         self.assertEqual(row_unack["unmet_condition"]["condition"], "unacknowledged_nit")
         self.assertTrue(row_unack["prior_dissent"]["has_prior_dissent"])
-        self.assertEqual(row_unack["prior_dissent"]["unacknowledged"], ["spacing"])
+        self.assertEqual(row_unack["prior_dissent"]["unacknowledged"], ["zero"])
+
+        # Consumer-only check: unacknowledged nit reason with empty findings still records prior dissent.
+        unack_empty = dict(
+            issue="grid-unack-empty", case="start", head="h10", review="r5",
+            candidate_status="unchecked", disposition=None, findings={},
+            outstanding_ids=[], status="missing", reason="spacing: unacknowledged_nit",
+        )
+        row_unack_empty = summarize(self.bundle(
+            [{"branch": "b10", "reconciliation": unack_empty}],
+            [self.head_row("b10", "h10")],
+        ))["cases"][0]
+        self.assertEqual(row_unack_empty["readiness"], "blocked")
+        self.assertEqual(row_unack_empty["unmet_condition"]["category"], "unresolved_objection")
+        self.assertTrue(row_unack_empty["prior_dissent"]["has_prior_dissent"])
+        self.assertEqual(row_unack_empty["prior_dissent"]["unacknowledged"], ["spacing"])
 
         self.assertEqual(rows["b6"]["readiness"], "blocked")
         self.assertEqual(rows["b6"]["unmet_condition"]["condition"], "composition_failed")

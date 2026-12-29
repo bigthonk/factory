@@ -1,6 +1,7 @@
 """Summarize why held cases remain open by joining #461 results with landing checks."""
 
 import argparse
+from collections import defaultdict
 from copy import deepcopy
 import json
 import math
@@ -23,6 +24,15 @@ RECONCILE_STATUSES = ("cleared", "rejected", "repair", "missing", "stale", "refu
 CANDIDATE_STATUSES = ("eligible", "refused", "missing", "unchecked")
 FINDING_STATUSES = ("pending", "dismiss", "fixed", "uphold")
 DECISION_ACTIONS = ("dismiss", "fixed", "uphold")
+PARTIAL_MISSING_FIELDS = frozenset({
+    "decision",
+    "reason",
+    "evidence",
+    "evidence.command",
+    "evidence.observed",
+    "retest_of",
+    "passed",
+})
 ACCESS_KEYS = {"authorized", "authenticated", "access_boundary"}
 
 AUTHORITY_REFUSALS = frozenset({
@@ -135,7 +145,7 @@ def validate_finding(key, row, status, disposition):
                 "invalid source identifiers")
         require(source["decision"] in DECISION_ACTIONS, "invalid source decision")
     if "missing" in row:
-        require(nonempty_text(row["missing"]), "invalid missing field name")
+        require(row["missing"] in PARTIAL_MISSING_FIELDS, "invalid missing field name")
     require(not ("source" in row and "missing" in row),
             "finding cannot have both source and missing evidence")
 
@@ -223,6 +233,30 @@ def validate_reconciliation(record):
         require(not (source_events & report_events),
                 "finding source cannot overlap finding report event")
 
+    # Report sequences across all findings must be consistent with one ordered history.
+    order_edges = defaultdict(set)
+    indegree = {}
+    for row in findings.values():
+        events_seq = [rep["event"] for rep in row["reports"]]
+        for ev in events_seq:
+            indegree.setdefault(ev, 0)
+        if review_id is not None and review_id in events_seq[:-1]:
+            raise ValueError("finding report cannot follow fifth review")
+        for left, right in zip(events_seq, events_seq[1:]):
+            if right not in order_edges[left]:
+                order_edges[left].add(right)
+                indegree[right] = indegree.get(right, 0) + 1
+    queue = [ev for ev, deg in indegree.items() if deg == 0]
+    visited = 0
+    while queue:
+        node = queue.pop()
+        visited += 1
+        for nxt in order_edges[node]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                queue.append(nxt)
+    require(visited == len(indegree), "contradictory finding report event ordering")
+
     if status == "cleared":
         # An empty finding list never grants clearance without an explicit disposition.
         require(disposition is not None, "cleared status requires an explicit disposition")
@@ -249,6 +283,10 @@ def validate_reconciliation(record):
         require(set(outstanding) == set(findings),
                 "held reconciliation outstanding IDs must match pending findings")
         if status == "partial":
+            require(record["candidate_status"] == "eligible",
+                    "partial reconciliation requires eligible candidate")
+            require(record["review"] is not None,
+                    "partial reconciliation requires fifth review")
             require(all(("source" in row) != ("missing" in row) for row in findings.values()),
                     "partial reconciliation must record either source or missing for every finding")
             missing_reasons = {
@@ -269,6 +307,13 @@ def classify_reconciliation(record):
     if status == "repair":
         return "blocked", "disposition", "unresolved_objection", "repair_required"
     if status == "stale":
+        if reason.endswith(" (conflict)"):
+            field = reason[:-len(" (conflict)")]
+            if field == "head" or field.endswith(".revision"):
+                return "blocked", "reconciliation", "stale_revision", "stale_reconciliation"
+            if field.endswith(".author") or field.endswith(".reviewer"):
+                return "blocked", "reconciliation", "authority", "identity_conflict"
+            return "blocked", "reconciliation", "missing_validation", "metadata_conflict"
         return "blocked", "reconciliation", "stale_revision", "stale_reconciliation"
     if status == "partial":
         return "unavailable_evidence", "disposition", "missing_validation", "incomplete_disposition"
@@ -349,10 +394,26 @@ def summarize_checks(head_row, current_head, current_base):
     if not isinstance(checks, dict):
         return dict(status="missing", required=list(required), passed=[], failed=[], flaky=[],
                     pending=[], missing=list(required), unknown=[], results=None)
+    checks_base = checks.get("base") if planner.label(checks.get("base")) else None
+    checks_rev = checks.get("revision") if planner.label(checks.get("revision")) else None
+    stale = (
+        (checks_rev is not None and current_head is not None and checks_rev != current_head)
+        or (checks_base is not None and current_base is not None and checks_base != current_base)
+    )
+    missing_pin = checks_base is None or checks_rev is None
     results = checks.get("results")
     if not isinstance(results, dict):
-        return dict(status="missing", required=list(required), passed=[], failed=[], flaky=[],
-                    pending=[], missing=list(required), unknown=[], results=None)
+        return dict(
+            status="stale" if stale else "missing",
+            required=list(required),
+            passed=[],
+            failed=[],
+            flaky=[],
+            pending=[],
+            missing=list(required),
+            unknown=[],
+            results=None,
+        )
     passed, failed, flaky, pending, missing, unknown = [], [], [], [], [], []
     observed = {}
     for name in required:
@@ -371,13 +432,6 @@ def summarize_checks(head_row, current_head, current_base):
         else:
             unknown.append(name)
 
-    checks_base = checks.get("base") if planner.label(checks.get("base")) else None
-    checks_rev = checks.get("revision") if planner.label(checks.get("revision")) else None
-    stale = (
-        (checks_rev is not None and current_head is not None and checks_rev != current_head)
-        or (checks_base is not None and current_base is not None and checks_base != current_base)
-    )
-    missing_pin = checks_base is None or checks_rev is None
     if stale:
         status = "stale"
     elif failed or flaky or pending:
@@ -661,7 +715,30 @@ def evaluate_landing_branch(branch, head_row, held_row, landing, current_head, c
     return "ready_for_independent_consideration", None
 
 
-def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch):
+def snapshot_scope_mismatch(snapshot_pin, current_pin):
+    """Detect known repo or base conflicts even when either pin is incomplete."""
+    if not isinstance(snapshot_pin, dict) or not isinstance(current_pin, dict):
+        return False
+    for key in ("repo", "base"):
+        left, right = snapshot_pin.get(key), current_pin.get(key)
+        if planner.label(left) and planner.label(right) and left != right:
+            return True
+    return False
+
+
+def snapshot_scope_verified(snapshot_pin, current_pin):
+    """Confirm both pins declare matching repo and base before reusing snapshot evidence."""
+    if not isinstance(snapshot_pin, dict) or not isinstance(current_pin, dict):
+        return False
+    for key in ("repo", "base"):
+        left, right = snapshot_pin.get(key), current_pin.get(key)
+        if not (planner.label(left) and planner.label(right) and left == right):
+            return False
+    return True
+
+
+def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch, *,
+                  scope_mismatch=False, scope_verified=False):
     branch = entry["branch"]
     record = entry.get("reconciliation")
     issue = record["issue"] if record else entry.get("issue")
@@ -671,7 +748,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
     snapshot_pin = landing.get("snapshot") if isinstance(landing, dict) else None
     current_valid = (
         landing_plan is not None
-        and landing_plan["status"] != "scope_mismatch"
+        and not scope_mismatch
         and planner.complete_pin(current_pin)
     )
     current_tips = current_pin["revisions"] if current_valid else {}
@@ -779,7 +856,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
                 differing_revisions=differing_revisions,
             ),
         )
-    elif landing_plan["status"] == "scope_mismatch":
+    elif scope_mismatch or landing_plan["status"] == "scope_mismatch":
         readiness = "blocked"
         unmet = dict(
             stage="landing",
@@ -794,7 +871,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
             ),
         )
     elif landing_plan["status"] != "ok":
-        if (held_row and held_row.get("state") == "blocked"
+        if (scope_verified and held_row and held_row.get("state") == "blocked"
                 and held_row.get("reason") in ("composition_failed", "composition_conflict")
                 and "report" in held_row and "trial" in held_row):
             reason = held_row["reason"]
@@ -807,7 +884,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
                 reason=reason,
                 evidence=dict(report=held_row["report"], trial=held_row["trial"]),
             )
-        elif current_valid and current_head is not None and head_row is not None:
+        elif scope_verified and current_valid and current_head is not None and head_row is not None:
             head_readiness, head_unmet = evaluate_landing_branch(
                 branch, head_row, held_row, landing, current_head, current_base
             )
@@ -909,27 +986,36 @@ def summarize(data, *, landing=None):
     landing_plan = None
     heads_by_branch = {}
     held_by_branch = {}
+    scope_mismatch = False
+    scope_verified = False
     if landing_data is not None:
         require(isinstance(landing_data, dict), "expected landing object")
         landing_plan = planner.plan(landing_data)
+        snapshot_pin = landing_data.get("snapshot")
+        current_pin = landing_data.get("current")
+        scope_mismatch = (
+            landing_plan["status"] == "scope_mismatch"
+            or snapshot_scope_mismatch(snapshot_pin, current_pin)
+        )
+        scope_verified = not scope_mismatch and snapshot_scope_verified(snapshot_pin, current_pin)
         raw_heads = landing_data.get("heads")
         if raw_heads is not None:
             require(isinstance(raw_heads, list), "expected landing heads list")
             branches = [h.get("branch") for h in raw_heads if isinstance(h, dict)]
             require(len(raw_heads) == len(branches) and planner.names(branches),
                     "invalid landing head entries")
-            if landing_plan["status"] != "scope_mismatch":
+            if scope_verified:
                 heads_by_branch = {row["branch"]: row for row in raw_heads}
         if landing_plan["status"] == "ok":
             held_by_branch = {row["branch"]: row for row in landing_plan["held"]}
-        elif (landing_plan["status"] != "scope_mismatch"
-              and planner.complete_pin(landing_data.get("current"))
+        elif (scope_verified
+              and planner.complete_pin(current_pin)
               and landing_data.get("reports") is not None):
             raw_reports = landing_data["reports"]
             require(isinstance(raw_reports, list), "expected composition reports list")
             _, comp_failures = planner.composition(
                 raw_reports,
-                landing_data["current"],
+                current_pin,
                 dict(heads=0, trials=0, stale=0, inconclusive=0),
             )
             held_by_branch = {
@@ -939,16 +1025,23 @@ def summarize(data, *, landing=None):
             }
 
     rows = [
-        evaluate_case(entry, landing_data, landing_plan, heads_by_branch, held_by_branch)
+        evaluate_case(entry, landing_data, landing_plan, heads_by_branch, held_by_branch,
+                      scope_mismatch=scope_mismatch, scope_verified=scope_verified)
         for entry in cases
     ]
     groups = {name: [] for name in READINESS_STATES}
     for row in rows:
         groups[row["readiness"]].append(row["branch"])
     counts = {name: len(groups[name]) for name in READINESS_STATES}
+    if landing_plan is None:
+        landing_status = "missing"
+    elif scope_mismatch:
+        landing_status = "scope_mismatch"
+    else:
+        landing_status = landing_plan["status"]
     return dict(
         mode="read_only_summary",
-        landing_status="missing" if landing_plan is None else landing_plan["status"],
+        landing_status=landing_status,
         base=landing_plan.get("base") if landing_plan and landing_plan["status"] == "ok" else None,
         counts=counts,
         groups=groups,
