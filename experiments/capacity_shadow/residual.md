@@ -71,7 +71,9 @@ three tokens even though the other two readers already have answers.
    quota. The example trial needs five tokens of headroom for compatibility
    with the allocation (two settled plus a three-token hold). With none
    left the plan is `incompatible`. Quota is checked per step, so even a
-   plan that fits the allocation can stall before its retry.
+   plan that fits the allocation can stall before its retry. To compare
+   these declared costs against retained per-read observations, use the
+   [observed-cost replay](observed.md).
 
 ## Assumptions and limits
 

@@ -1,0 +1,135 @@
+# Do observed read costs preserve predicted reuse savings?
+
+In [#466](residual.md), three declared reads cost two tokens and 30
+worker-seconds and beat the immediate shared trial (three tokens, 120
+worker-seconds, 45 s priority wait). When retained per-read observations
+include status, permission, provenance, failed or repeated requests, a
+copy requiring extra reads spends all 11 exploration tokens and encroaches
+on priority's protected minute. The recommended option flips to the
+immediate shared trial.
+
+Run this offline synthetic comparison from the repository root with Python
+3.9 or newer. Only temporary directories and disposable ledgers are used.
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest discover -s examples/replay
+python3 -m unittest discover -s experiments/capacity_shadow
+python3 -m unittest discover -s scheduling/exploration/portfolio_replay
+python3 -m experiments.capacity_shadow.observed
+)
+```
+
+## Results at six minutes
+
+All five scenarios keep the same frozen three-question portfolio (`edit`,
+`review`, `audit`), independent grants, six-minute cutoff (360 s),
+14-token allowance and priority arrival at second 75. The declared #466
+plan predicts **2 / 30 / 0 / 3** for `read`, `read_then_shared` and
+`read_then_separate`, recommending evidence reuse over `shared`
+(**3 / 120 / 45 / 3**) and `separate` (**8 / 300 / 45 / 2**, `audit`
+unresolved).
+
+Cells below show **tokens / worker-seconds / priority wait (s) / covered
+out of 3** for the observed paths, followed by total read requests
+(**total / failed / repeated**), priority capacity protected (**tokens /
+minute seconds**) on `read_then_shared`, and the observed recommendation.
+
+| Scenario | Read only | Read then shared | Read then separate | Read requests (total / fail / repeat) | Priority protected (tok / min-s) | Observed recommendation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Verified direct receipt | 2 / 30 / 0 / 3 | 2 / 30 / 0 / 3 | 2 / 30 / 0 / 3 | 6 / 0 / 0 | 1 / 60 | `read`, `read_then_shared`, `read_then_separate` |
+| Copy requiring extra reads | 11 / 165 / 70 / 3 | 11 / 165 / 70 / 3 | 11 / 165 / 70 / 3 | 13 / 1 / 3 | 1 / 35 | `shared` (changed) |
+| Access refusal | 4 / 60 / 0 / 2 | 7 / 180 / 0 / 3 | 7 / 180 / 0 / 3 | 7 / 2 / 1 | 1 / 60 | `shared` (changed) |
+| Expired result | 3 / 70 / 10 / 0 | 6 / 190 / 10 / 3 | 6 / 190 / 10 / 1 | 8 / 0 / 0 | 1 / 60 | `shared` (changed) |
+| Incomparable / missing units | unknown / unknown / unknown / 0 | unknown / unknown / unknown / 0 | unknown / unknown / unknown / 0 | 2 / 0 / 0 | unknown / unknown | unknown |
+
+In **Copy requiring extra reads**, `review` executes six requests (one
+failed copy read, one retried copy read, permission, provenance and a
+repeated status check) taking five tokens and 85 seconds across `[60, 145)`,
+delaying priority by 70 seconds and cutting priority's protected minute 2
+from 60 s to 35 s. `audit` spends another five tokens across five requests,
+consuming all 11 exploration tokens (`exploration_tokens_after_reads = 0`).
+In **Access refusal**, `audit` spends three tokens on a status check and
+two failed permission checks (`access_refused`), forcing a two-minute
+follow-up trial that fills the remaining six-minute window. In **Expired
+result**, extra provenance checks push `edit` and `review` past their
+deadlines and `audit` returns already expired, leaving `read` at 0/3 and
+`read_then_separate` at 1/3 (`review`, `audit` unresolved). In
+**Incomparable / missing units**, observations reported in `calls` without
+`seconds` stay explicitly `null`, keeping costs, priority protection and
+rankings unknown rather than inventing zero cost or a fake conversion.
+
+## Use from the existing workflow
+
+1. Start from the [residual workflow](residual.md) to freeze the ordered
+   `Question` tuple, independent `Grant` records and declared `Read`
+   inputs. Keep all inputs and outputs inside the trusted dispatcher.
+2. Collect retained per-read observations from an isolated exercise (such
+   as a disposable loopback reader run). Supply one record per question
+   with its separate request ID, recipient, outcome (`supported`,
+   `refuted`, `disputed`, `access_refused`, `expired`, or `null` for
+   missing data), exclusive deadline in seconds or `null`, and ordered
+   `requests` entries (`kind`, `ok`, `tokens`, `seconds`, optional
+   `token_unit`, `time_unit`, `repeated` and `target`).
+3. Import JSON or dict payloads with
+   `import_observations(payload, questions)` from
+   [experiments.capacity_shadow.observed](observed.py). To adapt a
+   count-only phase from `examples.guarded_reader --profile`, use
+   `from_guarded_profile(...)`, which tags calls with `token_unit="calls"`
+   and `seconds=None` so incomparable units stay unknown.
+4. Call `compare(questions, grants, predicted_reads, observed_reads,
+   arrival=75, allowance=14)`. The returned `predicted` key preserves the
+   exact #466 `residual.compare(...)` output without modifying the
+   scheduler or immediate trial baselines.
+5. Inspect `comparison.per_path`, `comparison.per_question`,
+   `comparison.ranking` and `comparison.unresolved`:
+   - `per_path[name]` gives predicted and observed costs, request counts
+     (total, failed, repeated, by kind), deltas (`null` when unknown),
+     unresolved IDs and `priority_capacity` (`priority_tokens_protected`,
+     `review_tokens_protected`, `reserve_shortfall_tokens`,
+     `priority_minute_protected_seconds`, `remaining_window_seconds` and
+     `overran_window`).
+   - `ranking` orders comparable paths by coverage (descending), reserve
+     shortfall, tokens, worker-seconds and priority wait (ascending),
+     records `rank_shifts` and flags `recommended_changed`. Any path with
+     unknown or incomparable cost moves to `unranked_observed`, setting
+     `ranking.status = "unknown"` and `observed_recommended = null`.
+
+## Access boundaries and missing vs negative results
+
+- Dispatcher grant checks (`_can_read`) run before reading any imported
+  observation. Missing grants, `share=False`, expired or withdrawn grants,
+  mismatched recipient/source pins and duplicate observation records all
+  produce `withheld` with zero requests credited and zero private strings
+  exported.
+- Only `supported` and `refuted` close a question, and only when at least
+  one request succeeded, duration is known, completion finishes within
+  the six-minute cutoff and before expiry, and access still holds at
+  completion.
+- `refuted` is a verified **negative result** and closes the question.
+  `missing` (omitted observation, `outcome=null`, or no expiry),
+  `access_refused`, `expired`, `disputed`, `window_exhausted` and
+  `unknown cost` are all **unresolved** and never treated as negative
+  results. Conflicting cleared views of one shared measurement become
+  `disputed`.
+
+## Assumptions and limits
+
+- Admission uses the declared #466 cost against the 11-token exploration
+  ceiling and reserves (two review tokens protected first, then one
+  priority token above review, matching the quota planner). Settled
+  charges come from the observed requests without refund on withdrawal,
+  refusal, expiry or window overrun.
+- An observed read spanning more than 60 seconds occupies multiple
+  scheduling minutes and can encroach on priority's scheduled minute
+  (`arrival // 60 + 1`). If an observed read has unknown tokens or
+  unknown duration, subsequent reads and follow-up trials stop as
+  `unknown cost` rather than guessing remaining capacity.
+- No scheduler, quota planner or shared schema changes are made.
+  `realized_savings` is always `null`: this offline comparison measures
+  simulated admission and capacity opportunity on synthetic fixtures only.
+  It cannot authenticate upstream receipts, measure real billing or
+  predict live host contention.
