@@ -218,6 +218,28 @@ class BriefingTests(Isolated):
                     self.assertEqual(refreshed, recorded.expected(
                         recorded.APPROVAL + recorded.RULE + recorded.WITHDRAWAL + recorded.OTHER))
 
+    def test_stale_call_survives_a_worker_that_will_not_exit(self):
+        reported = briefing.reported
+
+        def slow(child, proof, count):
+            wait, calls = child.wait, []
+
+            def once(timeout=None):
+                calls.append(timeout)
+                if len(calls) == 1:
+                    raise subprocess.TimeoutExpired("worker", timeout)
+                return wait(timeout=timeout)
+
+            with patch.object(child, "wait", side_effect=once):
+                return reported(child, proof, count)
+
+        with patch.object(briefing, "reported", side_effect=slow):
+            row = briefing.exercise(briefing.THRESHOLD, "withdrawn", "reuse")
+        seen = row["decisions"]["1"]
+        self.assertEqual((seen["report"], seen["report_matches"]), (None, None))
+        self.assertEqual((seen["first"], seen["first_revision"], seen["enqueued"],
+                          seen["action"]), ("start", "original", 1, "stale"))
+
     def test_too_small_a_limit_stops_before_any_launch(self):
         with patch.object(subprocess, "Popen", side_effect=AssertionError) as launch:
             for limit in (0, 448):
@@ -292,8 +314,40 @@ class ReplyTests(unittest.TestCase):
         self.assertIsNone(briefing.reported(self.child(good), "reply", 3))
         for line in (b"", b"{", b"[]\n", b'{"receipt": "reply"}\n', b" " * 8193,
                      b'{"receipt": "reply", "report": "stop"}\n',
+                     # One absent or unreadable entry is not a wrong answer.
+                     b'{"receipt": "reply", "report": [null, "start"]}\n',
+                     b'{"receipt": "reply", "report": ["stop", 1]}\n',
+                     b'{"receipt": "reply", "report": ["stop", ["start"]]}\n',
                      b'{"receipt": "reply", "receipt": "reply", "report": ["stop", "start"]}\n'):
             self.assertIsNone(briefing.reported(self.child(line), "reply", 2))
+        slow = self.child(good)
+        slow.wait.side_effect = [subprocess.TimeoutExpired("worker", 5), -9]
+        self.assertIsNone(briefing.reported(slow, "reply", 2))
+        slow.kill.assert_called_once_with()
+
+    def test_target_facts_need_a_complete_reply(self):
+        call = dict(call="stop", decision=1, assignment="task", revision="new", proof="reply")
+        good = dict(first=[call, None], enqueued=[0, 0], proofs=["reply"])
+
+        def facts(reply, status=0):
+            raw = reply if type(reply) is bytes else json.dumps(reply).encode()
+            process = Mock(stdout=io.BytesIO(raw))
+            process.wait.return_value = status
+            return briefing.observed(process, 2)
+
+        self.assertEqual(facts(good), good)
+        self.assertIsNone(facts(good, status=1))
+        for reply in (b"", b"{", [], dict(good, extra=1), dict(good, first=[call]),
+                      dict(good, enqueued=[0]), dict(good, enqueued=[0, None]),
+                      dict(good, enqueued=[0, True]), dict(good, enqueued=[0, -1]),
+                      dict(good, proofs=[1]), dict(good, proofs="reply"),
+                      dict(good, first=[dict(call, extra=1), None]),
+                      dict(good, first=["stop", None]), b" " * 8193):
+            self.assertIsNone(facts(reply))
+        slow = Mock(stdout=io.BytesIO(json.dumps(good).encode()))
+        slow.wait.side_effect = [subprocess.TimeoutExpired("target", 5), -9]
+        self.assertIsNone(briefing.observed(slow, 2))
+        slow.kill.assert_called_once_with()
 
 
 class GradeTests(unittest.TestCase):

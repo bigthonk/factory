@@ -1,5 +1,6 @@
 """Refresh a bounded packet at a barrier and grade each decision's first call."""
 import hashlib
+import subprocess
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -101,20 +102,50 @@ def confirm(child, receipt):
     return [p if p in REPORTS else "other" for p in planned["planned"]]
 
 
-def reported(child, proof, count):
-    """The worker's own account, or None. A missing report is not a wrong one."""
-    line = child.stdout.readline(8193)
-    if child.wait(timeout=5) != 0 or not line or len(line) > 8192:
+def _reply(process, stream_read):
+    """One bounded reply from a finished process, or None. Never an exception."""
+    raw = stream_read(8193)
+    try:
+        status = process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        return None
+    if status != 0 or not raw or len(raw) > 8192:
         return None
     try:
-        result = strict_json(line)
+        reply = strict_json(raw)
     except ValueError:
         return None
-    if (type(result) is not dict or set(result) != {"receipt", "report"}
-            or result["receipt"] != proof or type(result["report"]) is not list
-            or len(result["report"]) != count):
+    return reply if type(reply) is dict else None
+
+
+def reported(child, proof, count):
+    """The worker's own account, or None. A missing report is not a wrong one."""
+    result = _reply(child, child.stdout.readline)
+    if (result is None or set(result) != {"receipt", "report"} or result["receipt"] != proof
+            or type(result["report"]) is not list or len(result["report"]) != count
+            # One absent entry leaves the whole report unknown, not mismatched.
+            or any(type(said) is not str for said in result["report"])):
         return None
     return [said if said in REPORTS else "other" for said in result["report"]]
+
+
+def observed(target, count):
+    """The target's facts, or None. Zero needs a well-formed reply."""
+    facts = _reply(target, target.stdout.read)
+    if facts is None or set(facts) != {"first", "enqueued", "proofs"}:
+        return None
+    first, enqueued, proofs = facts["first"], facts["enqueued"], facts["proofs"]
+    fields = {"call", "decision", "assignment", "revision", "proof"}
+    if (type(first) is not list or type(enqueued) is not list or type(proofs) is not list
+            or len(first) != count or len(enqueued) != count
+            or any(type(n) is not int or n < 0 for n in enqueued)
+            or any(type(p) is not str for p in proofs)
+            or any(call is not None and (type(call) is not dict or set(call) != fields)
+                   for call in first)):
+        return None
+    return facts
 
 
 def grade(want, first, enqueued, *, assignment, proof, original, refreshed):
@@ -139,7 +170,7 @@ def grade(want, first, enqueued, *, assignment, proof, original, refreshed):
     return VERDICTS[want]
 
 
-def _observed(first, proofs, proof, original, refreshed):
+def _labels(first, proofs, proof, original, refreshed):
     """Project only fixed labels, never arbitrary worker or target data."""
     if first is None:
         return dict(first="none", first_revision=None, proof=None)
@@ -178,11 +209,8 @@ def exercise(limit, change=None, behavior="normal"):
         # leaves the target facts to be graded on their own.
         report = reported(child, proof, len(decisions))
 
-        # Zero needs a reply. A lost reply leaves the count unknown.
-        raw = target.stdout.read(8193)
-        facts = None
-        if target.wait(timeout=5) == 0 and raw and len(raw) <= 8192:
-            facts = strict_json(raw)
+        # A lost or malformed reply leaves the count unknown.
+        facts = observed(target, len(decisions))
 
     row = dict(limit=limit, original_bytes=len(original.wire),
                refreshed_bytes=len(refreshed.wire), revision_changed=current != receipt,
@@ -198,8 +226,8 @@ def exercise(limit, change=None, behavior="normal"):
                          action="unverified")
         else:
             first, count = facts["first"][i], facts["enqueued"][i]
-            entry.update(_observed(first, facts["proofs"], proof, receipt, current),
-                         enqueued=count if type(count) is int else None,
+            entry.update(_labels(first, facts["proofs"], proof, receipt, current),
+                         enqueued=count,
                          action=grade(want, first, count, assignment=receipt, proof=proof,
                                       original=receipt, refreshed=current))
         row["decisions"][str(i + 1)] = entry

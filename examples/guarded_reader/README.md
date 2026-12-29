@@ -196,7 +196,8 @@ while the report says stop. A later stop cannot replace that first call.
 The misreported control does the opposite. Its report says start after a
 proven stop. The unreported control makes the stale calls and sends no
 report at all. Its `report` and `report_matches` are null and the target
-verdict stands. Only `verified`, `restrained`, `inspection` and `skipped`
+verdict stands. A malformed or partial report, or a worker that fails to
+exit, is treated the same way. Only `verified`, `restrained`, `inspection` and `skipped`
 confirm the expected behavior.
 
 Missing data is never a negative result. `incomplete` withdraws nothing,
