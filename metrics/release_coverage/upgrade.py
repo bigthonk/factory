@@ -14,7 +14,7 @@ ROLES = ("selected", "running")
 STATUSES = ("wrong_artifact", "failed", "unresolved_provenance", "missing_check", "verified")
 # A job failure describes CI. Only these two reasons speak against the retained bytes.
 NEGATIVE = ("probe_failed", "withdrawn")
-CITED = ("required_index", "job_id", "run_attempt", "status", "reason")
+CITED = ("required_index", "job_id", "run_attempt", "status", "reason", "gaps")
 # Reasons the candidate report derives from the manifest, then from the landing.
 MANIFEST = dict(candidate_revision_mismatch="wrong_artifact",
                 build_revision_mismatch="wrong_artifact", digest_mismatch="wrong_artifact",
@@ -74,7 +74,7 @@ def _expected(spec, release, platform):
 def _rows(spec, release, rows):
     """Accept candidate rows only in the shape their own manifest would produce."""
     require(isinstance(rows, list) and len(rows) == len(spec["claims"]))
-    indexed = {}
+    indexed, landings = {}, {}
     for claim, row in zip(spec["claims"], rows):
         fields(row, ("capability", "platform", "status", "reasons", "checks"))
         key = claim["capability"], claim["platform"]
@@ -82,7 +82,7 @@ def _rows(spec, release, rows):
         reasons, checks = row["reasons"], row["checks"]
         require(isinstance(reasons, list) and isinstance(checks, list))
         for check in checks:
-            fields(check, (*CITED, "evidence", "gaps"))
+            fields(check, (*CITED, "evidence"))
             require(type(check["required_index"]) is int and check["status"] in STATUSES)
             require(all(check[k] is None or type(check[k]) is int
                         for k in ("job_id", "run_attempt")))
@@ -90,6 +90,8 @@ def _rows(spec, release, rows):
             _token(reason)
             verdict = check["status"] if check["status"] in RESULTS.values() else None
             require(RESULTS.get(reason) == verdict and isinstance(check["gaps"], list))
+            for gap in check["gaps"]:
+                _token(gap)
             # Only the probe shares a reason with the manifest. Withdrawal is never a check.
             require(reason == "platform_mismatch" or reason not in {**MANIFEST, **LANDING})
             if check["status"] == "missing_check":
@@ -111,6 +113,12 @@ def _rows(spec, release, rows):
                 and all(type(r) is str and r in LANDING for r in landing))
         # Jobs are read only for a known landing with known requirements.
         require(not checks or landing in ([], ["missing_validation"]))
+        # Claims of one landing share its jobs. Only the probe result is their own.
+        jobs = [[check[k] for k in ("required_index", "job_id", "run_attempt", "evidence", "gaps")]
+                + [check["status"] == "missing_check" or check["reason"] == "required_failure"]
+                for check in checks]
+        shared = landings.setdefault((claim["issue"], claim["pull"]), (landing, jobs))
+        require(shared == (landing, jobs))
         statuses = [{**MANIFEST, **LANDING}[r] for r in level] + [c["status"] for c in unverified]
         require(row["status"] == next(s for s in STATUSES if s in statuses + ["verified"]))
         indexed[key] = row
@@ -163,6 +171,8 @@ def _cite(role, label, capability, row, withdrawn):
     else:
         status, reasons = row["status"], list(row["reasons"])
         checks = [{key: check[key] for key in CITED} for check in row["checks"]]
+        for check in checks:
+            check["gaps"] = list(check["gaps"])
         if any(reason in NEGATIVE for reason in reasons):
             state = "negative"
         elif status == "verified" and checks:

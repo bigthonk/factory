@@ -465,7 +465,8 @@ would leave negative or unknown. That workflow also has its own row.
 
 `deciding` cites the evidence behind the status. Each citation gives the
 role, manifest label, capability, state, candidate status and reasons, and
-the required index, job, attempt and result of every check. `selected` and
+the required index, job, attempt, result and inventory gaps of every
+check. `selected` and
 `running` give each role's label and combined state. A
 `needs_different_build` row whose `running` state is verified is still
 served by the attached image until it reconnects. `missing_checks`
@@ -487,16 +488,17 @@ Use authorized public synthetic evidence only and recheck access before
 use. Keep one project, repository and client context per call. Mismatched
 scope, duplicate receipts or labels, a digest under two labels and a
 receipt for an unrequested platform stop the report with `ValueError`. So
-do rows the candidate report could not have produced for their manifest.
-The manifest reasons (revision, measurement, asset and withdrawal) must
-match in both directions and never come from a check. The summary must
-list each open check and follow from the reasons. Only `probe_passed`
-verifies a check, and a probe result needs a job without gaps. Output
-holds the caller's labels, job numbers, this report's tokens and
-candidate reasons of short lowercase words. Digests, revisions, tags and
-the repository are never copied from the inputs. The report cannot tell
-whether a label or a workflow, capability or platform name discloses one,
-so approve those before use.
+do rows that break these rules of the candidate summary. The manifest
+reasons (revision, measurement, asset and withdrawal) must match the
+paired manifest in both directions and never come from a check. The
+summary must list each open check and follow from the reasons. Only
+`probe_passed` verifies a check, and a probe result needs an identified
+job without gaps. Claims of one issue and pull must share one landing
+reason and one job list. Output holds the caller's labels, job numbers,
+this report's tokens and candidate reasons and gaps of short lowercase
+words. Digests, revisions, tags and the repository are never copied from
+the inputs. The report cannot tell whether a label or a workflow,
+capability or platform name discloses one, so approve those before use.
 
 The report reads retained results in memory. It never launches, installs,
 reconnects or restarts anything and it prescribes no procedure for doing

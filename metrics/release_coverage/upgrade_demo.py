@@ -51,8 +51,8 @@ def candidates(inputs):
 
 
 def request(*platforms):
-    return dict(SCOPE, workflows=[dict(name=name, platforms=list(platforms), requires=needs)
-                                  for name, needs in WORKFLOWS])
+    return dict(SCOPE, workflows=[dict(name=name, platforms=list(platforms),
+                                       requires=list(needs)) for name, needs in WORKFLOWS])
 
 
 def receipts(platform, selected, running, built_for=None):

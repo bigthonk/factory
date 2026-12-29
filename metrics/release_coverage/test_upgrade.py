@@ -57,7 +57,8 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(cite(deciding), ("selected", "release", "batch-recovery", "negative",
                                           ["probe_failed"]))
         self.assertEqual(deciding["checks"], [dict(required_index=0, job_id=15, run_attempt=2,
-                                                   status="failed", reason="probe_failed")])
+                                                   status="failed", reason="probe_failed",
+                                                   gaps=[])])
         self.assertEqual(restore["missing_checks"], [])
         option, = restore["alternatives"]
         self.assertEqual((option["build"], option["regresses"]), ("rebuild", []))
@@ -255,6 +256,15 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual((row["status"], row["alternatives"]), ("insufficient_evidence", []))
             self.assertEqual(row["deciding"][0]["status"], "failed")
             self.assertEqual(row["deciding"][0]["state"], "unknown")
+        # An unexplained newer cancellation beside the failure stays visible.
+        workflows[0]["cancellations"].append(dict(
+            workflows[0]["cancellations"][-1], run_attempt=3, cancelled_at="2026-01-03T00:04:00Z"))
+        unexplained = build(self.inputs, "release", BUILDS["release"])
+        plain = self.one("release", "release", [failed])[0]["missing_checks"][0]["checks"]
+        gapped = self.one("release", "release", [unexplained])[0]["missing_checks"][0]["checks"]
+        self.assertEqual([(c["reason"], c["gaps"]) for c in plain], [("required_failure", [])])
+        self.assertEqual([(c["reason"], c["gaps"]) for c in gapped],
+                         [("required_failure", ["cancellation_without_inventory_attempt"])])
         # A claim with no required job passed nothing on these bytes.
         for row in self.rebuild["rows"]:
             row["checks"] = []
@@ -384,6 +394,15 @@ class UpgradeTests(unittest.TestCase):
                           for i in restore["missing_checks"] if i["role"] == "selected"],
                          [(("selected", "release", name, ["attempt_missing"]),
                            [(16, "attempt_missing")]) for name in ("lookup", "batch-recovery")])
+        # Claims of one landing share its jobs, so a one-job row cannot join two-job rows.
+        mixed = dict(twice, rows=self.release["rows"][:1] + twice["rows"][1:])
+        self.assertEqual((len(mixed["rows"][0]["checks"]), len(mixed["rows"][1]["checks"])), (1, 2))
+        with self.assertRaises(ValueError):
+            self.one("release", "release", [mixed])
+        swapped = deepcopy(twice)
+        swapped["rows"][0]["checks"][1]["job_id"] = 17
+        with self.assertRaises(ValueError):
+            self.one("release", "release", [swapped])
 
     def test_scope_access_ambiguity_and_output(self):
         asked, held = request(X86), receipts(X86, "release", "release")
@@ -418,76 +437,6 @@ class UpgradeTests(unittest.TestCase):
         for case in invalid:
             with self.subTest(case=invalid.index(case)), self.assertRaises(ValueError):
                 self.rows(*case)
-        rows = self.release["rows"]
-        for change in (dict(status="passed"), dict(reasons=["Probe failed"]), dict(extra=1)):
-            broken = dict(self.release, rows=[dict(rows[0], **change)] + rows[1:])
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.rows(asked, held, [broken])
-        passed, failed = rows[0]["checks"][0], rows[1]["checks"][0]
-        self.assertEqual((passed["reason"], failed["reason"]), ("probe_passed", "probe_failed"))
-        # A verified summary cannot sit on a failed, unexplained or relabelled check.
-        for change in (dict(reasons=["probe_failed"]), dict(checks=[failed]),
-                       dict(status="missing_check"), dict(reasons=["landing_unknown"]),
-                       dict(checks=[dict(passed, reason="probe_failed")]),
-                       dict(checks=[dict(passed, reason="cancelled_job")]),
-                       dict(checks=[dict(passed, status="missing_check")])):
-            broken = dict(self.release, rows=[dict(rows[0], **change)] + rows[1:])
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.rows(asked, held, [broken])
-        # A probe result needs a job without gaps, and withdrawal is never a check.
-        gaps = ["cancellation_without_inventory_attempt"]
-        open_check = dict(failed, status="missing_check")
-        for row, change in (
-                (0, dict(checks=[dict(passed, gaps=gaps)])),
-                (1, dict(checks=[dict(failed, gaps=gaps)])),
-                (1, dict(checks=[dict(failed, gaps=None)])),
-                (1, dict(status="missing_check", reasons=["withdrawn"],
-                         checks=[dict(open_check, reason="withdrawn", evidence="withdrawn")])),
-                (1, dict(status="missing_check", reasons=["landing_unknown"], checks=[
-                    dict(open_check, reason="landing_unknown", evidence="landing_unknown")])),
-                (1, dict(status="missing_check", reasons=["cancelled_job"],
-                         checks=[dict(open_check, reason="cancelled_job")]))):
-            broken = list(rows)
-            broken[row] = dict(rows[row], **change)
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.rows(asked, held, [dict(self.release, rows=broken)])
-        # Landing reasons follow the manifest reasons, one at most, and end the job list.
-        probe, index = ["probe_failed"], dict(failed, required_index=1)
-        for change in (dict(reasons=["landing_unknown"] + probe),
-                       dict(reasons=["missing_validation", "landing_unknown"], checks=[],
-                            status="unresolved_provenance"),
-                       dict(reasons=["verification_missing"] + probe, status="unresolved_provenance"),
-                       dict(reasons=probe * 2, checks=[failed, failed]),
-                       dict(reasons=probe * 2, checks=[index, failed]),
-                       dict(checks=[dict(failed, required_index=-1)]),
-                       dict(checks=[dict(failed, job_id=None)])):
-            broken = dict(self.release, rows=[rows[0], dict(rows[1], **change)] + rows[2:])
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.rows(asked, held, [broken])
-        for change in (dict(reasons=["missing_validation"] + probe),
-                       dict(reasons=probe * 2, checks=[failed, index])):
-            fine = dict(self.release, rows=[rows[0], dict(rows[1], **change)] + rows[2:])
-            self.assertEqual(self.rows(asked, held, [fine])[1]["status"], "needs_different_build")
-        # Only word tokens from the candidate report may reach the output.
-        for change in (dict(reasons=["Probe failed"]), dict(reasons=[]),
-                       dict(reasons=["probe_failed", "probe_failed"]),
-                       dict(reasons=["missing_validation", "missing_validation", "probe_failed"]),
-                       dict(status="unresolved_provenance"),
-                       dict(checks=[dict(failed, reason="see example/site")]),
-                       dict(checks=[dict(failed, status="missing_check")]),
-                       dict(checks=[dict(failed, job_id="15")]),
-                       *(dict(reasons=[secret], checks=[dict(
-                           failed, status="missing_check", reason=secret)], status="missing_check")
-                         for secret in (digest("release " + X86), REVISION))):
-            broken = dict(self.release, rows=[rows[0], dict(rows[1], **change)] + rows[2:])
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.rows(asked, held, [broken])
-        # The same relabelled check with a word token is ordinary missing evidence.
-        renamed = dict(rows[1], status="missing_check", reasons=["cancelled_job"], checks=[
-            dict(failed, status="missing_check", reason="cancelled_job",
-                 evidence="cancelled_job")])
-        _, restore = self.rows(asked, held, [dict(self.release, rows=[rows[0], renamed] + rows[2:])])
-        self.assertEqual(restore["reason"], "selected_build_unverified")
         # Verified rows cannot follow a manifest built from another revision.
         moved = self.rebuild["releases"][0]
         moved["revision"] = moved["assets"][0]["revision"] = "c" * 40
@@ -500,6 +449,73 @@ class UpgradeTests(unittest.TestCase):
         for value in [SCOPE["repository"], REVISION, "v0.2.0", "found", "restored",
                       *(a["sha256"] for b in self.builds for a in b["releases"][0]["assets"])]:
             self.assertNotIn(value, output)
+
+    def test_rows_the_candidate_report_cannot_produce_are_refused(self):
+        # One claim each, so every edit below breaks exactly one rule.
+        good = build(self.inputs, "good", {(X86, "lookup"): "passed"})
+        bad = build(self.inputs, "bad", {(X86, "batch-recovery"): "failed"})
+        passed, failed = good["rows"][0]["checks"][0], bad["rows"][0]["checks"][0]
+        self.assertEqual((passed["reason"], failed["reason"]), ("probe_passed", "probe_failed"))
+        asked = request(X86)
+
+        def report(item, **change):
+            edited = dict(item, rows=[dict(item["rows"][0], **change)])
+            return self.rows(asked, receipts(X86, item["label"], item["label"]), [edited])
+
+        gaps = ["cancellation_without_inventory_attempt"]
+        probe, later = ["probe_failed"], dict(failed, required_index=1)
+        waiting = dict(failed, status="missing_check")
+
+        def renamed(reason, **extra):
+            return dict(status="missing_check", reasons=[reason],
+                        checks=[dict(waiting, reason=reason, evidence=reason, **extra)])
+
+        refused = [
+            # A verified summary cannot sit on a failed, unexplained or relabelled check.
+            (good, dict(status="passed")), (good, dict(extra=1)),
+            (good, dict(reasons=["probe_failed"])), (good, dict(checks=[failed])),
+            (good, dict(status="missing_check")), (good, dict(reasons=["landing_unknown"])),
+            (good, dict(checks=[dict(passed, reason="probe_failed")])),
+            (good, dict(checks=[dict(passed, reason="cancelled_job")])),
+            (good, dict(checks=[dict(passed, status="missing_check")])),
+            # A probe result needs an identified job without gaps.
+            (good, dict(checks=[dict(passed, gaps=gaps)])),
+            (bad, dict(checks=[dict(failed, gaps=gaps)])),
+            (bad, dict(checks=[dict(failed, gaps=None)])),
+            (bad, dict(checks=[dict(failed, job_id=None)])),
+            (bad, dict(checks=[dict(failed, job_id="15")])),
+            (bad, dict(checks=[dict(failed, required_index=-1)])),
+            # Withdrawal and landing reasons never come from a check.
+            (bad, renamed("withdrawn")), (bad, renamed("landing_unknown")),
+            (bad, dict(renamed("cancelled_job"), checks=[dict(waiting, reason="cancelled_job")])),
+            # The summary is manifest reasons, at most one landing reason, then open checks.
+            (bad, dict(reasons=[])), (bad, dict(reasons=probe * 2)),
+            (bad, dict(status="unresolved_provenance")),
+            (bad, dict(reasons=["landing_unknown"] + probe)),
+            (bad, dict(reasons=["missing_validation"] * 2 + probe)),
+            (bad, dict(reasons=["missing_validation", "landing_unknown"], checks=[],
+                       status="unresolved_provenance")),
+            (bad, dict(reasons=["verification_missing"] + probe)),
+            (bad, dict(reasons=probe * 2, checks=[failed, failed])),
+            (bad, dict(reasons=probe * 2, checks=[later, failed])),
+            (bad, dict(checks=[dict(failed, status="missing_check")])),
+            # Only short lowercase words may reach the output as reasons or gaps.
+            (bad, dict(reasons=["Probe failed"])),
+            (bad, dict(checks=[dict(failed, reason="see example/site")])),
+            *((bad, renamed(secret)) for secret in (digest("bad " + X86), REVISION)),
+            (bad, renamed("cancelled_job", gaps=[REVISION])),
+        ]
+        for number, (item, change) in enumerate(refused):
+            with self.subTest(case=number, change=change), self.assertRaises(ValueError):
+                report(item, **change)
+        # The nearest shapes the candidate report does produce are ordinary evidence.
+        for change in (dict(reasons=["missing_validation"] + probe),
+                       dict(reasons=probe * 2, checks=[failed, later])):
+            self.assertEqual(report(bad, **change)[1]["status"], "needs_different_build")
+        _, restore = report(bad, **renamed("cancelled_job", gaps=["unmatched_cancellation"]))
+        self.assertEqual(restore["reason"], "selected_build_unverified")
+        self.assertEqual(restore["missing_checks"][-1]["checks"][0]["gaps"],
+                         ["unmatched_cancellation"])
 
     def test_report_reads_inputs_without_starting_anything(self):
         asked, held = request(X86), receipts(X86, "release", "rebuild")
