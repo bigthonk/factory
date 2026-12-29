@@ -156,8 +156,9 @@ nobody checked.
 `probe.problem` is null for a usable outcome. Otherwise the outcome is
 ignored. `missing` means no check was supplied. `stale` is over three
 minutes old and `future` is ahead of the clock. `different_producer`
-does not match the pinned heartbeat producer. `superseded` is older than
-the last accepted heartbeat, which says more about the producer.
+does not match the pinned heartbeat producer or, before any heartbeat,
+the producer of a remembered outage. `superseded` is older than the
+last accepted heartbeat, which says more about the producer.
 `inconclusive` is a check that ran and could not tell. An ignored probe
 is missing data. It never counts as reachable or unreachable.
 
@@ -165,10 +166,13 @@ A usable `unreachable` outcome is remembered as `outage` and outlasts
 the invocation that supplied it. It ends when an accepted heartbeat is
 dated after it, or when it is over three minutes old. Until then no
 inventory is treated as reconciled, because nothing published at or
-before the loss can vouch for now. A later usable `reachable` outcome
-sets `outage.restored` and changes the condition to
-`delayed_publication`. It does not end the outage. A later `unreachable`
-outcome replaces it.
+before the loss can vouch for now. A usable `reachable` outcome dated
+after the loss sets `outage.restored` to its minute and changes the
+condition to `delayed_publication`. It does not end the outage. Probes
+are ordered by their own minutes, whatever order they arrive in. A
+replayed or older `unreachable` outcome changes nothing. One dated
+before the restoration only moves `outage.observed` forward. One dated
+at or after the restoration starts a new loss.
 
 ### Read the freshness section
 
@@ -189,11 +193,14 @@ Each project gets one `condition`. The first matching row wins.
 - `queue.open` counts the open issues in a usable queue export. It is
   null when the queue is missing, stale, in the future or out of order,
   with the reason in `queue.problem`. Zero means a verified empty queue.
-- `last_known` describes the last reconciled inventory. `reconciled` and
-  `age` date it and `claims` is the number of claims it contained. All
-  three are null if there never was one. `claims` alone is null when the
-  sidecar did not witness that inventory, because the observer does not
-  keep the count.
+- `last_known` describes the last reconciled inventory. `reconciled` is
+  the oldest source minute behind it, `age` is measured from there and
+  `claims` is the number of claims it contained. The inventory is a
+  composite. The exporter joins pages from different minutes and omits
+  leases that have expired by the minute of the export, so `reconciled`
+  is not a moment at which every part was true. All three fields are
+  null if there never was an inventory. `claims` alone is null when the
+  sidecar did not witness it, because the observer does not keep the count.
 - `holds.count` is how many holds the observer retains now. These are
   the last reconciled claims plus any claim seen since, so the number
   can exceed `last_known.claims`. `in_queue` is how many of them are
@@ -208,12 +215,13 @@ Each project gets one `condition`. The first matching row wins.
   `holds.in_queue` for the count with no known claim. The observer's
   own `ready.upper` applies that exclusion to approved issues. An
   unusable queue gives a null upper bound.
-- `unclaimed.confirmed` lists the issue IDs confirmed unclaimed as of
-  `last_known.reconciled`. `unclaimed.unverified` lists the open issues
-  the inventory does not claim but that are still `pending`. They count
-  toward the upper bound only. Both lists are null when ownership is
-  unknown. No issue with a stale claim, an unseen owner or a pending
-  release is ever confirmed.
+- `unclaimed.confirmed` lists the issue IDs that this observation's
+  composite inventory leaves unclaimed. An issue whose lease expired by
+  the export minute is among them unless that claim was seen before.
+  `unclaimed.unverified` lists the open issues the inventory does not
+  claim but that are still `pending`. They count toward the upper bound
+  only. Both lists are null when ownership is unknown. No issue with a
+  stale claim, an unseen owner or a pending release is ever confirmed.
 - `pending.released` maps each claim that was seen and is no longer held
   to the minute of that observation. `pending.floor` is a minute up to
   which nothing can be confirmed. Both are explained below.
@@ -221,11 +229,13 @@ Each project gets one `condition`. The first matching row wins.
   the recorded outcome. `outage` is null or the remembered loss with its
   minute, age and `restored`.
 
-Null always means missing data. A `current.claims` of 0 means the
-inventory held nothing, and two empty lists mean no open issue is
-unclaimed. Both need reconciled ownership. A `holds.count` of 0 only
-says the observer retains no hold. A lower bound of 0 under unknown
-ownership is a bound and finds nothing.
+In counts, bounds, lists, times and ages, null means missing data. A
+`current.claims` of 0 means the inventory held nothing, and two empty
+lists mean no open issue is unclaimed. Both need reconciled ownership.
+A `holds.count` of 0 only says the observer retains no hold. A lower
+bound of 0 under unknown ownership is a bound and finds nothing. In
+`probe.problem`, `queue.problem`, `outage`, `outage.restored` and
+`pending.floor`, null means there is nothing to report.
 
 ### Why a claim that was seen stays unverified
 
@@ -250,21 +260,25 @@ source must postdate the last blind observation.
 
 To remember this across runs the report keeps one private sidecar,
 `freshness.json` (0600), next to `claims.json` and under the same lock.
-It holds a fingerprint of `claims.json`, the outage and, per project,
-the minute and claim count of the last reconciled inventory, the floor
-and the released issue IDs with their minutes. It saves no scope or task
-detail. Projects omitted from an export keep their entry. Once the
-sidecar exists, every observation in that directory keeps it current,
-with or without the option. Only the printed section is optional.
+It holds a fingerprint and the modification time of the claims file it
+belongs to, the outage and, per project, the minute and claim count of
+the last reconciled inventory, the floor and the released issue IDs
+with their minutes. It saves no scope or task detail. Projects omitted
+from an export keep their entry. Once the sidecar exists, every
+observation in that directory keeps it current, with or without the
+option. Only the printed section is optional.
 
-The sidecar must describe the claims file it sits beside. If
-`claims.json` was restored, deleted or written by a run that left the
-sidecar behind, the fingerprint differs and every known project gets a
-floor at the current minute. The claims file is written first, so a
-failed sidecar write has the same effect. A first request in a directory
-that already has history does the same, as does a deleted sidecar. A
-sidecar with unknown fields or loose permissions exits 2 and changes
-nothing, for every observation in that directory.
+The sidecar must pair with the claims file beside it. Each run writes
+the sidecar first, naming a new whole-second modification time, and
+then writes `claims.json` with exactly that time. The content of
+`claims.json` is unaffected. If the second write fails, if either file
+alone is restored or deleted, or if anything else rewrites or touches
+`claims.json`, the two no longer pair. Every known project then gets a
+floor at the current minute, also when the claims content is unchanged.
+A first request in a directory that already has history does the same.
+A sidecar with unknown fields or loose permissions exits 2 and changes
+nothing, for every observation in that directory. A run that fails
+before saving anything is not an observation. Run it again.
 
 ### Limits
 
@@ -286,7 +300,8 @@ collected. The probe is one trusted statement from one vantage point.
 projects in the supplied export, within the same access boundary as the
 observation. It prints counts and opaque issue IDs from that export and
 from earlier observations. It cannot detect a false probe, a wrong
-clock, a mispaired file or a rollback of both saved files together.
+clock, a mispaired input file or a restore of both saved files together
+with their modification times.
 The freshness section never contacts a host, reclaims or releases a
 claim, restarts anything or dispatches work.
 

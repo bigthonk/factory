@@ -11,7 +11,7 @@ OUTCOMES = ("reachable", "unreachable", "inconclusive")
 MEMORY = "freshness.json"
 
 
-def probe_sample(probe, watermark, now):
+def probe_sample(probe, watermark, outage, now):
     """Use a recorded outcome only when fresh, for the pinned producer and not overtaken."""
     if probe is None:
         return dict(outcome=None, observed=None, age=None, problem="missing")
@@ -21,13 +21,14 @@ def probe_sample(probe, watermark, now):
         raise ValueError("invalid probe outcome")
     age = now - plan.integer(probe["observed"], "probe minute")
     problem = refill.problem(age)
-    if problem is None and watermark is not None:
-        if probe["producer"] != watermark["producer"]:
-            problem = "different_producer"
-        elif watermark["observed"] > probe["observed"]:
-            # A later accepted pulse says more about the producer than this probe.
-            # A tie keeps the probe: order within one minute is unknown.
-            problem = "superseded"
+    # Before any heartbeat, a remembered loss pins the producer it was recorded for.
+    pinned = watermark or outage
+    if problem is None and pinned is not None and probe["producer"] != pinned["producer"]:
+        problem = "different_producer"
+    if problem is None and watermark is not None and watermark["observed"] > probe["observed"]:
+        # A later accepted pulse says more about the producer than this probe.
+        # A tie keeps the probe: order within one minute is unknown.
+        problem = "superseded"
     if problem is None and probe["outcome"] == "inconclusive":
         problem = "inconclusive"
     return dict(outcome=probe["outcome"], observed=probe["observed"], age=age, problem=problem)
@@ -45,7 +46,9 @@ def digest(state):
 
 def validate(memory):
     """Check the private sidecar before trusting any guard in it."""
-    plan.fields(memory, "freshness memory", ("version", "digest", "outage", "projects"))
+    plan.fields(memory, "freshness memory",
+                ("version", "digest", "stamp", "outage", "projects"))
+    plan.integer(memory["stamp"], "stamp")
     if (plan.integer(memory["version"], "version") != 1 or not isinstance(memory["projects"], dict)
             or not isinstance(memory["digest"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", memory["digest"])):
@@ -54,8 +57,8 @@ def validate(memory):
         plan.fields(memory["outage"], "outage", ("producer", "observed", "restored"))
         label(memory["outage"]["producer"])
         plan.integer(memory["outage"]["observed"], "outage minute")
-        if type(memory["outage"]["restored"]) is not bool:
-            raise ValueError("invalid outage")
+        if memory["outage"]["restored"] is not None:
+            plan.integer(memory["outage"]["restored"], "restored minute")
     for repo, row in memory["projects"].items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*", repo):
             raise ValueError("invalid project")
@@ -70,21 +73,32 @@ def validate(memory):
             plan.integer(minute, "release minute")
 
 
-def lost(outage, sample, watermark, now):
-    """Keep the latest unreachable observation until a later pulse or its expiry."""
-    if sample["problem"] is None:
-        if sample["outcome"] == "unreachable" and (
-                outage is None or sample["observed"] >= outage["observed"]):
-            outage = dict(producer=sample["producer"], observed=sample["observed"],
-                          restored=False)
-        elif outage is not None and sample["observed"] > outage["observed"]:
-            # Reachable again. Only a later publication can vouch for ownership.
-            outage = dict(outage, restored=True)
+def current(outage, watermark, now):
+    """A remembered loss ends with a later accepted pulse or after three minutes."""
     if outage is None or refill.problem(now - outage["observed"]) == "stale":
         return None
     if watermark is not None and (watermark["producer"] != outage["producer"]
                                   or watermark["observed"] > outage["observed"]):
         return None
+    return outage
+
+
+def lost(outage, sample, producer):
+    """Fold one usable outcome into the remembered loss, whatever order probes arrive in."""
+    if sample["problem"] is not None:
+        return outage
+    minute = sample["observed"]
+    if sample["outcome"] == "reachable":
+        # Reachable again. Only a later publication can vouch for ownership.
+        if outage is not None and minute > max(outage["observed"], outage["restored"] or 0):
+            outage = dict(outage, restored=minute)
+    elif outage is None:
+        outage = dict(producer=producer, observed=minute, restored=None)
+    elif minute > outage["observed"]:
+        # A loss dated before the restoration only moves the start of the outage.
+        # In a tie the loss wins: order within one minute is unknown.
+        later = outage["restored"] is not None and outage["restored"] > minute
+        outage = dict(outage, observed=minute, restored=outage["restored"] if later else None)
     return outage
 
 
@@ -141,7 +155,7 @@ def condition(row, memo, prior, outage, outcome, published, now):
     return "stale_cache" if row["last_reconciled"] is not None else "never_reconciled"
 
 
-def remembered(before, memory, now):
+def remembered(before, memory, seen, now):
     """Load per-project memory. Raise a floor wherever continuity cannot be shown."""
     earlier = claims_of(before)["projects"]
     if memory is None:
@@ -151,25 +165,32 @@ def remembered(before, memory, now):
     else:
         validate(memory)
         memos = dict(memory["projects"])
-        # Any other claims file than the one last written here: restored, deleted
-        # or changed by a run that left no memory.
-        doubted = set(memos) | set(earlier) if memory["digest"] != digest(before) else set()
+        # The sidecar must describe exactly the claims file beside it. Its content
+        # catches a restored or deleted claims file. Its stamp also catches a
+        # restored sidecar and a write that failed between the two files, even
+        # when the observation left the claims content unchanged.
+        paired = memory["digest"] == digest(before) and memory["stamp"] == seen
+        doubted = set() if paired else set(memos) | set(earlier)
     for repo in doubted:
         memo = memos.get(repo) or dict(reconciled=None, floor=None, released={})
         memos[repo] = dict(memo, claims=None, floor=max(now, memo["floor"] or 0))
     return memos, earlier
 
 
-def summarize(export, report, probe, now, before, after, memory):
-    """Return the freshness section and the sidecar to save. The observer state is untouched."""
+def summarize(export, report, probe, now, before, after, memory, seen, stamp):
+    """Return the freshness section and the sidecar to save. The observer state is untouched.
+
+    `seen` is the modification time of the claims file that was read, or None,
+    and `stamp` the one its replacement will carry.
+    """
     watermark = report["heartbeat_watermarks"]
-    sample = probe_sample(probe, watermark, now)
+    memos, earlier = remembered(before, memory, seen, now)
+    outage = current(memory and memory["outage"], watermark, now)
+    sample = probe_sample(probe, watermark, outage, now)
     outcome = None if sample["problem"] else sample["outcome"]
-    memos, earlier = remembered(before, memory, now)
-    usable = dict(sample, producer=probe["producer"]) if probe else sample
-    outage = lost(memory and memory["outage"], usable, watermark, now)
+    outage = lost(outage, sample, probe and probe["producer"])
     if outage is not None:
-        outcome = "reachable" if outage["restored"] else "unreachable"
+        outcome = "unreachable" if outage["restored"] is None else "reachable"
     published = report["heartbeat_problem"] is None
     projects = {}
     for repo, row in report["projects"].items():
@@ -211,4 +232,5 @@ def summarize(export, report, probe, now, before, after, memory):
                    outage=outage and dict(observed=outage["observed"],
                                           age=now - outage["observed"],
                                           restored=outage["restored"]))
-    return section, dict(version=1, digest=digest(after), outage=outage, projects=memos)
+    return section, dict(version=1, digest=digest(after), stamp=stamp, outage=outage,
+                         projects=memos)

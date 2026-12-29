@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 
 from dispatcher.plan import unique
 from operations.restart_reconciliation.__main__ import read as read_private
@@ -18,12 +19,14 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
 
 
-def replace(directory, path, data):
+def replace(directory, path, data, stamp=None):
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8",
                                      delete=False) as out:
         try:
             json.dump(data, out, sort_keys=True)
             out.flush()
+            if stamp is not None:
+                os.utime(out.fileno(), ns=(stamp, stamp))
             os.fsync(out.fileno())
             os.replace(out.name, path)
         finally:
@@ -43,8 +46,9 @@ def run(args):
         path = directory / "claims.json"
         try:
             state = read_private(path)
+            seen = os.stat(path).st_mtime_ns
         except FileNotFoundError:
-            state = dict(version=1, heartbeat=None, projects={})
+            state, seen = dict(version=1, heartbeat=None, projects={}), None
         export = read(args.export)
         pulse = read(args.heartbeat) if args.heartbeat else None
         before = state
@@ -60,18 +64,22 @@ def run(args):
         except FileNotFoundError:
             memory = None
         wanted = bool(check) or getattr(args, "freshness", False)
+        stamp = None
         if wanted or memory is not None:
             # Once a sidecar exists every observation keeps it current, so no
             # sighting is missed. Validate it and the probe before either write.
+            # The stamp is a whole second later than the file it replaces, so it
+            # survives coarse file times and differs for every observation.
+            stamp = max(time.time_ns() // 10**9, (seen or 0) // 10**9 + 1) * 10**9
             section, memory = summarize(export, report, read(check) if check else None,
-                                        args.minute, before, state, memory)
+                                        args.minute, before, state, memory, seen, stamp)
             if wanted:
                 report["freshness"] = section
-        replace(directory, path, state)
-        # Claims first. A sidecar left behind by a failed second write only
-        # delays confirmation, whereas one left ahead could forget a sighting.
-        if memory is not None:
+            # Sidecar first, naming the stamp the claims file is about to carry.
+            # If the next write fails, the two no longer pair and the following
+            # run confirms nothing until newer evidence arrives.
             replace(directory, directory / MEMORY, memory)
+        replace(directory, path, state, stamp)
         os.fsync(lock)
         return report
     finally:

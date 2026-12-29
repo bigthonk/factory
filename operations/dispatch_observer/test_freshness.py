@@ -1,4 +1,5 @@
 """Offline process replays of the freshness report over the existing observer."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -6,10 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from integrations.queue_export.example import example, sample
 from integrations.queue_export.export import export
 from operations.dispatch_observer import freshness_example as replay
+from operations.dispatch_observer.__main__ import run
 from operations.dispatch_observer.freshness import digest
 from scheduling.refill.example import project
 from operations.dispatch_observer.test_observer import APPLE, BERRY, pulse, snapshot
@@ -27,12 +30,12 @@ def silent(minute):
     return data
 
 
-def pages(minute, leases=(), **times):
+def pages(minute, leases=(), expires=None, **times):
     """Exporter input for Apple with four open issues and separately dated sources."""
     base = project(4)
     when = dict(dict.fromkeys(("queue", "dispatcher", "assignments", "prs"), minute), **times)
     rows = [dict(id=f"attempt-{issue}", issue=issue, reads=[], writes=[f"parts/{issue}"],
-                 expires=minute + 9) for issue in leases]
+                 expires=expires or minute + 9) for issue in leases]
     bundle = dict(projects={APPLE: dict(
         target=base["target"], queue=sample(when["queue"], base["queue"]),
         dispatcher=sample(when["dispatcher"], base["dispatcher"]),
@@ -326,7 +329,7 @@ class FreshnessTest(unittest.TestCase):
     def test_recorded_loss_outlasts_the_invocation_that_supplied_it(self):
         self.fresh(8, snapshot(8), pulse(8))
         lost = self.fresh(11, silent(11), check=probe(11))
-        self.assertEqual(lost["outage"], dict(observed=11, age=0, restored=False))
+        self.assertEqual(lost["outage"], dict(observed=11, age=0, restored=None))
         # No probe now, and a publication from before the loss.
         early = snapshot(12)
         early["projects"][APPLE]["observed"]["dispatcher"] = 10
@@ -334,7 +337,7 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(report["projects"][APPLE]["ownership"], "reconciled")
         fresh = report["freshness"]
         self.assertEqual(fresh["probe"]["problem"], "missing")
-        self.assertEqual(fresh["outage"], dict(observed=11, age=1, restored=False))
+        self.assertEqual(fresh["outage"], dict(observed=11, age=1, restored=None))
         row = fresh["projects"][APPLE]
         self.assertEqual(row["condition"], "lost_connectivity")
         self.assertEqual(row["current"], dict(ownership="unknown", claims=None))
@@ -344,7 +347,7 @@ class FreshnessTest(unittest.TestCase):
         same["projects"][APPLE]["observed"]["dispatcher"] = 11
         for check in (probe(13, "reachable"), None, probe(13, "inconclusive")):
             fresh = self.fresh(13, same, pulse(11), check)
-            self.assertEqual(fresh["outage"], dict(observed=11, age=2, restored=True))
+            self.assertEqual(fresh["outage"], dict(observed=11, age=2, restored=13))
             self.assertEqual(fresh["projects"][APPLE]["condition"], "delayed_publication")
             self.assertEqual(fresh["projects"][APPLE]["unclaimed"], unknown())
             same["projects"][APPLE]["observed"]["queue"] = 13
@@ -501,6 +504,7 @@ class FreshnessTest(unittest.TestCase):
             self.assertEqual(self.memory.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(self.memory.read_text()), dict(
             version=1, digest=digest(json.loads(self.state.read_text())), outage=None,
+            stamp=self.state.stat().st_mtime_ns,
             projects={APPLE: dict(reconciled=3, claims=1, floor=None,
                                   released={"work-00": 3})}))
 
@@ -519,7 +523,8 @@ class FreshnessTest(unittest.TestCase):
         row = good["projects"][APPLE]
         for broken in ({}, dict(good, version=2), dict(good, extra=1),
                        dict(good, digest="short"), dict(good, outage=dict(observed=3)),
-                       dict(good, outage=dict(producer="stream-a", observed=3, restored=0)),
+                       dict(good, stamp=None), dict(good, stamp="1"),
+                       dict(good, outage=dict(producer="stream-a", observed=3, restored=True)),
                        dict(good, projects={"Not/Canonical": row}),
                        dict(good, projects={APPLE: dict(row, floor="soon")}),
                        dict(good, projects={APPLE: dict(row, released={"work-01": None})}),
@@ -575,11 +580,126 @@ class FreshnessTest(unittest.TestCase):
                 self.assertEqual(row["unclaimed"], exact(
                     unverified=["work-00", "work-01", "work-02", "work-03"]))
 
+    def arguments(self, now, data, heartbeat):
+        paths = {}
+        for name, content in dict(queue=data, pulse=heartbeat).items():
+            paths[name] = self.home / f"{name}.json"
+            paths[name].write_text(json.dumps(content))
+        return argparse.Namespace(export=paths["queue"], heartbeat=paths["pulse"], minute=now,
+                                  state_dir=self.directory, roster_source=None,
+                                  freshness=True, probe=None)
+
+    def test_failed_second_write_cannot_lose_a_sighting(self):
+        self.fresh(10, pages(10), pulse(10))
+        claims = self.state.read_bytes()
+        # The observer discards this lease and leaves its own state unchanged,
+        # so only the sidecar has anything new to save.
+        sighting = self.arguments(12, pages(12, ["work-00"], queue=10, dispatcher=9), pulse(9))
+        real, calls = os.replace, []
+
+        def fail_second(source, target):
+            calls.append(Path(target).name)
+            if len(calls) == 2:
+                raise OSError("synthetic failure")
+            real(source, target)
+
+        with patch("os.replace", side_effect=fail_second), self.assertRaises(OSError):
+            run(sighting)
+        self.assertEqual(calls, ["freshness.json", "claims.json"])
+        self.assertEqual(self.state.read_bytes(), claims)
+        self.assertEqual(sorted(self.directory.iterdir()), [self.state, self.memory])
+        saved = json.loads(self.memory.read_text())
+        self.assertEqual(saved["projects"][APPLE]["released"], {"work-00": 12})
+        self.assertEqual(saved["digest"], digest(json.loads(claims)))
+        self.assertNotEqual(saved["stamp"], self.state.stat().st_mtime_ns)
+        # The lease page now predates the lease. Nothing may be confirmed.
+        row = self.apple(13, pages(13, assignments=11), pulse(13))
+        self.assertEqual(row["condition"], "unconfirmed_empty")
+        self.assertEqual(row["pending"], dict(floor=13, released={"work-00": 12}))
+        self.assertEqual(row["unclaimed"], exact(
+            unverified=["work-00", "work-01", "work-02", "work-03"]))
+        with patch("os.replace", side_effect=OSError("synthetic failure")), \
+                self.assertRaises(OSError):
+            run(self.arguments(14, pages(14), pulse(14)))
+        # A run that saved nothing left both files as they were.
+        self.assertEqual(json.loads(self.memory.read_text())["stamp"],
+                         self.state.stat().st_mtime_ns)
+
+    def test_restored_sidecar_is_noticed_even_with_unchanged_claims(self):
+        self.fresh(10, pages(10), pulse(10))
+        old = self.memory.read_bytes()
+        claims = self.state.read_bytes()
+        seen = self.apple(12, pages(12, ["work-00"], queue=10, dispatcher=9), pulse(9))
+        self.assertEqual(seen["pending"], dict(floor=None, released={"work-00": 12}))
+        self.assertEqual(self.state.read_bytes(), claims)
+        self.memory.write_bytes(old)
+        row = self.apple(13, pages(13, assignments=11), pulse(13))
+        self.assertEqual(row["condition"], "unconfirmed_empty")
+        self.assertEqual(row["pending"], dict(floor=13, released={}))
+        self.assertEqual(row["unclaimed"]["confirmed"], [])
+
+    def test_probes_arriving_out_of_order_keep_the_latest_statement(self):
+        self.fresh(8, snapshot(8), pulse(8))
+        steps = [(10, probe(10), None, "lost_connectivity"),
+                 (11, probe(11, "reachable"), 11, "delayed_publication"),
+                 # A replay of the old loss does not undo the restoration.
+                 (12, probe(10), 11, "delayed_publication"),
+                 (12, probe(12, "reachable"), 12, "delayed_publication"),
+                 # A loss dated before the restoration only moves the start.
+                 (13, probe(11), 12, "delayed_publication"),
+                 (13, probe(12), None, "lost_connectivity"),
+                 (13, probe(12, "reachable"), None, "lost_connectivity")]
+        starts = [10, 10, 10, 10, 11, 12, 12]
+        for (now, check, restored, expected), start in zip(steps, starts):
+            fresh = self.fresh(now, silent(now), check=check)
+            self.assertEqual(fresh["probe"]["problem"], None)
+            self.assertEqual(fresh["outage"], dict(observed=start, age=now - start,
+                                                   restored=restored))
+            self.assertEqual(fresh["projects"][APPLE]["condition"], expected)
+
+    def test_another_producers_probe_cannot_touch_a_remembered_loss(self):
+        # No heartbeat has pinned a producer yet.
+        first = self.fresh(10, silent(10), check=probe(10))
+        self.assertEqual(first["outage"], dict(observed=10, age=0, restored=None))
+        for check in (probe(11, "reachable", "stream-b"), probe(11, producer="stream-b")):
+            fresh = self.fresh(11, silent(11), check=check)
+            self.assertEqual(fresh["probe"]["problem"], "different_producer")
+            self.assertEqual(fresh["outage"], dict(observed=10, age=1, restored=None))
+            self.assertEqual(fresh["projects"][APPLE]["condition"], "lost_connectivity")
+        own = self.fresh(11, silent(11), check=probe(11, "reachable"))
+        self.assertEqual(own["outage"], dict(observed=10, age=1, restored=11))
+        # Once the loss has expired, nothing pins the label any more.
+        later = self.fresh(14, silent(14), check=probe(14, producer="stream-b"))
+        self.assertEqual(later["outage"], dict(observed=14, age=0, restored=None))
+
+    def test_lease_expiry_is_evaluated_at_the_export_minute(self):
+        # A never seen lease on the minute-17 page has expired by minute 19, so
+        # the exporter omits it. The inventory is a composite dated by its oldest page.
+        expiring = pages(10, ["work-00"], expires=19)
+        self.assertEqual(expiring["projects"][APPLE]["dispatcher"]["claims"][0]["issue"],
+                         "work-00")
+        composite = pages(19, ["work-00"], expires=19, assignments=17)
+        self.assertEqual(composite["projects"][APPLE]["dispatcher"]["claims"], [])
+        row = self.apple(19, composite, pulse(19))
+        self.assertEqual(row["last_known"], dict(reconciled=17, age=2, claims=0))
+        self.assertEqual(row["unclaimed"]["confirmed"][0], "work-00")
+        # A lease that was seen is different: its expiry alone confirms nothing.
+        for path in (self.state, self.memory):
+            path.unlink()
+        self.fresh(10, expiring, pulse(10))
+        expired = self.apple(19, composite, pulse(19))
+        self.assertEqual(expired["pending"], dict(floor=None, released={"work-00": 19}))
+        self.assertEqual(expired["unclaimed"]["unverified"], ["work-00"])
+        self.assertEqual(self.apple(20, pages(20), pulse(20))["pending"], NOTHING_PENDING)
+
     def test_roster_snapshots_report_freshness_too(self):
         self.invoke(1, snapshot(1, "work-00"), pulse(1))
         claims = json.loads(self.state.read_text())
+        written = self.state.stat().st_mtime_ns
         self.state.write_text(json.dumps(dict(version=2, claims=claims, roster_status="missing",
                                               last_complete=None)))
+        # Stand in for the observer's own conversion, which the sidecar would follow.
+        os.utime(self.state, ns=(written, written))
         report = self.invoke(2, snapshot(2), pulse(2), probe(2, "reachable"))
         self.assertEqual(report["roster_status"], "missing")
         row = report["freshness"]["projects"][APPLE]
