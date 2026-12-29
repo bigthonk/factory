@@ -140,7 +140,8 @@ class Bench:
         self.selected = None  # The build the launcher chose. The first reader by default.
         self.saved = None     # The request the worker received at the briefing.
         self.checksum = None  # Of the note that was reviewed for it.
-        self.pinned = None    # The approvals of the briefing. No later capture replaces them.
+        self.digest = None    # What the recipient confirmed at the briefing.
+        self.briefed = None   # The preflight sample of the briefing.
         self._launches = count(1)
         self._readers = ExitStack()
 
@@ -169,28 +170,36 @@ class Bench:
         page["loc"]["vault"] = read["vault"]
         return status(body), document(page)
 
-    def brief(self, reader, at):
-        """Review the note this reader returns and build the assignment the worker keeps."""
+    def brief(self, reader, at, sampled):
+        """Review the note this reader returns, build the assignment the worker keeps, deliver
+        it and take the preflight sample. The digest and that sample are fixed from here on."""
         _, page = self.look_up(reader)
         review = Review(QUERY.repository, self.target.vault, QUERY.revision,
                         page.location.checksum, 7, TABLE, 4, CATALOG["capacity"],
                         self.review_expires)
         self.saved = prepare(self.original, QUERY, vault=self.target.vault, document=page,
                              catalog=CATALOG, review=review, now=at).request
-        self.checksum, self.pinned = page.location.checksum, self.approvals
-        return self.deliver(reader, at)
+        self.checksum = page.location.checksum
+        self.digest, _ = recipient(self.saved)
+        delivery = self.capture(reader, at)
+        self.briefed = self.sample(reader, sampled)
+        return Receipt(self.digest, self.briefed, delivery, reader.process, reader.connection)
 
-    def deliver(self, reader, at):
-        """Confirm the saved request at a recipient and capture a fresh lookup on this reader."""
-        digest, _ = recipient(self.saved)
+    def capture(self, reader, at):
+        """Look the note up on this reader now and check it against the saved request."""
         info, page = self.look_up(reader)
         try:
             brief = Snapshot(page, QUERY, self.target.vault, CATALOG).brief(QUERY, CATALOG)
         except ProtocolError:
             brief = None  # The note is not the one in the expected scope.
-        delivery = capture(WORKER, self.target.endpoint, self.saved.id, at, status=info,
-                           document=page, brief=brief, received=self.saved)
-        return Receipt(digest, self.pinned, delivery, reader.process, reader.connection)
+        return capture(WORKER, self.target.endpoint, self.saved.id, at, status=info,
+                       document=page, brief=brief, received=self.saved)
+
+    def deliver(self, reader, at):
+        """A refresh. Only the capture is new. The digest and the sample of the briefing
+        stay, whatever the launcher holds as saved request or approvals by now."""
+        return Receipt(self.digest, self.briefed, self.capture(reader, at), reader.process,
+                       reader.connection)
 
     def sample(self, reader, at):
         """Run the command on this reader now and note the support inventory of that second."""
@@ -215,7 +224,8 @@ class Bench:
 def briefed(bench, **records):
     """The first reader delivers the packet at 96 and is sampled at 99."""
     reader = bench.start(**records)
-    return reader, bench.brief(reader, 96), bench.sample(reader, 99)
+    receipt = bench.brief(reader, 96, 99)
+    return reader, receipt, receipt.briefed
 
 
 def unchanged(bench):

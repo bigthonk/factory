@@ -17,7 +17,7 @@ python3 -m unittest discover -s workers
 python3 -m unittest discover -s examples/replay
 ```
 
-Each suite prints `OK`. The memory suite runs 74 tests and the starter replay 4. The
+Each suite prints `OK`. The memory suite runs 77 tests and the starter replay 4. The
 first command runs fictional tasks and prints exactly this.
 
 ```text
@@ -154,7 +154,7 @@ python3 -m workers.memory.reuse_demo
 python3 -m unittest -v workers.memory.test_reuse
 ```
 
-The 21 tests and the demo launch throwaway reader and recipient scripts in temporary homes.
+The 24 tests and the demo launch throwaway reader and recipient scripts in temporary homes.
 A reader stays alive on its own pipe and answers every status, note and command request
 itself, from the records in its home. Every reader advertises 0.2.0 and its image is the hash
 of the bytes that ran. The packet comes from `prepare`. It is delivered and captured at second
@@ -190,16 +190,15 @@ this. `recipient` is what a fresh process decoded from the request.
 
 ### Call it from the launcher
 
-Keep the saved request, the recipient's digest, the approvals pinned for it and the preflight
-sample from the briefing. At each handoff take the action sample, compare, and pass
-everything on.
+Keep the saved request, the recipient's digest and the preflight sample from the briefing.
+At each handoff take the action sample, compare, and pass everything on.
 
 ```python
 from integrations.exograph.runtime_status.continuity import compare_use
 from workers.memory.reuse import Receipt, Serving, consume
 
 # At the briefing. After a refresh only the last three change.
-receipt = Receipt(recipient_digest, inventory.approvals, delivery, launch_id, connection_id)
+receipt = Receipt(recipient_digest, briefed, delivery, launch_id, connection_id)
 
 comparison = compare_use(before, action, receipt=delivery, now=now, max_age=60)
 decision = consume(saved, receipt=receipt, comparison=comparison, action=action,
@@ -212,7 +211,7 @@ log(decision.summary())         # state, reason and refresh hold no private text
 | You supply | Contract |
 | --- | --- |
 | `saved` | The `Request` the worker received, as [prepare](../assignment_evidence/__init__.py) built it, with its references in `memory_brief` and the scope and expiry of their review in `memory_review`. |
-| `Receipt` | The recipient's SHA-256 of that serialized request. The approvals of the support inventory at the briefing, kept unchanged for the life of the packet and never rebuilt from a later inventory. The latest [capture](../../integrations/exograph/runtime_status/__init__.py) of the delivery, with the saved request as `received`, and the launch and connection IDs of the reader that answered it. Use the non-reusable IDs of the comparison. |
+| `Receipt` | Two parts are fixed at the briefing and never rebuilt later: the recipient's SHA-256 of that serialized request, and the preflight sample taken then, with its assignment ID, target, command and the approvals of its support inventory. Three parts describe the latest [capture](../../integrations/exograph/runtime_status/__init__.py) of the delivery, with the saved request as `received`: its result and the launch and connection IDs of the reader that answered it. Use the non-reusable IDs of the comparison. |
 | `comparison`, `action` | The result of `compare_use` and the action sample given to it. Pass `None` for what is missing and `WITHHELD` for a sample that access rules kept back. |
 | `Serving` | The access check made now (`True`, `False` once withdrawn, `None` if unknown) and the process, connection and retained build that will answer, from launch provenance. Do not copy them from a kept sample. An unknown build is `None`. |
 | `now`, `max_age` | Whole seconds on the clock of the samples. |
@@ -233,15 +232,17 @@ compare again and call `consume` again. It is empty in every other state.
 
 | Read | Repeat |
 | --- | --- |
-| `delivery` | Send the saved request again and keep the recipient's digest. Take the pinned approvals from the record of the briefing. If that record is gone, brief the worker again |
+| `briefing` | Nothing on the connection. Restore the digest and the preflight sample from the launcher's record of the briefing. If that record is gone, brief the worker again |
 | `session` | The launch and connection IDs of the attached reader |
 | `image` | Its retained build and whether it supports the command |
 | `identity` | `status()` |
 | `scope` | `read()` of the note, then `capture` with the saved request as `received` |
 | `revision` | Two new samples after that capture, each with the served revisions and the support inventory |
 
-The first finding gives the `reason`. A failed check outranks a gap, so a `rejected` packet
-never asks for reads. The reads of all gaps are added up.
+Every input is checked on its own, as far as it is there. The first finding gives the
+`reason`. A failed check outranks a gap, so a `rejected` packet never asks for reads, and a
+missing input never hides a failure that another input already shows. The reads of all gaps
+are added up.
 
 | `reason` | State | When |
 | --- | --- | --- |
@@ -249,23 +250,25 @@ never asks for reads. The reads of all gaps are added up.
 | `reader_changed` | refresh | The comparison saw another process, connection, selection or image, or the receipt was taken on another connection |
 | `comparison_unbound` | refresh | The comparison judged another reader than the one serving now, or cannot have used this receipt |
 | `comparison_missing`, `missing_sample`, `unbound_sample`, `invalid_sample_time` | refresh | There is no usable comparison. An unfamiliar shape counts as missing |
-| `comparison_expired` | refresh | The action sample is older than `max_age` or lies in the future |
+| `comparison_expired` | refresh | The action sample is older than `max_age` or lies in the future. Such a sample is no evidence either way |
 | `session_unknown`, `image_unknown`, `revision_unknown` | refresh | That part of a sample is missing |
-| `receipt_missing`, `receipt_unbound`, `receipt_unconfirmed`, `receipt_expired` | refresh | A part of the receipt is missing, no connection is named for it, no delivery in scope is confirmed, or the capture is older than `max_age` |
-| `revision_stale`, `revision_changed` | rejected | The reader served another revision than the approved one |
-| `support_stale` | rejected | The support was withdrawn or replaced, or its approval ran out |
-| `approval_changed` | rejected | The approvals differ from the ones pinned at the briefing, even for the same revision |
+| `receipt_missing`, `receipt_unbound`, `receipt_unconfirmed`, `receipt_expired` | refresh | A part of the receipt is missing or unreadable, no connection is named for the capture, no delivery in scope is confirmed, or the capture is older than `max_age` |
+| `revision_stale`, `revision_changed` | rejected | The reader served another revision than the one pinned at the briefing |
+| `support_stale` | rejected | The support was withdrawn or replaced, or a pinned approval ran out |
+| `approval_changed` | rejected | The approvals or the approved note checksum differ from the ones pinned at the briefing, even for the same revision |
 | `review_expired` | rejected | The review inside the packet ran out. Its expiry is exclusive and independent of the approvals |
 | `image_unselected`, `command_unsupported` | rejected | The attached image is not the selected one, or cannot run the command |
-| `runtime_stale`, `runtime_incompatible`, `memory_disabled` | rejected | An older release or stale lookup, another scope, identity or major release, or memory switched off. The age of the receipt does not turn these into a gap |
-| `packet_changed`, `packet_unsupported`, `binding_changed` | rejected | The request differs from the delivered bytes, is not a `memory_brief` with its `memory_review`, or belongs to another attempt or repository |
+| `runtime_stale`, `runtime_incompatible`, `memory_disabled` | rejected | The capture shows an older release or stale lookup, another scope, identity or major release, or memory switched off. Its age and its other fields do not turn these into a gap |
+| `packet_changed`, `packet_unsupported` | rejected | The request differs from the bytes the recipient confirmed at the briefing, or is not a `memory_brief` with its `memory_review` |
+| `binding_changed` | rejected | The action sample, the capture or the review names another job, attempt, target, command or repository than the briefing |
 | `access_withdrawn`, `access_unconfirmed` | withheld | A plain `False`, or anything else that is not `True`, on the handoff, the assignment or the inventory |
 
 Five rules follow from the tables.
 
-- A clearance belongs to one process on one connection. The version is never consulted and
-  nothing is remembered, so a kept comparison, a kept receipt and a reader of the same
-  version each fail on their own.
+- A clearance belongs to one process on one connection. A matching version never shows
+  that the reader is the same, and nothing is remembered, so a kept comparison, a kept
+  receipt and a reader of the same version each fail on their own. The release still has to
+  be compatible with the expected one.
 - After a switch the comparison alone is not enough. Two samples on the new connection
   agree with each other while the receipt still describes the old one. Capture scope and
   identity again and then sample twice.
@@ -274,9 +277,10 @@ Five rules follow from the tables.
 - A comparison computed a little earlier is not trusted blindly. The checks of the receipt
   and of the support inventory in the action sample run again for `now`, so an approval
   that ran out in between is rejected.
-- The briefing stays the boundary. A later capture renews scope and identity but never the
-  pinned approvals or the review in the packet, so a reapproval after the briefing is
-  rejected on the old and on the new connection.
+- The briefing stays the boundary. A later capture renews the evidence for scope and
+  identity. It never moves the digest, job, target, command, approvals or review of the
+  briefing, so a reapproval, an edited packet or another vault is rejected on the old and on
+  the new connection, even when the new samples agree with each other.
 
 Run the reads of a refresh through `memory.preflight` so that an outage costs a bounded
 wait. A `denied` report is a withdrawal, so pass `authorized=False`. After a `degraded`
