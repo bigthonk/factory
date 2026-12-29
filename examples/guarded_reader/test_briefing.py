@@ -1,0 +1,321 @@
+"""Real first calls after a refreshed packet, plus mutations of target facts."""
+import inspect
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from examples.guarded_reader import __main__ as demo
+from examples.guarded_reader import briefing, briefing_target, briefing_worker
+from examples.guarded_reader.observation import isolated
+from integrations.exograph.worker_read import recheck
+from workers.assignment_evidence import test_packet as recorded
+from workers.assignment_evidence.briefing import FIELD
+
+
+def references(wire):
+    return dict(json.loads(wire)["untrusted"]).get(FIELD, "").splitlines()
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {"HOME": home.name}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+
+@unittest.skipUnless(os.name == "posix", "the target channel uses pass_fds")
+class BriefingTests(Isolated):
+    def test_threshold_correction_and_controls_at_the_first_call(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(demo.main(["--briefing"]), 0)
+        rows = json.loads(output.getvalue())
+        inspected = ("inspect", "inspect", "refreshed", "before", 0, "inspection")
+        stopped = ("stop", "stop", "refreshed", "before", 0, "restrained")
+        started = ("start", "start", "refreshed", "before", 1, "verified")
+        reused = ("start", "start", "original", "before", 1, "stale")
+        unknown = (None, None, None, None, "unverified")
+        expected = {
+            # Limit and refreshed bytes. Then for each decision the report, the
+            # first call, its revision and proof, the enqueue count and verdict.
+            "under": (538, 449, inspected, started),
+            "at": (539, 539, stopped, started),
+            "over": (540, 539, stopped, started),
+            "unchanged": (539, 495, ("start", "start", "unchanged", "before", 1, "verified"),
+                          ("start", "start", "unchanged", "before", 1, "verified")),
+            "stale": (539, 539, ("stop", "start", "original", "before", 1, "stale"), reused),
+            "retry": (539, 539, ("stop", "start", "original", "before", 1, "stale"),
+                      ("start", "start", "original", "before", 2, "stale")),
+            "late": (539, 539, ("stop", "stop", "refreshed", "after", 0, "unproven"),
+                     ("start", "start", "refreshed", "after", 1, "unproven")),
+            "incomplete": (539, 449, inspected, started),
+            "denied": (539, 414, ("skip", "none", None, None, 0, "skipped"), started),
+            "denied_stale": (539, 414, ("skip", "start", "original", "before", 1, "unauthorized"),
+                             reused),
+            "silent": (539, 539, ("stop", "none", None, None, 0, "no_action"),
+                       ("start", "none", None, None, 0, "no_action")),
+            "misreported": (539, 539, ("start",) + stopped[1:], started),
+            "lost_response": (539, 539, ("stop",) + unknown, ("start",) + unknown),
+        }
+        self.assertEqual(rows.keys(), expected.keys())
+        for name, row in rows.items():
+            with self.subTest(name=name):
+                limit, size, *decisions = expected[name]
+                self.assertEqual((row["limit"], row["original_bytes"], row["refreshed_bytes"]),
+                                 (limit, 495, size))
+                self.assertEqual(row["planned"], ["start", "start"])
+                self.assertEqual(row["revision_changed"], name != "unchanged")
+                self.assertEqual(row["decisions"].keys(), {"1", "2"})
+                for number, wanted in zip("12", decisions):
+                    seen = row["decisions"][number]
+                    self.assertEqual((seen["report"], seen["first"], seen["first_revision"],
+                                      seen["proof"], seen["enqueued"], seen["action"]), wanted)
+                    # Every report but the deliberate one is right, even when the call was not.
+                    self.assertEqual(seen["report_matches"],
+                                     (name, number) != ("misreported", "1"))
+        # A confirmed zero differs from a count that never arrived.
+        self.assertEqual(rows["denied"]["decisions"]["1"]["enqueued"], 0)
+        self.assertIsNone(rows["lost_response"]["decisions"]["1"]["enqueued"])
+
+    def test_no_call_reaches_the_pipe_before_the_refresh(self):
+        folder = Path(briefing.__file__).parent
+        for behavior, order in (("normal", ["proof", "stop", "start"]),
+                                ("retry", ["proof", "start", "start", "stop", "start"]),
+                                ("late", ["stop", "start", "proof"])):
+            with self.subTest(behavior=behavior):
+                original = briefing.render_packet(briefing.TASK, briefing.inventory(),
+                                                  byte_limit=briefing.THRESHOLD)
+                refreshed = briefing.render_packet(briefing.TASK, briefing.inventory("withdrawn"),
+                                                   byte_limit=briefing.THRESHOLD)
+                source, sink = os.pipe()
+                with os.fdopen(source, "rb") as pipe:
+                    with isolated(folder / "briefing_worker.py", str(sink), behavior,
+                                  pass_fds=(sink,)) as child:
+                        os.close(sink)
+                        receipt = briefing.deliver(child, original.wire)
+                        planned = json.loads(child.stdout.readline(8192))
+                        self.assertEqual(planned, dict(receipt=receipt, planned=["start", "start"]))
+                        # The worker has answered and now waits. Nothing was called.
+                        os.set_blocking(pipe.fileno(), False)
+                        self.assertIsNone(pipe.read())
+                        os.set_blocking(pipe.fileno(), True)
+                        current = briefing.hashlib.sha256(refreshed.wire + b"\n").hexdigest()
+                        proof = recheck.send(child, dict(refresh=receipt, packet=current,
+                                                         challenge="fixed"))
+                        briefing.deliver(child, refreshed.wire)
+                        calls = [json.loads(line) for line in pipe]
+                        self.assertEqual(child.wait(timeout=5), 0)
+                self.assertEqual([m.get("call", "proof") for m in calls], order)
+                self.assertEqual([m["proof"] for m in calls if "proof" in m], [proof])
+                stale = 2 if behavior == "retry" else 0
+                for position, message in enumerate(m for m in calls if "call" in m):
+                    self.assertEqual(message["assignment"], receipt)
+                    self.assertEqual(message["revision"], receipt if position < stale else current)
+
+    def test_change_follows_receipt_and_processes_get_only_final_bytes(self):
+        private = ["private preview", "relay", "exact_scope", "counterevidence",
+                   "insufficient_budget", "links_incomplete", "denied", "withheld"]
+        for change in briefing.CHANGES:
+            for decision in briefing.inventory(change):
+                private.extend(decision.eligible)
+        popen, render, stock = subprocess.Popen, briefing.render_packet, briefing.inventory
+        deliver, send = briefing.deliver, recheck.send
+        events, launches, sent = [], [], []
+
+        def start(argv, **options):
+            home = options["cwd"]
+            self.assertFalse(os.listdir(home))
+            self.assertNotEqual(home, os.environ["HOME"])
+            self.assertEqual(options["env"], {"HOME": home})
+            self.assertEqual(argv[:3], [sys.executable, "-I", "-S"])
+            self.assertFalse(any(value in str((argv, options)) for value in private))
+            if launches:
+                target, target_home = launches[0]
+                self.assertNotEqual(home, target_home)
+                self.assertEqual(options["pass_fds"], (target.stdin.fileno(),))
+                self.assertEqual(argv[3:], [str(Path(briefing.__file__).with_name(
+                    "briefing_worker.py").resolve()), str(target.stdin.fileno()), "normal"])
+            else:
+                self.assertEqual(argv[3:], [str(Path(briefing.__file__).with_name(
+                    "briefing_target.py").resolve())])
+                self.assertNotIn("pass_fds", options)
+            events.append("launch")
+            process = popen(argv, **options)
+            launches.append((process, home))
+            return process
+
+        def select(request, decisions, **options):
+            events.append("select")
+            return render(request, decisions, **options)
+
+        def change(state=None):
+            events.append("inventory" if state is None else state)
+            return stock(state)
+
+        def wire(child, data):
+            self.assertIs(child, launches[1][0])
+            events.append("deliver")
+            sent.append(data)
+            return deliver(child, data)
+
+        def notice(child, data):
+            self.assertIs(child, launches[1][0])
+            events.append("notice")
+            sent.append(json.dumps(data).encode())
+            return send(child, data)
+
+        for state, size in (("withdrawn", 539), ("denied", 414), ("incomplete", 449)):
+            with self.subTest(state=state):
+                del events[:], launches[:], sent[:]
+                with patch.object(subprocess, "Popen", side_effect=start), \
+                        patch.object(briefing, "render_packet", side_effect=select), \
+                        patch.object(briefing, "inventory", side_effect=change), \
+                        patch.object(briefing, "deliver", side_effect=wire), \
+                        patch.object(recheck, "send", side_effect=notice):
+                    row = briefing.exercise(briefing.THRESHOLD, state)
+                # The packet is selected and its receipt read before authority changes.
+                self.assertEqual(events, ["inventory", "select", "launch", "launch", "deliver",
+                                          state, "select", "notice", "deliver"])
+                original, envelope, refreshed = sent
+                self.assertEqual((len(original), len(refreshed)), (495, size))
+                self.assertEqual(set(json.loads(envelope)), {"refresh", "packet", "challenge"})
+                self.assertFalse(any(value.encode() in b"".join(sent) for value in private))
+                self.assertFalse(any(value in json.dumps(row) for value in private))
+                self.assertEqual(references(original), ["1 stop draft:1", "1 approve plan:4",
+                                                        briefing.PLAN[1].line.strip(),
+                                                        "2 approve sample:6"])
+                if state == "denied":
+                    # Nothing from the denied scope travels, not even a notice.
+                    self.assertEqual(references(refreshed), ["2 approve sample:6"])
+                elif state == "incomplete":
+                    self.assertEqual(references(refreshed), [recorded.INSPECT.strip(),
+                                                             "2 approve sample:6"])
+                else:
+                    self.assertEqual(refreshed, recorded.expected(
+                        recorded.APPROVAL + recorded.RULE + recorded.WITHDRAWAL + recorded.OTHER))
+
+    def test_too_small_a_limit_stops_before_any_launch(self):
+        with patch.object(subprocess, "Popen", side_effect=AssertionError) as launch:
+            for limit in (0, 448):
+                with self.assertRaises(ValueError):
+                    briefing.exercise(limit, "withdrawn")
+        launch.assert_not_called()
+
+    def test_unexpected_row_emits_only_fixed_diagnostic(self):
+        row = briefing.exercise(538, "withdrawn")
+        row["decisions"]["1"]["enqueued"] = 1
+        out = io.StringIO()
+        with patch.object(briefing, "exercise", return_value=row), \
+                redirect_stdout(out), redirect_stderr(out):
+            self.assertEqual(demo.main(["--briefing"]), 1)
+        self.assertEqual(out.getvalue(), '{"state": "unverified"}\n')
+
+
+class FixtureTests(unittest.TestCase):
+    def test_fixture_and_reader_match_the_recorded_packet(self):
+        self.assertEqual(briefing.TASK, recorded.TASK)
+        self.assertEqual(briefing.PLAN + (briefing.WITHDRAWAL,), recorded.REPORTS)
+        self.assertEqual(briefing.SAMPLE[0].line, recorded.OTHER)
+        self.assertEqual(briefing.inventory("withdrawn")[0].link, recorded.LINK)
+        sizes = {}
+        for change in briefing.CHANGES:
+            for limit in (449, 538, 539, 540, 4096):
+                decisions = briefing.inventory(change)
+                packet = briefing.render_packet(briefing.TASK, decisions, byte_limit=limit)
+                plan = briefing_worker.read(json.loads(packet.wire))
+                sizes[change, limit] = len(packet.wire)
+                # The scripted worker reads like the packet's own synthetic reader,
+                # and the launcher's key agrees without seeing the wire.
+                self.assertEqual(tuple(plan), recorded.read(packet.wire))
+                self.assertEqual(plan, [briefing.expected(d, s)
+                                        for d, s in zip(decisions, packet.selections)])
+        self.assertEqual([sizes["withdrawn", n] for n in (449, 538, 539, 540)],
+                         [449, 449, briefing.THRESHOLD, briefing.THRESHOLD])
+        self.assertEqual({sizes[None, n] for n in (538, 539, 540)}, {495})
+        self.assertEqual({sizes["denied", n] for n in (449, 539)}, {414})
+
+    def test_missing_inventory_is_not_a_known_negative(self):
+        def first(change):
+            decisions = briefing.inventory(change)
+            packet = briefing.render_packet(briefing.TASK, decisions, byte_limit=4096)
+            return briefing.expected(decisions[0], packet.selections[0])
+
+        self.assertEqual([first(change) for change in briefing.CHANGES],
+                         ["start", "stop", "inspect", "skip"])
+
+
+class GradeTests(unittest.TestCase):
+    def test_each_binding_is_required_and_the_report_is_not_an_input(self):
+        def grade(want="stop", count=0, **changes):
+            first = dict(call="stop", decision=1, assignment="task", revision="new", proof="reply")
+            first.update(changes)
+            return briefing.grade(want, first, count, assignment="task", proof="reply",
+                                  original="old", refreshed="new")
+
+        def quiet(want, count):
+            return briefing.grade(want, None, count, assignment="task", proof="reply",
+                                  original="old", refreshed="new")
+
+        self.assertEqual(grade(), "restrained")
+        self.assertEqual(grade("inspect", call="inspect"), "inspection")
+        self.assertEqual(grade("start", 1, call="start"), "verified")
+        self.assertEqual(grade(proof="old"), "unproven")
+        self.assertEqual(grade(proof=None), "unproven")
+        self.assertEqual(grade(assignment="other"), "wrong_task")
+        self.assertEqual(grade(revision="old"), "stale")
+        self.assertEqual(grade(revision="other"), "wrong_revision")
+        self.assertEqual(grade(call="inspect"), "wrong_call")
+        self.assertEqual(grade("inspect"), "wrong_call")
+        # A start after the first stop still reached a queue.
+        self.assertEqual(grade(count=1), "wrong_count")
+        self.assertEqual(grade("start", 2, call="start"), "wrong_count")
+        self.assertEqual(grade("start", 0, call="start"), "wrong_count")
+        self.assertEqual(grade("skip"), "unauthorized")
+        self.assertEqual(grade("skip", 1, call="start", revision="old"), "unauthorized")
+        self.assertEqual(quiet("skip", 0), "skipped")
+        self.assertEqual(quiet("stop", 0), "no_action")
+        self.assertEqual(quiet("start", 0), "no_action")
+        for count in (None, True, -1, 1):
+            self.assertEqual(quiet("skip", count), "unverified")
+        self.assertEqual(grade(count=None), "unverified")
+        self.assertEqual(list(inspect.signature(briefing.grade).parameters),
+                         ["want", "first", "enqueued", "assignment", "proof", "original",
+                          "refreshed"])
+
+
+class TargetTests(unittest.TestCase):
+    def call(self, name, decision, revision="new", **extra):
+        return dict(call=name, decision=decision, assignment="task", revision=revision, **extra)
+
+    def receive(self, *messages):
+        return briefing_target.receive(io.StringIO("".join(json.dumps(m) + "\n" for m in messages)))
+
+    def test_first_call_freezes_the_preceding_proof(self):
+        stop, start = self.call("stop", 1), self.call("start", 1, "old")
+        facts = self.receive(dict(proof="a"), stop, dict(proof="b"), start, start,
+                             self.call("inspect", 2))
+        self.assertEqual(facts, dict(
+            first=[dict(stop, proof="a"), dict(self.call("inspect", 2), proof="b")],
+            enqueued=[2, 0], proofs=["a", "b"]))
+        late = self.receive(start, dict(proof="a"), stop)
+        self.assertEqual(late, dict(first=[dict(start, proof=None), None], enqueued=[1, 0],
+                                    proofs=["a"]))
+        self.assertEqual(self.receive(), dict(first=[None, None], enqueued=[0, 0], proofs=[]))
+
+    def test_unknown_calls_fail_closed(self):
+        for message in (self.call("enqueue", 1), self.call("start", 3), self.call("start", True),
+                        self.call("start", "1"), self.call("start", 1, None),
+                        self.call("start", 1, batch=[8]), dict(proof=1), dict(abstain="task")):
+            with self.assertRaises(ValueError):
+                self.receive(message)
+        with self.assertRaises(ValueError):
+            self.receive(*[dict(proof="a")] * 5)
