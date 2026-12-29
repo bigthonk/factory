@@ -9,6 +9,8 @@ For a feature that needs several changes together, use the
 For an interrupted worker write, see [append recovery](#verify-append-recovery).
 For required jobs on a retained executable, see
 [candidate checks](#reconcile-a-release-candidate).
+Before replacing an installation, see
+[which workflows need another build](#decide-which-workflows-need-another-build).
 
 ## Reproduce the example
 
@@ -26,6 +28,7 @@ default path, run
   python3 -m metrics.release_coverage.capability_demo
   python3 -m metrics.release_coverage.recovery_demo
   python3 -m metrics.release_coverage.candidate_demo
+  python3 -m metrics.release_coverage.upgrade_demo
 )
 ```
 
@@ -364,6 +367,164 @@ prove who ran the test or prevent a consistently rewritten attempt. The
 join regenerates receipts in temporary storage. It never launches a probe,
 rebuilds or publishes a release, checks installed clients or authorizes
 acceptance. These bindings are local to this report.
+
+## Decide which workflows need another build
+
+Run `python3 -m metrics.release_coverage.upgrade_demo` from the root in the
+temporary home above. The [synthetic replay](upgrade_demo.py) passes three
+retained manifests through the unchanged candidate report. All three carry
+the tag v0.2.0 and the same source revision. Only the executable digests
+tell them apart. `release` fails the batch-recovery probe. `rebuild` passes
+both probes on independently measured bytes. `source` also passes both, but
+nobody measured its bytes, so its rows stay `unresolved_provenance`.
+
+| Installation | Selected | Running | Platform | read-brief | restore-batch |
+| --- | --- | --- | --- | --- | --- |
+| same_version | release | release | linux-x86_64 | verified_usable | needs_different_build, `rebuild` verified |
+| stale_image | rebuild | release | linux-x86_64 | verified_usable | needs_reconnect |
+| missing_target | release | release | linux-arm64 | verified_usable | insufficient_evidence (`attempt_missing`) |
+| missing_target | Linux bytes of rebuild | same | darwin-arm64 | insufficient_evidence (`candidate_missing`) | insufficient_evidence (`candidate_missing`) |
+| complete | rebuild | rebuild | linux-x86_64 | verified_usable | verified_usable |
+
+`read-brief` requires `lookup`. `restore-batch` requires `lookup` and
+`batch-recovery`. Only one workflow on one platform calls for another
+build. `source` is never offered. The [tests](test_upgrade.py) also cover
+missing receipts, an unreconciled running image, a withdrawn build, a
+failed CI job, a macOS claim, rows paired with the wrong manifest and an
+alternative that would cost another workflow its verification.
+
+### Use after the candidate report
+
+1. Run the [candidate report](#use-at-handoff) once for each retained
+   manifest. Keep its `spec`, `releases` and returned rows together and
+   unchanged. Give each an approved `label` that is safe to print. A tag or
+   version can repeat across manifests. A label or a platform digest cannot.
+2. List only the workflows the operator asked about. Bind each name to its
+   exact platforms and required capability labels before reading results.
+   Use the manifest's lowercase `os-architecture` spelling. Nothing is
+   reported for a workflow or platform outside the request.
+3. Supply at most one `selected` and one `running` receipt per platform for
+   one client context. `selected` is the SHA-256 of the executable the
+   launcher currently selects, for example the build in its retained
+   [preflight report](../../integrations/exograph/preflight/README.md).
+   `running` is the image the attached reader started from, taken from
+   trusted launch provenance as in the [reader
+   snapshot](../../integrations/exograph/runtime_status/README.md#is-the-worker-still-attached-to-an-old-image).
+   Rehashing a replaced file cannot identify a running image. Those records
+   spell the system and architecture separately, so the caller binds each
+   to the manifest target. Omit a receipt nobody observed.
+
+```python
+from metrics.release_coverage import candidate, upgrade
+
+rows = candidate.report(spec, releases, checkpoint, selection, workflows,
+                        attempts, access="public-synthetic")
+retained = [dict(label="release", spec=spec, releases=releases, rows=rows)]
+request = dict(project="sample", repository="example/site", workflows=[
+    dict(name="restore-batch", platforms=["linux-x86_64"],
+         requires=["lookup", "batch-recovery"])])
+held = [dict(project="sample", repository="example/site", role=role,
+             platform="linux-x86_64", sha256=digest)
+        for role, digest in (("selected", selected_sha256), ("running", running_sha256))]
+answers = upgrade.report(request, retained, held, access="public-synthetic")
+```
+
+The [report](upgrade.py) returns one row per requested workflow and
+platform, in request order. A receipt matches a manifest only on the exact
+platform and published digest. Each required capability then reads that
+manifest's row for the same platform and takes one of three states.
+
+| State | Candidate row |
+| --- | --- |
+| verified | `verified` with at least one required job |
+| negative | Any status with reason `probe_failed` or `withdrawn` |
+| unknown | Everything else, including a missing receipt, manifest or claim |
+
+A failed required job (`required_failure`) describes CI and stays unknown.
+So does evidence for other bytes or another target (`wrong_artifact`). A
+withdrawn executable is negative for every capability on its platform,
+including one its manifest never claimed. A build is negative if any
+required capability is, otherwise unknown if any is, otherwise verified.
+The first applicable status wins.
+
+| Status | Condition | Reasons |
+| --- | --- | --- |
+| needs_different_build | The selected build is negative | selected_build_negative |
+| insufficient_evidence | The selected build is unknown | selected_receipt_missing, selected_build_unverified |
+| verified_usable | Selected and running builds are both verified | running_selected_build, running_other_verified_build |
+| needs_reconnect | The selected build is verified and the running image is negative | running_image_negative |
+| insufficient_evidence | The selected build is verified and the running image is unknown | running_receipt_missing, running_image_unverified |
+
+A different running digest shows another image. It says nothing about what
+that image supports, so an image no retained manifest explains leaves the
+row unknown. A running image on another verified build stays
+`verified_usable`. A stale image therefore needs a reconnect only for the
+workflows it is known to fail. On such a row `regresses` names each other
+requested workflow that the running image verifies and the selected build
+would leave negative or unknown. That workflow also has its own row.
+
+`deciding` cites the evidence behind the status. Each citation gives the
+role, manifest label, capability, state, candidate status and reasons, and
+the required index, job, attempt, result and inventory gaps of every
+check. `selected` and `running` give each role's label, combined state
+and a citation for every required capability under `capabilities`,
+whatever the status turned on. A known failure of the running image
+therefore stays visible when the selection is unknown. A missing receipt
+(`receipt_missing`) or one no retained manifest explains
+(`candidate_missing`) gives every required capability its own unknown
+citation with that reason, no label and no checks. A
+`needs_different_build` row whose `running` state is verified is still
+served by the attached image until it reconnects.
+
+`missing_checks` lists the outstanding reasons and open checks of every
+unverified capability for either role, whether or not they decided the
+status. It omits `probe_failed` and `withdrawn`, so a negative capability
+appears there only for what is still missing beside the negative result.
+
+`alternatives` is filled only for `needs_different_build`. It lists, in
+input order, each retained manifest whose rows are verified for every
+required capability on this exact platform. Its own `regresses` names
+each other requested workflow that is verified on the selected or running
+build (`verified_on`) and would be negative or unknown on that
+alternative. On such a row an empty `alternatives` list means no retained
+build is verified. It is never a suggestion to build from source, borrow
+another platform's build or accept unmeasured bytes.
+
+Use authorized public synthetic evidence only and recheck access before
+use. Keep one project, repository and client context per call. Mismatched
+scope, duplicate receipts or labels, a digest under two labels on one
+platform and a receipt for an unrequested platform stop the report with
+`ValueError`. So do rows that break these rules of the candidate summary.
+
+- The manifest reasons (revision, measurement, asset and withdrawal) match
+  the paired manifest in both directions, in the candidate's order. At
+  most one landing reason follows, then the reason of each open check.
+- The status follows from those reasons by the candidate's priority.
+- Only `probe_passed` verifies a check. A probe result needs an identified
+  job without gaps and one of the probe's own reasons with its status. It
+  is `build_unknown` exactly when the manifest has no build for that
+  platform.
+- A job's own evidence cannot reuse a manifest, landing or probe reason.
+  That holds for a failed job (`required_failure`) as for an open one.
+- Claims of one issue and pull share one landing reason and one job list,
+  including each job's own verdict.
+
+Output holds the caller's labels, job numbers, this report's tokens and
+candidate reasons and gaps of short lowercase words. Digests, revisions,
+tags and the repository are never copied from the inputs. The report
+cannot tell whether a label or a workflow, capability or platform name
+discloses one, so approve those before use.
+
+The report reads retained results in memory. It never launches, installs,
+reconnects or restarts anything and it prescribes no procedure for doing
+so. The caller authenticates the receipts, their attachment to the client
+and the pairing of rows with their manifest. The row checks reject a
+pairing that contradicts the manifest. They cannot detect consistent rows
+taken from another run, altered job results or a rewritten manifest. The
+current probe receipt supplies only `linux`, so no macOS claim can verify
+today. No input carries a version, and a shared tag earns no credit. The
+caller keeps capability labels consistent between the request and each
+manifest. The demo simulates launch evidence and runs no real client.
 
 ## Read the evidence
 
