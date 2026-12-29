@@ -1,5 +1,5 @@
 """Offline tests for observed-cost replay vs predicted #466 evidence reuse."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import os
 import tempfile
@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from examples.guarded_reader import __main__ as guarded
 from experiments.proposal_intake.intake import Source
-from scheduling.exploration.portfolio_replay.__main__ import GRANTS, PORTFOLIO
+from scheduling.exploration.portfolio_replay.__main__ import GRANTS, PORTFOLIO, SOURCES
+from scheduling.exploration.portfolio_replay import replay as portfolio
 from scheduling.exploration.portfolio_replay.replay import compare as baseline_trials
 
 from experiments.capacity_shadow import evidence, residual
@@ -29,10 +30,13 @@ PREDICTED = tuple(
     evidence.Read(g.question, cost, 10, "refuted", 360)
     for g, cost in zip(GRANTS, (1, 0, 1))
 )
+BINDING = dict(scope=asdict(portfolio.SET), sources=[asdict(src) for src in SOURCES])
 
 
-def make_obs(index, requests, outcome="refuted", expires=360, source_kind="direct_receipt"):
-    return ObservedRead(PORTFOLIO[index], outcome, expires, tuple(requests), source_kind)
+def make_obs(index, requests, outcome="refuted", expires=360,
+             source_kind="direct_receipt", unattempted=False):
+    return ObservedRead(PORTFOLIO[index], outcome, expires, tuple(requests),
+                        source_kind, unattempted=unattempted)
 
 
 class ObservedReplayTests(unittest.TestCase):
@@ -118,7 +122,6 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertEqual(cap["review_tokens_protected"], 2)
         self.assertEqual(cap["reserve_shortfall_tokens"], 0)
         self.assertEqual(cap["priority_minute_protected_seconds"], 35)
-        # Verify per-question accounting of failed and repeated requests.
         rev_q = report["comparison"]["per_question"]["review"]
         self.assertEqual((rev_q["requests"], rev_q["failed_requests"], rev_q["repeated_requests"]),
                          (6, 1, 2))
@@ -177,6 +180,16 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertIsNone(rk["recommended_changed"])
         self.assertEqual([row["path"] for row in rk["unranked_observed"]],
                          ["read", "read_then_shared", "read_then_separate"])
+        # Full-population rank shifts stay unknown (never misleading -3 across different sets).
+        for name in PATHS:
+            self.assertIsNone(rk["rank_shifts"][name]["observed_rank"])
+            self.assertIsNone(rk["rank_shifts"][name]["shift"])
+        # Comparable subset ranks the identical subset cleanly (shared=1->1 shift 0).
+        sub = rk["comparable_subset"]
+        self.assertEqual(sub["paths"], ["separate", "shared"])
+        self.assertEqual(sub["shifts"]["shared"], dict(predicted_rank=1, observed_rank=1, shift=0))
+        self.assertEqual(sub["shifts"]["separate"], dict(predicted_rank=2, observed_rank=2, shift=0))
+
         self.assertIsNone(report["observed"]["exploration_tokens_after_reads"])
         for name in ("read", "read_then_shared", "read_then_separate"):
             per = report["comparison"]["per_path"][name]
@@ -193,10 +206,11 @@ class ObservedReplayTests(unittest.TestCase):
             self.assertIsNone(cap["priority_minute_protected_seconds"])
             self.assertIsNone(cap["remaining_window_seconds"])
 
-        # Also test missing tokens with known seconds, and incomparable time units (ms).
+        # Missing tokens with known seconds, and incomparable time units (ms).
         missing_tok = (
-            make_obs(0, [RequestLog("status", True, tokens=None, seconds=10)]),
+            make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=10)]),
             make_obs(1, [RequestLog("receipt", True, tokens=1, seconds=10)]),
+            make_obs(2, [RequestLog("receipt", True, tokens=1, seconds=10)]),
         )
         res_tok = compare(PORTFOLIO, GRANTS, PREDICTED, missing_tok, arrival=75)
         self.assertEqual(res_tok["observed"]["paths"]["read"]["questions"]["edit"], "refuted")
@@ -217,15 +231,60 @@ class ObservedReplayTests(unittest.TestCase):
                          {"seconds": ["ms"]})
         self.assertEqual(res_ms["comparison"]["ranking"]["status"], "unknown")
 
-        # Empty requests never fabricate zero cost.
+        # Empty requests (not unattempted) never fabricate zero cost.
         empty_obs = (make_obs(0, (), outcome=None, expires=None),)
         res_empty = compare(PORTFOLIO, GRANTS, PREDICTED, empty_obs, arrival=75)
         self.assertIsNone(res_empty["observed"]["paths"]["read"]["tokens"])
         self.assertIsNone(res_empty["observed"]["paths"]["read"]["seconds"])
+        self.assertIsNone(res_empty["observed"]["paths"]["read"]["failed_requests"])
         self.assertEqual(res_empty["observed"]["paths"]["read"]["questions"]["edit"], "missing")
 
+    def test_omitted_observations_propagate_unknown_cost_vs_confirmed_unattempted(self):
+        # Omitted observations for predicted reads must NOT fabricate 0 cost or run follow-up trials.
+        omitted = compare(PORTFOLIO, GRANTS, PREDICTED, (), arrival=75)
+        read_path = omitted["observed"]["paths"]["read"]
+        self.assertEqual(read_path["questions"], dict.fromkeys(KEYS, "missing"))
+        self.assertIsNone(read_path["tokens"])
+        self.assertIsNone(read_path["seconds"])
+        self.assertIsNone(read_path["failed_requests"])
+        self.assertIn("missing_observation", read_path["unknown_reasons"])
+        self.assertIsNone(omitted["observed"]["exploration_tokens_after_reads"])
+        self.assertEqual(omitted["comparison"]["ranking"]["status"], "unknown")
+        self.assertIsNone(omitted["comparison"]["ranking"]["observed_recommended"])
+        self.assertEqual(omitted["observed"]["paths"]["read_then_shared"]["covered"], [])
+
+        # Explicitly confirmed unattempted reads have confirmed 0 cost and allow follow-up trials.
+        unattempted = tuple(make_obs(i, (), outcome=None, expires=None, unattempted=True)
+                            for i in range(3))
+        confirmed = compare(PORTFOLIO, GRANTS, PREDICTED, unattempted, arrival=75)
+        self.assertEqual(confirmed["observed"]["paths"]["read"]["tokens"], 0)
+        self.assertEqual(confirmed["observed"]["paths"]["read"]["seconds"], 0)
+        self.assertEqual(confirmed["observed"]["paths"]["read"]["covered"], [])
+        self.assertEqual(confirmed["observed"]["paths"]["read_then_shared"]["covered"], KEYS)
+        self.assertEqual(confirmed["comparison"]["ranking"]["status"], "complete")
+
+    def test_missing_or_ambiguous_predictions_never_fabricate_zero_admission_cost(self):
+        direct = import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO, grants=GRANTS)
+        # Empty predicted_reads with allowance=3 (0 headroom) must admit zero observed reads.
+        undeclared = compare(PORTFOLIO, GRANTS, (), direct, arrival=75, allowance=3)
+        self.assertEqual(undeclared["observed"]["paths"]["read"]["questions"],
+                         dict.fromkeys(KEYS, "unknown predicted cost"))
+        self.assertEqual(undeclared["observed"]["paths"]["read"]["tokens"], 0)
+        self.assertEqual(undeclared["observed"]["paths"]["read"]["attempts"], [])
+
+        # Duplicate predicted_reads withhold the ambiguous question.
+        dup_pred = PREDICTED + (PREDICTED[0],)
+        res_dup = compare(PORTFOLIO, GRANTS, dup_pred, direct, arrival=75)
+        self.assertEqual(res_dup["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
+        self.assertEqual(res_dup["observed"]["paths"]["read"]["covered"], ["review", "audit"])
+
+        # Mismatched predicted_reads withhold that question.
+        bad_pred = (replace(PREDICTED[0], question=replace(PORTFOLIO[0], recipient="other")),) + PREDICTED[1:]
+        res_bad = compare(PORTFOLIO, GRANTS, bad_pred, direct, arrival=75)
+        self.assertEqual(res_bad["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
+        self.assertNotIn("other", json.dumps(res_bad))
+
     def test_distinguishes_missing_data_from_negative_result(self):
-        # edit: missing data (outcome=None), review: negative result ("refuted"), audit: omitted.
         obs = (
             make_obs(0, [RequestLog("status", True, tokens=1, seconds=10),
                          RequestLog("receipt", False, tokens=0, seconds=5)],
@@ -233,6 +292,7 @@ class ObservedReplayTests(unittest.TestCase):
             make_obs(1, [RequestLog("status", True, tokens=0, seconds=5),
                          RequestLog("receipt", True, tokens=0, seconds=5)],
                      outcome="refuted", expires=360),
+            make_obs(2, (), outcome=None, expires=None, unattempted=True),
         )
         report = compare(PORTFOLIO, GRANTS, PREDICTED, obs, arrival=75)
         read_path = report["observed"]["paths"]["read"]
@@ -241,13 +301,41 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertEqual(read_path["covered"], ["review"])
         self.assertEqual(read_path["unresolved"], ["edit", "audit"])
         self.assertEqual((read_path["tokens"], read_path["seconds"]), (1, 25))
-        # Follow-up shared trial still resolves the missing questions.
         rts = report["observed"]["paths"]["read_then_shared"]
         self.assertEqual(rts["covered"], KEYS)
         self.assertEqual(rts["unresolved"], [])
 
+    def test_failed_evidence_retrieval_cannot_establish_verified_answer(self):
+        # Successful administrative check + failed receipt must be rejected.
+        with self.assertRaises(ValueError):
+            ObservedRead(
+                PORTFOLIO[0], "refuted", 360,
+                (RequestLog("status", True, 0, 5), RequestLog("receipt", False, 1, 5)),
+            )
+        # Successful index + failed source must be rejected.
+        with self.assertRaises(ValueError):
+            ObservedRead(
+                PORTFOLIO[0], "refuted", 360,
+                (RequestLog("index", True, 0, 5), RequestLog("source", False, 1, 5)),
+            )
+        # Administrative checks alone with no evidence read must be rejected.
+        with self.assertRaises(ValueError):
+            ObservedRead(
+                PORTFOLIO[0], "refuted", 360,
+                (RequestLog("status", True, 0, 5), RequestLog("permission", True, 0, 5)),
+            )
+        # Unconfirmed per-request status (ok=None) even with known seconds cannot close a question.
+        unconfirmed = (
+            make_obs(0, [RequestLog("receipt", None, tokens=1, seconds=10)],
+                     outcome="refuted", expires=360),
+            make_obs(1, [RequestLog("receipt", True, tokens=0, seconds=10)]),
+            make_obs(2, [RequestLog("receipt", True, tokens=1, seconds=10)]),
+        )
+        res = compare(PORTFOLIO, GRANTS, PREDICTED, unconfirmed, arrival=75)
+        self.assertEqual(res["observed"]["paths"]["read"]["questions"]["edit"], "unknown cost")
+        self.assertNotIn("edit", res["observed"]["paths"]["read"]["covered"])
+
     def test_overrunning_window_and_reserve_shortfall_are_reported_honestly(self):
-        # Single heavy copy read starting at minute 0 takes 400s (> 360s cutoff) and 13 tokens (> 11 headroom).
         heavy = (
             make_obs(0, [
                 RequestLog("status", True, tokens=2, seconds=60),
@@ -273,13 +361,11 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertEqual(cap["remaining_window_seconds"], 0)
         self.assertTrue(cap["overran_window"])
         self.assertEqual(report["observed"]["exploration_tokens_after_reads"], 0)
-        # No follow-up trials can run after window and reserve exhaustion.
         self.assertEqual(report["observed"]["paths"]["read_then_shared"]["covered"], [])
         self.assertEqual(report["comparison"]["ranking"]["observed_recommended"], ["shared"])
 
-    def test_access_boundaries_never_transfer_or_leak_private_data(self):
-        base_obs = import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO)
-        # Missing grant, non-sharing grant, withdrawn grant, mismatched recipient/source, duplicate observations.
+    def test_access_boundaries_gate_before_inspection_and_suppress_late_metadata(self):
+        base_obs = import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO, grants=GRANTS)
         secret_obs = (
             replace(base_obs[0], question=replace(PORTFOLIO[0], recipient="secret-reader")),
             base_obs[1],
@@ -306,25 +392,78 @@ class ObservedReplayTests(unittest.TestCase):
                                 "reviewer", "set_add", "secret-reader"):
                     self.assertNotIn(private, dumped)
 
-        # Grant expiring before completion charges cost without releasing answer.
-        late = (make_obs(0, [RequestLog("copy", True, tokens=2, seconds=65)]),)
-        expiring_grants = (replace(GRANTS[0], expires=1),) + GRANTS[1:]
-        res = compare(PORTFOLIO, expiring_grants, PREDICTED, late, arrival=75)
-        self.assertEqual(res["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
-        self.assertEqual(res["observed"]["paths"]["read"]["tokens"], 2)
+        # B1: Malformed unauthorized record must be skipped before inspection without raising or leaking.
+        payload = json.loads(synthetic_exercises()["direct_receipt"])
+        payload["observations"][2] = dict(
+            question="audit", outcome="private-marker", requests="secret-corrupt",
+        )
+        imported = import_observations(json.dumps(payload), PORTFOLIO, grants=GRANTS[:2])
+        self.assertEqual(len(imported), 2)
+        res_unauth = compare(PORTFOLIO, GRANTS[:2], PREDICTED, imported, arrival=75)
+        self.assertEqual(res_unauth["observed"]["paths"]["read"]["questions"]["audit"], "withheld")
+        self.assertEqual(res_unauth["observed"]["paths"]["read"]["covered"], ["edit", "review"])
+        self.assertNotIn("private-marker", json.dumps(res_unauth))
+        self.assertNotIn("secret-corrupt", json.dumps(res_unauth))
+
+        # S5: Grant expiring or withdrawn during read keeps settled charge but suppresses metadata.
+        for change in (dict(expires=1), dict(withdrawn=1)):
+            with self.subTest(change=change):
+                late_obs = (
+                    make_obs(0, [RequestLog("copy", True, tokens=2, seconds=65)]),
+                    base_obs[1],
+                    base_obs[2],
+                )
+                grants = (replace(GRANTS[0], **change),) + GRANTS[1:]
+                res = compare(PORTFOLIO, grants, PREDICTED, late_obs, arrival=75)
+                self.assertEqual(res["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
+                self.assertEqual(res["observed"]["paths"]["read"]["attempts"][0]["tokens"], 2)
+                self.assertEqual(res["observed"]["paths"]["read"]["attempts"][0]["seconds"], 65)
+                self.assertEqual(res["observed"]["paths"]["read"]["attempts"][0]["requests_by_kind"], {})
+                self.assertEqual(res["comparison"]["per_question"]["edit"]["requests_by_kind"], {})
+
+                # Also verify custom incomparable unit string cannot leak after late withdrawal.
+                late_unit_obs = (
+                    make_obs(0, [RequestLog("copy", True, tokens=2, seconds=65,
+                                            token_unit="private-unit-marker")]),
+                    base_obs[1],
+                    base_obs[2],
+                )
+                res_unit = compare(PORTFOLIO, grants, PREDICTED, late_unit_obs, arrival=75)
+                self.assertEqual(res_unit["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
+                self.assertNotIn("private-unit-marker", json.dumps(res_unit))
 
         # Conflicting cleared views mark the shared measurement disputed.
-        conflict = (
-            base_obs[0],
-            replace(base_obs[1], outcome="supported"),
-            base_obs[2],
-        )
+        conflict = (base_obs[0], replace(base_obs[1], outcome="supported"), base_obs[2])
         res_conflict = compare(PORTFOLIO, GRANTS, PREDICTED, conflict, arrival=75)
         self.assertEqual(res_conflict["observed"]["paths"]["read"]["questions"],
                          dict.fromkeys(KEYS, "disputed"))
 
-    def test_import_from_isolated_guarded_reader_exercise(self):
-        # Run a real isolated synthetic loopback exercise and import its retained profile.
+    def test_requires_explicit_source_pins_and_blocks_cross_revision_reuse(self):
+        # B2: Missing sources field must fail, never silently inherit question.sources.
+        no_sources = json.dumps([dict(
+            question="edit", recipient="editor", scope=asdict(portfolio.SET),
+            outcome="refuted", expires=360,
+            requests=[dict(kind="receipt", ok=True, tokens=1, seconds=10)],
+        )])
+        with self.assertRaises(ValueError):
+            import_observations(no_sources, PORTFOLIO, grants=GRANTS)
+
+        # Observation pinned to r1 must NOT close a portfolio/grant pinned to r2.
+        r2_sources = tuple(replace(src, revision="r2") for src in SOURCES)
+        r2_portfolio = tuple(replace(q, sources=r2_sources) for q in PORTFOLIO)
+        r2_grants = tuple(replace(g, question=q, readable=r2_sources)
+                          for g, q in zip(GRANTS, r2_portfolio))
+        r2_predicted = tuple(evidence.Read(q, cost, 10, "refuted", 360)
+                             for q, cost in zip(r2_portfolio, (1, 0, 1)))
+        r1_imported = import_observations(
+            synthetic_exercises()["direct_receipt"], r2_portfolio, grants=r2_grants,
+        )
+        res = compare(r2_portfolio, r2_grants, r2_predicted, r1_imported, arrival=75)
+        self.assertEqual(res["observed"]["paths"]["read"]["questions"],
+                         dict.fromkeys(KEYS, "withheld"))
+        self.assertEqual(res["observed"]["paths"]["read"]["covered"], [])
+
+    def test_import_from_isolated_guarded_reader_exercise_without_inventing_failures(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(
             os.environ, {"HOME": home, "TMPDIR": home}, clear=True
         ):
@@ -347,57 +486,83 @@ class ObservedReplayTests(unittest.TestCase):
             from_guarded_profile(PORTFOLIO[1], delegated["observed"]["action"],
                                  outcome="access_refused", expires=None),
         )
-        # Assignment profile has 5 status + 4 read calls = 9 requests (5 repeated, 0 failed).
         report = compare(PORTFOLIO, GRANTS, PREDICTED, obs, arrival=75)
         edit_q = report["comparison"]["per_question"]["edit"]
         self.assertEqual(edit_q["requests"], 9)
-        self.assertEqual(edit_q["failed_requests"], 0)
+        self.assertIsNone(edit_q["failed_requests"])
         self.assertEqual(edit_q["repeated_requests"], 5)
-        self.assertEqual(edit_q["unknown_reasons"], ["incomparable_token_unit", "missing_seconds"])
+        self.assertEqual(edit_q["unknown_reasons"],
+                         ["incomparable_token_unit", "missing_seconds", "unknown_request_status"])
         self.assertEqual(edit_q["incomparable_units"], {"tokens": ["calls"]})
         self.assertEqual(report["comparison"]["ranking"]["status"], "unknown")
         self.assertIsNone(report["comparison"]["ranking"]["observed_recommended"])
 
-        # Also check delegated action refusal standalone (1 failed status call).
-        refused_only = (
-            from_guarded_profile(PORTFOLIO[0], delegated["observed"]["action"],
-                                 outcome="access_refused", expires=None),
-        )
-        ref_report = compare(PORTFOLIO, GRANTS, PREDICTED, refused_only, arrival=75)
-        self.assertEqual(ref_report["observed"]["paths"]["read"]["questions"]["edit"],
-                         "access_refused")
-        self.assertEqual(ref_report["comparison"]["per_question"]["edit"]["failed_requests"], 1)
+        # S1: Complete profile with expired/disputed/missing outcomes never invents failures.
+        complete_phase = {"by_purpose": {"screen": ["status", "index", "status"]}}
+        for outcome in ("expired", "disputed", None):
+            with self.subTest(outcome=outcome):
+                adapted = from_guarded_profile(PORTFOLIO[0], complete_phase,
+                                               outcome=outcome, expires=None)
+                self.assertEqual(len(adapted.requests), 3)
+                self.assertTrue(all(req.ok is None for req in adapted.requests))
+                res = compare(PORTFOLIO, GRANTS, PREDICTED, (adapted,), arrival=75)
+                q = res["comparison"]["per_question"]["edit"]
+                self.assertEqual(q["requests"], 3)
+                self.assertIsNone(q["failed_requests"])
+                self.assertEqual(res["observed"]["paths"]["read"]["questions"]["edit"],
+                                 "missing" if outcome is None else outcome)
+
+        # S1: Empty call list emits zero calls and never fabricates a synthetic 'open' request.
+        empty_phase = {"by_purpose": {"screen": []}}
+        adapted_empty = from_guarded_profile(PORTFOLIO[0], empty_phase, outcome=None, expires=None)
+        self.assertEqual(adapted_empty.requests, ())
+        res_empty = compare(PORTFOLIO, GRANTS, PREDICTED, (adapted_empty,), arrival=75)
+        self.assertEqual(res_empty["comparison"]["per_question"]["edit"]["requests"], 0)
+        self.assertIsNone(res_empty["comparison"]["per_question"]["edit"]["failed_requests"])
+        self.assertEqual(res_empty["observed"]["paths"]["read"]["questions"]["edit"], "missing")
 
     def test_importer_and_model_validation(self):
-        # Mismatched recipient or sources in JSON cannot authorize or leak.
         bad_recipient = json.dumps([dict(
-            question="edit", recipient="intruder", outcome="refuted", expires=360,
+            question="edit", recipient="intruder", **BINDING, outcome="refuted", expires=360,
             requests=[dict(kind="receipt", ok=True, tokens=1, seconds=10)],
         )])
-        imported = import_observations(bad_recipient, PORTFOLIO)
+        imported = import_observations(bad_recipient, PORTFOLIO, grants=GRANTS)
         res = compare(PORTFOLIO, GRANTS, PREDICTED, imported, arrival=75)
         self.assertEqual(res["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
         self.assertNotIn("intruder", json.dumps(res))
 
         bad_sources = json.dumps([dict(
-            question="edit", recipient="editor", outcome="refuted", expires=360,
+            question="edit", recipient="editor", scope=asdict(portfolio.SET),
             sources=[dict(ref="decision-a", project="blue", revision="r99")],
+            outcome="refuted", expires=360,
             requests=[dict(kind="receipt", ok=True, tokens=1, seconds=10)],
         )])
         res_src = compare(PORTFOLIO, GRANTS, PREDICTED,
-                          import_observations(bad_sources, PORTFOLIO), arrival=75)
+                          import_observations(bad_sources, PORTFOLIO, grants=GRANTS), arrival=75)
         self.assertEqual(res_src["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
 
-        # Invalid costs, non-finite JSON, unknown fields, and verified zero-success answers raise.
+        # Static error messages must never echo untrusted values.
+        with self.assertRaises(ValueError) as ctx:
+            ObservedRead(PORTFOLIO[0], "secret-bad-outcome", 360,
+                         (RequestLog("receipt", True, tokens=1, seconds=10),))
+        self.assertNotIn("secret-bad-outcome", str(ctx.exception))
+
         for bad in (
-            '{"observations": [{"question": "edit", "recipient": "editor", "outcome": "refuted", '
-            '"expires": 360, "requests": [{"kind": "r", "ok": true, "tokens": NaN}]}]}',
-            '{"observations": [{"question": "edit", "recipient": "editor", "outcome": "refuted", '
-            '"expires": 360, "extra": 1, "requests": []}]}',
+            json.dumps(dict(observations=[dict(
+                question="edit", recipient="editor", **BINDING, outcome="refuted", expires=360,
+                extra="nope", requests=[],
+            )])),
+            '{"observations": [{"question": "edit", "recipient": "editor", '
+            + '"scope": ' + json.dumps(asdict(portfolio.SET)) + ', '
+            + '"sources": ' + json.dumps([asdict(s) for s in SOURCES]) + ', '
+            + '"outcome": "refuted", "expires": 360, '
+            + '"requests": [{"kind": "receipt", "ok": true, "tokens": NaN}]}]}',
         ):
             with self.assertRaises(ValueError):
-                import_observations(bad, PORTFOLIO)
+                import_observations(bad, PORTFOLIO, grants=GRANTS)
 
+        with self.assertRaises(ValueError):
+            RequestLog("private-kind", True, tokens=1, seconds=10)
         with self.assertRaises(ValueError):
             RequestLog("status", True, tokens=-1, seconds=10)
         with self.assertRaises(ValueError):
@@ -407,11 +572,8 @@ class ObservedReplayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RequestLog("status", True, tokens=1, seconds=float("inf"), time_unit="ms")
         with self.assertRaises(ValueError):
-            ObservedRead(PORTFOLIO[0], "refuted", 360,
-                         (RequestLog("receipt", False, tokens=1, seconds=10),))
-        with self.assertRaises(ValueError):
-            ObservedRead(PORTFOLIO[0], "unknown_outcome", 360,
-                         (RequestLog("receipt", True, tokens=1, seconds=10),))
+            ObservedRead(PORTFOLIO[0], None, None,
+                         (RequestLog("status", True, 0, 5),), unattempted=True)
 
     def test_empty_portfolio_and_missing_allowance(self):
         empty = compare((), (), (), (), arrival=75)
@@ -419,9 +581,11 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertIsNone(empty["comparison"]["ranking"]["observed_recommended"])
         self.assertIsNone(empty["comparison"]["ranking"]["predicted_recommended"])
 
-        no_quota = compare(PORTFOLIO, GRANTS, PREDICTED,
-                           import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO),
-                           arrival=75, allowance=None)
+        no_quota = compare(
+            PORTFOLIO, GRANTS, PREDICTED,
+            import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO, grants=GRANTS),
+            arrival=75, allowance=None,
+        )
         self.assertEqual(no_quota["observed"]["paths"]["read"]["questions"],
                          dict.fromkeys(KEYS, "unknown allowance"))
         self.assertIsNone(no_quota["observed"]["exploration_tokens_after_reads"])

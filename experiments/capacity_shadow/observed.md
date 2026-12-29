@@ -69,52 +69,75 @@ rankings unknown rather than inventing zero cost or a fake conversion.
    inputs. Keep all inputs and outputs inside the trusted dispatcher.
 2. Collect retained per-read observations from an isolated exercise (such
    as a disposable loopback reader run). Supply one record per question
-   with its separate request ID, recipient, outcome (`supported`,
-   `refuted`, `disputed`, `access_refused`, `expired`, or `null` for
-   missing data), exclusive deadline in seconds or `null`, and ordered
-   `requests` entries (`kind`, `ok`, `tokens`, `seconds`, optional
-   `token_unit`, `time_unit`, `repeated` and `target`).
+   with its separate request ID, recipient, explicit `scope` and `sources`
+   pin bindings (never inherited from the incoming portfolio), outcome
+   (`supported`, `refuted`, `disputed`, `access_refused`, `expired`, or
+   `null` for missing data), exclusive deadline in seconds or `null`, and
+   ordered `requests` entries (`kind` from the closed vocabulary
+   `status`/`permission`/`provenance`/`open` and evidence-bearing
+   `receipt`/`copy`/`index`/`journal`/`source`/`read`, `ok` as `true`,
+   `false`, or `null` when unknown, `tokens`, `seconds`, optional
+   `token_unit`, `time_unit`, `repeated` and `target`). Set
+   `unattempted=true` with empty `requests` only when zero read attempt
+   was confirmed; an omitted observation propagates unknown cost rather
+   than fabricating zero.
 3. Import JSON or dict payloads with
-   `import_observations(payload, questions)` from
-   [experiments.capacity_shadow.observed](observed.py). To adapt a
-   count-only phase from `examples.guarded_reader --profile`, use
-   `from_guarded_profile(...)`, which tags calls with `token_unit="calls"`
-   and `seconds=None` so incomparable units stay unknown.
+   `import_observations(payload, questions, grants=grants)` from
+   [experiments.capacity_shadow.observed](observed.py). Passing `grants`
+   checks authorization using only the routing question ID before
+   inspecting record contents. To adapt a count-only phase from
+   `examples.guarded_reader --profile`, use `from_guarded_profile(...)`,
+   which preserves only calls actually recorded in `by_purpose` with
+   `ok=None`, `token_unit="calls"` and `seconds=None` so incomparable
+   units and unconfirmed request status stay explicitly unknown.
 4. Call `compare(questions, grants, predicted_reads, observed_reads,
    arrival=75, allowance=14)`. The returned `predicted` key preserves the
    exact #466 `residual.compare(...)` output without modifying the
-   scheduler or immediate trial baselines.
+   scheduler or immediate trial baselines. Admission requires a unique
+   matching declared prediction in `predicted_reads` (missing predictions
+   stay `unknown predicted cost` and duplicate/mismatched predictions stay
+   `withheld`).
 5. Inspect `comparison.per_path`, `comparison.per_question`,
    `comparison.ranking` and `comparison.unresolved`:
    - `per_path[name]` gives predicted and observed costs, request counts
-     (total, failed, repeated, by kind), deltas (`null` when unknown),
-     unresolved IDs and `priority_capacity` (`priority_tokens_protected`,
-     `review_tokens_protected`, `reserve_shortfall_tokens`,
-     `priority_minute_protected_seconds`, `remaining_window_seconds` and
-     `overran_window`).
+     (total, failed or `null` when unconfirmed, repeated, by kind), deltas
+     (`null` when unknown), unresolved IDs and `priority_capacity`
+     (`priority_tokens_protected`, `review_tokens_protected`,
+     `reserve_shortfall_tokens`, `priority_minute_protected_seconds`,
+     `remaining_window_seconds` and `overran_window`).
    - `ranking` orders comparable paths by coverage (descending), reserve
      shortfall, tokens, worker-seconds and priority wait (ascending),
-     records `rank_shifts` and flags `recommended_changed`. Any path with
-     unknown or incomparable cost moves to `unranked_observed`, setting
-     `ranking.status = "unknown"` and `observed_recommended = null`.
+     records `rank_shifts` and flags `recommended_changed`. When any path
+     has unknown or incomparable cost, it moves to `unranked_observed`,
+     setting `ranking.status = "unknown"`, `observed_recommended = null`
+     and `rank_shifts[name].observed_rank/shift = null`, while
+     `comparable_subset` reports shifts strictly within the shared
+     comparable subset.
 
 ## Access boundaries and missing vs negative results
 
-- Dispatcher grant checks (`_can_read`) run before reading any imported
-  observation. Missing grants, `share=False`, expired or withdrawn grants,
-  mismatched recipient/source pins and duplicate observation records all
-  produce `withheld` with zero requests credited and zero private strings
-  exported.
+- Dispatcher grant checks (`_can_read`) run before reading or validating
+  any imported observation payload when `grants` are passed to
+  `import_observations`, and before inspecting observations inside
+  `compare`. Missing grants, `share=False`, expired or withdrawn grants,
+  mismatched recipient/scope/source pins and duplicate observation records
+  all produce `withheld` with zero requests credited and zero private
+  strings exported. Exceptions use static messages without echoing
+  untrusted values. If access is lost before completion, settled numerical
+  charges remain accounted while observation-derived string metadata
+  (`requests_by_kind`, `incomparable_units`) is suppressed.
 - Only `supported` and `refuted` close a question, and only when at least
-  one request succeeded, duration is known, completion finishes within
-  the six-minute cutoff and before expiry, and access still holds at
-  completion.
+  one evidence-bearing request (`receipt`, `copy`, `index`, `journal`,
+  `source`, or `read`) is confirmed `ok=True`, every failed request was
+  later retried successfully, duration is known, completion finishes
+  within the six-minute cutoff and before expiry, and access still holds
+  at completion.
 - `refuted` is a verified **negative result** and closes the question.
   `missing` (omitted observation, `outcome=null`, or no expiry),
-  `access_refused`, `expired`, `disputed`, `window_exhausted` and
-  `unknown cost` are all **unresolved** and never treated as negative
-  results. Conflicting cleared views of one shared measurement become
-  `disputed`.
+  `access_refused`, `expired`, `disputed`, `window_exhausted`,
+  `unknown predicted cost` and `unknown cost` are all **unresolved** and
+  never treated as negative results. Conflicting cleared views of one
+  shared measurement become `disputed`.
 
 ## Assumptions and limits
 

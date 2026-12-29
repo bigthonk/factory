@@ -1,11 +1,12 @@
 """Compare predicted #466 evidence-reuse savings with observed per-read costs."""
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import math
 from tempfile import TemporaryDirectory
 from typing import Optional
 
+from examples.proposal_roundtrip.roundtrip import Scope
 from experiments.proposal_intake.intake import Source
 from scheduling.exploration.__main__ import ROUTE, observe
 from scheduling.exploration.candidate import parse
@@ -18,18 +19,25 @@ from . import evidence, residual
 WINDOW_SECONDS = portfolio.END * 60
 PATHS = ("separate", "shared", "read", "read_then_shared", "read_then_separate")
 OUTCOMES = frozenset({"supported", "refuted", "disputed", "access_refused", "expired", None})
+ADMIN_KINDS = frozenset({"status", "permission", "provenance", "open"})
+EVIDENCE_KINDS = frozenset({"receipt", "copy", "index", "journal", "source", "read"})
+REQUEST_KINDS = ADMIN_KINDS | EVIDENCE_KINDS
 RECORD_FIELDS = frozenset({
-    "question", "recipient", "outcome", "expires", "requests",
-    "source_kind", "exercise_id", "sources",
+    "question", "recipient", "scope", "sources", "outcome", "expires",
+    "requests", "source_kind", "exercise_id", "unattempted",
 })
 REQUEST_FIELDS = frozenset({
     "kind", "ok", "tokens", "seconds", "token_unit", "time_unit", "repeated", "target",
 })
+SCOPE_FIELDS = frozenset({
+    "operation", "retry_policy", "implementation_revision", "durability_boundary",
+})
+SOURCE_FIELDS = frozenset({"ref", "project", "revision"})
 
 
 def _nonempty_str(value, field):
     if not isinstance(value, str) or not value.strip() or value != value.strip():
-        raise ValueError(f"expected non-empty trimmed string for {field}")
+        raise ValueError(f"invalid {field}")
     return value
 
 
@@ -39,12 +47,12 @@ def _validate_cost(value, unit, comparable_unit, field):
         return
     if unit == comparable_unit:
         if not natural(value):
-            raise ValueError(f"expected whole nonnegative {comparable_unit} or None for {field}")
+            raise ValueError(f"invalid {field}")
     else:
         if type(value) is bool or not isinstance(value, (int, float)):
-            raise ValueError(f"expected numeric cost or None for {field}")
+            raise ValueError(f"invalid {field}")
         if not math.isfinite(value) or value < 0:
-            raise ValueError(f"expected finite nonnegative cost for {field}")
+            raise ValueError(f"invalid {field}")
 
 
 @dataclass(frozen=True)
@@ -52,7 +60,7 @@ class RequestLog:
     """One retained request from an isolated reader exercise."""
 
     kind: str
-    ok: bool
+    ok: Optional[bool]
     tokens: Optional[int] = None
     seconds: Optional[int] = None
     token_unit: str = "tokens"
@@ -62,14 +70,44 @@ class RequestLog:
 
     def __post_init__(self):
         _nonempty_str(self.kind, "kind")
-        if type(self.ok) is not bool:
-            raise ValueError("expected bool for ok")
+        if self.kind not in REQUEST_KINDS:
+            raise ValueError("unsupported request kind")
+        if self.ok is not None and type(self.ok) is not bool:
+            raise ValueError("invalid ok flag")
         if type(self.repeated) is not bool:
-            raise ValueError("expected bool for repeated")
+            raise ValueError("invalid repeated flag")
         if not isinstance(self.target, str):
-            raise ValueError("expected string for target")
+            raise ValueError("invalid target")
         _validate_cost(self.tokens, self.token_unit, "tokens", "tokens")
         _validate_cost(self.seconds, self.time_unit, "seconds", "seconds")
+
+
+def _has_verified_evidence(requests):
+    """True when at least one evidence read succeeded and no failure went unretried."""
+    if not any(req.kind in EVIDENCE_KINDS and req.ok is True for req in requests):
+        return False
+    if any(req.ok is None for req in requests):
+        return False
+    for idx, req in enumerate(requests):
+        if req.ok is False:
+            sig = (req.kind, req.target)
+            if not any((later.kind, later.target) == sig and later.ok is True
+                       for later in requests[idx + 1:]):
+                return False
+    return True
+
+
+def _allows_verified_outcome(requests):
+    """Allow confirmed evidence or count-only (ok=None) records; reject confirmed failures."""
+    if not any(req.kind in EVIDENCE_KINDS and req.ok is not False for req in requests):
+        return False
+    for idx, req in enumerate(requests):
+        if req.ok is False:
+            sig = (req.kind, req.target)
+            if not any((later.kind, later.target) == sig and later.ok is True
+                       for later in requests[idx + 1:]):
+                return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -82,73 +120,139 @@ class ObservedRead:
     requests: tuple[RequestLog, ...]
     source_kind: str = "direct_receipt"
     exercise_id: str = "synthetic"
+    unattempted: bool = False
 
     def __post_init__(self):
         if not isinstance(self.question, portfolio.Question):
             raise ValueError("expected a frozen Question")
         if self.outcome not in OUTCOMES:
-            raise ValueError(f"unexpected outcome: {self.outcome!r}")
+            raise ValueError("unexpected outcome")
         if self.expires is not None and not natural(self.expires):
-            raise ValueError("expected an exclusive deadline in seconds or None")
+            raise ValueError("invalid expires deadline")
         if not isinstance(self.requests, tuple) or not all(
             isinstance(req, RequestLog) for req in self.requests
         ):
-            raise ValueError("expected a tuple of RequestLog entries")
+            raise ValueError("invalid requests tuple")
         _nonempty_str(self.source_kind, "source_kind")
         _nonempty_str(self.exercise_id, "exercise_id")
-        if self.outcome in evidence.ANSWERS and not any(req.ok for req in self.requests):
-            raise ValueError("verified answer requires at least one successful request")
+        if type(self.unattempted) is not bool:
+            raise ValueError("invalid unattempted flag")
+        if self.unattempted:
+            if self.requests or self.outcome is not None or self.expires is not None:
+                raise ValueError("unattempted observation cannot carry requests or outcome")
+        elif self.outcome in evidence.ANSWERS and not _allows_verified_outcome(self.requests):
+            raise ValueError("verified answer requires successful evidence retrieval")
 
 
 def _parse_json(text):
-    def reject(token):
-        raise ValueError(f"non-finite JSON constant: {token}")
+    def reject(_token):
+        raise ValueError("non-finite JSON constant")
 
     return json.loads(text, parse_constant=reject)
 
 
-def import_observations(records, questions):
-    """Import retained per-read observations from JSON text or dict records."""
-    indexed, _ = portfolio._index(tuple(questions), ())
+def _parse_scope(raw):
+    if isinstance(raw, Scope):
+        return raw
+    if not isinstance(raw, dict) or set(raw) != SCOPE_FIELDS:
+        raise ValueError("invalid scope binding")
+    return Scope(
+        _nonempty_str(raw["operation"], "scope.operation"),
+        _nonempty_str(raw["retry_policy"], "scope.retry_policy"),
+        _nonempty_str(raw["implementation_revision"], "scope.implementation_revision"),
+        _nonempty_str(raw["durability_boundary"], "scope.durability_boundary"),
+    )
+
+
+def _parse_sources(raw):
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise ValueError("invalid source pins")
+    sources = []
+    for src in raw:
+        if isinstance(src, Source):
+            sources.append(src)
+        elif isinstance(src, dict) and set(src) == SOURCE_FIELDS:
+            sources.append(Source(
+                _nonempty_str(src["ref"], "source.ref"),
+                _nonempty_str(src["project"], "source.project"),
+                _nonempty_str(src["revision"], "source.revision"),
+            ))
+        else:
+            raise ValueError("invalid source pin")
+    return tuple(sources)
+
+
+def import_observations(records, questions, *, grants=None, now=0):
+    """Import retained per-read observations from JSON text or dict records.
+
+    When grants are provided, authorization is checked using only the minimal
+    question routing ID before inspecting or validating record contents.
+    Every dict record must supply explicit scope and source pin bindings.
+    """
+    if not natural(now):
+        raise ValueError("invalid now minute")
+    questions_tuple = tuple(questions)
+    grants_tuple = () if grants is None else tuple(grants)
+    indexed, approvals = portfolio._index(questions_tuple, grants_tuple)
+
     if isinstance(records, str):
         records = _parse_json(records)
     if isinstance(records, dict):
         if "observations" not in records or not isinstance(records["observations"], list):
-            raise ValueError("expected an 'observations' list in payload")
+            raise ValueError("expected observations list")
         records = records["observations"]
     if not isinstance(records, (list, tuple)):
-        raise ValueError("expected a sequence of observation records")
+        raise ValueError("expected observation sequence")
 
     imported = []
     for item in records:
         if isinstance(item, ObservedRead):
+            key = parse(item.question.separate).identity
+            question = indexed.get(key)
+            if question is None:
+                continue
+            if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+                continue
             imported.append(item)
             continue
+
         if not isinstance(item, dict):
             raise ValueError("expected dict or ObservedRead")
-        unknown = set(item) - RECORD_FIELDS
-        if unknown:
-            raise ValueError(f"unexpected observation fields: {sorted(unknown)}")
-        for required in ("question", "recipient", "outcome", "expires", "requests"):
+        raw_key = item.get("question")
+        if not isinstance(raw_key, str) or not raw_key.strip() or raw_key != raw_key.strip():
+            if grants is not None:
+                continue
+            raise ValueError("invalid question key")
+        question = indexed.get(raw_key)
+        if question is None:
+            continue
+        # Gate on dispatcher authorization before reading any other payload fields.
+        if grants is not None and not evidence._can_read(question, approvals.get(raw_key), now * 60):
+            continue
+
+        if set(item) - RECORD_FIELDS:
+            raise ValueError("unexpected observation fields")
+        for required in ("question", "recipient", "scope", "sources", "outcome", "expires", "requests"):
             if required not in item:
-                raise ValueError(f"missing observation field: {required}")
-        key = _nonempty_str(item["question"], "question")
+                raise ValueError("missing observation field")
+
         recipient = _nonempty_str(item["recipient"], "recipient")
+        scope = _parse_scope(item["scope"])
+        sources = _parse_sources(item["sources"])
         raw_requests = item["requests"]
         if not isinstance(raw_requests, (list, tuple)):
-            raise ValueError("expected requests sequence")
+            raise ValueError("invalid requests sequence")
         parsed_requests = []
         for req in raw_requests:
             if isinstance(req, RequestLog):
                 parsed_requests.append(req)
                 continue
             if not isinstance(req, dict):
-                raise ValueError("expected dict or RequestLog")
-            bad = set(req) - REQUEST_FIELDS
-            if bad:
-                raise ValueError(f"unexpected request fields: {sorted(bad)}")
+                raise ValueError("invalid request entry")
+            if set(req) - REQUEST_FIELDS:
+                raise ValueError("unexpected request fields")
             if "kind" not in req or "ok" not in req:
-                raise ValueError("request requires kind and ok")
+                raise ValueError("missing request field")
             parsed_requests.append(RequestLog(
                 kind=req["kind"],
                 ok=req["ok"],
@@ -160,26 +264,7 @@ def import_observations(records, questions):
                 target=req.get("target", ""),
             ))
 
-        question = indexed.get(key)
-        if question is None:
-            continue
-        bound = question
-        if recipient != question.recipient:
-            bound = replace(bound, recipient=recipient)
-        if "sources" in item:
-            raw_sources = item["sources"]
-            if not isinstance(raw_sources, (list, tuple)):
-                raise ValueError("expected sources sequence")
-            sources = []
-            for src in raw_sources:
-                if isinstance(src, Source):
-                    sources.append(src)
-                elif isinstance(src, dict) and set(src) == {"ref", "project", "revision"}:
-                    sources.append(Source(src["ref"], src["project"], src["revision"]))
-                else:
-                    raise ValueError("invalid source pin")
-            bound = replace(bound, sources=tuple(sources))
-
+        bound = replace(question, recipient=recipient, scope=scope, sources=sources)
         imported.append(ObservedRead(
             question=bound,
             outcome=item["outcome"],
@@ -187,41 +272,29 @@ def import_observations(records, questions):
             requests=tuple(parsed_requests),
             source_kind=item.get("source_kind", "direct_receipt"),
             exercise_id=item.get("exercise_id", "synthetic"),
+            unattempted=item.get("unattempted", False),
         ))
     return tuple(imported)
 
 
 def from_guarded_profile(question, phase_report, *, outcome, expires,
                          source_kind="guarded_reader", exercise_id="guarded_reader"):
-    """Adapt a guarded_reader --profile phase into an ObservedRead with explicit call units."""
+    """Adapt a guarded_reader --profile phase without inventing request outcomes.
+
+    Preserves only calls actually present in ``by_purpose``. Because the
+    profile counts wire calls without per-call pass/fail status or seconds,
+    each call carries ``ok=None``, ``token_unit='calls'``, and ``seconds=None``.
+    """
     if not isinstance(phase_report, dict) or not isinstance(phase_report.get("by_purpose"), dict):
-        raise ValueError("expected a guarded_reader profile phase with by_purpose")
+        raise ValueError("invalid guarded_reader profile phase")
     requests = []
-    expected_steps = {
-        "screen": ("status", "index", "status"),
-        "evidence": ("status", "journal", "source"),
-        "release": ("status", "index", "status"),
-    }
-    by_purpose = phase_report["by_purpose"]
-    purposes = list(by_purpose.items())
-    for idx, (purpose, calls) in enumerate(purposes):
+    for purpose, calls in phase_report["by_purpose"].items():
         if not isinstance(purpose, str) or not isinstance(calls, (list, tuple)):
             raise ValueError("invalid by_purpose entry")
-        is_last = idx == len(purposes) - 1
-        if not calls:
-            requests.append(RequestLog(
-                kind="open", ok=False, tokens=1, seconds=None,
-                token_unit="calls", time_unit="seconds", target=purpose,
-            ))
-            continue
-        complete = tuple(calls) == expected_steps.get(purpose)
-        for pos, call in enumerate(calls):
-            failed = is_last and pos == len(calls) - 1 and outcome not in evidence.ANSWERS and (
-                not complete or purpose in expected_steps
-            )
+        for call in calls:
             requests.append(RequestLog(
                 kind=_nonempty_str(call, "call"),
-                ok=not failed,
+                ok=None,
                 tokens=1,
                 seconds=None,
                 token_unit="calls",
@@ -240,13 +313,28 @@ def from_guarded_profile(question, phase_report, *, outcome, expires,
 
 def _summarize_requests(obs):
     """Aggregate request counts and comparable vs unknown costs without converting units."""
+    if obs.unattempted:
+        return dict(
+            requests=0,
+            failed_requests=0,
+            repeated_requests=0,
+            requests_by_kind={},
+            tokens=0,
+            seconds=0,
+            unknown_reasons=[],
+            incomparable_units={},
+        )
+
     reqs = obs.requests
     by_kind = Counter()
     seen = set()
     failed = repeated = 0
+    unknown_status = False
     for req in reqs:
         by_kind[req.kind] += 1
-        if not req.ok:
+        if req.ok is None:
+            unknown_status = True
+        elif not req.ok:
             failed += 1
         signature = (req.kind, req.target)
         if req.repeated or signature in seen:
@@ -256,8 +344,9 @@ def _summarize_requests(obs):
     unknown_reasons = []
     incomparable = {"tokens": [], "seconds": []}
     if not reqs:
-        unknown_reasons.extend(["missing_tokens", "missing_seconds"])
+        unknown_reasons.extend(["missing_tokens", "missing_seconds", "unknown_request_status"])
         tokens = seconds = None
+        failed_out = None
     else:
         bad_token_units = sorted({req.token_unit for req in reqs if req.token_unit != "tokens"})
         if bad_token_units:
@@ -281,9 +370,15 @@ def _summarize_requests(obs):
         else:
             seconds = sum(req.seconds for req in reqs)
 
+        if unknown_status:
+            unknown_reasons.append("unknown_request_status")
+            failed_out = None
+        else:
+            failed_out = failed
+
     return dict(
         requests=len(reqs),
-        failed_requests=failed,
+        failed_requests=failed_out,
         repeated_requests=repeated,
         requests_by_kind=dict(by_kind),
         tokens=tokens,
@@ -302,29 +397,53 @@ def _observed_result(obs, end):
         return "disputed"
     if obs.outcome not in evidence.ANSWERS or obs.expires is None:
         return "missing"
+    if not _has_verified_evidence(obs.requests):
+        return "unknown cost"
     return obs.outcome if end < obs.expires else "expired"
+
+
+def _add_reasons(target, reasons):
+    for reason in reasons:
+        if reason not in target:
+            target.append(reason)
+
+
+def _routing_key(obs):
+    """Extract only the minimal routing question ID without validating payload contents."""
+    try:
+        data = _parse_json(obs.question.separate)
+        req = data.get("request") if isinstance(data, dict) else None
+        key = req.get("id") if isinstance(req, dict) else None
+        return key if isinstance(key, str) and key.strip() == key and key else None
+    except ValueError:
+        return None
 
 
 def _observed_reads(questions, approvals, predicted_reads, observed_reads, arrival, allowance):
     pred_by_key = {}
+    pred_present = set()
     for read in predicted_reads:
         key = parse(read.question.separate).identity
-        pred_by_key[key] = read if key not in pred_by_key else None
+        pred_by_key[key] = read if key not in pred_present else None
+        pred_present.add(key)
 
-    obs_by_key = {}
-    obs_present = set()
     for obs in observed_reads:
         if not isinstance(obs, ObservedRead):
             raise ValueError("expected ObservedRead")
-        key = parse(obs.question.separate).identity
-        obs_by_key[key] = obs if key not in obs_present else None
-        obs_present.add(key)
+
+    # Group observations by minimal routing key only for authorized lookup below.
+    obs_buckets = {}
+    for obs in observed_reads:
+        key = _routing_key(obs)
+        if key is not None:
+            obs_buckets.setdefault(key, []).append(obs)
 
     status = dict.fromkeys(questions, "withheld")
     attempts = []
     tokens_spent = 0
     tokens_unknown = False
     clock_unknown = False
+    failed_unknown = False
     minute = 0
     reserve = evidence.PRIORITY + evidence.REVIEW
     headroom = None if allowance is None else min(evidence.ALLOCATION, allowance - reserve)
@@ -345,21 +464,36 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         start = 0 if clock_unknown else minute * 60
         grant = approvals.get(key)
 
-        # Preserve access boundaries before inspecting any observation record.
+        # Preserve access boundaries before inspecting any observation or prediction.
         if not evidence._can_read(question, grant, start):
             continue
 
-        if key not in obs_present:
-            status[key] = "missing"
+        # Require a unique matching declared prediction for admission; never fabricate 0.
+        if key in pred_present:
+            pred = pred_by_key.get(key)
+            if pred is None or pred.question != question:
+                continue
+        else:
+            status[key] = "unknown predicted cost"
             continue
 
-        obs = obs_by_key.get(key)
-        if obs is None or obs.question != question:
-            # Ambiguous duplicate or mismatched recipient/source pin stays withheld.
+        matched = obs_buckets.get(key, ())
+        if len(matched) > 1:
+            # Ambiguous duplicate observations stay withheld without disclosing contents.
+            continue
+        if len(matched) == 1 and matched[0].question != question:
+            # Mismatched recipient, scope or source pins stay withheld.
             continue
 
         if tokens_unknown or clock_unknown:
-            status[key] = "unknown cost"
+            status[key] = "missing" if not matched else "unknown cost"
+            if not matched:
+                _add_reasons(unknown_reasons, ["missing_observation"])
+                per_question_meta[key] = dict(
+                    requests=0, failed_requests=None, repeated_requests=0,
+                    requests_by_kind={}, unknown_reasons=["missing_observation"],
+                    incomparable_units={},
+                )
             continue
         if minute >= portfolio.END:
             status[key] = "pending"
@@ -367,29 +501,75 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         if allowance is None:
             status[key] = "unknown allowance"
             continue
-
-        pred = pred_by_key.get(key)
-        admission_cost = pred.tokens if (pred is not None and pred.question == question) else 0
-        if headroom < 0 or tokens_spent > headroom or tokens_spent + admission_cost > headroom:
+        if headroom < 0 or tokens_spent > headroom or tokens_spent + pred.tokens > headroom:
             status[key] = "insufficient headroom"
             continue
 
+        # Omitted retained observation for an admitted lookup propagates unknown cost.
+        if not matched:
+            status[key] = "missing"
+            tokens_unknown = True
+            clock_unknown = True
+            failed_unknown = True
+            _add_reasons(unknown_reasons, ["missing_observation"])
+            per_question_meta[key] = dict(
+                requests=0, failed_requests=None, repeated_requests=0,
+                requests_by_kind={}, unknown_reasons=["missing_observation"],
+                incomparable_units={},
+            )
+            if arrival is not None and not priority_resolved:
+                if start < (priority_slot + 1) * 60:
+                    wait = None
+                    priority_minute_protected = None
+                else:
+                    priority_resolved = True
+            continue
+
+        obs = matched[0]
+        if obs.unattempted:
+            status[key] = "missing"
+            per_question_meta[key] = dict(
+                requests=0, failed_requests=0, repeated_requests=0,
+                requests_by_kind={}, unknown_reasons=[], incomparable_units={},
+            )
+            continue
+
         summary = _summarize_requests(obs)
-        per_question_meta[key] = summary
         obs_tokens = summary["tokens"]
         obs_seconds = summary["seconds"]
-        for reason in summary["unknown_reasons"]:
-            if reason not in unknown_reasons:
-                unknown_reasons.append(reason)
-        for unit_kind, units in summary["incomparable_units"].items():
-            incomparable_units[unit_kind].update(units)
-
         if obs_tokens is None:
             tokens_unknown = True
         else:
             tokens_spent += obs_tokens
+        if summary["failed_requests"] is None:
+            failed_unknown = True
 
         end = None if obs_seconds is None else start + obs_seconds
+        completed_authorized = (
+            evidence._can_read(question, grant, end) if end is not None
+            else (grant.withdrawn is None and grant.expires > portfolio.END)
+        )
+
+        # Suppress observation-derived string metadata if access is lost before completion.
+        exported_kinds = dict(summary["requests_by_kind"]) if completed_authorized else {}
+        exported_incomparable = (
+            {k: list(v) for k, v in summary["incomparable_units"].items()}
+            if completed_authorized else {}
+        )
+        _add_reasons(unknown_reasons, summary["unknown_reasons"])
+        if completed_authorized:
+            for unit_kind, units in summary["incomparable_units"].items():
+                incomparable_units[unit_kind].update(units)
+
+        per_question_meta[key] = dict(
+            requests=summary["requests"],
+            failed_requests=summary["failed_requests"],
+            repeated_requests=summary["repeated_requests"],
+            requests_by_kind=exported_kinds,
+            unknown_reasons=list(summary["unknown_reasons"]),
+            incomparable_units=exported_incomparable,
+        )
+
         attempts.append(dict(
             question=key,
             minute=minute,
@@ -400,9 +580,9 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             requests=summary["requests"],
             failed_requests=summary["failed_requests"],
             repeated_requests=summary["repeated_requests"],
-            requests_by_kind=summary["requests_by_kind"],
-            unknown_reasons=summary["unknown_reasons"],
-            incomparable_units=summary["incomparable_units"],
+            requests_by_kind=exported_kinds,
+            unknown_reasons=list(summary["unknown_reasons"]),
+            incomparable_units=exported_incomparable,
         ))
 
         if obs_seconds is None:
@@ -413,7 +593,9 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
                     priority_minute_protected = None
                 else:
                     priority_resolved = True
-            if obs.outcome in ("access_refused", "expired", "disputed"):
+            if not completed_authorized:
+                status[key] = "withheld"
+            elif obs.outcome in ("access_refused", "expired", "disputed"):
                 status[key] = obs.outcome
             elif obs.outcome is None:
                 status[key] = "missing"
@@ -447,12 +629,12 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             priority_resolved = True
 
         if end > WINDOW_SECONDS:
-            status[key] = "window_exhausted"
+            status[key] = "withheld" if not completed_authorized else "window_exhausted"
             minute = max(minute + 1, (end + 59) // 60)
             continue
 
         minute = max(minute + 1, (end + 59) // 60) if obs_seconds > 0 else minute + 1
-        if evidence._can_read(question, grant, end):
+        if completed_authorized:
             status[key] = _observed_result(obs, end)
 
     # Different cleared views of one shared measurement may disagree. Never choose by order.
@@ -469,7 +651,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
     total_tokens = None if tokens_unknown else tokens_spent
     total_seconds = None if clock_unknown else sum(a["seconds"] for a in attempts)
     total_requests = sum(a["requests"] for a in attempts)
-    total_failed = sum(a["failed_requests"] for a in attempts)
+    total_failed = None if failed_unknown else sum(a["failed_requests"] for a in attempts)
     total_repeated = sum(a["repeated_requests"] for a in attempts)
     kind_totals = Counter()
     for a in attempts:
@@ -657,10 +839,10 @@ def _priority_capacity(path, allowance, arrival):
     )
 
 
-def _rank_paths(paths, allowance, arrival):
+def _rank_paths(paths, allowance, arrival, *, names=PATHS):
     comparable = []
     unranked = []
-    for name in PATHS:
+    for name in names:
         path = paths[name]
         if path["tokens"] is None or path["seconds"] is None:
             unranked.append(dict(
@@ -845,25 +1027,48 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
     pred_rank_map = {row["path"]: row["rank"] for row in pred_ranked}
     obs_rank_map = {row["path"]: row["rank"] for row in obs_ranked}
     pred_rec = _recommended(pred_ranked, predicted["full_coverage"])
+
+    comparable_names = [name for name in PATHS if name in obs_rank_map]
+    sub_pred, _ = _rank_paths(predicted["paths"], allowance, arrival, names=comparable_names)
+    sub_obs, _ = _rank_paths(obs_paths, allowance, arrival, names=comparable_names)
+    sub_pred_map = {row["path"]: row["rank"] for row in sub_pred}
+    sub_obs_map = {row["path"]: row["rank"] for row in sub_obs}
+    comparable_subset = dict(
+        paths=comparable_names,
+        predicted=sub_pred,
+        observed=sub_obs,
+        shifts={
+            name: dict(
+                predicted_rank=sub_pred_map[name],
+                observed_rank=sub_obs_map[name],
+                shift=sub_obs_map[name] - sub_pred_map[name],
+            )
+            for name in comparable_names
+        },
+    )
+
     if obs_unranked:
         ranking_status = "unknown"
         obs_rec = None
         ranking_changed = None
         recommended_changed = None
+        rank_shifts = {
+            name: dict(predicted_rank=pred_rank_map[name], observed_rank=None, shift=None)
+            for name in PATHS
+        }
     else:
         ranking_status = "complete"
         obs_rec = _recommended(obs_ranked, obs_full_coverage)
         ranking_changed = pred_rank_map != obs_rank_map
         recommended_changed = pred_rec != obs_rec
-
-    rank_shifts = {
-        name: dict(
-            predicted_rank=pred_rank_map[name],
-            observed_rank=obs_rank_map.get(name),
-            shift=(obs_rank_map[name] - pred_rank_map[name]) if name in obs_rank_map else None,
-        )
-        for name in PATHS
-    }
+        rank_shifts = {
+            name: dict(
+                predicted_rank=pred_rank_map[name],
+                observed_rank=obs_rank_map[name],
+                shift=obs_rank_map[name] - pred_rank_map[name],
+            )
+            for name in PATHS
+        }
 
     return dict(
         simulated=True,
@@ -877,6 +1082,7 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
                 predicted=pred_ranked,
                 observed=obs_ranked,
                 unranked_observed=obs_unranked,
+                comparable_subset=comparable_subset,
                 status=ranking_status,
                 predicted_recommended=pred_rec,
                 observed_recommended=obs_rec,
@@ -890,102 +1096,105 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
 
 
 def synthetic_exercises():
-    """Return synthetic retained JSON exports for the verification scenarios."""
+    """Return synthetic retained JSON exports with explicit scope and source bindings."""
+    from scheduling.exploration.portfolio_replay.__main__ import SOURCES
+
+    binding = dict(
+        scope=asdict(portfolio.SET),
+        sources=[asdict(src) for src in SOURCES],
+    )
+
+    def record(question, recipient, source_kind, outcome, expires, requests):
+        return dict(
+            question=question,
+            recipient=recipient,
+            **binding,
+            source_kind=source_kind,
+            outcome=outcome,
+            expires=expires,
+            requests=requests,
+        )
+
     direct = [
-        dict(question="edit", recipient="editor", source_kind="direct_receipt",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=5),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=5),
-             ]),
-        dict(question="review", recipient="reviewer", source_kind="direct_receipt",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=5),
-                 dict(kind="receipt", ok=True, tokens=0, seconds=5),
-             ]),
-        dict(question="audit", recipient="auditor", source_kind="direct_receipt",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=5),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=5),
-             ]),
+        record("edit", "editor", "direct_receipt", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=0, seconds=5),
+            dict(kind="receipt", ok=True, tokens=1, seconds=5),
+        ]),
+        record("review", "reviewer", "direct_receipt", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=0, seconds=5),
+            dict(kind="receipt", ok=True, tokens=0, seconds=5),
+        ]),
+        record("audit", "auditor", "direct_receipt", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=0, seconds=5),
+            dict(kind="receipt", ok=True, tokens=1, seconds=5),
+        ]),
     ]
     copy_extra = [
-        dict(question="edit", recipient="editor", source_kind="direct_receipt",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=5),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=10),
-             ]),
-        dict(question="review", recipient="reviewer", source_kind="copy_extra_reads",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=10),
-                 dict(kind="permission", ok=True, tokens=1, seconds=10),
-                 dict(kind="copy", ok=False, tokens=1, seconds=20, target="copy-a"),
-                 dict(kind="copy", ok=True, tokens=1, seconds=20, repeated=True, target="copy-a"),
-                 dict(kind="provenance", ok=True, tokens=1, seconds=15, target="source-a"),
-                 dict(kind="status", ok=True, tokens=0, seconds=10),
-             ]),
-        dict(question="audit", recipient="auditor", source_kind="copy_extra_reads",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=10),
-                 dict(kind="permission", ok=True, tokens=1, seconds=10),
-                 dict(kind="provenance", ok=True, tokens=1, seconds=15, target="source-a"),
-                 dict(kind="copy", ok=True, tokens=2, seconds=20, target="copy-b"),
-                 dict(kind="status", ok=True, tokens=0, seconds=10),
-             ]),
+        record("edit", "editor", "direct_receipt", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=0, seconds=5),
+            dict(kind="receipt", ok=True, tokens=1, seconds=10),
+        ]),
+        record("review", "reviewer", "copy_extra_reads", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=1, seconds=10),
+            dict(kind="permission", ok=True, tokens=1, seconds=10),
+            dict(kind="copy", ok=False, tokens=1, seconds=20, target="copy-a"),
+            dict(kind="copy", ok=True, tokens=1, seconds=20, repeated=True, target="copy-a"),
+            dict(kind="provenance", ok=True, tokens=1, seconds=15, target="source-a"),
+            dict(kind="status", ok=True, tokens=0, seconds=10),
+        ]),
+        record("audit", "auditor", "copy_extra_reads", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=1, seconds=10),
+            dict(kind="permission", ok=True, tokens=1, seconds=10),
+            dict(kind="provenance", ok=True, tokens=1, seconds=15, target="source-a"),
+            dict(kind="copy", ok=True, tokens=2, seconds=20, target="copy-b"),
+            dict(kind="status", ok=True, tokens=0, seconds=10),
+        ]),
     ]
     refusal = [
-        dict(question="edit", recipient="editor", source_kind="direct_receipt",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=5),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=10),
-             ]),
-        dict(question="review", recipient="reviewer", source_kind="direct_receipt",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=5),
-                 dict(kind="receipt", ok=True, tokens=0, seconds=10),
-             ]),
-        dict(question="audit", recipient="auditor", source_kind="access_refused",
-             outcome="access_refused", expires=None, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=10),
-                 dict(kind="permission", ok=False, tokens=1, seconds=10, target="vault-audit"),
-                 dict(kind="permission", ok=False, tokens=1, seconds=10, repeated=True,
-                      target="vault-audit"),
-             ]),
+        record("edit", "editor", "direct_receipt", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=0, seconds=5),
+            dict(kind="receipt", ok=True, tokens=1, seconds=10),
+        ]),
+        record("review", "reviewer", "direct_receipt", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=0, seconds=5),
+            dict(kind="receipt", ok=True, tokens=0, seconds=10),
+        ]),
+        record("audit", "auditor", "access_refused", "access_refused", None, [
+            dict(kind="status", ok=True, tokens=1, seconds=10),
+            dict(kind="permission", ok=False, tokens=1, seconds=10, target="vault-audit"),
+            dict(kind="permission", ok=False, tokens=1, seconds=10, repeated=True,
+                 target="vault-audit"),
+        ]),
     ]
     expired = [
-        dict(question="edit", recipient="editor", source_kind="expired_result",
-             outcome="refuted", expires=20, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=10),
-                 dict(kind="provenance", ok=True, tokens=1, seconds=10),
-                 dict(kind="receipt", ok=True, tokens=0, seconds=5),
-             ]),
-        dict(question="review", recipient="reviewer", source_kind="expired_result",
-             outcome="refuted", expires=80, requests=[
-                 dict(kind="status", ok=True, tokens=0, seconds=10),
-                 dict(kind="provenance", ok=True, tokens=1, seconds=10),
-                 dict(kind="receipt", ok=True, tokens=0, seconds=5),
-             ]),
-        dict(question="audit", recipient="auditor", source_kind="expired_result",
-             outcome="expired", expires=None, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=10),
-                 dict(kind="receipt", ok=True, tokens=0, seconds=10),
-             ]),
+        record("edit", "editor", "expired_result", "refuted", 20, [
+            dict(kind="status", ok=True, tokens=0, seconds=10),
+            dict(kind="provenance", ok=True, tokens=1, seconds=10),
+            dict(kind="receipt", ok=True, tokens=0, seconds=5),
+        ]),
+        record("review", "reviewer", "expired_result", "refuted", 80, [
+            dict(kind="status", ok=True, tokens=0, seconds=10),
+            dict(kind="provenance", ok=True, tokens=1, seconds=10),
+            dict(kind="receipt", ok=True, tokens=0, seconds=5),
+        ]),
+        record("audit", "auditor", "expired_result", "expired", None, [
+            dict(kind="status", ok=True, tokens=1, seconds=10),
+            dict(kind="receipt", ok=True, tokens=0, seconds=10),
+        ]),
     ]
     unknown_units = [
-        dict(question="edit", recipient="editor", source_kind="incomparable_units",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=None, token_unit="calls"),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=None, token_unit="calls"),
-             ]),
-        dict(question="review", recipient="reviewer", source_kind="incomparable_units",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=None, token_unit="calls"),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=None, token_unit="calls"),
-             ]),
-        dict(question="audit", recipient="auditor", source_kind="incomparable_units",
-             outcome="refuted", expires=360, requests=[
-                 dict(kind="status", ok=True, tokens=1, seconds=None, token_unit="calls"),
-                 dict(kind="receipt", ok=True, tokens=1, seconds=None, token_unit="calls"),
-             ]),
+        record("edit", "editor", "incomparable_units", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=1, seconds=None, token_unit="calls"),
+            dict(kind="receipt", ok=True, tokens=1, seconds=None, token_unit="calls"),
+        ]),
+        record("review", "reviewer", "incomparable_units", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=1, seconds=None, token_unit="calls"),
+            dict(kind="receipt", ok=True, tokens=1, seconds=None, token_unit="calls"),
+        ]),
+        record("audit", "auditor", "incomparable_units", "refuted", 360, [
+            dict(kind="status", ok=True, tokens=1, seconds=None, token_unit="calls"),
+            dict(kind="receipt", ok=True, tokens=1, seconds=None, token_unit="calls"),
+        ]),
     ]
     return {
         "direct_receipt": json.dumps(dict(observations=direct)),
@@ -1007,7 +1216,7 @@ def replay():
     return {
         name: compare(
             PORTFOLIO, GRANTS, predicted,
-            import_observations(payload, PORTFOLIO),
+            import_observations(payload, PORTFOLIO, grants=GRANTS),
             arrival=75, allowance=14,
         )
         for name, payload in exercises.items()
