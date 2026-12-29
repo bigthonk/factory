@@ -118,6 +118,69 @@ of all trusted inputs. This tests synthetic measurements and local file
 handoff only. It does not test power loss, live instruments, concurrent
 revocation or an external implementation.
 
+## Does the result still answer today's question?
+
+Run `python3 -m unittest discover -s integrations/exograph/direct_replay_export -p test_applicability.py -v`
+from the repository root for the synthetic comparison. The tests delete the
+producer home and ledger, verify the receipt, revise the decision, withdraw
+access and check the unchanged decision again. They compare both saved
+files byte for byte.
+
+Use [check](applicability.py) in the private dispatcher after export. It
+calls `verify` again for each authorized comparison, even if you verified
+the receipt before cleanup. Never pass a cached verdict as proof.
+
+1. At export, retain the reviewed minimum depth in positive integer
+   millimetres in an independent trusted index keyed by `receipt["sha256"]`.
+   The v1 artifact contains only pass/fail readings. If no original threshold
+   was retained, leave the entry absent. You cannot recover it from a pass.
+2. Obtain the currently reviewed [Premise](../../../experiments/proposal_intake/README.md#check-a-direct-replay-before-assignment),
+   its effective minimum depth and the actual required inputs by run
+   together at the trusted tick. For the unchanged synthetic survey these
+   are east and west with `calibrated sounding line` and tank with
+   `unchanged`. Omit an unavailable control. Supply `unchanged` only if
+   you have independently confirmed that the original control still applies.
+3. Get fresh `Access` views for the original pins and today's pins for the
+   **same recipient and attempt**. Both must cover the cited projects and
+   each must include its own readable revisions. Use one snapshot twice
+   when identical. Never substitute old permissions to recover a lost pin.
+   Keep the entire report inside that audience.
+
+```python
+from integrations.exograph.direct_replay_export.applicability import Decision, check
+
+decision = Decision(reviewed_premise, decision_access, minimum_mm, required_inputs)
+report = check(directory, receipt, approval=original, current=original_access,
+               now=tick, thresholds=retained_minima, decision=decision)
+```
+
+Denied access gives only `{"status": "withheld"}`. Otherwise `history`
+reports `measured`, `open` or `incomplete` for the original. Only
+`applicability="applicable"` includes an `outcome`. For example, with a
+synthetic 3000 mm minimum and a verified both-pass result, the tests cover
+
+| Current decision | Applicability | Diagnostic or outcome |
+| --- | --- | --- |
+| Minimum raised to 3100 mm | changed | `changed` includes `threshold_mm` |
+| No tank input | incomplete | `missing` includes `inputs.tank` |
+| Revised question text | changed | `changed` includes `question` |
+| Unchanged after access is restored | applicable | supported |
+
+Intake validates the fresh request ID, pins, plan and complete prediction
+rules. The comparison names changed fields and source refs. A new pinned
+revision blocks reuse even when the text looks identical because a digest
+cannot explain the edit. Formatting, unrelated readable records and
+cost-only edits do not change the measurement. A matching split or failed
+control remains `open`. Missing or invalid data gives `incomplete` with
+the affected fields in `missing`. Neither implies refutation.
+
+This local interface trusts the dispatcher to bind conditions to each
+review, verify the source-to-run mapping and supply fresh snapshots.
+It cannot authenticate the threshold index, infer equivalent wording,
+rescore depths or detect changes hidden behind identical input labels.
+It uses intake's internal `_index` for the same source ambiguity checks.
+It grants no approval and has no ledger, instrument or retry capability.
+
 ## Offline tests
 
 ```sh
