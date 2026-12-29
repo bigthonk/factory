@@ -276,11 +276,11 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertNotIn("disputed", dumped_b2)
         self.assertEqual(res_b2["comparison"]["per_question"]["edit"]["requests"], 1)
 
-        # B3: edit takes 65s (advancing lower bound to minute 2), review has unknown duration,
-        # audit grant expired at minute 1 -> audit MUST stay withheld (never reset clock to 0).
+        # B3 & Round 3 B1: Both prior known duration and partial known request durations inside
+        # an unknown-duration lookup advance the clock lower bound so expired grants stay withheld.
         grants_b3 = GRANTS[:2] + (replace(GRANTS[2], expires=1),)
         for include_audit in (True, False):
-            with self.subTest(include_audit=include_audit):
+            with self.subTest(case="prior_read", include_audit=include_audit):
                 obs_b3 = [
                     make_obs(0, [RequestLog("receipt", True, tokens=1, seconds=65)]),
                     make_obs(1, [RequestLog("copy", True, tokens=1, seconds=None)],
@@ -292,28 +292,67 @@ class ObservedReplayTests(unittest.TestCase):
                 self.assertEqual(res_b3["observed"]["paths"]["read"]["questions"]["audit"], "withheld")
                 self.assertEqual(res_b3["comparison"]["per_question"]["audit"]["requests"], 0)
 
+        grants_partial = (GRANTS[0], replace(GRANTS[1], expires=1), GRANTS[2])
+        for include_review in (True, False):
+            with self.subTest(case="partial_request_duration", include_review=include_review):
+                obs_partial = [
+                    make_obs(0, [
+                        RequestLog("status", True, 1, 65),
+                        RequestLog("receipt", True, 1, None),
+                    ]),
+                ]
+                if include_review:
+                    obs_partial.append(make_obs(1, [RequestLog("receipt", True, 1, 5)]))
+                res_partial = compare(PORTFOLIO, grants_partial, PREDICTED, obs_partial)
+                self.assertEqual(res_partial["observed"]["paths"]["read"]["questions"]["review"], "withheld")
+                self.assertEqual(res_partial["comparison"]["per_question"]["review"]["requests"], 0)
+
     def test_omitted_observations_propagate_unknown_counts_vs_confirmed_unattempted(self):
-        # S2 & S3: Omitted observations propagate unknown requests/repeated/failed/tokens/seconds.
+        # S2 & S3: Omitted observation for admitted edit propagates unknown counts & costs;
+        # subsequent stopped lookups remain unknown cost without fabricating counts.
         omitted = compare(PORTFOLIO, GRANTS, PREDICTED, (), arrival=75)
         read_path = omitted["observed"]["paths"]["read"]
-        self.assertEqual(read_path["questions"], dict.fromkeys(KEYS, "missing"))
+        self.assertEqual(read_path["questions"],
+                         dict(edit="missing", review="unknown cost", audit="unknown cost"))
         self.assertIsNone(read_path["tokens"])
         self.assertIsNone(read_path["seconds"])
         self.assertIsNone(read_path["requests"])
         self.assertIsNone(read_path["failed_requests"])
         self.assertIsNone(read_path["repeated_requests"])
         self.assertIn("missing_observation", read_path["unknown_reasons"])
-        for key in KEYS:
-            pq = omitted["comparison"]["per_question"][key]
-            self.assertIsNone(pq["observed_tokens"])
-            self.assertIsNone(pq["observed_seconds"])
-            self.assertIsNone(pq["requests"])
-            self.assertIsNone(pq["failed_requests"])
-            self.assertIsNone(pq["repeated_requests"])
+        pq_edit = omitted["comparison"]["per_question"]["edit"]
+        self.assertIsNone(pq_edit["observed_tokens"])
+        self.assertIsNone(pq_edit["observed_seconds"])
+        self.assertIsNone(pq_edit["requests"])
+        self.assertIsNone(pq_edit["failed_requests"])
+        self.assertIsNone(pq_edit["repeated_requests"])
         self.assertIsNone(omitted["observed"]["exploration_tokens_after_reads"])
         self.assertEqual(omitted["comparison"]["ranking"]["status"], "unknown")
         self.assertIsNone(omitted["comparison"]["ranking"]["observed_recommended"])
         self.assertEqual(omitted["observed"]["paths"]["read_then_shared"]["covered"], [])
+
+        # Round 3 S1: Omitting observations for already-stopped lookups never corrupts settled counts.
+        stopped_omitted = compare(
+            PORTFOLIO, GRANTS, PREDICTED,
+            (make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=10)]),),
+            arrival=75,
+        )
+        stopped_supplied = compare(
+            PORTFOLIO, GRANTS, PREDICTED,
+            (
+                make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=10)]),
+                make_obs(1, [RequestLog("receipt", True, tokens=1, seconds=10)]),
+                make_obs(2, [RequestLog("receipt", True, tokens=1, seconds=10)]),
+            ),
+            arrival=75,
+        )
+        for rep in (stopped_omitted, stopped_supplied):
+            rp = rep["observed"]["paths"]["read"]
+            self.assertEqual(rp["seconds"], 10)
+            self.assertEqual((rp["requests"], rp["failed_requests"], rp["repeated_requests"]),
+                             (1, 0, 0))
+            self.assertEqual(rp["questions"],
+                             dict(edit="refuted", review="unknown cost", audit="unknown cost"))
 
         # Explicitly unattempted observations report confirmed zero costs and request counts.
         unattempted = tuple(make_obs(i, (), outcome=None, expires=None, unattempted=True)
@@ -525,6 +564,34 @@ class ObservedReplayTests(unittest.TestCase):
                 self.assertEqual(res_unit["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
                 self.assertNotIn("private-unit-marker", json.dumps(res_unit))
 
+        # Round 3 S2: Duplicate routing IDs become one withheld marker before payload parsing.
+        dup_records = json.loads(synthetic_exercises()["direct_receipt"])["observations"]
+        dup_records.append(dict(dup_records[0], requests="malformed"))
+        imp_dup = import_observations(dup_records, PORTFOLIO, grants=GRANTS)
+        self.assertEqual(len(imp_dup), 3)
+        self.assertEqual(imp_dup[0], WithheldObservation(PORTFOLIO[0]))
+        res_dup_imp = compare(PORTFOLIO, GRANTS, PREDICTED, imp_dup, arrival=75)
+        self.assertEqual(res_dup_imp["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
+        self.assertEqual(res_dup_imp["observed"]["paths"]["read"]["covered"], ["review", "audit"])
+
+        # Round 3 S4: Unanimous observed answers conflicting with predicted/trial answers cannot
+        # claim preserved reuse savings.
+        opposite = tuple(replace(o, outcome="supported") for o in base_obs)
+        res_opp = compare(PORTFOLIO, GRANTS, PREDICTED, opposite, arrival=75)
+        ae = res_opp["comparison"]["answer_equivalence"]
+        self.assertTrue(ae["has_conflicts"])
+        for name in ("read", "read_then_shared", "read_then_separate"):
+            self.assertEqual(ae["per_path"][name]["conflicts_vs_predicted"], KEYS)
+            self.assertEqual(ae["per_path"][name]["conflicts_vs_trials"], KEYS)
+        rk_opp = res_opp["comparison"]["ranking"]
+        self.assertEqual(rk_opp["status"], "unknown")
+        self.assertIsNone(rk_opp["observed_recommended"])
+        self.assertIsNone(rk_opp["recommended_changed"])
+        self.assertEqual([r["path"] for r in rk_opp["unranked_observed"]],
+                         ["read", "read_then_shared", "read_then_separate"])
+        self.assertTrue(all("answer_conflict" in r["unknown_reasons"]
+                            for r in rk_opp["unranked_observed"]))
+
         conflict = (base_obs[0], replace(base_obs[1], outcome="supported"), base_obs[2])
         res_conflict = compare(PORTFOLIO, GRANTS, PREDICTED, conflict, arrival=75)
         self.assertEqual(res_conflict["observed"]["paths"]["read"]["questions"],
@@ -582,12 +649,29 @@ class ObservedReplayTests(unittest.TestCase):
         edit_q = report["comparison"]["per_question"]["edit"]
         self.assertEqual(edit_q["requests"], 9)
         self.assertIsNone(edit_q["failed_requests"])
-        self.assertEqual(edit_q["repeated_requests"], 5)
+        # 5 administrative status calls -> 4 repeated; evidence calls preserve empty target.
+        self.assertEqual(edit_q["repeated_requests"], 4)
+        self.assertTrue(all(req.target == "" for req in obs[0].requests))
         self.assertEqual(edit_q["unknown_reasons"],
                          ["incomparable_token_unit", "missing_seconds", "unknown_request_status"])
         self.assertEqual(edit_q["incomparable_units"], {})
         self.assertEqual(report["comparison"]["ranking"]["status"], "unknown")
         self.assertIsNone(report["comparison"]["ranking"]["observed_recommended"])
+
+        # Round 3 S3: Repeated evidence calls without target identity are not counted as retries.
+        two_screen = {"by_purpose": {
+            "screen": ["status", "index", "status"],
+            "release": ["status", "index", "status"],
+        }}
+        adapted_two = from_guarded_profile(PORTFOLIO[0], two_screen, outcome=None, expires=None)
+        self.assertTrue(all(req.target == "" for req in adapted_two.requests))
+        res_two = compare(PORTFOLIO, GRANTS, PREDICTED,
+                          (adapted_two,
+                           make_obs(1, (), outcome=None, expires=None, unattempted=True),
+                           make_obs(2, (), outcome=None, expires=None, unattempted=True)),
+                          arrival=75)
+        self.assertEqual(res_two["comparison"]["per_question"]["edit"]["requests"], 6)
+        self.assertEqual(res_two["comparison"]["per_question"]["edit"]["repeated_requests"], 3)
 
         complete_phase = {"by_purpose": {"screen": ["status", "index", "status"]}}
         for outcome in ("expired", "disputed", None):
@@ -673,6 +757,11 @@ class ObservedReplayTests(unittest.TestCase):
             ObservedRead(PORTFOLIO[0], "secret-bad-outcome", 360,
                          (RequestLog("receipt", True, tokens=1, seconds=10),))
         self.assertNotIn("secret-bad-outcome", str(ctx.exception))
+
+        # N1: Unhashable/non-string outcome types raise static ValueError, not TypeError.
+        for bad_outcome in ([], {}, 123):
+            with self.assertRaises(ValueError):
+                ObservedRead(PORTFOLIO[0], bad_outcome, 360, ())
 
         for bad in (
             json.dumps(dict(observations=[dict(

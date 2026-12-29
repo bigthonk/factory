@@ -83,18 +83,20 @@ rankings unknown rather than inventing zero cost or a fake conversion.
    than fabricating zero.
 3. Import JSON or dict payloads with
    `import_observations(payload, questions, grants=grants)` from
-   [experiments.capacity_shadow.observed](observed.py). Duplicate JSON
-   object keys and non-finite numbers are rejected. Passing `grants`
-   checks authorization using only the routing question ID before
-   inspecting record contents, and minimal binding fields (`recipient`,
-   `scope`, `sources`) are verified against the authorized question before
-   parsing requests or outcomes; binding mismatches return a payload-free
-   `WithheldObservation` marker rather than unauthorized data. To adapt a
-   count-only phase from `examples.guarded_reader --profile`, use
-   `from_guarded_profile(...)`, which preserves only calls actually
-   recorded in `by_purpose` with `ok=None`, `token_unit="calls"` and
-   `seconds=None` so incomparable units and unconfirmed request status
-   stay explicitly unknown.
+   [experiments.capacity_shadow.observed](observed.py). Whole-document
+   JSON decoding and syntax validation (rejecting non-finite numbers and
+   duplicate object keys) run first; once decoded into records, passing
+   `grants` checks authorization using only the routing question ID before
+   inspecting record contents, ambiguous duplicate routing IDs collapse
+   into one payload-free `WithheldObservation` marker before payload
+   parsing, and minimal binding fields (`recipient`, `scope`, `sources`)
+   are verified against the authorized question before parsing requests or
+   outcomes. To adapt a count-only phase from
+   `examples.guarded_reader --profile`, use `from_guarded_profile(...)`,
+   which preserves only calls actually recorded in `by_purpose` with
+   `ok=None`, `token_unit="calls"`, `seconds=None` and `target=""` so
+   incomparable units, targetless evidence calls and unconfirmed request
+   status stay explicitly unknown.
 4. Call `compare(questions, grants, predicted_reads, observed_reads,
    arrival=75, allowance=14)`. The returned `predicted` key preserves the
    exact #466 `residual.compare(...)` output without modifying the
@@ -103,9 +105,12 @@ rankings unknown rather than inventing zero cost or a fake conversion.
    stay `unknown predicted cost` and duplicate/mismatched predictions stay
    `withheld`). Omitted observations for admitted reads propagate unknown
    request counts, tokens and seconds (`null`), whereas explicitly
-   confirmed `unattempted=True` records report confirmed zero costs.
+   confirmed `unattempted=True` records report confirmed zero costs, and
+   lookups skipped after capacity is already unknown do not alter settled
+   counts.
 5. Inspect `comparison.per_path`, `comparison.per_question`,
-   `comparison.ranking` and `comparison.unresolved`:
+   `comparison.answer_equivalence`, `comparison.ranking` and
+   `comparison.unresolved`:
    - `per_path[name]` gives predicted and observed costs, request counts
      (total, failed, repeated — each `null` when unconfirmed or omitted —
      and `requests_by_kind`), deltas (`null` when unknown), unresolved IDs
@@ -116,29 +121,34 @@ rankings unknown rather than inventing zero cost or a fake conversion.
      explicit `repeated=True` flag, a repeated `(kind, target)` with a
      non-empty target, or a repeated targetless administrative check
      (`status`, `permission`, `provenance`, `open`) within one lookup.
+   - `answer_equivalence` reports whether each observed path matches the
+     predicted question map and flags any answer conflicts against the
+     predicted path or immediate trials (`has_conflicts`).
    - `ranking` orders comparable paths by coverage (descending), reserve
      shortfall, tokens, worker-seconds and priority wait (ascending),
      records `rank_shifts` and flags `recommended_changed`. Any path with
-     unknown cost, unknown duration, or unknown reserve capacity (such as
-     `allowance=None`) moves to `unranked_observed`, setting
-     `ranking.status = "unknown"`, `observed_recommended = null` and
-     `rank_shifts[name].observed_rank/shift = null`, while
-     `comparable_subset` reports shifts strictly within the shared
+     unknown cost, unknown duration, unknown reserve capacity (such as
+     `allowance=None`), or conflicting answers (`answer_conflict`) moves
+     to `unranked_observed`, setting `ranking.status = "unknown"`,
+     `observed_recommended = null` and `rank_shifts[name].observed_rank/shift = null`,
+     while `comparable_subset` reports shifts strictly within the shared
      comparable subset.
 
 ## Access boundaries and missing vs negative results
 
-- Dispatcher grant checks (`_can_read`) run before reading or validating
-  any imported observation payload when `grants` are passed to
+- Whole-document JSON decoding validates JSON structure first; once
+  records are decoded, dispatcher grant checks (`_can_read`) run before
+  reading or validating record payloads when `grants` are passed to
   `import_observations`, and before inspecting observations inside
-  `compare`. When duration becomes unknown, authorization checks keep the
-  latest established simulation-time lower bound and never move backwards.
-  Missing grants, `share=False`, expired or withdrawn grants, mismatched
-  recipient/scope/source pins and duplicate observation records all
-  produce `withheld` with zero requests credited and zero private strings
-  exported. Exceptions use static messages without echoing untrusted
-  values. If access is lost before completion — or completion time is
-  unknown so completion authorization cannot be verified — settled
+  `compare`. When duration becomes unknown, authorization checks advance
+  the established simulation-time lower bound by at least one scheduling
+  minute and by any known comparable request durations, and never move
+  backwards. Missing grants, `share=False`, expired or withdrawn grants,
+  mismatched recipient/scope/source pins and duplicate observation records
+  all produce `withheld` with zero requests credited and zero private
+  strings exported. Exceptions use static messages without echoing
+  untrusted values. If access is lost before completion — or completion
+  time is unknown so completion authorization cannot be verified — settled
   numerical accounting is retained while observation-derived outcomes and
   string metadata (`requests_by_kind`, `incomparable_units`) are
   suppressed.

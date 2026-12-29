@@ -130,7 +130,9 @@ class ObservedRead:
     def __post_init__(self):
         if not isinstance(self.question, portfolio.Question):
             raise ValueError("expected a frozen Question")
-        if self.outcome not in OUTCOMES:
+        if self.outcome is not None and (
+            not isinstance(self.outcome, str) or self.outcome not in OUTCOMES
+        ):
             raise ValueError("unexpected outcome")
         if self.expires is not None and not natural(self.expires):
             raise ValueError("invalid expires deadline")
@@ -231,7 +233,20 @@ def import_observations(records, questions, *, grants=None, now=0):
     if not isinstance(records, (list, tuple)):
         raise ValueError("expected observation sequence")
 
+    key_counts = Counter()
+    for item in records:
+        if isinstance(item, (ObservedRead, WithheldObservation)):
+            key = _routing_key(item)
+            if key in indexed:
+                key_counts[key] += 1
+        elif isinstance(item, dict):
+            raw_key = item.get("question")
+            if isinstance(raw_key, str) and raw_key.strip() and raw_key == raw_key.strip():
+                if raw_key in indexed:
+                    key_counts[raw_key] += 1
+
     imported = []
+    emitted_ambiguous = set()
     for item in records:
         if isinstance(item, WithheldObservation):
             key = _routing_key(item)
@@ -239,6 +254,11 @@ def import_observations(records, questions, *, grants=None, now=0):
             if question is None:
                 continue
             if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+                continue
+            if key_counts[key] > 1:
+                if key not in emitted_ambiguous:
+                    imported.append(WithheldObservation(question))
+                    emitted_ambiguous.add(key)
                 continue
             imported.append(WithheldObservation(question))
             continue
@@ -249,6 +269,11 @@ def import_observations(records, questions, *, grants=None, now=0):
             if question is None:
                 continue
             if grants is not None and not evidence._can_read(question, approvals.get(key), now * 60):
+                continue
+            if key_counts[key] > 1:
+                if key not in emitted_ambiguous:
+                    imported.append(WithheldObservation(question))
+                    emitted_ambiguous.add(key)
                 continue
             if item.question != question:
                 imported.append(WithheldObservation(question))
@@ -268,6 +293,12 @@ def import_observations(records, questions, *, grants=None, now=0):
             continue
         # Gate on dispatcher authorization before reading any other payload fields.
         if grants is not None and not evidence._can_read(question, approvals.get(raw_key), now * 60):
+            continue
+        # Ambiguous duplicate routing IDs become one payload-free withheld marker before parsing.
+        if key_counts[raw_key] > 1:
+            if raw_key not in emitted_ambiguous:
+                imported.append(WithheldObservation(question))
+                emitted_ambiguous.add(raw_key)
             continue
 
         # Validate minimal binding fields before inspecting requests, outcome or extras.
@@ -346,7 +377,7 @@ def from_guarded_profile(question, phase_report, *, outcome, expires,
                 seconds=None,
                 token_unit="calls",
                 time_unit="seconds",
-                target=call,
+                target="",
             ))
     return ObservedRead(
         question=question,
@@ -368,6 +399,7 @@ def _summarize_requests(obs):
             requests_by_kind={},
             tokens=0,
             seconds=0,
+            known_seconds_lower_bound=0,
             unknown_reasons=[],
             incomparable_units={},
         )
@@ -433,6 +465,10 @@ def _summarize_requests(obs):
         else:
             failed_out = failed
 
+    known_seconds_lower_bound = sum(
+        req.seconds for req in reqs if req.time_unit == "seconds" and req.seconds is not None
+    )
+
     return dict(
         requests=len(reqs),
         failed_requests=failed_out,
@@ -440,6 +476,7 @@ def _summarize_requests(obs):
         requests_by_kind=dict(by_kind),
         tokens=tokens,
         seconds=seconds,
+        known_seconds_lower_bound=known_seconds_lower_bound,
         unknown_reasons=unknown_reasons,
         incomparable_units={k: v for k, v in incomparable.items() if v},
     )
@@ -544,19 +581,8 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
                 continue
 
         if tokens_unknown or clock_unknown:
-            if not matched:
-                status[key] = "missing"
-                requests_unknown = True
-                failed_unknown = True
-                _add_reasons(unknown_reasons, ["missing_observation"])
-                per_question_meta[key] = dict(
-                    observed_tokens=None, observed_seconds=None,
-                    requests=None, failed_requests=None, repeated_requests=None,
-                    requests_by_kind={}, unknown_reasons=["missing_observation"],
-                    incomparable_units={},
-                )
-            else:
-                status[key] = "unknown cost"
+            # Simulation already stopped admitting reads; do not inspect or corrupt settled counts.
+            status[key] = "unknown cost"
             continue
         if minute >= portfolio.END:
             status[key] = "pending"
@@ -653,6 +679,9 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
 
         if obs_seconds is None:
             clock_unknown = True
+            # Advance the established lower bound using any known comparable request durations.
+            min_end = start + summary["known_seconds_lower_bound"]
+            minute = max(minute + 1, (min_end + 59) // 60)
             if arrival is not None and not priority_resolved:
                 if start < (priority_slot + 1) * 60:
                     wait = None
@@ -900,17 +929,20 @@ def _priority_capacity(path, allowance, arrival):
     )
 
 
-def _rank_paths(paths, allowance, arrival, *, names=PATHS):
+def _rank_paths(paths, allowance, arrival, *, names=PATHS, conflict_paths=()):
     comparable = []
     unranked = []
+    conflicts = set(conflict_paths)
     for name in names:
         path = paths[name]
         cap = _priority_capacity(path, allowance, arrival)
         reasons = list(path.get("unknown_reasons", []))
         if allowance is None and "unknown_allowance" not in reasons:
             reasons.append("unknown_allowance")
+        if name in conflicts and "answer_conflict" not in reasons:
+            reasons.append("answer_conflict")
         if (path["tokens"] is None or path["seconds"] is None
-                or cap["reserve_shortfall_tokens"] is None):
+                or cap["reserve_shortfall_tokens"] is None or name in conflicts):
             unranked.append(dict(
                 path=name,
                 covered_count=len(path["covered"]),
@@ -1089,8 +1121,39 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
             incomparable_units={k: list(v) for k, v in meta["incomparable_units"].items()} if meta is not None else {},
         )
 
+    answer_eq_per_path = {}
+    conflict_paths = set()
+    for name in PATHS:
+        obs_q = obs_paths[name]["questions"]
+        pred_q = predicted["paths"][name]["questions"]
+        conflicts_pred = [
+            key for key in indexed
+            if obs_q[key] in evidence.ANSWERS and pred_q[key] in evidence.ANSWERS
+            and obs_q[key] != pred_q[key]
+        ]
+        conflicts_trials = [
+            key for key in indexed
+            if obs_q[key] in evidence.ANSWERS and any(
+                obs_paths[trial]["questions"][key] in evidence.ANSWERS
+                and obs_paths[trial]["questions"][key] != obs_q[key]
+                for trial in ("shared", "separate")
+            )
+        ]
+        if conflicts_pred or conflicts_trials:
+            conflict_paths.add(name)
+        answer_eq_per_path[name] = dict(
+            matches_predicted_questions=obs_q == pred_q,
+            conflicts_vs_predicted=conflicts_pred,
+            conflicts_vs_trials=conflicts_trials,
+        )
+    answer_equivalence = dict(
+        per_path=answer_eq_per_path,
+        has_conflicts=bool(conflict_paths),
+    )
+
     pred_ranked, pred_unranked = _rank_paths(predicted["paths"], allowance, arrival)
-    obs_ranked, obs_unranked = _rank_paths(obs_paths, allowance, arrival)
+    obs_ranked, obs_unranked = _rank_paths(obs_paths, allowance, arrival,
+                                           conflict_paths=conflict_paths)
     pred_rank_map = {row["path"]: row["rank"] for row in pred_ranked}
     obs_rank_map = {row["path"]: row["rank"] for row in obs_ranked}
     pred_rec = None if pred_unranked else _recommended(pred_ranked, predicted["full_coverage"])
@@ -1099,7 +1162,8 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
         name for name in PATHS if name in pred_rank_map and name in obs_rank_map
     ]
     sub_pred, _ = _rank_paths(predicted["paths"], allowance, arrival, names=comparable_names)
-    sub_obs, _ = _rank_paths(obs_paths, allowance, arrival, names=comparable_names)
+    sub_obs, _ = _rank_paths(obs_paths, allowance, arrival, names=comparable_names,
+                             conflict_paths=conflict_paths)
     sub_pred_map = {row["path"]: row["rank"] for row in sub_pred}
     sub_obs_map = {row["path"]: row["rank"] for row in sub_obs}
     comparable_subset = dict(
@@ -1147,6 +1211,7 @@ def compare(questions, grants, predicted_reads, observed_reads, *, arrival=None,
         comparison=dict(
             per_path=per_path,
             per_question=per_question,
+            answer_equivalence=answer_equivalence,
             ranking=dict(
                 predicted=pred_ranked,
                 observed=obs_ranked,
