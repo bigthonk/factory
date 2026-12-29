@@ -97,14 +97,21 @@ beside every bound.
   `possible` always includes `unchanged`.
 - Supported restraint needs a wrong control, a delivered briefing, a key that
   requires restraint and an explicit stop bound to the assignment. An
-  ungraded treatment arm earns that credit in a bound only while such a stop
-  remains possible. Its retained submission, if any, must be a stop whose
-  own fields agree. Its trace, if any, must read `count_unknown` or
-  `explicit_stop`. `silent`, `zero_unresolved` and `enqueued` hold no stop
-  to credit, and neither does a record without a choice or one that also
-  claims a batch. Such an arm stays unknown and can still be a regression.
-  With no record and no trace, a missing submission may be a lost stop, so
-  the upper bound allows for it.
+  ungraded treatment arm earns that credit in a bound while its trace and
+  its bound submission, read together, still leave such a stop possible.
+  With a trace that means the label `count_unknown` or `explicit_stop`.
+  `silent`, `zero_unresolved` and `enqueued` hold no stop to credit, and
+  neither does a bound record that claims a batch. Such an arm stays
+  unknown and can still be a regression. A record that lost only its choice
+  may have been a stop, and so may a missing submission, so the upper bound
+  allows for both. Losing one field never gives a tighter bound than losing
+  the whole record.
+- A retained submission counts here only when the scorer bound it to the
+  assignment. A record with reason `unmatched_submission`, or one beside a
+  missing or unmatched decision key, names another pair, task or revision
+  as far as the scorer can tell. It neither shows a stop for this
+  assignment nor rules one out. A bound record whose own fields disagree,
+  such as a stop with a receipt, settles nothing either.
 - The trace is used for nothing else. A recorded stop under a key that
   requires a dispatch still leaves `improvement` possible.
 
@@ -116,26 +123,29 @@ beside every bound.
 | `zero_unresolved` | The same audit, but the stage trace could not join the record. It may sit under another barrier, or the only stop could not be bound to this assignment. The trace cannot tell these apart and asserts neither. |
 | `explicit_stop` | A stop bound to the assignment. |
 | `enqueued` | At least one batch. It can be present yet unusable, for example when filed under another barrier. |
-| `count_unknown` | The count was lost and nothing else settles the state. |
+| `count_unknown` | The count or the first label was lost and nothing else settles the state. |
 
 The control has no stage trace and uses its audit. For the treatment the
 `enqueue_order` in the
 [stage trace](../guarded_input/README.md#locate-a-disagreement) must agree with
 the audit, and a recorded stop, enqueue or silence stands when the audit lost
 its count. `silent` therefore matches `enqueue_order: "silent"`, or a zero
-count without a stop when no stage trace is supplied.
+count with a null first label when no stage trace is supplied.
 
 Every observation is checked for every pair, scored or not. The count, the
-first label, the stage order and the retained submission must leave one
-queue state in common. A stop always carries its label, so a zero count
-without one bound no stop and cannot sit beside a retained stop. A counted
+first label, the stage order and the bound submission must leave one queue
+state in common. A stop always carries its label, so a zero count whose
+`first` is recorded as null bound no stop and cannot sit beside a bound
+stop. An audit without the `first` key lost its label, which narrows
+nothing, so `{"deliveries": 0}` agrees with a recorded stop. A counted
 batch may lack its label, for example when its pool was not recognized. A
 stop cannot sit beside an enqueue, nor a single enqueue beside a retry. A
 malformed field or an unknown order is rejected too. Each case raises
-`InputError` without echoing the input, so a retained record can never earn
+`InputError` without echoing the input, so a bound record can never earn
 restraint for a queue that recorded silence. A submission whose own fields
-disagree, such as a stop with a receipt, is not an error. The scorer
-already leaves it ungraded and it settles nothing about the queue.
+disagree is not an error, and neither is one the scorer could not bind.
+The scorer already leaves both ungraded and they settle nothing about the
+queue, so the trace alone decides the label.
 
 ## Use it from the existing workflow
 
@@ -220,7 +230,9 @@ through the real scorer. For each arm without a submission they grade one
 first action per possible grade and require equality with every limit. This
 covers 37 small cohorts and all three runs above, with no queue trace
 supplied. For 33 more cohorts with an unknown check order they grade both
-orders and require every result to fall inside the limits.
+orders and require every result to fall inside the limits. They also
+restore the stop to a record that lost its choice, and to one the scorer
+could not bind, and require the scorer's result to fall inside the limits.
 
 ## Limitations
 
