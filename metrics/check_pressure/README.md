@@ -511,12 +511,16 @@ The main pass changed no PR state.
      connect every fork point to the repair's ancestors. Use `[]` only for a
      true root commit. Leave unknown commits out. Verified merge checkouts
      still belong in the snapshot's own `parents`. Both maps must agree.
-   - `main_checks` lists saved main results as `run_id`, `run_attempt`,
-     `job_id`, the actual `tested_revision` and the `checkRun` name,
-     conclusion and completion time. Include every attempt you hold.
+   - `main_checks` lists saved main results as the run's actual `event`
+     and full Git `ref`, `run_id`, `run_attempt`, `job_id`, the actual
+     `tested_revision` and the `checkRun` name, conclusion and completion
+     time. Include every attempt you hold. Only a `push` to
+     `refs/heads/main` counts. A run or job that the snapshot records for a
+     PR is rejected here.
    - Optionally give the Git blob ID of `path` at the repair (`fixed_blob`),
      at its first parent (`prior_blob`) and at tested checkouts
-     (`tested_blobs`, keyed by tested revision).
+     (`tested_blobs`, keyed by tested revision). Without `fixed_blob` every
+     file comparison stays `unknown`.
 4. Substitute both private paths in the last command. Keep inputs and output
    outside the checkout. The output repeats commit IDs, job links and the
    assertion. This local file format changes no shared schema.
@@ -528,18 +532,22 @@ The main pass changed no PR state.
 ### Read the states
 
 For each job name that reported the assertion on any head of a PR, the
-report reads the latest attempt of every run on the **current** head. The
-result with the latest completion time decides. Results with equal or
-unknown times all decide, and the worst one wins in the order below. Each
-observation shows `decides`, its `checkout` and where its `tree` stands.
+report reads the latest attempt of every run on the **current** head. A
+result is set aside only when another one on a verified checkout of that
+head completed strictly later. All remaining results decide, including
+those with equal or unknown times, and the worst one wins in the order
+below. Each observation shows `decides`, its `checkout` and where its `tree`
+stands.
 
 - `failing_descendant`: the repair is an ancestor of the tested tree and the
   assertion still failed. `investigate_recurrence` asks for a comparison with
-  the main job. `compare_changed_test` replaces it when the tested file is
-  known to differ from the repaired version (`test` is `changed`, or `prior`
-  when the head restored the old file).
+  the head's own changes and says whether a saved main pass exists to compare
+  with. `compare_changed_test` replaces it when the tested file is known to
+  differ from the repaired version (`test` is `changed`, or `prior` when the
+  head restored the old file).
 - `unknown_ancestry`: the checkout is unverified or the walk reached a commit
   with no saved parents. The gap lists those commits. This is missing data.
+  A pass on an unverified checkout lands here too and clears nothing.
 - `pre_fix_head`: every path from the tested tree ends in a known ancestor of
   the repair or a root. This is a negative result. `update_then_verify` needs
   a new tested tree. `confirm_repair_on_main` replaces it when no saved main
@@ -548,21 +556,23 @@ observation shows `decides`, its `checkout` and where its `tree` stands.
 - `no_current_result`: the deciding result is pending, absent, or ended
   without a pass and without this assertion. `same_file_failures` lists other
   assertions the ranking saw in the same file, which may be a moved line.
-- `cleared`: the PR's own latest result for that job is `SUCCESS`. Read its
-  `tree`. A pass on a tree that lacks the repair did not test the repair.
+- `cleared`: the PR's own latest result for that job is `SUCCESS` on a
+  verified checkout of its head. The step says where that `tree` stands. A
+  pass on a tree that lacks the repair did not test the repair.
 
-A main job counts as passed only when at least one saved result tested a tree
-containing the repair and every such result succeeded. It only selects the
-step for a stale head. It never moves a PR to `cleared`, and no step
-proposes rerunning an unchanged checkout.
+A main job counts as passed only when at least one saved attempt tested a
+tree containing the repair and every such attempt was a successful push to
+main, reruns included. It selects the step for a stale head and one sentence of the
+recurrence step. It never moves a PR to `cleared`, and no step proposes
+rerunning an unchanged checkout.
 
 Read `coverage` and `gaps` before any count. Gaps repeat those of the ranking
 and add missing parents, unknown file identity, absent or failed main
 results and heads with no deciding result. An empty `prs` list is a negative
 result only when `coverage.complete` is true. `unmapped_prs` showed the
 assertion but have no current head in the snapshot. Reports with gaps exit
-0. Malformed files, duplicate keys, conflicting parent lists and a repair
-recorded as its own ancestor exit 2.
+0. Malformed files, duplicate keys, conflicting or cyclic parent lists and
+main rows that reuse a PR's run or job exit 2.
 
 ### Compare with the public example and know the limits
 
@@ -584,8 +594,9 @@ parent and rebase are extensions that no live record has confirmed.
 - Completion time stands in for request order. A slow older run that
   finishes last is read as the latest. Job names are compared without their
   workflow, so split a snapshot where two workflows share a name.
-- Main results carry no assertions. A later unrelated main failure of the
-  same job withholds the main pass until you scope the saved rows.
+- Main results carry no assertions. An unrelated main failure of the same
+  job on a repaired tree, even one that passed on rerun, withholds the main
+  pass until you scope the saved rows.
 - The exporter attests completeness, checkout evidence and full parent
   lists. A truncated parent list can turn missing data into a false
   negative. The report cannot see base branches, required checks or

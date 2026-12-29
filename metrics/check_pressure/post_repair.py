@@ -25,12 +25,11 @@ STEPS = dict(
         "not establish a pass on a tree containing it. Save that main result before relying on the "
         "repair. Do not rerun this checkout."),
     await_current_checks=(
-        "This job has no finished result that decides the current head. Wait for the PR's own "
+        "A result of this job for the current head is still outstanding. Wait for the PR's own "
         "check. Earlier heads, stale checkouts and the main pass do not count."),
     investigate_recurrence=(
-        "The tested tree contains the repair and the same assertion failed. The main pass does "
-        "not cover this head. Compare this job with the passing main job and the head's own "
-        "changes before any rerun."),
+        "The tested tree contains the repair and the same assertion failed. A main result does "
+        "not cover this head. Compare this job with the head's own changes before any rerun."),
     compare_changed_test=(
         "The tested tree contains the repair, but its copy of the file differs from the repaired "
         "version, so the same position may be different code. Compare the two versions before "
@@ -43,8 +42,17 @@ STEPS = dict(
         "The latest result of this job on the current head did not pass and did not report the "
         "repaired assertion at its saved position. Inspect that job. The assertion may have "
         "moved if same_file_failures lists other positions."),
-    none="The PR's own latest result for this job passed. Nothing is left to verify here.",
+    none="The PR's own latest result for this job passed on a verified checkout of its head.",
 )
+MAIN_NOTE = dict(
+    passed=" Also compare it with the saved main job that passed on a tree with the repair.",
+    not_passed=" The saved main results for this job name do not establish a pass on a tree "
+               "with the repair, so the repair itself is unconfirmed.",
+    not_saved=" No main result is saved for this job name, so the repair itself is unconfirmed.")
+PASS_NOTE = dict(
+    contains=" That tree contains the repair. Nothing is left to verify for this assertion.",
+    lacks=" That tree lacks the repair, so the pass says nothing about the repair.",
+    unknown=" That tree could not be placed, so the pass may not have tested the repair.")
 
 
 def edges(*maps):
@@ -58,6 +66,21 @@ def edges(*maps):
                     or not all(map(commit, listed)) or len(set(listed)) != len(listed)
                     or graph.setdefault(child, listed) != listed):
                 raise ValueError
+    # A cycle would end a walk without reaching a root, which must never read as absence.
+    children, waiting = defaultdict(list), {}
+    for child, listed in graph.items():
+        known = [parent for parent in listed if parent in graph]
+        waiting[child] = len(known)
+        for parent in known:
+            children[parent].append(child)
+    ready = [child for child, count in waiting.items() if not count]
+    for revision in ready:
+        for child in children[revision]:
+            waiting[child] -= 1
+            if not waiting[child]:
+                ready.append(child)
+    if len(ready) != len(graph):
+        raise ValueError
     return graph
 
 
@@ -89,35 +112,41 @@ def place(tested, graph, repair, before):
 
 
 def file_identity(blob, fixed, prior, tree):
-    if blob and blob == fixed:
+    """Without the repaired blob nothing can be said about a difference from it."""
+    if not blob or not fixed:
+        return "unknown"
+    if blob == fixed:
         return "repaired"
-    if blob and blob == prior:
+    if blob == prior:
         return "prior"
-    if blob and fixed and (prior or tree == "contains"):
-        return "changed"
-    return "unknown"
+    return "changed" if prior or tree == "contains" else "unknown"
 
 
-def main_results(rows, repo, placed):
-    """A name passed on main only if every saved result on a repaired tree succeeded."""
+def main_results(rows, repo, placed, pr_jobs, pr_runs):
+    """A name passed on main only if every saved push attempt on a repaired tree succeeded."""
     if not isinstance(rows, list):
         raise ValueError
-    jobs, attempts, latest = {}, {}, {}
+    jobs, attempts = {}, {}
     for row in rows:
         job, run, attempt = (number(row[k]) for k in ("job_id", "run_id", "run_attempt"))
-        key = run, label(row["checkRun"]["name"])
-        if jobs.setdefault(job, row) != row or attempts.setdefault((key, attempt), job) != job:
+        key = run, label(row["checkRun"]["name"]), attempt
+        # A job or run recorded for a PR can never also serve as the main result.
+        if (job in pr_jobs or run in pr_runs or jobs.setdefault(job, row) != row
+                or attempts.setdefault(key, job) != job):
             raise ValueError
-        latest[key] = max(latest.get(key, (0, 0)), (attempt, job))
     results, repaired = [], defaultdict(list)
-    for (run, name), (attempt, job) in sorted(latest.items()):
-        tested = jobs[job].get("tested_revision")
+    for (run, name, attempt), job in sorted(attempts.items()):
+        row = jobs[job]
+        tested = row.get("tested_revision")
         tree = placed(tested)[0] if commit(tested) else "unknown"
-        conclusion = jobs[job]["checkRun"].get("conclusion")
+        conclusion = row["checkRun"].get("conclusion")
+        # Only a saved push to main is a main result. A PR job on a repaired tree is not.
+        pushed = row.get("event") == "push" and row.get("ref") == "refs/heads/main"
         results.append(dict(name=name, run_id=run, run_attempt=attempt, job_id=job,
                             url=annotations.job_link(repo, run, job), conclusion=conclusion,
-                            tested_revision=tested if commit(tested) else None, tree=tree))
-        repaired[name].extend([conclusion == "SUCCESS"] if tree == "contains" else [])
+                            tested_revision=tested if commit(tested) else None, tree=tree,
+                            main_push=pushed))
+        repaired[name].extend([conclusion == "SUCCESS" and pushed] if tree == "contains" else [])
     status = {name: "passed" if seen and all(seen) else "not_passed"
               for name, seen in repaired.items()}
     return results, status
@@ -141,7 +170,12 @@ def step(state, name_rows, row, main):
     else:
         other = row and row["kind"] == "other"
         action = "inspect_latest_result" if other else "await_current_checks"
-    result = dict(action=action, detail=STEPS[action])
+    detail = STEPS[action]
+    if action == "investigate_recurrence":
+        detail += MAIN_NOTE[main]
+    elif action == "none":
+        detail += PASS_NOTE[row["tree"]]
+    result = dict(action=action, detail=detail)
     if row:
         result.update(job_id=row["job_id"], url=row["url"])
     return result
@@ -164,15 +198,14 @@ def classify(data, evidence):
     checkouts = data.get("parents", {})
     graph = edges(checkouts, evidence.get("parents", {}))
     before = ancestors(graph, repair)
-    if repair in before:
-        raise ValueError
 
     def placed(tested):
         return place(tested, graph, repair, before)
 
-    main, main_status = main_results(evidence.get("main_checks", []), repo, placed)
     heads, _ = mapping(data)
     jobs, latest, _ = annotations.index_checks(data["checks"], repo)
+    main, main_status = main_results(evidence.get("main_checks", []), repo, placed, jobs,
+                                     {row["run_id"] for row in jobs.values()})
 
     # The #459 report supplies verified matches. Its checkout gaps hide the rest.
     matched, elsewhere = set(), defaultdict(list)
@@ -208,7 +241,8 @@ def classify(data, evidence):
         item = dict(job_id=job, run_id=row["run_id"], run_attempt=row["run_attempt"],
                     url=annotations.job_link(repo, row["run_id"], job), conclusion=conclusion,
                     completed_at=when.isoformat() if when else None, tested_revision=tested)
-        if annotations.verified_checkout(row, checkouts):
+        verified = annotations.verified_checkout(row, checkouts)
+        if verified:
             item["checkout"] = "head" if tested == row["head_sha"] else "merge"
             item["tree"], item["missing_parents"] = placed(tested)
         else:
@@ -217,14 +251,15 @@ def classify(data, evidence):
             item.update(kind="failing", state=BY_TREE[item["tree"]],
                         test=file_identity(blobs.get(tested), fixed, prior, item["tree"]))
         elif conclusion == "SUCCESS":
-            item.update(kind="passed", state="cleared")
+            # A pass that cannot be tied to this head's checkout clears nothing.
+            item.update(kind="passed", state="cleared" if verified else "unknown_ancestry")
         else:
             item.update(kind="pending" if conclusion is None else "other",
                         state="no_current_result")
             if elsewhere.get(job):
                 item["same_file_failures"] = sorted(elsewhere[job], key=lambda f: (
                     f["line"], f["column"] or 0, f["normalized_failure"]))
-        return item, when
+        return item, when if verified else None, when
 
     prs, unmapped, gaps = [], [], list(report["gaps"])
     for name in sorted({n for group in names.values() for n in group}
@@ -238,11 +273,12 @@ def classify(data, evidence):
         checks, worst = [], None
         for name in sorted(names[pr]):
             timed = [observe(job) for job in sorted(current[pr, name])]
-            last = max((when for _, when in timed if when), default=None)
+            last = max((trusted for _, trusted, _ in timed if trusted), default=None)
             rows = []
-            for item, when in timed:
-                # Only a strictly later known completion of the same job name supersedes.
-                item["decides"] = not (when and when < last)
+            for item, _, when in timed:
+                # Only a strictly later known completion of the same job name on a verified
+                # checkout of this head supersedes.
+                item["decides"] = not (when and last and when < last)
                 rows.append(item)
             deciding = sorted((o for o in rows if o["decides"]),
                               key=lambda o: (STATES.index(o["state"]), o["job_id"]))
