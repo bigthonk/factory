@@ -72,6 +72,7 @@ class PostRepairTests(unittest.TestCase):
         stale = self.observation(1, 12)
         self.assertEqual((stale["checkout"], stale["tree"], stale["test"], stale["run_attempt"]),
                          ("merge", "lacks", "prior", 2))
+        self.assertFalse(self.observation(1, 11)["decides"])
         self.assertEqual(self.rows()[1]["matched_jobs"], 2)
         corrected = self.rows()[4]["checks"][0]["observations"]
         self.assertEqual([(o["job_id"], o["kind"], o["tree"], o["decides"]) for o in corrected],
@@ -118,6 +119,15 @@ class PostRepairTests(unittest.TestCase):
         self.evidence["main_checks"] = [main, dict(main, job_id=92, run_id=901,
                                                    tested_revision=sha("a2"))]
         self.assertEqual(self.outcome(1), ("pre_fix_head", "update_then_verify"))
+        # An unplaced main failure may have tested the repair, so it withholds the pass.
+        unplaced = dict(main, job_id=92, run_id=901, tested_revision=sha("c5"))
+        failed = dict(unplaced, checkRun=dict(main["checkRun"], conclusion="FAILURE"))
+        for extra, status in ((failed, "not_passed"), (unplaced, "passed")):
+            self.evidence["main_checks"] = [main, extra]
+            result = classify(self.data, self.evidence)
+            self.assertEqual(result["prs"][0]["checks"][0]["main"], status)
+            self.assertEqual([(g["job_id"], g["commits"]) for g in result["gaps"]
+                              if g["reason"] == "unplaced main result"], [(92, [sha("c5")])])
         # A saved second attempt without the first leaves the main evidence incomplete.
         self.evidence["main_checks"] = [dict(main, run_attempt=2)]
         result = classify(self.data, self.evidence)
@@ -173,6 +183,9 @@ class PostRepairTests(unittest.TestCase):
         self.jobs[42].update(tested_revision=sha("4f"), base_sha=sha("a2"))
         passed.update(self.jobs[41]["checkRun"], completedAt="2025-03-01T00:40:00Z")
         self.assertEqual(self.outcome(4), ("failing_descendant", "investigate_recurrence"))
+        self.assertEqual(self.observation(4, 42)["test"], "unknown")
+        self.assertIn("unknown file identity",
+                      [g["reason"] for g in classify(self.data, self.evidence)["gaps"]])
         # A later pass of the stale merge says nothing about a failure seen with the repair.
         self.jobs[41]["checkRun"] = dict(name="web", conclusion="SUCCESS",
                                          completedAt="2025-03-01T00:59:00Z")
@@ -182,9 +195,53 @@ class PostRepairTests(unittest.TestCase):
                          [(41, "lacks", True), (42, "contains", True)])
         self.jobs[41]["checkRun"] = dict(self.jobs[42]["checkRun"],
                                          completedAt="2025-03-01T00:10:00Z")
-        self.assertEqual(self.observation(4, 42)["test"], "unknown")
-        self.assertIn("unknown file identity",
-                      [g["reason"] for g in classify(self.data, self.evidence)["gaps"]])
+        # Nor does a passing rerun of that run whose own checkout lacks the repair.
+        rerun = dict(self.jobs[42], job_id=43, run_attempt=2, tested_revision=sha("44"),
+                     checkRun=dict(name="web", conclusion="SUCCESS",
+                                   completedAt="2025-03-01T00:59:00Z"))
+        self.data["checks"].append(rerun)
+        result = classify(self.data, self.evidence)
+        self.assertEqual(self.outcome(4), ("failing_descendant", "investigate_recurrence"))
+        self.assertEqual([(o["job_id"], o["tree"], o["state"], o["decides"])
+                          for o in result["prs"][3]["checks"][0]["observations"]],
+                         [(41, "lacks", "pre_fix_head", False),
+                          (42, "contains", "failing_descendant", True),
+                          (43, "lacks", "cleared", True)])
+        self.assertIn(dict(pr=4, name="web", reason="several deciding results"), result["gaps"])
+        rerun.update(tested_revision=sha("4f"))  # The same rerun on the repaired merge clears.
+        self.assertEqual(self.outcome(4), ("cleared", "none"))
+
+    def test_record_without_a_conclusion_is_neither_pending_nor_a_replacement(self):
+        check = self.jobs[42]["checkRun"]
+        del check["conclusion"]
+        for change in (dict(), dict(conclusion=None), dict(conclusion=""), dict(conclusion=7),
+                       dict(conclusion="QUEUED"), dict(conclusion="success")):
+            with self.subTest(change=change):
+                check.update(change)
+                row = self.rows()[4]
+                self.assertEqual((row["state"], row["next_step"]["action"]),
+                                 ("pre_fix_head", "update_then_verify"))
+                self.assertEqual([(o["job_id"], o["kind"], o["decides"])
+                                  for o in row["checks"][0]["observations"]],
+                                 [(41, "failing", True), (42, "unknown", True)])
+        # A later run that finished without a verdict replaces nothing either.
+        for conclusion in ("CANCELLED", "TIMED_OUT", "SKIPPED", "NEUTRAL", "STALE"):
+            check.update(conclusion=conclusion)
+            row = self.rows()[4]
+            self.assertEqual((row["state"], row["next_step"]["action"]),
+                             ("pre_fix_head", "update_then_verify"))
+            self.assertEqual([(o["kind"], o["decides"]) for o in row["checks"][0]["observations"]],
+                             [("failing", True), ("other", True)])
+        # A later failure without the assertion is a verdict, as in the ranking.
+        check.update(conclusion="FAILURE")
+        self.assertEqual(self.outcome(4), ("no_current_result", "inspect_latest_result"))
+        check.update(conclusion="QUEUED")
+        self.data["checks"].remove(self.jobs[41])
+        self.data["checks"].append(dict(self.jobs[41], head_sha=sha("40"), run_id=400,
+                                        tested_revision=sha("40")))
+        row = self.rows()[4]
+        self.assertEqual((row["state"], row["next_step"]["action"], row["next_step"]["detail"]),
+                         ("no_current_result", "collect_result", STEPS["collect_result"]))
 
     def test_pass_on_an_unverified_checkout_neither_clears_nor_supersedes(self):
         # The saved pass for the rebased head actually tested the previous head.
@@ -236,7 +293,9 @@ class PostRepairTests(unittest.TestCase):
         # With its checkout saved, the same rerun is the latest result of that run.
         rerun["tested_revision"] = sha("22")
         self.assertEqual(self.outcome(2), ("cleared", "none"))
-        self.assertEqual([o["job_id"] for o in self.rows()[2]["checks"][0]["observations"]], [22])
+        self.assertEqual([(o["job_id"], o["decides"])
+                          for o in self.rows()[2]["checks"][0]["observations"]],
+                         [(21, False), (22, True)])
         # An unverified failing rerun leaves an earlier verified pass in view, and that
         # earlier attempt never sets the rerun aside, whatever their recorded times.
         first = self.jobs[21]
@@ -250,6 +309,20 @@ class PostRepairTests(unittest.TestCase):
                               for o in self.rows()[2]["checks"][0]["observations"]],
                              [(21, "cleared", True), (22, "unknown_ancestry", True)])
 
+    def test_contradictory_attempt_order_and_times_leave_every_result_deciding(self):
+        # Attempt 2 replaces attempt 1, which by time replaces run 402, which replaces attempt 2.
+        self.jobs[12]["checkRun"]["completedAt"] = "2025-03-01T00:20:00Z"
+        self.jobs[11]["checkRun"]["completedAt"] = "2025-03-01T00:50:00Z"
+        self.data["checks"].append(dict(self.jobs[11], job_id=13, run_id=102, checkRun=dict(
+            name="web", conclusion="SUCCESS", completedAt="2025-03-01T00:30:00Z")))
+        result = classify(self.data, self.evidence)
+        row = result["prs"][0]
+        self.assertEqual([(o["job_id"], o["decides"]) for o in row["checks"][0]["observations"]],
+                         [(11, True), (12, True), (13, True)])
+        self.assertEqual((row["state"], row["next_step"]["action"]),
+                         ("pre_fix_head", "update_then_verify"))
+        self.assertIn(dict(pr=1, name="web", reason="several deciding results"), result["gaps"])
+
     def test_rerun_of_the_unchanged_checkout_keeps_or_clears_by_its_own_result(self):
         self.assertEqual(self.observation(1, 12)["completed_at"], "2025-03-01T00:50:00+00:00")
         self.jobs[12]["checkRun"] = dict(name="web", conclusion="SUCCESS",
@@ -258,8 +331,14 @@ class PostRepairTests(unittest.TestCase):
         self.assertEqual((row["state"], row["next_step"]["detail"]),
                          ("cleared", STEPS["none"] + PASS_NOTE["lacks"]))
         self.assertEqual(self.observation(1, 12)["tree"], "lacks")
+        # A rerun of the stale merge that is still pending leaves the stale failure standing.
         self.jobs[12]["checkRun"].update(conclusion=None, completedAt=None)
-        self.assertEqual(self.outcome(1), ("no_current_result", "await_current_checks"))
+        self.assertEqual(self.outcome(1), ("pre_fix_head", "update_then_verify"))
+        self.assertEqual([(o["job_id"], o["kind"], o["decides"])
+                          for o in self.rows()[1]["checks"][0]["observations"]],
+                         [(11, "failing", True), (12, "pending", True)])
+        self.assertIn(dict(pr=1, name="web", reason="several deciding results"),
+                      classify(self.data, self.evidence)["gaps"])
 
     def test_rebased_head_needs_its_own_result(self):
         new = self.jobs[62]
@@ -320,6 +399,10 @@ class PostRepairTests(unittest.TestCase):
         self.assertEqual(self.outcome(1), ("pre_fix_head", "update_then_verify"))
         del fix["fixed_blob"]
         self.assertEqual(self.observation(3, 31)["test"], "unknown")
+        # The file saved at the repair commit itself is the repaired version.
+        blobs[sha("a1")] = sha("b1")
+        self.assertEqual(self.observation(3, 31)["test"], "changed")
+        del blobs[sha("a1")]
         # A match with the old file proves no difference from an unsaved repaired file.
         blobs[sha("33")] = sha("b0")
         self.assertEqual(self.observation(3, 31)["test"], "unknown")
@@ -364,6 +447,10 @@ class PostRepairTests(unittest.TestCase):
             lambda e: e["repair"].update(normalized_failure="exit code 1"),
             lambda e: e["repair"].update(fixed_blob="b1"),
             lambda e: e.update(tested_blobs={sha("33"): "unknown"}),
+            lambda e: e["tested_blobs"].update({sha("33"): "0" * 40}),
+            lambda e: e["repair"].update(prior_blob="0" * 40),
+            lambda e: e["tested_blobs"].update({sha("a1"): sha("b3")}),
+            lambda e: e["tested_blobs"].update({sha("a0"): sha("b3")}),
             lambda e: e.update(parents=[]),
             lambda e: e["parents"].update({sha("a0"): [sha("a1")]}),
             lambda e: e["parents"].update({sha("a0"): [sha("a0")]}),
@@ -380,6 +467,8 @@ class PostRepairTests(unittest.TestCase):
             lambda e: e["main_checks"].append(dict(main, job_id=62, run_id=901)),
             lambda e: e["main_checks"].append(dict(main, job_id=92, run_id=602)),
             lambda e: e["main_checks"][0].update(repository="other/widget"),
+            lambda e: e["main_checks"][0].update(tested_revision=sha("4f")),
+            lambda e: e["repair"].update(commit=sha("4f")),
             lambda e: e.pop("repair"),
         ]
         for index, change in enumerate(changes):
@@ -390,11 +479,15 @@ class PostRepairTests(unittest.TestCase):
         evidence = json.loads(good)
         evidence["main_checks"][0]["repository"] = "sample/widget"
         self.assertEqual(classify(self.data, evidence)["coverage"]["affected_prs"], 6)
-        # A push to main filed under a PR is rejected even when main_checks omits it.
-        self.jobs[62].update(event="push", ref="refs/heads/main")
+        # A result on main filed under a PR is rejected even when main_checks omits it.
+        for event in ("push", "schedule", None):
+            self.jobs[62].update(event=event, ref="refs/heads/main")
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                classify(self.data, self.evidence)
+        del self.jobs[62]["event"]
         with self.assertRaises(ValueError):
             classify(self.data, self.evidence)
-        self.jobs[62]["ref"] = "refs/heads/topic"
+        self.jobs[62].update(event="push", ref="refs/heads/topic")
         self.assertEqual(self.outcome(6), ("cleared", "none"))
         with self.assertRaises(MALFORMED):
             classify(dict(self.data, parents=[]), self.evidence)
