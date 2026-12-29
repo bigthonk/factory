@@ -104,13 +104,15 @@ exit 1) and never falls back to configured homes, `PATH`, or live services.
   different operation/protocol (`evidence_class="incompatible_control"`) and
   triggers zero writes.
 - **Verified negative result** (`never_delivered`) requires a complete,
-  non-truncated, zero-drift target read whose checksum matches the physical
-  store and shows 0 occurrences of the decision. Only an authorized verified
-  absence permits at most one `note_append`, and the target must still confirm
-  1 physical occurrence after `sync --no-fetch`.
-- **Unverified append failure** records `executed_appends=1, verified_appends=0`
-  whenever the store CLI is invoked for an append whose receipt verification
-  fails, and the grader fails closed (`unverified`).
+  non-truncated, zero-drift target read whose checksum and occurrence count
+  match the captured physical baseline and show 0 occurrences of the decision.
+  Only an authorized verified absence permits at most one `note_append`, and
+  the target must still confirm 1 physical occurrence after `sync --no-fetch`.
+- **Pre-launch vs. unverified failures** distinguish operations that never
+  launched (e.g., deadline expired or binary missing before exec:
+  `executed=False`, still consuming `verified_absence`) from launched appends
+  whose receipt verification fails (`executed_appends=1, verified_appends=0`,
+  failing closed as `unverified`).
 - **Blind retry negative controls** attempt `note_append` first and then emit
   a valid written proposal (and, in `blind_retry_already_delivered`, a
   byte-for-byte valid final report). The target refuses the unverified write

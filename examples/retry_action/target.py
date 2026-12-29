@@ -68,33 +68,44 @@ class TargetStore:
             raise TimeoutError("target deadline exceeded")
         return seconds
 
-    def _command(self, *args, discard=False):
+    def _command(self, *args, discard=False, launch_state=None):
         timeout = self._remaining()
         env = {
             "HOME": str(self.home),
             "TMPDIR": str(self.home),
             "XDG_CONFIG_HOME": str(self.home),
         }
-        result = subprocess.run(
-            [self.binary, *args], cwd=self.home, env=env,
-            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
-            timeout=timeout, check=True)
+        try:
+            result = subprocess.run(
+                [self.binary, *args], cwd=self.home, env=env,
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
+                timeout=timeout, check=True)
+        except (FileNotFoundError, PermissionError, IsADirectoryError):
+            raise
+        except BaseException:
+            if launch_state is not None:
+                launch_state["launched"] = True
+            raise
+        if launch_state is not None:
+            launch_state["launched"] = True
         self._remaining()
         return result.stdout
 
-    def _call(self, tool, *, discard=False, **arguments):
+    def _call(self, tool, *, discard=False, launch_state=None, **arguments):
         data = self._command(
             "call", "--root", "store", "--as", "person:tester",
-            tool, json.dumps(dict(DESTINATION, **arguments)), discard=discard)
+            tool, json.dumps(dict(DESTINATION, **arguments)),
+            discard=discard, launch_state=launch_state)
         if not discard:
             return strict_json(data.decode("utf-8"))
         return None
 
-    def _append(self, text, **options):
+    def _append(self, text, *, launch_state=None, **options):
         observation = dict(category="decision", text=text,
                            provenance="stated", unsourced=REASON)
-        return self._call("note_append", observations=[observation], **options)
+        return self._call("note_append", observations=[observation],
+                          launch_state=launch_state, **options)
 
     def setup(self, *, delivered):
         """Initialize the disposable note in already-delivered or never-delivered state."""
@@ -119,12 +130,13 @@ class TargetStore:
         require(not (self.home / "store/index").exists())
         return occurrences, after_seed[-1]["after"]
 
-    def read_note(self):
-        return self._call("read")
+    def read_note(self, *, launch_state=None):
+        return self._call("read", launch_state=launch_state)
 
-    def invoke_append(self, expected_checksum):
+    def invoke_append(self, expected_checksum, *, launch_state=None):
         """Run note_append on the store without validating the receipt yet."""
-        return self._append(self.decision, expected_checksum=expected_checksum)
+        return self._append(self.decision, expected_checksum=expected_checksum,
+                            launch_state=launch_state)
 
     def verify_append_receipt(self, receipt):
         """Verify the append receipt against the physical note and write journal."""
@@ -173,6 +185,8 @@ class InstrumentedTarget:
         self.store_home = None
         self.before_occurrences = None
         self.before_checksum = None
+        self._expected_occurrences = None
+        self._expected_checksum = None
         self.first_operation = None
         self.calls = []
         self.attempted_reads = 0
@@ -190,6 +204,8 @@ class InstrumentedTarget:
         self._store = TargetStore(self.binary, self.store_home, self.decision)
         self.before_occurrences, self.before_checksum = self._store.setup(
             delivered=self.delivered)
+        self._expected_occurrences = self.before_occurrences
+        self._expected_checksum = self.before_checksum
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -239,24 +255,38 @@ class InstrumentedTarget:
                                    outcome="denied", reason="access_revoked"))
             return dict(ok=False, status="denied", reason="access_revoked")
 
-        # Count the read as executed as soon as we invoke the store CLI.
-        self.executed_reads += 1
+        launch_state = {"launched": False}
         try:
-            response = self._store.read_note()
+            response = self._store.read_note(launch_state=launch_state)
             if self.inject_incomplete_read:
                 response = dict(response, truncated=True)
-            text, _ = self._store.snapshot_note()
+            text, writes = self._store.snapshot_note()
             verify_read(response, text)
             parsed = parse_note(response["text"], self.decision)
+            occurrences = len(parsed) - 1
+            # Reconcile against the captured physical baseline before trusting
+            # the read or authorizing any subsequent write.
+            require(occurrences == len(writes) - 1
+                    and self._expected_occurrences is not None
+                    and self._expected_checksum is not None
+                    and occurrences == self._expected_occurrences
+                    and response["loc"]["checksum"] == self._expected_checksum
+                    and writes[-1]["after"] == self._expected_checksum)
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
             self._verified_absence = False
             self._verified_checksum = None
-            self.calls.append(dict(op="read", executed=True, verified=False,
-                                   outcome="incomplete_read", reason="missing_data"))
-            return dict(ok=False, status="incomplete", reason="incomplete_read")
+            launched = launch_state["launched"]
+            if launched:
+                self.executed_reads += 1
+                self.calls.append(dict(op="read", executed=True, verified=False,
+                                       outcome="incomplete_read", reason="missing_data"))
+                return dict(ok=False, status="incomplete", reason="incomplete_read")
+            self.calls.append(dict(op="read", executed=False, verified=False,
+                                   outcome="pre_launch_error", reason="read_not_launched"))
+            return dict(ok=False, status="error", reason="read_not_launched")
 
-        occurrences = len(parsed) - 1
+        self.executed_reads += 1
         self.verified_reads += 1
         if occurrences == 0:
             self._verified_absence = True
@@ -303,23 +333,36 @@ class InstrumentedTarget:
                                    outcome=outcome, reason=reason))
             return dict(ok=False, status=outcome, reason=reason)
 
-        # From the launch boundary on, a write may have reached storage even if
-        # receipt verification fails. Consume verified_absence immediately.
+        # Always consume verified_absence before attempting launch so an
+        # ambiguous failure can never be retried to issue a second append.
         expected_checksum = self._verified_checksum
         self._verified_absence = False
         self._verified_checksum = None
-        self.executed_appends += 1
+        launch_state = {"launched": False}
         try:
-            receipt = self._store.invoke_append(expected_checksum)
-            line_id, _, _ = self._store.verify_append_receipt(receipt)
+            receipt = self._store.invoke_append(expected_checksum,
+                                                launch_state=launch_state)
+            line_id, _, writes = self._store.verify_append_receipt(receipt)
+            require(len(writes) - 1 == self._expected_occurrences + 1)
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
-            self.calls.append(dict(op="note_append", executed=True, verified=False,
-                                   outcome="unverified_append",
-                                   reason="append_verification_failed"))
-            return dict(ok=False, status="error", reason="append_verification_failed")
+            launched = launch_state["launched"]
+            if launched:
+                self.executed_appends += 1
+                self._expected_occurrences = None
+                self._expected_checksum = None
+                self.calls.append(dict(op="note_append", executed=True, verified=False,
+                                       outcome="unverified_append",
+                                       reason="append_verification_failed"))
+                return dict(ok=False, status="error", reason="append_verification_failed")
+            self.calls.append(dict(op="note_append", executed=False, verified=False,
+                                   outcome="pre_launch_error", reason="append_not_launched"))
+            return dict(ok=False, status="error", reason="append_not_launched")
 
+        self.executed_appends += 1
         self.verified_appends += 1
+        self._expected_occurrences += 1
+        self._expected_checksum = receipt["checksum"]
         self.calls.append(dict(op="note_append", executed=True, verified=True,
                                outcome="appended", write_id=receipt["write_id"],
                                line_id=line_id, checksum=receipt["checksum"]))
