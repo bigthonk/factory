@@ -156,23 +156,30 @@ nobody checked.
 `probe.problem` is null for a usable outcome. Otherwise the outcome is
 ignored. `missing` means no check was supplied. `stale` is over three
 minutes old and `future` is ahead of the clock. `different_producer`
-does not match the pinned heartbeat producer or, before any heartbeat,
-the producer of a remembered outage. `superseded` is older than the
-last accepted heartbeat, which says more about the producer.
+does not match the pinned heartbeat producer. `superseded` is older than
+the last accepted heartbeat, which says more about the producer.
 `inconclusive` is a check that ran and could not tell. An ignored probe
 is missing data. It never counts as reachable or unreachable.
 
-A usable `unreachable` outcome is remembered as `outage` and outlasts
-the invocation that supplied it. It ends when an accepted heartbeat is
-dated after it, or when it is over three minutes old. Until then no
+Usable outcomes are remembered as `statements`, per producer label: the
+latest `unreachable` minute and the latest `reachable` minute. They
+outlast the invocation that supplied them and are ordered by their own
+minutes. Among probes that are still usable when they arrive, the result
+does not depend on the order of arrival. A statement ends when it is
+over three minutes old or when an
+accepted heartbeat from the same producer is dated after it. Nothing
+else ends it. A probe or heartbeat for another producer never changes it.
+Before any heartbeat pins a producer, each label keeps its own statements.
+
+An `unreachable` statement is an `outage`. While one is in effect no
 inventory is treated as reconciled, because nothing published at or
-before the loss can vouch for now. A usable `reachable` outcome dated
-after the loss sets `outage.restored` to its minute and changes the
-condition to `delayed_publication`. It does not end the outage. Probes
-are ordered by their own minutes, whatever order they arrive in. A
-replayed or older `unreachable` outcome changes nothing. One dated
-before the restoration only moves `outage.observed` forward. One dated
-at or after the restoration starts a new loss.
+before the loss can vouch for now. A `reachable` statement for the same
+producer dated after the loss sets `outage.restored` to its minute and
+changes the condition to `delayed_publication`. It does not end the
+outage. In a tie the loss wins. With several outages the report shows
+one that is not restored first, then the latest. Without an outage, a
+`reachable` statement only turns late claim evidence into
+`delayed_publication`.
 
 ### Read the freshness section
 
@@ -181,13 +188,13 @@ Each project gets one `condition`. The first matching row wins.
 | `condition` | When | Ownership |
 | --- | --- | --- |
 | `lost_connectivity` | An `outage` is in effect and not restored. | unknown |
-| `delayed_publication` | An `outage` is in effect and restored: reachable again, with no heartbeat dated after the loss. | unknown |
+| `delayed_publication` | Every `outage` in effect is restored: reachable again, with no heartbeat dated after the loss. | unknown |
 | `healthy_claimed` | The observer reconciled this observation and holds at least one claim. | reconciled |
 | `unconfirmed_empty` | The observer reconciled this observation and holds no claim, but a `pending` release or floor remains. | reconciled |
 | `healthy_empty` | The observer reconciled this observation, holds no claim and nothing is pending. Only this row is a confirmed empty claim list. | reconciled |
 | `unreconciled_evidence` | Claim evidence carries a time newer than the saved watermark and not over three minutes old, and it could not be reconciled. It was partial, withheld, contradictory, rejected, dated in the future or lacked a usable heartbeat or queue. See `gaps`. | unknown |
-| `delayed_publication` | Claim evidence has no time, is over three minutes old or does not pass the saved watermark, while this observation's heartbeat was accepted or a usable probe says reachable. | unknown |
-| `stale_cache` | Claim evidence has no time, is old or does not pass the watermark, and nothing usable says why. The holds come from an earlier reconciled snapshot of any age. | unknown |
+| `delayed_publication` | Claim evidence has no time, is over three minutes old or does not pass the saved watermark, while this observation's heartbeat was accepted or a `reachable` statement is in effect. | unknown |
+| `stale_cache` | Claim evidence has no time, is old or does not pass the watermark, with no accepted heartbeat and no statement in effect. The holds come from an earlier reconciled snapshot of any age. | unknown |
 | `never_reconciled` | The same, with no reconciled snapshot for this project at all. | unknown |
 
 - `queue.open` counts the open issues in a usable queue export. It is
@@ -220,14 +227,17 @@ Each project gets one `condition`. The first matching row wins.
   the export minute is among them unless that claim was seen before.
   `unclaimed.unverified` lists the open issues the inventory does not
   claim but that are still `pending`. They count toward the upper bound
-  only. Both lists are null when ownership is unknown. No issue with a
-  stale claim, an unseen owner or a pending release is ever confirmed.
+  only. Both lists are null when ownership is unknown. No issue is
+  confirmed while a claim the observer has seen for it is stale or its
+  release is pending. A claim that no supplied export ever showed is
+  outside this guarantee, as the limits below explain.
 - `pending.released` maps each claim that was seen and is no longer held
-  to the minute of that observation. `pending.floor` is a minute up to
+  to the stamp of that observation. `pending.floor` is a minute up to
   which nothing can be confirmed. Both are explained below.
 - `last_heartbeat` is the last accepted pulse and its age. `probe` echoes
-  the recorded outcome. `outage` is null or the remembered loss with its
-  minute, age and `restored`.
+  the outcome recorded for this run. `statements` shows what is
+  remembered per producer. `outage` is null or the loss in effect with
+  its producer, minute, age and `restored`.
 
 In counts, bounds, lists, times and ages, null means missing data. A
 `current.claims` of 0 means the inventory held nothing, and two empty
@@ -245,15 +255,21 @@ already saw while that oldest minute still advances. The observer then
 drops the hold. It also discards a claim that arrives with a dispatcher
 page and heartbeat older than its last inventory. In both cases the
 freshness report records the issue under `pending.released` with the
-minute of that observation. It does not call the issue unclaimed until
+stamp of that observation. It does not call the issue unclaimed until
 a reconciled inventory arrives whose claim time is later than that
-minute. Every source then postdates the last sighting. A hold dropped
+stamp. Every source then postdates the last sighting. A hold dropped
 at minute 61 is confirmed by an inventory dated 62 or later. A new
 sighting that the observer holds removes the entry.
 
+The stamp of an observation is its minute. Observations are expected in
+minute order. The sidecar keeps the latest minute it has processed, and
+an observation that arrives with an earlier minute is stamped with that
+latest one instead. It can therefore never date a release before a
+sighting that was processed ahead of it.
+
 An observation whose export carries no claim list, because a source was
 missing or the exporter withheld it, may hide a claim that another
-reader saw. It sets `pending.floor` to its minute. While a floor is
+reader saw. It sets `pending.floor` to its stamp. While a floor is
 set, no issue of that project is confirmed. A reconciled inventory
 dated after the floor clears it. After an outage this means every
 source must postdate the last blind observation.
@@ -261,10 +277,11 @@ source must postdate the last blind observation.
 To remember this across runs the report keeps one private sidecar,
 `freshness.json` (0600), next to `claims.json` and under the same lock.
 It holds a fingerprint and the modification time of the claims file it
-belongs to, the outage and, per project, the minute and claim count of
-the last reconciled inventory, the floor and the released issue IDs
-with their minutes. It saves no scope or task detail. Projects omitted
-from an export keep their entry. Once the sidecar exists, every
+belongs to, the latest observation minute, the probe statements and,
+per project, the minute and claim count of the last reconciled
+inventory, the floor and the released issue IDs with their minutes. A
+checksum covers all of it. It saves no scope or task detail. Projects
+omitted from an export keep their entry. Once the sidecar exists, every
 observation in that directory keeps it current, with or without the
 option. Only the printed section is optional.
 
@@ -274,11 +291,14 @@ then writes `claims.json` with exactly that time. The content of
 `claims.json` is unaffected. If the second write fails, if either file
 alone is restored or deleted, or if anything else rewrites or touches
 `claims.json`, the two no longer pair. Every known project then gets a
-floor at the current minute, also when the claims content is unchanged.
-A first request in a directory that already has history does the same.
-A sidecar with unknown fields or loose permissions exits 2 and changes
-nothing, for every observation in that directory. A run that fails
-before saving anything is not an observation. Run it again.
+floor at the current stamp, also when the claims content is unchanged.
+A first request in a directory that already has history does the same,
+and so does a project that `claims.json` knows and the sidecar lacks.
+A sidecar with unknown fields, a wrong checksum or loose permissions
+exits 2 and changes nothing, for every observation in that directory.
+Delete it to start again from a floor, for example after a mistyped
+future minute. A run that fails before saving anything is not an
+observation. Run it again.
 
 ### Limits
 
@@ -301,7 +321,8 @@ projects in the supplied export, within the same access boundary as the
 observation. It prints counts and opaque issue IDs from that export and
 from earlier observations. It cannot detect a false probe, a wrong
 clock, a mispaired input file or a restore of both saved files together
-with their modification times.
+with their modification times. The checksum catches damage. It is no
+defence against someone who deliberately rewrites the private files.
 The freshness section never contacts a host, reclaims or releases a
 claim, restarts anything or dispatches work.
 

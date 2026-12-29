@@ -13,7 +13,7 @@ from integrations.queue_export.example import example, sample
 from integrations.queue_export.export import export
 from operations.dispatch_observer import freshness_example as replay
 from operations.dispatch_observer.__main__ import run
-from operations.dispatch_observer.freshness import digest
+from operations.dispatch_observer.freshness import digest, seal
 from scheduling.refill.example import project
 from operations.dispatch_observer.test_observer import APPLE, BERRY, pulse, snapshot
 
@@ -53,6 +53,10 @@ def exact(*issues, unverified=()):
 
 
 NOTHING_PENDING = dict(floor=None, released={})
+
+
+def outage(observed, age, restored=None, producer="stream-a"):
+    return dict(producer=producer, observed=observed, age=age, restored=restored)
 
 
 class FreshnessTest(unittest.TestCase):
@@ -329,7 +333,7 @@ class FreshnessTest(unittest.TestCase):
     def test_recorded_loss_outlasts_the_invocation_that_supplied_it(self):
         self.fresh(8, snapshot(8), pulse(8))
         lost = self.fresh(11, silent(11), check=probe(11))
-        self.assertEqual(lost["outage"], dict(observed=11, age=0, restored=None))
+        self.assertEqual(lost["outage"], outage(11, 0))
         # No probe now, and a publication from before the loss.
         early = snapshot(12)
         early["projects"][APPLE]["observed"]["dispatcher"] = 10
@@ -337,7 +341,7 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(report["projects"][APPLE]["ownership"], "reconciled")
         fresh = report["freshness"]
         self.assertEqual(fresh["probe"]["problem"], "missing")
-        self.assertEqual(fresh["outage"], dict(observed=11, age=1, restored=None))
+        self.assertEqual(fresh["outage"], outage(11, 1))
         row = fresh["projects"][APPLE]
         self.assertEqual(row["condition"], "lost_connectivity")
         self.assertEqual(row["current"], dict(ownership="unknown", claims=None))
@@ -347,7 +351,7 @@ class FreshnessTest(unittest.TestCase):
         same["projects"][APPLE]["observed"]["dispatcher"] = 11
         for check in (probe(13, "reachable"), None, probe(13, "inconclusive")):
             fresh = self.fresh(13, same, pulse(11), check)
-            self.assertEqual(fresh["outage"], dict(observed=11, age=2, restored=13))
+            self.assertEqual(fresh["outage"], outage(11, 2, restored=13))
             self.assertEqual(fresh["projects"][APPLE]["condition"], "delayed_publication")
             self.assertEqual(fresh["projects"][APPLE]["unclaimed"], unknown())
             same["projects"][APPLE]["observed"]["queue"] = 13
@@ -363,7 +367,7 @@ class FreshnessTest(unittest.TestCase):
             fresh = self.fresh(now, silent(now))
             self.assertEqual(fresh["projects"][APPLE]["condition"], expected)
             self.assertEqual(fresh["outage"] is None, now == 15)
-        self.assertIsNone(json.loads(self.memory.read_text())["outage"])
+        self.assertEqual(json.loads(self.memory.read_text())["statements"], {})
 
     def test_probe_must_be_fresh_pinned_and_not_overtaken(self):
         self.invoke(10, snapshot(10, "work-00"), pulse(10))
@@ -502,11 +506,13 @@ class FreshnessTest(unittest.TestCase):
             self.assertEqual(self.state.read_bytes(), saved)
             self.assertEqual(sorted(self.directory.iterdir()), [self.state, self.memory])
             self.assertEqual(self.memory.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(json.loads(self.memory.read_text()), dict(
-            version=1, digest=digest(json.loads(self.state.read_text())), outage=None,
+        self.assertEqual(json.loads(self.memory.read_text()), seal(dict(
+            version=1, digest=digest(json.loads(self.state.read_text())), minute=3,
             stamp=self.state.stat().st_mtime_ns,
+            # The pulse at minute 3 overtook the loss and is as late as the probe.
+            statements={"stream-a": dict(unreachable=None, reachable=3)},
             projects={APPLE: dict(reconciled=3, claims=1, floor=None,
-                                  released={"work-00": 3})}))
+                                  released={"work-00": 3})})))
 
     def test_invalid_probe_or_memory_changes_nothing(self):
         self.invoke(3, snapshot(3, "work-00"), pulse(3))
@@ -521,18 +527,26 @@ class FreshnessTest(unittest.TestCase):
             self.assertEqual([path.read_bytes() for path in files], before)
         good = json.loads(before[1])
         row = good["projects"][APPLE]
-        for broken in ({}, dict(good, version=2), dict(good, extra=1),
-                       dict(good, digest="short"), dict(good, outage=dict(observed=3)),
-                       dict(good, stamp=None), dict(good, stamp="1"),
-                       dict(good, outage=dict(producer="stream-a", observed=3, restored=True)),
-                       dict(good, projects={"Not/Canonical": row}),
-                       dict(good, projects={APPLE: dict(row, floor="soon")}),
-                       dict(good, projects={APPLE: dict(row, released={"work-01": None})}),
-                       dict(good, projects={APPLE: dict(row, released=["work-01"])})):
-            self.memory.write_text(json.dumps(broken))
+        broken = [dict(good, version=2), dict(good, extra=1), dict(good, digest="short"),
+                  dict(good, stamp=None), dict(good, stamp="1"), dict(good, minute=None),
+                  dict(good, statements=[]), dict(good, statements={"not a label": {}}),
+                  dict(good, statements={"stream-a": dict(unreachable=3)}),
+                  dict(good, statements={"stream-a": dict(unreachable=3, reachable=True)}),
+                  dict(good, projects={"Not/Canonical": row}),
+                  dict(good, projects={APPLE: dict(row, floor="soon")}),
+                  dict(good, projects={APPLE: dict(row, released={"work-01": None})}),
+                  dict(good, projects={APPLE: dict(row, released=["work-01"])})]
+        # Each is refused for its content even when its checksum is right. Any
+        # edit that leaves the old checksum is refused as damage.
+        damaged = [dict(good, minute=2), dict(good, projects={}),
+                   dict(good, statements={"stream-a": dict(unreachable=3, reachable=None)})]
+        for content in [{}] + [seal(item) for item in broken] + damaged:
+            self.memory.write_text(json.dumps(content))
             result = self.run_observer(4, snapshot(4), pulse(4))
             self.assertEqual((result.returncode, result.stdout), (2, ""))
             self.assertEqual(self.state.read_bytes(), before[0])
+            # The plain observation is refused too while the sidecar is unusable.
+            self.assertEqual(self.run_observer(4, snapshot(4), pulse(4), flag=False).returncode, 2)
         self.memory.write_bytes(before[1])
         self.memory.chmod(0o644)
         self.assertEqual(self.run_observer(4, snapshot(4), pulse(4)).returncode, 2)
@@ -653,24 +667,107 @@ class FreshnessTest(unittest.TestCase):
         for (now, check, restored, expected), start in zip(steps, starts):
             fresh = self.fresh(now, silent(now), check=check)
             self.assertEqual(fresh["probe"]["problem"], None)
-            self.assertEqual(fresh["outage"], dict(observed=start, age=now - start,
-                                                   restored=restored))
+            self.assertEqual(fresh["outage"], outage(start, now - start, restored))
+            self.assertEqual(fresh["projects"][APPLE]["condition"], expected)
+
+    def test_a_reachable_probe_that_arrives_first_still_counts(self):
+        deliveries = [[probe(11, "reachable"), probe(10)], [probe(10), probe(11, "reachable")]]
+        for order in deliveries:
+            with self.subTest(first=order[0]["outcome"]):
+                for path in (self.state, self.memory):
+                    path.unlink(missing_ok=True)
+                self.fresh(8, snapshot(8), pulse(8))
+                self.fresh(11, silent(11), check=order[0])
+                fresh = self.fresh(12, silent(12), check=order[1])
+                self.assertEqual(fresh["statements"],
+                                 {"stream-a": dict(unreachable=10, reachable=11)})
+                self.assertEqual(fresh["outage"], outage(10, 2, restored=11))
+                self.assertEqual(fresh["projects"][APPLE]["condition"], "delayed_publication")
+        # A reachable statement alone also stays in effect while it is fresh.
+        for path in (self.state, self.memory):
+            path.unlink()
+        self.fresh(8, snapshot(8), pulse(8))
+        self.fresh(11, silent(11), check=probe(11, "reachable"))
+        for now, expected in [(14, "delayed_publication"), (15, "stale_cache")]:
+            fresh = self.fresh(now, silent(now))
+            self.assertIsNone(fresh["outage"])
             self.assertEqual(fresh["projects"][APPLE]["condition"], expected)
 
     def test_another_producers_probe_cannot_touch_a_remembered_loss(self):
-        # No heartbeat has pinned a producer yet.
+        # No heartbeat has pinned a producer yet, so statements are kept per label.
         first = self.fresh(10, silent(10), check=probe(10))
-        self.assertEqual(first["outage"], dict(observed=10, age=0, restored=None))
-        for check in (probe(11, "reachable", "stream-b"), probe(11, producer="stream-b")):
-            fresh = self.fresh(11, silent(11), check=check)
-            self.assertEqual(fresh["probe"]["problem"], "different_producer")
-            self.assertEqual(fresh["outage"], dict(observed=10, age=1, restored=None))
-            self.assertEqual(fresh["projects"][APPLE]["condition"], "lost_connectivity")
+        self.assertEqual(first["outage"], outage(10, 0))
+        other = self.fresh(11, silent(11), check=probe(11, "reachable", "stream-b"))
+        self.assertEqual(other["probe"]["problem"], None)
+        self.assertEqual(other["outage"], outage(10, 1))
+        self.assertEqual(other["projects"][APPLE]["condition"], "lost_connectivity")
         own = self.fresh(11, silent(11), check=probe(11, "reachable"))
-        self.assertEqual(own["outage"], dict(observed=10, age=1, restored=11))
-        # Once the loss has expired, nothing pins the label any more.
-        later = self.fresh(14, silent(14), check=probe(14, producer="stream-b"))
-        self.assertEqual(later["outage"], dict(observed=14, age=0, restored=None))
+        self.assertEqual(own["outage"], outage(10, 1, restored=11))
+        self.assertEqual(own["projects"][APPLE]["condition"], "delayed_publication")
+        # A second producer's loss is its own outage and is not restored by the first.
+        both = self.fresh(12, silent(12), check=probe(12, producer="stream-b"))
+        self.assertEqual(both["outage"], outage(12, 0, producer="stream-b"))
+        self.assertEqual(both["projects"][APPLE]["condition"], "lost_connectivity")
+        self.assertEqual(both["statements"], {
+            "stream-a": dict(unreachable=10, reachable=11),
+            "stream-b": dict(unreachable=12, reachable=11)})
+
+    def test_another_producers_heartbeat_cannot_end_a_remembered_loss(self):
+        self.fresh(10, silent(10), check=probe(10))
+        # A stale first pulse from another producer pins that producer.
+        report = self.invoke(11, silent(11), pulse(7, producer="stream-b"))
+        self.assertEqual(report["heartbeat_problem"], "stale")
+        self.assertEqual(report["heartbeat_watermarks"]["producer"], "stream-b")
+        fresh = report["freshness"]
+        self.assertEqual(fresh["outage"], outage(10, 1))
+        self.assertEqual(fresh["projects"][APPLE]["condition"], "lost_connectivity")
+        # A usable pulse from the other producer does not end it either.
+        report = self.invoke(12, snapshot(12), pulse(12, producer="stream-b"))
+        self.assertEqual(report["projects"][APPLE]["ownership"], "reconciled")
+        row = report["freshness"]["projects"][APPLE]
+        self.assertEqual(row["condition"], "lost_connectivity")
+        self.assertEqual(row["unclaimed"], unknown())
+        # The first label can no longer add statements, and its loss expires.
+        late = self.fresh(13, snapshot(13), pulse(13, producer="stream-b"),
+                          probe(13, "reachable"))
+        self.assertEqual(late["probe"]["problem"], "different_producer")
+        self.assertEqual(late["outage"], outage(10, 3))
+        over = self.fresh(14, snapshot(14), pulse(14, producer="stream-b"))
+        self.assertIsNone(over["outage"])
+        self.assertEqual(over["projects"][APPLE]["condition"], "healthy_empty")
+
+    def test_observation_processed_late_cannot_predate_a_sighting(self):
+        self.fresh(10, pages(10), pulse(10))
+        seen = self.invoke(13, pages(13, ["work-00"], queue=10, dispatcher=10), pulse(10))
+        self.assertEqual(seen["projects"][APPLE]["held"], ["work-00"])
+        # A minute-11 invocation that was prepared earlier acquires the lock late.
+        late = self.invoke(11, pages(11), pulse(11))
+        self.assertEqual(late["projects"][APPLE]["held"], [])
+        self.assertEqual(late["freshness"]["projects"][APPLE]["pending"],
+                         dict(floor=None, released={"work-00": 13}))
+        self.assertEqual(json.loads(self.memory.read_text())["minute"], 13)
+        # The lease page still predates the sighting at minute 13.
+        row = self.apple(14, pages(14, assignments=12), pulse(14))
+        self.assertEqual(row["unclaimed"],
+                         exact("work-01", "work-02", "work-03", unverified=["work-00"]))
+        self.assertEqual(self.apple(15, pages(15), pulse(15))["pending"], NOTHING_PENDING)
+
+    def test_sidecar_without_a_known_project_is_not_trusted(self):
+        self.fresh(10, pages(10), pulse(10))
+        seen = self.apple(12, pages(12, ["work-00"], queue=10, dispatcher=9), pulse(9))
+        self.assertEqual(seen["pending"], dict(floor=None, released={"work-00": 12}))
+        saved = json.loads(self.memory.read_text())
+        # Left with its old checksum, the edited file is refused outright.
+        self.memory.write_text(json.dumps(dict(saved, projects={})))
+        result = self.run_observer(13, pages(13, assignments=11), pulse(13))
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        # Even with a matching checksum, a project the claims file knows gets a floor.
+        self.memory.write_text(json.dumps(seal(dict(saved, projects={}))))
+        row = self.apple(13, pages(13, assignments=11), pulse(13))
+        self.assertEqual(row["condition"], "unconfirmed_empty")
+        self.assertEqual(row["pending"], dict(floor=13, released={}))
+        self.assertEqual(row["unclaimed"], exact(
+            unverified=["work-00", "work-01", "work-02", "work-03"]))
 
     def test_lease_expiry_is_evaluated_at_the_export_minute(self):
         # A never seen lease on the minute-17 page has expired by minute 19, so
