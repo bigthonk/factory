@@ -55,15 +55,18 @@ def run(args):
             state, report = observe(export, pulse, state, args.minute)
         # Callers that build their own arguments predate these two options.
         check = getattr(args, "probe", None)
-        memory = None
-        if check or getattr(args, "freshness", False):
-            try:
-                memory = read_private(directory / MEMORY)
-            except FileNotFoundError:
-                pass
-            # Validate the probe and the sidecar before either write.
-            report["freshness"], memory = summarize(
-                export, report, read(check) if check else None, args.minute, before, memory)
+        try:
+            memory = read_private(directory / MEMORY)
+        except FileNotFoundError:
+            memory = None
+        wanted = bool(check) or getattr(args, "freshness", False)
+        if wanted or memory is not None:
+            # Once a sidecar exists every observation keeps it current, so no
+            # sighting is missed. Validate it and the probe before either write.
+            section, memory = summarize(export, report, read(check) if check else None,
+                                        args.minute, before, state, memory)
+            if wanted:
+                report["freshness"] = section
         replace(directory, path, state)
         # Claims first. A sidecar left behind by a failed second write only
         # delays confirmation, whereas one left ahead could forget a sighting.

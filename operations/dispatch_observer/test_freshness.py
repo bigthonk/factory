@@ -7,9 +7,11 @@ import sys
 import tempfile
 import unittest
 
-from integrations.queue_export.example import example
+from integrations.queue_export.example import example, sample
 from integrations.queue_export.export import export
 from operations.dispatch_observer import freshness_example as replay
+from operations.dispatch_observer.freshness import digest
+from scheduling.refill.example import project
 from operations.dispatch_observer.test_observer import APPLE, BERRY, pulse, snapshot
 
 
@@ -23,6 +25,19 @@ def silent(minute):
     data["projects"][APPLE]["dispatcher"] = None
     data["projects"][APPLE]["observed"]["dispatcher"] = None
     return data
+
+
+def pages(minute, leases=(), **times):
+    """Exporter input for Apple with four open issues and separately dated sources."""
+    base = project(4)
+    when = dict(dict.fromkeys(("queue", "dispatcher", "assignments", "prs"), minute), **times)
+    rows = [dict(id=f"attempt-{issue}", issue=issue, reads=[], writes=[f"parts/{issue}"],
+                 expires=minute + 9) for issue in leases]
+    bundle = dict(projects={APPLE: dict(
+        target=base["target"], queue=sample(when["queue"], base["queue"]),
+        dispatcher=sample(when["dispatcher"], base["dispatcher"]),
+        assignments=sample(when["assignments"], rows), prs=sample(when["prs"], []))})
+    return export(bundle, minute)[0]
 
 
 def unknown(upper=4):
@@ -70,6 +85,7 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         for hidden in ("synthetic-task-detail", "restricted-scope"):
             self.assertNotIn(hidden, result.stdout)
+        self.stdout = result.stdout
         return json.loads(result.stdout)
 
     def fresh(self, *args, **options):
@@ -81,14 +97,16 @@ class FreshnessTest(unittest.TestCase):
     def test_hour_of_queue_updates_then_reconnect_with_invisible_claims(self):
         conditions = {0: "healthy", 61: "healthy"}
         conditions.update(dict.fromkeys(range(1, 5), "stale_cache"))
-        conditions.update(dict.fromkeys(range(5, 45), "lost_connectivity"))
-        conditions.update(dict.fromkeys(range(45, 50), "stale_cache"))
+        # The loss recorded at minute 44 stays in effect while it is fresh.
+        conditions.update(dict.fromkeys(range(5, 48), "lost_connectivity"))
+        conditions.update(dict.fromkeys(range(48, 50), "stale_cache"))
         conditions.update(dict.fromkeys(range(50, 61), "delayed_publication"))
         # The stale claims plus every claim made while nothing was published.
         guarded = {APPLE: {"work-00", "work-01", "work-06", "work-07"}, BERRY: {"work-01"}}
         no_pr_total = actual_total = 0
         for minute, queue, heartbeat, check in replay.steps():
             fresh = self.fresh(minute, queue, heartbeat, check)
+            self.assertEqual(fresh["outage"] is not None, 5 <= minute < 48, minute)
             for repo, (issues, claims) in replay.truth(minute).items():
                 row = fresh["projects"][repo]
                 actual = len(set(issues) - claims)
@@ -145,14 +163,15 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(never["last_known"], nothing)
         self.assertEqual(never["holds"], dict(count=0, in_queue=0))
         self.assertEqual(never["unclaimed"], unknown())
-        cases = [(None, "never_reconciled"), (probe(2), "lost_connectivity"),
-                 (probe(2, "reachable"), "delayed_publication")]
+        cases = [(None, "never_reconciled"), (probe(2, "reachable"), "delayed_publication"),
+                 (probe(2), "lost_connectivity")]
         for check, expected in cases:
             row = self.apple(2, silent(2), check=check)
             self.assertEqual(row["condition"], expected)
             self.assertEqual(row["last_known"], nothing)
             self.assertEqual(row["current"], dict(ownership="unknown", claims=None))
             self.assertEqual(row["unclaimed"], unknown())
+        # The pulse at minute 3 postdates the loss reported at minute 2.
         empty = self.apple(3, snapshot(3), pulse(3, status="idle"))
         self.assertEqual(empty["condition"], "healthy_empty")
         self.assertEqual(empty["current"], dict(ownership="reconciled", claims=0))
@@ -223,25 +242,49 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(confirmed["unclaimed"],
                          exact("work-00", "work-01", "work-02", "work-03"))
 
-    def test_observation_without_the_report_delays_confirmation(self):
+    def test_memory_is_kept_without_the_flag_once_it_exists(self):
         self.fresh(10, snapshot(10, "work-00"), pulse(10))
-        # This observation drops the hold while nobody asked for freshness.
-        # A failed sidecar write after the claims were saved looks the same.
+        # This observation drops the hold while nobody asked for the section.
+        self.assertNotIn("freshness", self.invoke(11, snapshot(11), pulse(11), flag=False))
+        self.assertEqual(sorted(self.directory.iterdir()), [self.state, self.memory])
+        saved = json.loads(self.memory.read_text())
+        self.assertEqual(saved["projects"][APPLE], dict(reconciled=11, claims=0, floor=None,
+                                                        released={"work-00": 11}))
+        self.assertEqual(saved["digest"], digest(json.loads(self.state.read_text())))
+        # So the next requested report has no gap and needs no floor.
+        row = self.apple(12, snapshot(12), pulse(12))
+        self.assertEqual(row["condition"], "healthy_empty")
+        self.assertEqual(row["pending"], NOTHING_PENDING)
+        self.assertEqual(len(row["unclaimed"]["confirmed"]), 4)
+
+    def test_first_request_over_older_history_waits_for_newer_evidence(self):
+        self.invoke(10, snapshot(10, "work-00"), pulse(10), flag=False)
         self.invoke(11, snapshot(11), pulse(11), flag=False)
-        gap = self.apple(12, snapshot(12), pulse(12))
+        self.assertEqual(list(self.directory.iterdir()), [self.state])
+        # Holds dropped before the report existed are unknown to it.
+        late = snapshot(12)
+        late["projects"][APPLE]["observed"]["dispatcher"] = 11
+        first = self.apple(12, late)
+        self.assertEqual(first["pending"], dict(floor=12, released={}))
+        # The unseen inventory has a minute but no invented count.
+        self.assertEqual(first["last_known"], dict(reconciled=11, age=1, claims=None))
+        self.assertEqual(first["unclaimed"], unknown())
+        gap = self.apple(13, snapshot(12), pulse(13))
         self.assertEqual(gap["condition"], "unconfirmed_empty")
         self.assertEqual(gap["pending"], dict(floor=12, released={}))
-        self.assertEqual(gap["last_known"], dict(reconciled=12, age=0, claims=0))
+        self.assertEqual(gap["last_known"], dict(reconciled=12, age=1, claims=0))
         self.assertEqual(gap["unclaimed"], exact(
             unverified=["work-00", "work-01", "work-02", "work-03"]))
-        # While unreconciled, the unseen inventory's count is not invented.
-        later = self.apple(13, silent(13))
-        self.assertEqual(later["pending"], dict(floor=12, released={}))
-        self.assertEqual(later["unclaimed"], unknown())
         cleared = self.apple(14, snapshot(14), pulse(14))
         self.assertEqual(cleared["condition"], "healthy_empty")
         self.assertEqual(cleared["pending"], NOTHING_PENDING)
         self.assertEqual(len(cleared["unclaimed"]["confirmed"]), 4)
+        # A lost sidecar is treated the same, even with no reconciled history.
+        for path in (self.state, self.memory):
+            path.unlink()
+        self.invoke(20, snapshot(20), flag=False)
+        self.assertEqual(self.apple(21, snapshot(21), pulse(21))["pending"],
+                         dict(floor=21, released={}))
 
     def test_last_inventory_count_is_not_the_retained_holds(self):
         self.fresh(10, snapshot(10, "work-00"), pulse(10))
@@ -249,11 +292,75 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(partial["last_known"], dict(reconciled=10, age=1, claims=1))
         self.assertEqual(partial["holds"], dict(count=2, in_queue=2))
         self.assertEqual(partial["current"], dict(ownership="unknown", claims=None))
-        # An inventory reconciled without this report has a minute but no count.
-        self.invoke(12, snapshot(12, "work-01", "work-02"), pulse(12), flag=False)
-        unseen = self.apple(13, silent(13))
-        self.assertEqual(unseen["last_known"], dict(reconciled=12, age=1, claims=None))
-        self.assertEqual(unseen["holds"], dict(count=2, in_queue=2))
+
+    def test_claim_the_observer_discards_is_still_guarded(self):
+        self.fresh(10, pages(10), pulse(10))
+        # A replayed dispatcher page and pulse arrive with a current lease page.
+        report = self.invoke(12, pages(12, ["work-00"], dispatcher=9), pulse(9))
+        self.assertEqual(report["projects"][APPLE]["held"], [])
+        row = report["freshness"]["projects"][APPLE]
+        self.assertEqual(row["pending"], dict(floor=None, released={"work-00": 12}))
+        self.assertEqual(row["unclaimed"], unknown())
+        # The lease page now predates the lease while the oldest minute advances.
+        report = self.invoke(13, pages(13, assignments=11), pulse(13))
+        self.assertEqual(report["projects"][APPLE]["ownership"], "reconciled")
+        row = report["freshness"]["projects"][APPLE]
+        self.assertEqual(row["condition"], "unconfirmed_empty")
+        self.assertEqual(row["unclaimed"],
+                         exact("work-01", "work-02", "work-03", unverified=["work-00"]))
+        self.assertEqual(self.apple(14, pages(14), pulse(14))["condition"], "healthy_empty")
+
+    def test_withheld_claim_pages_delay_confirmation(self):
+        self.fresh(10, pages(10), pulse(10))
+        # A stale dispatcher page makes the exporter withhold a lease it was given.
+        blind = self.invoke(12, pages(12, ["work-00"], dispatcher=8), pulse(12))
+        self.assertIsNone(json.loads((self.home / "queue.json").read_text())
+                          ["projects"][APPLE]["dispatcher"])
+        self.assertEqual(blind["freshness"]["projects"][APPLE]["pending"],
+                         dict(floor=12, released={}))
+        row = self.apple(13, pages(13, assignments=11), pulse(13))
+        self.assertEqual(row["condition"], "unconfirmed_empty")
+        self.assertEqual(row["unclaimed"], exact(
+            unverified=["work-00", "work-01", "work-02", "work-03"]))
+
+    def test_recorded_loss_outlasts_the_invocation_that_supplied_it(self):
+        self.fresh(8, snapshot(8), pulse(8))
+        lost = self.fresh(11, silent(11), check=probe(11))
+        self.assertEqual(lost["outage"], dict(observed=11, age=0, restored=False))
+        # No probe now, and a publication from before the loss.
+        early = snapshot(12)
+        early["projects"][APPLE]["observed"]["dispatcher"] = 10
+        report = self.invoke(12, early, pulse(10))
+        self.assertEqual(report["projects"][APPLE]["ownership"], "reconciled")
+        fresh = report["freshness"]
+        self.assertEqual(fresh["probe"]["problem"], "missing")
+        self.assertEqual(fresh["outage"], dict(observed=11, age=1, restored=False))
+        row = fresh["projects"][APPLE]
+        self.assertEqual(row["condition"], "lost_connectivity")
+        self.assertEqual(row["current"], dict(ownership="unknown", claims=None))
+        self.assertEqual(row["unclaimed"], unknown())
+        # Reachable again, but the newest publication is from the minute of the loss.
+        same = snapshot(13)
+        same["projects"][APPLE]["observed"]["dispatcher"] = 11
+        for check in (probe(13, "reachable"), None, probe(13, "inconclusive")):
+            fresh = self.fresh(13, same, pulse(11), check)
+            self.assertEqual(fresh["outage"], dict(observed=11, age=2, restored=True))
+            self.assertEqual(fresh["projects"][APPLE]["condition"], "delayed_publication")
+            self.assertEqual(fresh["projects"][APPLE]["unclaimed"], unknown())
+            same["projects"][APPLE]["observed"]["queue"] = 13
+        recovered = self.fresh(14, snapshot(14), pulse(14))
+        self.assertIsNone(recovered["outage"])
+        self.assertEqual(recovered["projects"][APPLE]["condition"], "healthy_empty")
+        self.assertEqual(len(recovered["projects"][APPLE]["unclaimed"]["confirmed"]), 4)
+
+    def test_recorded_loss_expires_with_its_freshness_window(self):
+        self.fresh(8, snapshot(8), pulse(8))
+        self.fresh(11, silent(11), check=probe(11))
+        for now, expected in [(14, "lost_connectivity"), (15, "stale_cache")]:
+            fresh = self.fresh(now, silent(now))
+            self.assertEqual(fresh["projects"][APPLE]["condition"], expected)
+            self.assertEqual(fresh["outage"] is None, now == 15)
+        self.assertIsNone(json.loads(self.memory.read_text())["outage"])
 
     def test_probe_must_be_fresh_pinned_and_not_overtaken(self):
         self.invoke(10, snapshot(10, "work-00"), pulse(10))
@@ -263,8 +370,11 @@ class FreshnessTest(unittest.TestCase):
             (probe(12, producer="stream-b"), "different_producer", "stale_cache"),
             (probe(9, "reachable"), "superseded", "stale_cache"),
             (probe(12, "inconclusive"), "inconclusive", "stale_cache"),
-            (probe(10), None, "lost_connectivity"), (probe(12), None, "lost_connectivity"),
             (probe(10, "reachable"), None, "delayed_publication"),
+            (probe(10), None, "lost_connectivity"), (probe(12), None, "lost_connectivity"),
+            # Neither an older reachable probe nor a missing one ends the loss.
+            (probe(11, "reachable"), None, "lost_connectivity"),
+            (None, "missing", "lost_connectivity"),
         ]
         for check, problem, expected in cases:
             fresh = self.fresh(12, silent(12), check=check)
@@ -376,22 +486,23 @@ class FreshnessTest(unittest.TestCase):
                  (3, snapshot(3, "work-01"), pulse(3), probe(3, "reachable"))]
         plain = []
         for now, data, beat, _ in steps:
-            report = self.invoke(now, data, beat, flag=False)
-            plain.append((report, self.state.read_bytes()))
+            self.assertNotIn("freshness", self.invoke(now, data, beat, flag=False))
+            plain.append((self.stdout, self.state.read_bytes()))
             self.assertEqual(list(self.directory.iterdir()), [self.state])
         self.state.unlink()
         for (now, data, beat, check), (expected, saved) in zip(steps, plain):
-            self.assertNotIn("freshness", expected)
             # A probe alone also requests the report.
             report = self.invoke(now, data, beat, check, flag=check is None)
-            self.assertIn("freshness", report)
             del report["freshness"]
-            self.assertEqual(report, expected)
+            # Serialized as the command prints it, so 0 and false stay distinct.
+            self.assertEqual(json.dumps(report, sort_keys=True, indent=2) + "\n", expected)
             self.assertEqual(self.state.read_bytes(), saved)
             self.assertEqual(sorted(self.directory.iterdir()), [self.state, self.memory])
             self.assertEqual(self.memory.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(json.loads(self.memory.read_text()), dict(version=1, projects={
-            APPLE: dict(reconciled=3, claims=1, floor=None, released={"work-00": 3})}))
+        self.assertEqual(json.loads(self.memory.read_text()), dict(
+            version=1, digest=digest(json.loads(self.state.read_text())), outage=None,
+            projects={APPLE: dict(reconciled=3, claims=1, floor=None,
+                                  released={"work-00": 3})}))
 
     def test_invalid_probe_or_memory_changes_nothing(self):
         self.invoke(3, snapshot(3, "work-00"), pulse(3))
@@ -407,6 +518,8 @@ class FreshnessTest(unittest.TestCase):
         good = json.loads(before[1])
         row = good["projects"][APPLE]
         for broken in ({}, dict(good, version=2), dict(good, extra=1),
+                       dict(good, digest="short"), dict(good, outage=dict(observed=3)),
+                       dict(good, outage=dict(producer="stream-a", observed=3, restored=0)),
                        dict(good, projects={"Not/Canonical": row}),
                        dict(good, projects={APPLE: dict(row, floor="soon")}),
                        dict(good, projects={APPLE: dict(row, released={"work-01": None})}),
@@ -426,7 +539,7 @@ class FreshnessTest(unittest.TestCase):
         self.fresh(10, snapshot(10, "work-00"), pulse(10))
         old = self.state.read_bytes()
         self.fresh(11, snapshot(11), pulse(11))
-        # A rolled back state file leaves the memory ahead of it.
+        # A rolled back state file no longer matches the remembered fingerprint.
         self.state.write_bytes(old)
         row = self.apple(12, snapshot(12), pulse(12))
         self.assertEqual(row["condition"], "unconfirmed_empty")
@@ -438,6 +551,29 @@ class FreshnessTest(unittest.TestCase):
         row = self.apple(13, snapshot(13), pulse(13))
         self.assertEqual(row["pending"], dict(floor=13, released={}))
         self.assertEqual(row["unclaimed"]["confirmed"], [])
+
+    def test_restore_across_a_partial_sighting_is_noticed(self):
+        for reconciled_first in (True, False):
+            with self.subTest(reconciled_first=reconciled_first):
+                for path in (self.state, self.memory):
+                    path.unlink(missing_ok=True)
+                self.fresh(10, snapshot(10), pulse(10) if reconciled_first else None)
+                old = self.state.read_bytes()
+                # The sighting adds a hold. No reconciled minute changes.
+                seen = self.apple(12, snapshot(12, "work-00"), pulse(12, reconciled=False))
+                self.assertEqual(seen["holds"], dict(count=1, in_queue=1))
+                self.assertEqual(seen["last_known"]["reconciled"],
+                                 10 if reconciled_first else None)
+                self.state.write_bytes(old)
+                early = snapshot(13)
+                early["projects"][APPLE]["observed"]["dispatcher"] = 11
+                report = self.invoke(13, early, pulse(13))
+                self.assertEqual(report["projects"][APPLE]["ownership"], "reconciled")
+                row = report["freshness"]["projects"][APPLE]
+                self.assertEqual(row["condition"], "unconfirmed_empty")
+                self.assertEqual(row["pending"], dict(floor=13, released={}))
+                self.assertEqual(row["unclaimed"], exact(
+                    unverified=["work-00", "work-01", "work-02", "work-03"]))
 
     def test_roster_snapshots_report_freshness_too(self):
         self.invoke(1, snapshot(1, "work-00"), pulse(1))
@@ -457,7 +593,9 @@ class FreshnessTest(unittest.TestCase):
             [sys.executable, "-m", "operations.dispatch_observer.freshness_example"],
             env=dict(os.environ, HOME=str(self.home)), capture_output=True, text=True, check=True)
         lines = [" ".join(line.split()) for line in result.stdout.splitlines()]
-        self.assertEqual(len(lines), 19)
+        self.assertEqual(len(lines), 21)
+        self.assertIn("45-47 demo/berry lost_connectivity probe inconclusive open 3 last known "
+                      "0 at 0 (0 held open) unclaimed 0..3 no-PR count 3 actual 2", lines)
         self.assertIn("5-32 demo/berry lost_connectivity probe unreachable open 3 last known 0 "
                       "at 0 (0 held open) unclaimed 0..3 no-PR count 3 actual 3", lines)
         self.assertIn("50-60 demo/apple delayed_publication probe reachable open 8 last known 2 "

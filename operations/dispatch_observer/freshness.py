@@ -1,4 +1,6 @@
 """Say how current one observation's claim picture is. Reads supplied data only."""
+import hashlib
+import json
 import re
 
 from dispatcher import plan
@@ -31,11 +33,29 @@ def probe_sample(probe, watermark, now):
     return dict(outcome=probe["outcome"], observed=probe["observed"], age=age, problem=problem)
 
 
+def claims_of(state):
+    return state["claims"] if state.get("version") == 2 else state
+
+
+def digest(state):
+    """Fingerprint the observer's claims so a restored or missed state file is noticed."""
+    text = json.dumps(claims_of(state), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def validate(memory):
     """Check the private sidecar before trusting any guard in it."""
-    plan.fields(memory, "freshness memory", ("version", "projects"))
-    if plan.integer(memory["version"], "version") != 1 or not isinstance(memory["projects"], dict):
+    plan.fields(memory, "freshness memory", ("version", "digest", "outage", "projects"))
+    if (plan.integer(memory["version"], "version") != 1 or not isinstance(memory["projects"], dict)
+            or not isinstance(memory["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", memory["digest"])):
         raise ValueError("invalid freshness memory")
+    if memory["outage"] is not None:
+        plan.fields(memory["outage"], "outage", ("producer", "observed", "restored"))
+        label(memory["outage"]["producer"])
+        plan.integer(memory["outage"]["observed"], "outage minute")
+        if type(memory["outage"]["restored"]) is not bool:
+            raise ValueError("invalid outage")
     for repo, row in memory["projects"].items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*", repo):
             raise ValueError("invalid project")
@@ -48,23 +68,42 @@ def validate(memory):
         plan.names(list(row["released"]), "released issues")
         for minute in row["released"].values():
             plan.integer(minute, "release minute")
-    return memory["projects"]
 
 
-def guard(memo, prior, row, now):
+def lost(outage, sample, watermark, now):
+    """Keep the latest unreachable observation until a later pulse or its expiry."""
+    if sample["problem"] is None:
+        if sample["outcome"] == "unreachable" and (
+                outage is None or sample["observed"] >= outage["observed"]):
+            outage = dict(producer=sample["producer"], observed=sample["observed"],
+                          restored=False)
+        elif outage is not None and sample["observed"] > outage["observed"]:
+            # Reachable again. Only a later publication can vouch for ownership.
+            outage = dict(outage, restored=True)
+    if outage is None or refill.problem(now - outage["observed"]) == "stale":
+        return None
+    if watermark is not None and (watermark["producer"] != outage["producer"]
+                                  or watermark["observed"] > outage["observed"]):
+        return None
+    return outage
+
+
+def guard(memo, prior, row, source, now):
     """Remember what a reconciled inventory alone cannot prove released.
 
     The export dates claim evidence by its oldest source, so one source can
-    regress while that minute advances. A dropped hold therefore stays
-    unverified until every source postdates the minute it was dropped.
+    regress while that minute advances. A claim that was seen and is not held
+    therefore stays unverified until every source postdates its last sighting.
     """
     held = set(row["held"])
     floor, released, count = memo["floor"], dict(memo["released"]), memo["claims"]
-    if (prior["reconciled"] if prior else None) != memo["reconciled"]:
-        # An observation without this report, or a restored state file, may have
-        # dropped holds unseen. Nothing is confirmed until evidence postdates now.
-        floor, count = max(now, floor or 0), None
-    for issue in set(prior["claims"] if prior else ()) - held:
+    listed = (source["dispatcher"] or {}).get("claims")
+    if listed is None:
+        # Withheld or absent claim data may hide a claim another reader saw.
+        floor = max(now, floor or 0)
+    # The observer drops some holds and discards some old positive evidence.
+    seen = set(prior["claims"] if prior else ()) | {claim["issue"] for claim in listed or ()}
+    for issue in seen - held:
         released[issue] = max(now, released.get(issue, 0))
     for issue in held:
         released.pop(issue, None)
@@ -77,10 +116,13 @@ def guard(memo, prior, row, now):
     return dict(reconciled=row["last_reconciled"], claims=count, floor=floor, released=released)
 
 
-def condition(row, memo, prior, outcome, published, now):
+def condition(row, memo, prior, outage, outcome, published, now):
     """Name why the claim picture is or is not current. The first match wins."""
     if outcome == "unreachable":
         return "lost_connectivity"
+    if outage is not None:
+        # Reachable again, with nothing published after the reported loss.
+        return "delayed_publication"
     if row["ownership"] == "reconciled":
         if row["held"]:
             return "healthy_claimed"
@@ -99,31 +141,54 @@ def condition(row, memo, prior, outcome, published, now):
     return "stale_cache" if row["last_reconciled"] is not None else "never_reconciled"
 
 
-def summarize(export, report, probe, now, before, memory):
+def remembered(before, memory, now):
+    """Load per-project memory. Raise a floor wherever continuity cannot be shown."""
+    earlier = claims_of(before)["projects"]
+    if memory is None:
+        # Observations from before this memory existed may have dropped holds or
+        # been unable to see claim data. Only a new state directory starts clean.
+        memos, doubted = {}, set(earlier)
+    else:
+        validate(memory)
+        memos = dict(memory["projects"])
+        # Any other claims file than the one last written here: restored, deleted
+        # or changed by a run that left no memory.
+        doubted = set(memos) | set(earlier) if memory["digest"] != digest(before) else set()
+    for repo in doubted:
+        memo = memos.get(repo) or dict(reconciled=None, floor=None, released={})
+        memos[repo] = dict(memo, claims=None, floor=max(now, memo["floor"] or 0))
+    return memos, earlier
+
+
+def summarize(export, report, probe, now, before, after, memory):
     """Return the freshness section and the sidecar to save. The observer state is untouched."""
     watermark = report["heartbeat_watermarks"]
     sample = probe_sample(probe, watermark, now)
     outcome = None if sample["problem"] else sample["outcome"]
+    memos, earlier = remembered(before, memory, now)
+    usable = dict(sample, producer=probe["producer"]) if probe else sample
+    outage = lost(memory and memory["outage"], usable, watermark, now)
+    if outage is not None:
+        outcome = "reachable" if outage["restored"] else "unreachable"
     published = report["heartbeat_problem"] is None
-    earlier = (before["claims"] if before.get("version") == 2 else before)["projects"]
-    memos = dict(validate(memory)) if memory is not None else {}
     projects = {}
     for repo, row in report["projects"].items():
         prior = earlier.get(repo)
+        source = export["projects"][repo]
         memo = memos[repo] = guard(memos.get(repo) or dict(
-            reconciled=None, claims=None, floor=None, released={}), prior, row, now)
+            reconciled=None, claims=None, floor=None, released={}), prior, row, source, now)
         held = set(row["held"])
         # The observer withholds its upper estimate exactly when the queue is unusable.
-        queue = export["projects"][repo]["queue"] if row["ready"]["upper"] is not None else None
-        # A reconciled inventory from before a reported loss cannot vouch for now.
-        reconciled = row["ownership"] == "reconciled" and outcome != "unreachable"
+        queue = source["queue"] if row["ready"]["upper"] is not None else None
+        # An inventory published no later than a reported loss cannot vouch for now.
+        reconciled = row["ownership"] == "reconciled" and outage is None
         free = waiting = None
         if reconciled:
             unheld = set(queue) - held
             waiting = unheld if memo["floor"] is not None else unheld & memo["released"].keys()
             free = unheld - waiting
         projects[repo] = dict(
-            condition=condition(row, memo, prior, outcome, published, now),
+            condition=condition(row, memo, prior, outage, outcome, published, now),
             queue=dict(observed=row["observed"]["queue"],
                        age=refill.age(now, row["observed"]["queue"]),
                        open=None if queue is None else len(queue),
@@ -142,5 +207,8 @@ def summarize(export, report, probe, now, before, memory):
             pending=dict(floor=memo["floor"], released=memo["released"]))
     heartbeat = watermark and dict(observed=watermark["observed"],
                                    age=now - watermark["observed"])
-    section = dict(probe=sample, last_heartbeat=heartbeat, projects=projects)
-    return section, dict(version=1, projects=memos)
+    section = dict(probe=sample, last_heartbeat=heartbeat, projects=projects,
+                   outage=outage and dict(observed=outage["observed"],
+                                          age=now - outage["observed"],
+                                          restored=outage["restored"]))
+    return section, dict(version=1, digest=digest(after), outage=outage, projects=memos)

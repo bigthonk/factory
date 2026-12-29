@@ -73,7 +73,7 @@ def rows():
     for minute, queue, pulse, check in steps():
         before = state
         state, report = observe(queue, pulse, state, minute)
-        fresh, memory = summarize(queue, report, check, minute, before, memory)
+        fresh, memory = summarize(queue, report, check, minute, before, state, memory)
         for repo, row in fresh["projects"].items():
             issues, claims = truth(minute)[repo]
             known, bound = row["last_known"], row["unclaimed"]
