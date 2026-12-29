@@ -289,6 +289,18 @@ class ClosureReadinessTests(unittest.TestCase):
             summarize(self.bundle([{"branch": "collide", "reconciliation": colliding}],
                                   [self.head_row("collide", "h3")]))
 
+        # Cleared findings require nonempty provenance and distinct report/decision references.
+        dup_prov = deepcopy(cleared_with_findings)
+        dup_prov["findings"]["width"] = deepcopy(dup_prov["findings"]["empty"])
+        empty_reports = deepcopy(cleared_with_findings)
+        empty_reports["findings"]["width"]["reports"] = []
+        for bad_prov in (dup_prov, empty_reports):
+            bad_bundle = self.bundle([{"branch": "bad-prov", "reconciliation": bad_prov}],
+                                     [self.head_row("bad-prov", "h3")])
+            with self.assertRaises(ValueError):
+                summarize(bad_bundle)
+            self.invoke(bad_bundle, code=2)
+
     def test_missing_data_is_distinct_from_negative_results(self):
         cleared = self.make_reconciliation("grid", "h1")
         for label, results, expected_readiness, expected_cond in (
@@ -435,7 +447,8 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(ev_sib["differing_revisions"],
                          {"grid-rejected": {"snapshot": "h6-old", "current": "h6"}})
 
-        # Missing landing.reports (unknown_inventory) must not mask a verifiable stale disposition.
+        # Missing landing.reports (unknown_inventory) must not mask a verifiable stale disposition
+        # or independently available failed required checks, while never granting readiness.
         no_reports = deepcopy(fixture)
         del no_reports["landing"]["reports"]
         report_no_rep = summarize(no_reports)
@@ -450,6 +463,18 @@ class ClosureReadinessTests(unittest.TestCase):
                          "h3")
         self.assertEqual(by_branch["grid-complete"]["readiness"], "unavailable_evidence")
         self.assertEqual(by_branch["grid-complete"]["unmet_condition"]["condition"], "unknown_inventory")
+        self.assertEqual(by_branch["grid-complete"]["required_checks"]["status"], "passed")
+        self.assertEqual(by_branch["grid-complete"]["tested_revision"]["checks_revision"], "h2")
+
+        no_reports_failed = deepcopy(no_reports)
+        no_reports_failed["landing"]["heads"][1]["checks"]["results"]["lint"] = "failed"
+        by_branch_fail = {r["branch"]: r for r in summarize(no_reports_failed)["cases"]}
+        self.assertEqual(by_branch_fail["grid-complete"]["readiness"], "blocked")
+        self.assertEqual(by_branch_fail["grid-complete"]["unmet_condition"]["condition"],
+                         "failed_required_check")
+        self.assertEqual(by_branch_fail["grid-complete"]["required_checks"]["status"], "failed")
+        self.assertEqual(by_branch_fail["grid-complete"]["required_checks"]["failed"], ["lint"])
+        self.assertEqual(by_branch_fail["grid-complete"]["tested_revision"]["checks_revision"], "h2")
 
         scope_bad = self.bundle(
             [{"branch": "b", "reconciliation": self.make_reconciliation("grid-scope", "h1")}],
@@ -554,6 +579,17 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(rows["b5"]["unmet_condition"]["condition"], "incomplete_disposition")
         self.assertEqual(rows["b5"]["unmet_condition"]["evidence"]["missing_fields"],
                          {"empty": "evidence.observed"})
+
+        # Simultaneous source and missing evidence on the same finding is contradictory.
+        contradictory = deepcopy(partial_rec)
+        contradictory["findings"]["empty"]["source"] = dict(
+            event="decision", reported_as="zero", decision="dismiss",
+        )
+        bad_partial = self.bundle([{"branch": "b5", "reconciliation": contradictory}],
+                                  [self.head_row("b5", "h5")])
+        with self.assertRaises(ValueError):
+            summarize(bad_partial)
+        self.invoke(bad_partial, code=2)
 
         self.assertEqual(rows["b6"]["readiness"], "blocked")
         self.assertEqual(rows["b6"]["unmet_condition"]["condition"], "composition_failed")
@@ -677,12 +713,19 @@ class ClosureReadinessTests(unittest.TestCase):
             for sensitive in ("grid-complete", "grid-missing-check", "decision", "h1"):
                 self.assertNotIn(sensitive, stderr)
 
-        # Duplicate JSON key in an otherwise valid export must be rejected by the parser.
+        # Duplicate JSON key and non-finite numeric values (e.g. 1e400 -> Infinity) must fail closed.
         valid_minimal = {"access_boundary": both["access_boundary"], "cases": []}
         self.assertEqual(self.invoke(valid_minimal)["counts"], {k: 0 for k in READINESS_STATES})
         dup_key_raw = ('{"access_boundary":{"source":"public-synthetic","target":"public-synthetic",'
                        '"redacted":false},"cases":[],"cases":[]}')
         self.invoke(None, raw_export=dup_key_raw, code=2)
+
+        inf_raw = json.dumps(both).replace('"lint": "passed"', '"lint": 1e400', 1)
+        self.invoke(None, raw_export=inf_raw, code=2)
+        nan_data = deepcopy(both)
+        nan_data["landing"]["heads"][1]["checks"]["results"]["lint"] = float("nan")
+        with self.assertRaises(ValueError):
+            summarize(nan_data)
 
         # Duplicate branch and duplicate (issue, case) with or without reconciliation.
         dup_branch = deepcopy(both)

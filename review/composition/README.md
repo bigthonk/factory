@@ -254,7 +254,8 @@ Four readiness states stay strictly separate:
   failed checks are never masked by a missing sibling check.
 
 Prior dissent stays visible in `prior_dissent` (dismissed, fixed, upheld,
-pending, disputed and rejected objections with their report and source IDs),
+pending, disputed and rejected objections with whatever report and source IDs
+the reconciliation export supplies),
 even on `ready_for_independent_consideration` cases. When a case's
 `reconciliation` is `null`, `disposition`, `outstanding_ids` and
 `prior_dissent` are all `null` rather than `[]` or `false`, keeping missing

@@ -3,6 +3,7 @@
 import argparse
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -74,6 +75,17 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def reject_nonfinite(value):
+    if isinstance(value, float):
+        require(math.isfinite(value), "non-finite numeric value")
+    elif isinstance(value, dict):
+        for child in value.values():
+            reject_nonfinite(child)
+    elif isinstance(value, list):
+        for child in value:
+            reject_nonfinite(child)
+
+
 def validate_finding(key, row, status, disposition):
     require(planner.label(key), "invalid finding ID")
     require(isinstance(row, dict), "expected finding record")
@@ -83,11 +95,14 @@ def validate_finding(key, row, status, disposition):
     require(fstatus in FINDING_STATUSES, "invalid finding status")
     reports = row.get("reports")
     require(isinstance(reports, list), "expected finding reports")
+    seen_events = set()
     for rep in reports:
         require(isinstance(rep, dict), "expected report record")
         require(set(rep) - ACCESS_KEYS == {"event", "reported_as"}, "invalid report record")
         require(planner.label(rep["event"]) and planner.label(rep["reported_as"]),
                 "invalid report identifiers")
+        require(rep["event"] not in seen_events, "duplicate report event for finding")
+        seen_events.add(rep["event"])
     if "source" in row:
         source = row["source"]
         require(isinstance(source, dict), "expected source record")
@@ -98,14 +113,18 @@ def validate_finding(key, row, status, disposition):
         require(source["decision"] in DECISION_ACTIONS, "invalid source decision")
     if "missing" in row:
         require(nonempty_text(row["missing"]), "invalid missing field name")
+    require(not ("source" in row and "missing" in row),
+            "finding cannot have both source and missing evidence")
 
     if status == "cleared":
+        require(bool(reports), "cleared finding requires report provenance")
         require(fstatus in ("dismiss", "fixed"), "cleared case cannot have open findings")
         require("missing" not in row and "source" in row, "cleared finding needs source")
         require(row["source"]["event"] == disposition
                 and row["source"]["decision"] == fstatus,
                 "cleared finding source mismatch")
     elif status in ("rejected", "repair"):
+        require(bool(reports), "routed finding requires report provenance")
         require(fstatus in DECISION_ACTIONS, "routed case cannot have pending findings")
         require("missing" not in row and "source" in row, "routed finding needs source")
         require(row["source"]["event"] == disposition
@@ -148,16 +167,28 @@ def validate_reconciliation(record):
         require(disposition != case_id and disposition != review_id,
                 "disposition ID cannot overlap case or review event")
     report_events = set()
+    report_refs = set()
     source_events = set()
+    source_refs = set()
+    finding_keys = set(findings)
     for key, row in findings.items():
         validate_finding(key, row, status, disposition)
         for rep in row["reports"]:
             require(rep["event"] != case_id, "finding report cannot reuse case start event")
+            ref = (rep["event"], rep["reported_as"])
+            require(ref not in report_refs, "duplicate finding report reference across findings")
+            report_refs.add(ref)
             report_events.add(rep["event"])
         if "source" in row:
             src_event = row["source"]["event"]
+            src_as = row["source"]["reported_as"]
             require(src_event != case_id and src_event != review_id,
                     "finding source cannot overlap case or review event")
+            require(src_as not in (finding_keys - {key}),
+                    "finding source cannot reference another canonical finding")
+            src_ref = (src_event, src_as)
+            require(src_ref not in source_refs, "duplicate finding source reference across findings")
+            source_refs.add(src_ref)
             source_events.add(src_event)
     if disposition is not None:
         require(disposition not in report_events,
@@ -708,14 +739,30 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
             ),
         )
     elif landing_plan["status"] != "ok":
-        readiness = "unavailable_evidence"
-        unmet = dict(
-            stage="landing",
-            category="missing_validation",
-            condition=landing_plan["status"],
-            reason=landing_plan["status"],
-            evidence=dict(branch=branch, landing_status=landing_plan["status"]),
-        )
+        if current_valid and current_head is not None and head_row is not None:
+            head_readiness, head_unmet = evaluate_landing_branch(
+                branch, head_row, None, landing, current_head, current_base
+            )
+            if head_readiness == "blocked":
+                readiness, unmet = head_readiness, head_unmet
+            else:
+                readiness = "unavailable_evidence"
+                unmet = dict(
+                    stage="landing",
+                    category="missing_validation",
+                    condition=landing_plan["status"],
+                    reason=landing_plan["status"],
+                    evidence=dict(branch=branch, landing_status=landing_plan["status"]),
+                )
+        else:
+            readiness = "unavailable_evidence"
+            unmet = dict(
+                stage="landing",
+                category="missing_validation",
+                condition=landing_plan["status"],
+                reason=landing_plan["status"],
+                evidence=dict(branch=branch, landing_status=landing_plan["status"]),
+            )
     elif head_row is None:
         readiness = "unavailable_evidence"
         unmet = dict(
@@ -750,6 +797,9 @@ def summarize(data, *, landing=None):
     state.check_access(data)
     if landing is not None:
         state.check_access(landing)
+    reject_nonfinite(data)
+    if landing is not None:
+        reject_nonfinite(landing)
     allowed_top = {"access_boundary", "cases", "landing"} | ACCESS_KEYS
     require(not (data.keys() - allowed_top), "unexpected export fields")
     require("access_boundary" in data, "missing access_boundary")
@@ -794,8 +844,15 @@ def summarize(data, *, landing=None):
     if landing_data is not None:
         require(isinstance(landing_data, dict), "expected landing object")
         landing_plan = planner.plan(landing_data)
+        raw_heads = landing_data.get("heads")
+        if raw_heads is not None:
+            require(isinstance(raw_heads, list), "expected landing heads list")
+            branches = [h.get("branch") for h in raw_heads if isinstance(h, dict)]
+            require(len(raw_heads) == len(branches) and planner.names(branches),
+                    "invalid landing head entries")
+            if landing_plan["status"] != "scope_mismatch":
+                heads_by_branch = {row["branch"]: row for row in raw_heads}
         if landing_plan["status"] == "ok":
-            heads_by_branch = {row["branch"]: row for row in landing_data["heads"]}
             held_by_branch = {row["branch"]: row for row in landing_plan["held"]}
 
     rows = [
@@ -828,13 +885,14 @@ def main(argv=None):
         data = receipt.read_object(args.export)
         landing = receipt.read_object(args.landing[0]) if args.landing else None
         report = summarize(data, landing=landing)
+        output = json.dumps(report, indent=2, allow_nan=False)
     except state.AccessDenied:
         print("Access unavailable", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         print("Invalid or unreadable closure export. Keep the hold.", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2))
+    print(output)
     return 0
 
 
