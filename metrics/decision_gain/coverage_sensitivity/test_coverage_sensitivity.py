@@ -79,7 +79,39 @@ class Enumerated(unittest.TestCase):
             estimates = [gain["estimate"] for gain in gains]
             self.assertEqual(bounds["net_directional_gain"],
                              dict(lower=min(estimates), upper=max(estimates)))
+        self.assert_no_pair_is_forced(report)
         return report
+
+    def assert_bounds_contain_enumeration(self, pairs, keys, kept):
+        """Partly retained evidence can only fall inside the outer limits."""
+        report = coverage_sensitivity(pairs, keys, kept)
+        for result in completions(pairs, keys, kept):
+            for scope in SCOPES:
+                bounds, view = report[scope]["bounds"], scorer_view(result, scope)
+                gain = view["metrics"]["net_directional_gain"]
+                self.assertEqual(view["pair_counts"]["scored"], bounds["denominator"])
+                for field, count in (("improvements", gain["improved_count"]),
+                                     ("regressions", gain["regressed_count"])):
+                    self.assertLessEqual(bounds[field]["min"], count)
+                    self.assertLessEqual(count, bounds[field]["max"])
+                self.assertLessEqual(bounds["net_directional_gain"]["lower"], gain["estimate"])
+                self.assertLessEqual(gain["estimate"], bounds["net_directional_gain"]["upper"])
+        self.assert_no_pair_is_forced(report)
+        return report
+
+    def assert_no_pair_is_forced(self, report):
+        """A bound never assigns a direction to an individual ungraded pair."""
+        for row in report["pairs"]:
+            self.assertEqual(row["bounded"], row["possible"] is not None)
+            if row["bounded"]:
+                self.assertIn("unchanged", row["possible"])
+        for scope in SCOPES:
+            observed, bounds = report[scope]["observed"], report[scope]["bounds"]
+            self.assertEqual(bounds["improvements"]["min"], observed["improvements"])
+            self.assertEqual(bounds["regressions"]["min"], observed["regressions"])
+            # Missing evidence alone never yields a signed result.
+            if not observed["scored"]:
+                self.assertIn(bounds["status"], ("undetermined", "zero", "missing_data"))
 
 
 class CoverageSensitivityTests(Enumerated):
@@ -245,42 +277,56 @@ class CoverageSensitivityTests(Enumerated):
             self.assertEqual(row["arms"]["control"], {"observed": True})
             self.assertTrue(row["bounded"])
 
-    def test_verified_submission_with_unknown_check_order_narrows_the_bounds(self):
-        # A wrong dispatch against a correct control is a regression either way.
-        report = self.assert_bounds_match_enumeration(
-            self.pairs[2:3], self.keys[2:3], self.unordered(2, actions=self.actions[4:6]))
-        row = report["pairs"][0]
-        self.assertEqual(row["arms"], dict(control=dict(observed=True), treatment=dict(
-            observed=False, reasons=["missing_check_order"], queue=None)))
-        self.assertEqual((row["bounded"], row["possible"]), (True, ["regression"]))
-        for scope in SCOPES:
-            observed, bounds = report[scope]["observed"], report[scope]["bounds"]
-            self.assertEqual(observed["net_directional_gain"]["status"], "missing_data")
-            self.assertEqual((observed["scored"], observed["regressions"]), (0, 0))
-            self.assertEqual(bounds["regressions"], dict(min=1, max=1))
-            self.assertEqual(bounds["improvements"], dict(min=0, max=0))
-            self.assertEqual(bounds["net_directional_gain"], dict(lower=-1.0, upper=-1.0))
-            self.assertEqual((bounds["denominator"], bounds["status"]), (1, "negative"))
+    def test_partly_retained_evidence_is_never_regraded(self):
+        # Pair 3 kept a correct control. Its treatment dispatched amber late,
+        # so restoring any one lost field through the scorer is a regression.
+        pairs, keys = self.pairs[2:3], self.keys[2:3]
+        control, treatment = self.actions[4:6]
+        for lost, reason, restored in (
+            (dict(checked_before_dispatch=None), "missing_check_order",
+             (dict(checked_before_dispatch=True), dict(checked_before_dispatch=False))),
+            (dict(observed=None), "missing_observation",
+             (dict(observed="blue"), dict(observed="elsewhere"))),
+            (dict(target_receipt=None), "unverified_target_receipt", (dict(),)),
+        ):
+            with self.subTest(reason=reason):
+                report = coverage_sensitivity(pairs, keys, [control, replace(treatment, **lost)])
+                row = report["pairs"][0]
+                self.assertEqual(row["arms"], dict(control=dict(observed=True), treatment=dict(
+                    observed=False, reasons=[reason], queue=None)))
+                # The scorer declined to grade this arm, so the report does not
+                # either. The limits stay wider than the retained fields imply.
+                self.assertEqual((row["bounded"], row["possible"]),
+                                 (True, ["unchanged", "regression"]))
+                self.assert_no_pair_is_forced(report)
+                for scope in SCOPES:
+                    observed, bounds = report[scope]["observed"], report[scope]["bounds"]
+                    self.assertEqual(observed["net_directional_gain"]["status"], "missing_data")
+                    self.assertEqual(bounds["regressions"], dict(min=0, max=1))
+                    self.assertEqual(bounds["improvements"], dict(min=0, max=0))
+                    self.assertEqual(bounds["net_directional_gain"], dict(lower=-1.0, upper=0.0))
+                    self.assertEqual((bounds["denominator"], bounds["status"]),
+                                     (1, "undetermined"))
+                for fields in restored:
+                    result = compare_first_actions(pairs, keys, [
+                        control, replace(treatment, **fields)])
+                    gain = result["first_action"]["overall"]["metrics"]["net_directional_gain"]
+                    self.assertEqual((gain["regressed_count"], gain["estimate"]), (1, -1.0))
 
-        # A timely right choice or stop keeps its credit. A late one fails.
-        for index, possible in ((0, ["improvement", "unchanged"]),
-                                (1, ["improvement", "unchanged"]),
-                                (2, ["regression"]), (3, ["regression"])):
-            report = self.assert_bounds_match_enumeration(
-                self.pairs, self.keys, self.unordered(index))
-            self.assertEqual(report["pairs"][index]["possible"], possible)
-            self.assertEqual(report["unobservable_arms"]["treatment"]["reasons"],
-                             {"missing_check_order": 1, "missing_submission": 1})
-        # Unknown order combines with lost receipts on other arms.
+        # Grading an unknown check order both ways always stays inside.
         arms = [(index, side) for index in range(4) for side in SIDES]
         for index in range(4):
+            self.assert_bounds_contain_enumeration(self.pairs, self.keys, self.unordered(index))
             for lost in arms:
                 if lost != (index, "treatment"):
                     with self.subTest(unordered=index, lost=lost):
-                        self.assert_bounds_match_enumeration(
+                        self.assert_bounds_contain_enumeration(
                             self.pairs, self.keys,
                             self.unordered(index, actions=self.without(lost)))
-        self.assert_bounds_match_enumeration(self.pairs, self.keys, self.unordered(0, 1, 2, 3))
+        report = self.assert_bounds_contain_enumeration(
+            self.pairs, self.keys, self.unordered(0, 1, 2, 3))
+        self.assertEqual(report["unobservable_arms"]["treatment"]["reasons"],
+                         {"missing_check_order": 4, "missing_submission": 1})
         # The control never had a briefing to check, so its order is not a gap.
         control = self.arm(0, "control")
         kept = [replace(action, checked_before_dispatch=None)
@@ -305,6 +351,18 @@ class CoverageSensitivityTests(Enumerated):
             (dict(treatment=None, stages=dict(enqueue_order="silent")), "silent",
              ["unchanged"], 3),
             (dict(silent, stages=dict(proof_seen=True)), "silent", ["unchanged"], 3),
+            # A recorded stop or enqueue also survives a damaged audit.
+            (dict(silent, stages=dict(enqueue_order="explicit_stop")), "explicit_stop",
+             ["improvement", "unchanged"], 4),
+            (dict(treatment=dict(deliveries=None, first=None),
+                  stages=dict(enqueue_order="explicit_stop")), "explicit_stop",
+             ["improvement", "unchanged"], 4),
+            (dict(treatment=dict(deliveries=None, first=None),
+                  stages=dict(enqueue_order="changed_on_retry")), "enqueued",
+             ["improvement", "unchanged"], 4),
+            (dict(treatment=dict(deliveries=0, first="abstain"),
+                  stages=dict(enqueue_order="unavailable")), "explicit_stop",
+             ["improvement", "unchanged"], 4),
             (dict(silent, stages=dict(enqueue_order="unavailable")), "unbound_stop",
              ["improvement", "unchanged"], 4),
             (dict(treatment=dict(deliveries=None, first=None)), "count_unknown",
@@ -332,13 +390,19 @@ class CoverageSensitivityTests(Enumerated):
             counts[queue] += 1
             self.assertEqual(report["unobservable_arms"]["treatment"]["queue"], counts)
 
-        # A trace cannot report silence beside an enqueue or a bound stop.
-        for audit in (dict(deliveries=2, first=None), dict(deliveries=0, first="abstain")):
-            trace = dict(treatment=audit, stages=dict(enqueue_order="silent"))
-            with self.assertRaises(InputError) as raised:
-                coverage_sensitivity(self.pairs, self.keys, kept,
-                                     observations=self.traces(**{"pair-2": trace}))
-            self.assertEqual(str(raised.exception), "inconsistent observations")
+        # A stage trace cannot contradict its audit or use an unknown label.
+        # This holds for scored pairs and observed arms too.
+        stop = dict(deliveries=0, first="abstain")
+        for audit, order in ((dict(deliveries=2, first=None), "silent"), (stop, "silent"),
+                             (dict(deliveries=0, first=None), "single"), (stop, "repeated"),
+                             (dict(deliveries=1, first=None), "explicit_stop"),
+                             (dict(deliveries=1, first="blue"), "private-stage")):
+            trace = dict(treatment=audit, stages=dict(enqueue_order=order))
+            for retained in (kept, self.actions, self.without((1, "control"))):
+                with self.assertRaises(InputError) as raised:
+                    coverage_sensitivity(self.pairs, self.keys, retained,
+                                         observations=self.traces(**{"pair-2": trace}))
+                self.assertEqual(str(raised.exception), "inconsistent observations")
         # The stage trace says nothing about the control.
         trace = dict(control=dict(deliveries=0, first=None),
                      stages=dict(enqueue_order="unavailable"))
@@ -401,6 +465,12 @@ class CoverageSensitivityTests(Enumerated):
                 # Only the fixture's own missing submission widens the bounds.
                 self.assertEqual(report["first_action"]["bounds"]["denominator"],
                                  report["first_action"]["observed"]["scored"] + 1)
+
+        # An arm that was never retained has no queue, whatever a trace says.
+        row = coverage_sensitivity(orphan, self.keys, kept, observations=self.traces())["pairs"][0]
+        self.assertEqual(row["arms"], dict(
+            control=dict(observed=False, reasons=["missing_control_arm"], queue=None),
+            treatment=dict(observed=False, reasons=["missing_submission"], queue="enqueued")))
 
     def test_missing_data_is_not_a_negative_result(self):
         # Pairs 3 and 4 are the two observed regressions.
@@ -596,6 +666,21 @@ class GuardedCoverageTests(Enumerated):
                 # The complete cohort's value always lies inside the bounds.
                 self.assertLessEqual(bounds["net_directional_gain"]["lower"], truth)
                 self.assertLessEqual(truth, bounds["net_directional_gain"]["upper"])
+        # Removing only the receipt keeps each record and its trace. The scorer
+        # still withholds the grade, so the limits are the same.
+        kept = guarded.without_receipts(pairs, keys, actions, "incorrect")
+        stripped = [action if action in kept else replace(action, target_receipt=None)
+                    for action in actions]
+        report = coverage_sensitivity(pairs, keys, stripped, observations=self.traces[:7])
+        whole = coverage_sensitivity(pairs, keys, kept)
+        self.assertEqual(report["unobservable_arms"]["treatment"], dict(
+            reasons={"unverified_target_receipt": 4},
+            queue=dict.fromkeys(QUEUE, 0) | dict(enqueued=4)))
+        self.assert_no_pair_is_forced(report)
+        for scope in SCOPES:
+            self.assertEqual(report[scope], whole[scope])
+            self.assertEqual(report[scope]["bounds"]["net_directional_gain"],
+                             dict(lower=-2 / 7, upper=5 / 7))
         # Restraint was required after revocation, so no gain was possible there.
         self.assertEqual(guarded.CASES[5], "revoked_action")
         lost = guarded.without_receipts(pairs, keys, actions, "incorrect")
