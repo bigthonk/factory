@@ -93,6 +93,60 @@ This example trusts the selected path and uses fixed synthetic policy and a
 serial local filesystem. It simulates reply loss after a successful command,
 lease expiry and approval withdrawal. It cannot sandbox an executable,
 detect transient changes reversed between snapshots or prove recovery from
-power loss, concurrent replacement, hosted transport or a real crash.
+power loss, uncontrolled replacement, hosted transport or a real crash.
 Only runs with explicitly supplied binaries exercise real CLI behavior.
 Other platforms and builds require separate verification.
+
+## Try two replacements
+
+Add `--competing` to either installed executable command above. For example,
+inside the same temporary environment run
+
+```sh
+python3 -m examples.batch_restart --competing --binary "$BINARY" --temp-parent "$TMPDIR"
+```
+
+The verified report includes the pinned executable's SHA-256 digest and six
+independent trials. Each pair swaps launch and release order. The first
+reads may finish in either order.
+
+1. After the sender exits, the supervisor expires its lease. Two processes
+   start with the same replacement assignment. They independently restore
+   the original checkpoint and report privately over separate pipes. Each
+   blocks until the supervisor has both observations.
+2. The supervisor advances the lease clock and claims the next generation
+   for just one process. It releases and joins the processes one at a time
+   in the reported order. Both try to restore again. The stale process gets
+   `hold` before opening the checkpoint or invoking the CLI.
+3. The supervisor checks ownership again before releasing a decision.
+   Both provisional observations must agree with the current authorized
+   read. Disagreement or missing evidence means hold. Only the supervisor
+   sees both reports. Never pass private observations to the expired owner.
+
+| Setup after one seed | Writes | New occurrences | Both before transfer | Current after transfer | Can recommend a send |
+| --- | ---: | ---: | --- | --- | --- |
+| Original batch, reply discarded | 1 | 3 | matched | matched | Neither |
+| Sender stopped before submission | 0 | 0 | unchanged | unchanged | Current only, with separate clearance |
+| Reordered fixture instead of original | 1 | 3 | hold | hold | Neither |
+
+The conflicting fixture writes `inferred`, `stated`, `stated` before either
+replacement starts. The checkpoint always binds the original order. The
+observer repeats the note and journal count and compares all store, capture
+and checkpoint files at the barrier and after each release. Any unexpected
+result or file change fails the exercise with an incomplete hold. The only
+recovery writes expected outside these files are local lease bookkeeping
+and temporary process data. The checker never appends.
+
+At the [handoff](#use-at-the-existing-handoff), collect provisional results
+in one trusted supervisor per delivery. Keep checking approval and owner
+generation through release. An `unchanged` read alone cannot authorize a
+send. Here the supervisor grants separate synthetic clearance only when it
+knows the original launcher stopped before sending. Without independent
+confirmation that nothing is in flight and fresh retry approval, leave
+`recommend_send` false. No recommendation executes a send.
+
+This exercises overlapping local processes with fixed approvals and a
+controlled handoff. The pipes and decision live only for one trial. It
+cannot fence a separate supervisor or a writer that races the final
+heartbeat. A real sender still needs atomic ownership enforcement at the
+write boundary. The storage and transport limitations above still apply.

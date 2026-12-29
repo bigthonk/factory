@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from examples.batch_restart.__main__ import child, readback
+from examples.batch_restart.competing import decision
 from examples.batch_restart.launcher import DELIVERY
 from integrations.exograph.batch_recovery.test_batch_recovery import (
     AUTHOR, BATCH, HELP, PLACE, SEED, SERVER, WRITER, matched, page,
@@ -21,6 +22,11 @@ from workers.leases import Leases
 def fixture(sent):
     with patch.dict(SEED, BATCH[0]):
         return page(BATCH if sent else [])
+
+
+def conflict():
+    with patch.dict(SEED, BATCH[0]):
+        return page([BATCH[1], BATCH[0], BATCH[2]])
 
 
 def journal(before, after):
@@ -50,6 +56,8 @@ def fake(mode, log):
     vault = root / "vaults" / PLACE["vault"]
     note = vault / PLACE["note"]
     before, after = fixture(False), fixture(True)
+    # The check after the barrier sees a coherent but stale negative view.
+    stale_view = mode == "disagree" and Path(log).read_text().splitlines().count("check") == 3
     expected = before["loc"]["checksum"]
     request = json.dumps(dict(PLACE, expected_checksum=expected, observations=BATCH))
     if args[0] == "reconcile-append":
@@ -60,18 +68,28 @@ def fake(mode, log):
             result = dict(status="invalid" if mode == "bad_capture" else "captured")
         else:
             assert args[1] == "check" and Path(args[2]).read_text() == "fixture"
-            result = matched(after) if note.read_text() == after["text"] else dict(status="unchanged")
+            if stale_view:
+                result = dict(status="unchanged")
+            elif note.read_text() == conflict()["text"]:
+                result = dict(status="ambiguous")
+            else:
+                result = matched(after) if note.read_text() == after["text"] else dict(status="unchanged")
     elif args[5] == "status":
         result = dict(author=AUTHOR, server=SERVER)
     elif args[5] == "read":
-        result = after if note.read_text() == after["text"] else before
+        result = before if stale_view or note.read_text() == before["text"] else after
         if mode == "mutate" and result is after:
             (root / "unexpected").touch()
     else:
         assert args[5] == "note_append"
         seed = not note.exists()
         if not seed:
-            assert args[6] == request and (root.parent / "checkpoint").exists()
+            if json.loads(args[6]) == dict(PLACE, expected_checksum=expected,
+                                          observations=[BATCH[1], BATCH[0], BATCH[2]]):
+                after = conflict()
+            else:
+                assert args[6] == request
+            assert (root.parent / "checkpoint").exists()
             assert os.path.samefile(sys.stdout.fileno(), os.devnull)
         data = before if seed else after
         note.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +112,7 @@ class ExampleTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name).resolve()
 
-    def exercise(self, mode, code=1):
+    def exercise(self, mode, code=1, *, competing=False):
         binary = self.home / "selected"
         log = self.home / "observed"
         binary.write_text(
@@ -107,7 +125,8 @@ class ExampleTests(unittest.TestCase):
         parent.mkdir()
         result = subprocess.run(
             [sys.executable, "-B", "-m", "examples.batch_restart", "--binary", binary,
-             "--temp-parent", parent], capture_output=True, timeout=60,
+             "--temp-parent", parent, *(["--competing"] if competing else [])],
+            capture_output=True, timeout=90,
             env={"HOME": str(self.home), "TMPDIR": str(self.home), "OUTER": "sentinel"})
         self.assertEqual(result.returncode, code)
         self.assertEqual(result.stderr, b"")
@@ -115,6 +134,66 @@ class ExampleTests(unittest.TestCase):
         self.assertNotIn(str(self.home).encode(), result.stdout)
         self.commands = log.read_text().splitlines()
         return json.loads(result.stdout)
+
+    def test_competing_launchers_in_both_orders(self):
+        report = self.exercise("supported", 0, competing=True)
+        self.assertEqual(report["outcome"], "verified")
+        self.assertEqual(report["sha256"], sha256((self.home / "selected").read_bytes()).hexdigest())
+        self.assertEqual(len(report["trials"]), 6)
+        for i, trial in enumerate(report["trials"]):
+            case, outcome, writes, calls = [
+                ("lost_reply", "matched", 1, 4),
+                ("dropped", "unchanged", 0, 4),
+                ("reordered", "hold", 1, 3),
+            ][i // 2]
+            self.assertEqual((trial["case"], trial["seed_writes"], trial["batch_writes"],
+                              trial["occurrences"]), (case, 1, writes, writes * 3))
+            order = ["current", "stale"] if i % 2 else ["stale", "current"]
+            self.assertEqual([r["role"] for r in trial["recovery"]], order)
+            for row in trial["recovery"]:
+                current = row["role"] == "current"
+                self.assertEqual(row["before"], outcome)
+                self.assertEqual(row["after"], outcome if current else "hold")
+                self.assertEqual(row["outcome"], row["after"])
+                self.assertIs(row["recommend_send"], current and case == "dropped")
+                self.assertEqual((row["calls_before"], row["calls_after"], row["appends"]),
+                                 (calls, calls if current else 0, 0))
+        self.assertEqual(self.commands.count("note_append"), 10)
+        self.assertEqual(self.commands.count("capture"), 6)
+        self.assertEqual(self.commands.count("check"), 18)
+
+    def test_competing_mutation_fails_before_release(self):
+        self.assertEqual(self.exercise("mutate", competing=True),
+                         dict(outcome="hold", stage="incomplete"))
+        self.assertEqual(self.commands.count("check"), 2)
+
+    def test_disagreement_across_barrier_stops_the_trial(self):
+        self.assertEqual(self.exercise("disagree", competing=True),
+                         dict(outcome="hold", stage="incomplete"))
+        self.assertEqual(self.commands.count("check"), 3)
+        self.assertEqual(self.commands.count("note_append"), 2)
+
+    def test_conflicting_or_missing_evidence_never_clears_a_retry(self):
+        for before, after in [
+            (["matched", "unchanged"], "unchanged"),
+            (["unchanged", "matched"], "matched"),
+            (["unchanged", "unchanged"], "matched"),
+            (["matched", "matched"], "unchanged"),
+            (["hold", "unchanged"], "unchanged"),
+            (["unchanged"], "unchanged"),
+            (["unchanged", "unchanged"], "hold"),
+        ]:
+            self.assertEqual(decision(before, after, current=True, approved=True,
+                                      retry_cleared=True), ("hold", False))
+
+    def test_even_agreement_needs_current_authority_and_separate_clearance(self):
+        for current, approved in [(False, True), (True, False), (1, True), (True, None)]:
+            self.assertEqual(decision(["unchanged"] * 2, "unchanged", current=current,
+                                      approved=approved, retry_cleared=True), ("hold", False))
+        self.assertEqual(decision(["unchanged"] * 2, "unchanged", current=True,
+                                  approved=True, retry_cleared=False), ("unchanged", False))
+        self.assertEqual(decision(["matched"] * 2, "matched", current=True,
+                                  approved=True, retry_cleared=True), ("matched", False))
 
     def test_duplicate_occurrences_stale_authority_and_negative_control(self):
         report = self.exercise("supported", 0)

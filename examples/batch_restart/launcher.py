@@ -81,4 +81,11 @@ def launch(phase, owner, digest, expected, granted):
         outcome = "interrupted"
     else:
         outcome = state.restore(owns=owns, authorized=approved)
+        if phase == "compete":
+            # Only the trusted supervisor sees this provisional observation.
+            # Keep this same interpreter and checkpoint across the barrier.
+            print(json.dumps(dict(outcome=outcome, calls=calls)), flush=True)
+            owner, granted = strict_json(sys.stdin.readline())
+            calls.clear()
+            outcome = state.restore(owns=owns, authorized=approved)
     print(json.dumps(dict(outcome=outcome, calls=calls)))
