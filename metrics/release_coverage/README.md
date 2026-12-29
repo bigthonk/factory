@@ -466,7 +466,9 @@ would leave negative or unknown. That workflow also has its own row.
 `deciding` cites the evidence behind the status. Each citation gives the
 role, manifest label, capability, state, candidate status and reasons, and
 the required index, job, attempt and result of every check. `selected` and
-`running` give each role's label and combined state. `missing_checks`
+`running` give each role's label and combined state. A
+`needs_different_build` row whose `running` state is verified is still
+served by the attached image until it reconnects. `missing_checks`
 lists the outstanding reasons and open checks of every unverified
 capability for either role, whether or not they decided the status. It
 omits `probe_failed` and `withdrawn`, so a negative capability appears

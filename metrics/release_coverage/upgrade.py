@@ -95,17 +95,22 @@ def _rows(spec, release, rows):
             if check["status"] == "missing_check":
                 require(reason == check["evidence"])
             elif reason != "required_failure":
-                # Only a successful job without gaps reaches the probe.
-                require(not check["gaps"])
+                # Only an identified, successful job without gaps reaches the probe.
+                require(not check["gaps"] and None not in (check["job_id"], check["run_attempt"]))
+        order = [check["required_index"] for check in checks]
+        require(order == sorted(set(order)) and all(index >= 0 for index in order))
         # The summary lists manifest and landing reasons first, then each open check.
         unverified = [check for check in checks if check["status"] != "verified"]
         cut = len(reasons) - len(unverified)
         require(cut >= 0 and reasons[cut:] == [check["reason"] for check in unverified])
         level = reasons[:cut]
-        require(all(type(r) is str and (r in MANIFEST or r in LANDING) for r in level)
-                and len(set(level)) == len(level))
         # A relabelled, unmeasured or withdrawn build cannot borrow another's rows.
-        require([r for r in level if r in MANIFEST] == _expected(spec, release, key[1]))
+        expected = _expected(spec, release, key[1])
+        landing = level[len(expected):]
+        require(level[:len(expected)] == expected and len(landing) <= 1
+                and all(type(r) is str and r in LANDING for r in landing))
+        # Jobs are read only for a known landing with known requirements.
+        require(not checks or landing in ([], ["missing_validation"]))
         statuses = [{**MANIFEST, **LANDING}[r] for r in level] + [c["status"] for c in unverified]
         require(row["status"] == next(s for s in STATUSES if s in statuses + ["verified"]))
         indexed[key] = row

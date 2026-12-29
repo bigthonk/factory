@@ -451,6 +451,23 @@ class UpgradeTests(unittest.TestCase):
             broken[row] = dict(rows[row], **change)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.rows(asked, held, [dict(self.release, rows=broken)])
+        # Landing reasons follow the manifest reasons, one at most, and end the job list.
+        probe, index = ["probe_failed"], dict(failed, required_index=1)
+        for change in (dict(reasons=["landing_unknown"] + probe),
+                       dict(reasons=["missing_validation", "landing_unknown"], checks=[],
+                            status="unresolved_provenance"),
+                       dict(reasons=["verification_missing"] + probe, status="unresolved_provenance"),
+                       dict(reasons=probe * 2, checks=[failed, failed]),
+                       dict(reasons=probe * 2, checks=[index, failed]),
+                       dict(checks=[dict(failed, required_index=-1)]),
+                       dict(checks=[dict(failed, job_id=None)])):
+            broken = dict(self.release, rows=[rows[0], dict(rows[1], **change)] + rows[2:])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.rows(asked, held, [broken])
+        for change in (dict(reasons=["missing_validation"] + probe),
+                       dict(reasons=probe * 2, checks=[failed, index])):
+            fine = dict(self.release, rows=[rows[0], dict(rows[1], **change)] + rows[2:])
+            self.assertEqual(self.rows(asked, held, [fine])[1]["status"], "needs_different_build")
         # Only word tokens from the candidate report may reach the output.
         for change in (dict(reasons=["Probe failed"]), dict(reasons=[]),
                        dict(reasons=["probe_failed", "probe_failed"]),
