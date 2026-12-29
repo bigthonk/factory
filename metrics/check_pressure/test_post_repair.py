@@ -165,10 +165,16 @@ class PostRepairTests(unittest.TestCase):
 
     def test_corrected_merge_clears_only_by_a_strictly_later_pass_of_the_pr(self):
         passed = self.jobs[42]["checkRun"]
-        for when in ("2025-03-01T00:09:00Z", "2025-03-01T00:10:00Z", "unknown", None):
+        passed["completedAt"] = "2025-03-01T00:09:00Z"  # The stale failure came after it.
+        self.assertEqual(self.outcome(4), ("pre_fix_head", "update_then_verify"))
+        for when in ("2025-03-01T00:10:00Z", "unknown", None):
             with self.subTest(completed=when):
+                # A corrected checkout exists already, so no further update is proposed.
                 passed["completedAt"] = when
-                self.assertEqual(self.outcome(4), ("pre_fix_head", "update_then_verify"))
+                row = self.rows()[4]
+                step = row["next_step"]
+                self.assertEqual((row["state"], step["action"], step["job_id"]),
+                                 ("pre_fix_head", "order_results", 42))
         passed["completedAt"] = "2025-03-01T01:11:00+01:00"
         self.assertEqual(self.outcome(4), ("cleared", "none"))
 
@@ -219,8 +225,10 @@ class PostRepairTests(unittest.TestCase):
             with self.subTest(change=change):
                 check.update(change)
                 row = self.rows()[4]
-                self.assertEqual((row["state"], row["next_step"]["action"]),
-                                 ("pre_fix_head", "update_then_verify"))
+                # The corrected merge has no usable result yet, so that is collected first.
+                step = row["next_step"]
+                self.assertEqual((row["state"], step["action"], step["job_id"]),
+                                 ("pre_fix_head", "collect_result", 42))
                 self.assertEqual([(o["job_id"], o["kind"], o["decides"])
                                   for o in row["checks"][0]["observations"]],
                                  [(41, "failing", True), (42, "unknown", True)])
@@ -228,10 +236,14 @@ class PostRepairTests(unittest.TestCase):
         for conclusion in ("CANCELLED", "TIMED_OUT", "SKIPPED", "NEUTRAL", "STALE"):
             check.update(conclusion=conclusion)
             row = self.rows()[4]
-            self.assertEqual((row["state"], row["next_step"]["action"]),
-                             ("pre_fix_head", "update_then_verify"))
+            self.assertEqual((row["state"], row["next_step"]["action"], row["next_step"]["job_id"]),
+                             ("pre_fix_head", "inspect_latest_result", 42))
             self.assertEqual([(o["kind"], o["decides"]) for o in row["checks"][0]["observations"]],
                              [("failing", True), ("other", True)])
+        # The same record on the stale merge leaves the update as the next step.
+        self.jobs[42].update(tested_revision=sha("4e"), base_sha=sha("a0"))
+        self.assertEqual(self.outcome(4), ("pre_fix_head", "update_then_verify"))
+        self.jobs[42].update(tested_revision=sha("4f"), base_sha=sha("a2"))
         # A later failure without the assertion is a verdict, as in the ranking.
         check.update(conclusion="FAILURE")
         self.assertEqual(self.outcome(4), ("no_current_result", "inspect_latest_result"))
@@ -309,19 +321,62 @@ class PostRepairTests(unittest.TestCase):
                               for o in self.rows()[2]["checks"][0]["observations"]],
                              [(21, "cleared", True), (22, "unknown_ancestry", True)])
 
+    def run_on(self, merge, job, run, minute, conclusion="FAILURE", attempt=1, line=357):
+        """Another result for PR 4 on its stale (4e) or corrected (4f) merge checkout."""
+        node, = self.jobs[41]["checkRun"]["annotations"]["nodes"]
+        check = dict(name="web", conclusion=conclusion,
+                     completedAt=f"2025-03-01T00:{minute:02d}:00Z")
+        if conclusion == "FAILURE":
+            moved = dict(node, location={"start": {"line": line, "column": 5}})
+            check["annotations"] = dict(totalCount=1, nodes=[moved])
+        row = dict(self.jobs[41], job_id=job, run_id=run, run_attempt=attempt, checkRun=check,
+                   tested_revision=sha(merge), base_sha=sha("a0" if merge == "4e" else "a2"))
+        self.data["checks"].append(row)
+
+    def decided(self, pr=4):
+        row = self.rows()[pr]
+        return row["state"], row["next_step"]["action"], [
+            (o["job_id"], o["decides"]) for o in row["checks"][0]["observations"]]
+
+    def test_recurrence_survives_a_chain_through_another_failure_to_a_stale_pass(self):
+        self.data["checks"] = [row for row in self.data["checks"] if row["pr"] != 4]
+        self.run_on("4f", 42, 402, 40)
+        self.run_on("4f", 43, 403, 45, line=360)
+        self.run_on("4e", 44, 404, 50, "SUCCESS")
+        # Job 43 answers the recurrence on a repaired tree, and the stale pass cannot answer 43.
+        self.assertEqual(self.decided(), ("no_current_result", "inspect_latest_result",
+                                          [(42, False), (43, True), (44, True)]))
+        self.assertIn(dict(pr=4, name="web", reason="several deciding results"),
+                      classify(self.data, self.evidence)["gaps"])
+        self.data["checks"].pop()
+        self.run_on("4f", 44, 404, 50, "SUCCESS")  # Only a pass on a repaired tree clears.
+        self.assertEqual(self.decided(), ("cleared", "none",
+                                          [(42, False), (43, False), (44, True)]))
+
     def test_contradictory_attempt_order_and_times_leave_every_result_deciding(self):
-        # Attempt 2 replaces attempt 1, which by time replaces run 402, which replaces attempt 2.
+        # Attempt 2 replaces attempt 1, which by time replaces run 403, which replaces attempt 2.
+        self.data["checks"] = [row for row in self.data["checks"] if row["pr"] != 4]
+        self.run_on("4f", 42, 402, 50)
+        self.run_on("4f", 43, 402, 20, attempt=2)
+        self.run_on("4f", 44, 403, 30)
+        self.run_on("4e", 45, 404, 55, "SUCCESS")
+        result = classify(self.data, self.evidence)
+        self.assertEqual(self.decided(), ("failing_descendant", "investigate_recurrence",
+                                          [(42, True), (43, True), (44, True), (45, True)]))
+        self.assertIn(dict(pr=4, name="web", reason="contradictory attempt order"), result["gaps"])
+        self.assertFalse(result["coverage"]["complete"])
+        # With consistent times the later attempt simply replaces the earlier one.
+        self.data["checks"] = [row for row in self.data["checks"] if row["job_id"] != 43]
+        self.run_on("4f", 43, 402, 52, attempt=2)
+        self.assertEqual(self.decided(), ("failing_descendant", "investigate_recurrence",
+                                          [(42, False), (43, True), (44, False), (45, True)]))
+        # The same contradiction over the whole of PR 1 also leaves all of it deciding.
         self.jobs[12]["checkRun"]["completedAt"] = "2025-03-01T00:20:00Z"
         self.jobs[11]["checkRun"]["completedAt"] = "2025-03-01T00:50:00Z"
         self.data["checks"].append(dict(self.jobs[11], job_id=13, run_id=102, checkRun=dict(
             name="web", conclusion="SUCCESS", completedAt="2025-03-01T00:30:00Z")))
-        result = classify(self.data, self.evidence)
-        row = result["prs"][0]
-        self.assertEqual([(o["job_id"], o["decides"]) for o in row["checks"][0]["observations"]],
-                         [(11, True), (12, True), (13, True)])
-        self.assertEqual((row["state"], row["next_step"]["action"]),
-                         ("pre_fix_head", "update_then_verify"))
-        self.assertIn(dict(pr=1, name="web", reason="several deciding results"), result["gaps"])
+        self.assertEqual(self.decided(1), ("pre_fix_head", "update_then_verify",
+                                           [(11, True), (12, True), (13, True)]))
 
     def test_rerun_of_the_unchanged_checkout_keeps_or_clears_by_its_own_result(self):
         self.assertEqual(self.observation(1, 12)["completed_at"], "2025-03-01T00:50:00+00:00")
@@ -407,6 +462,12 @@ class PostRepairTests(unittest.TestCase):
         blobs[sha("33")] = sha("b0")
         self.assertEqual(self.observation(3, 31)["test"], "unknown")
         self.assertEqual(self.outcome(3), ("failing_descendant", "investigate_recurrence"))
+        # A head that is the repair commit needs no entry of its own.
+        fix["fixed_blob"] = sha("b1")
+        del blobs[sha("22")]
+        self.data["heads"][1]["head_sha"] = sha("a1")
+        self.jobs[21].update(head_sha=sha("a1"), tested_revision=sha("a1"), base_sha=sha("a0"))
+        self.assertEqual(self.observation(2, 21)["test"], "repaired")
 
     def test_no_match_is_negative_only_with_complete_coverage(self):
         self.evidence["repair"]["line"] = 358
@@ -469,6 +530,9 @@ class PostRepairTests(unittest.TestCase):
             lambda e: e["main_checks"][0].update(repository="other/widget"),
             lambda e: e["main_checks"][0].update(tested_revision=sha("4f")),
             lambda e: e["repair"].update(commit=sha("4f")),
+            # A PR merge is known by its checkout record and parents, whichever file has them.
+            lambda e: (e["parents"].update({sha("4f"): self.data["parents"].pop(sha("4f"))}),
+                       e["main_checks"][0].update(tested_revision=sha("4f"))),
             lambda e: e.pop("repair"),
         ]
         for index, change in enumerate(changes):
@@ -479,6 +543,12 @@ class PostRepairTests(unittest.TestCase):
         evidence = json.loads(good)
         evidence["main_checks"][0]["repository"] = "sample/widget"
         self.assertEqual(classify(self.data, evidence)["coverage"]["affected_prs"], 6)
+        # Ordinary ancestry may sit in the snapshot's parent map as well.
+        self.data["parents"].setdefault(sha("4f"), [sha("a2"), sha("44")])
+        expected = classify(self.data, self.evidence)
+        self.data["parents"][sha("a1")] = [sha("a0")]
+        self.assertEqual(classify(self.data, self.evidence), expected)
+        del self.data["parents"][sha("a1")]
         # A result on main filed under a PR is rejected even when main_checks omits it.
         for event in ("push", "schedule", None):
             self.jobs[62].update(event=event, ref="refs/heads/main")

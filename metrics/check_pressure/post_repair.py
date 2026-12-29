@@ -37,6 +37,11 @@ STEPS = dict(
         "The tested tree cannot be placed relative to the repair. Save the missing checkout or "
         "parent evidence from records you may already read, then run this report again. Until "
         "then neither a rerun nor a branch update is supported by evidence."),
+    order_results=(
+        "A result of this job on a tree containing the repair is saved for the current head, but "
+        "saved attempt numbers and completion times do not place it after the stale failure. "
+        "Save the completion times of both jobs, then run this report again. Do not rerun the "
+        "stale checkout."),
     find_current_check=(
         "No result of this job is saved for the current head. Establish whether its check was "
         "requested there and save that evidence. Earlier heads and the main pass do not count."),
@@ -135,7 +140,7 @@ def main_ref(row):
     return row.get("ref") == "refs/heads/main"
 
 
-def main_results(rows, repo, placed, pr_jobs, pr_runs):
+def main_results(rows, repo, placed, pr_jobs, pr_runs, pr_merges):
     """A name passed on main only by successful pushes on every tree that may hold the repair."""
     if not isinstance(rows, list):
         raise ValueError
@@ -145,6 +150,7 @@ def main_results(rows, repo, placed, pr_jobs, pr_runs):
         key = run, label(row["checkRun"]["name"]), attempt
         # A job or run recorded for a PR can never also serve as the main result.
         if (row.get("repository", repo) != repo or job in pr_jobs or run in pr_runs
+                or row.get("tested_revision") in pr_merges
                 or jobs.setdefault(job, row) != row or attempts.setdefault(key, job) != job):
             raise ValueError
         numbers[run].add(attempt)
@@ -182,10 +188,12 @@ def step(state, name_rows, row, main):
     elif state == "unknown_ancestry":
         action = "collect_parents"
     elif state == "pre_fix_head":
-        running = [o for o in name_rows
-                   if o["decides"] and o["kind"] == "pending" and o["tree"] == "contains"]
-        if running:
-            action, row = "await_current_checks", running[0]
+        # A checkout with the repair is already saved. Settle its result before any update.
+        corrected = [o for o in name_rows if o["decides"] and o["tree"] == "contains"]
+        if corrected:
+            row = corrected[0]
+            action = dict(pending="await_current_checks", unknown="collect_result",
+                          other="inspect_latest_result").get(row["kind"], "order_results")
         else:
             action = "update_then_verify" if main == "passed" else "confirm_repair_on_main"
     elif state == "cleared":
@@ -229,20 +237,25 @@ def classify(data, evidence):
     prior = prior or blobs.get(first_parent)
     if blobs.get(repair, fixed) != fixed or blobs.get(first_parent, prior) != prior:
         raise ValueError
-    tested_on_main = {row.get("tested_revision") for row in evidence.get("main_checks", [])}
-    if not isinstance(checkouts, dict) or checkouts.keys() & (tested_on_main | {repair}):
-        raise ValueError  # A PR's synthetic merge commit is never a commit on main.
+    blobs = dict(blobs, **{revision: blob for revision, blob in
+                           ((repair, fixed), (first_parent, prior)) if revision and blob})
 
     def placed(tested):
         return place(tested, graph, repair, before)
 
     heads, _ = mapping(data)
     jobs, _, _ = annotations.index_checks(data["checks"], repo)
-    if any(map(main_ref, jobs.values())):
+    # A PR's synthetic merge is the tested commit whose saved parents are its base and head,
+    # whichever file holds them. It is never a commit on main.
+    merges = {row.get("tested_revision") for row in jobs.values()
+              if commit(row.get("tested_revision"))
+              and row["tested_revision"] != row.get("head_sha")
+              and graph.get(row["tested_revision"]) == [row.get("base_sha"), row.get("head_sha")]}
+    if any(map(main_ref, jobs.values())) or repair in merges:
         raise ValueError  # A result on main filed under a PR could pass as that PR's result.
     main, main_status, main_gaps = main_results(
         evidence.get("main_checks", []), repo, placed, jobs,
-        {row["run_id"] for row in jobs.values()})
+        {row["run_id"] for row in jobs.values()}, merges)
 
     # The #459 report supplies verified matches. Its checkout gaps hide the rest.
     matched, elsewhere = set(), defaultdict(list)
@@ -308,8 +321,10 @@ def classify(data, evidence):
         (item, verdict, done), (other, _, when) = new, old
         if item is other or not verdict:
             return False
-        # A failure that may have been seen with the repair yields only to a tree that has it.
-        if other["kind"] == "failing" and other["tree"] != "lacks" and item["tree"] != "contains":
+        # Any failure that may have run with the repair yields only to a tree that has it, so
+        # only a verdict on a repaired tree can end a chain that starts at a recurrence.
+        failed = other["conclusion"] == "FAILURE" and other["tree"] != "lacks"
+        if failed and item["tree"] != "contains":
             return False
         if item["run_id"] == other["run_id"]:
             return item["run_attempt"] > other["run_attempt"]
@@ -328,11 +343,17 @@ def classify(data, evidence):
         for name in sorted(names[pr]):
             timed = [observe(job) for job in sorted(current[pr, name])]
             rows = [item for item, _, _ in timed]
+            # A later attempt that finished before an earlier one of its run makes the two
+            # orders contradict. Without that, replacement cannot loop, and here nothing is
+            # replaced at all.
+            runs = defaultdict(list)
+            for item, _, when in timed:
+                if when:
+                    runs[item["run_id"]].append((item["run_attempt"], when))
+            inverted = any(first < later and done > after for seen in runs.values()
+                           for first, done in seen for later, after in seen)
             for old in timed:
-                old[0]["decides"] = not any(sets_aside(new, old) for new in timed)
-            if not any(item["decides"] for item in rows):
-                for item in rows:  # Attempt order and times contradict one another.
-                    item["decides"] = True
+                old[0]["decides"] = inverted or not any(sets_aside(new, old) for new in timed)
             deciding = sorted((o for o in rows if o["decides"]), key=lambda o: (
                 STATES.index(o["state"]), o["tree"] == "contains", o["job_id"]))
             state = deciding[0]["state"] if deciding else "no_current_result"
@@ -350,6 +371,8 @@ def classify(data, evidence):
                     gaps.append(dict(where, reason="no deciding result"))
             if not deciding:
                 gaps.append(dict(pr=pr, name=name, reason="no result on current head"))
+            if inverted:
+                gaps.append(dict(pr=pr, name=name, reason="contradictory attempt order"))
             if len(deciding) > 1:
                 gaps.append(dict(pr=pr, name=name, reason="several deciding results"))
             rank = STATES.index(state), bool(first) and first["tree"] == "contains"

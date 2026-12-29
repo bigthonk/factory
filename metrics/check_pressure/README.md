@@ -523,8 +523,9 @@ The main pass changed no PR state.
    - Optionally give the nonzero Git blob ID of `path` at the repair
      (`fixed_blob`), at its first parent (`prior_blob`) and at tested
      checkouts (`tested_blobs`, keyed by tested revision). An entry for the
-     repair or its first parent must agree with those two. Without the
-     repaired blob every file comparison stays `unknown`.
+     repair or its first parent must agree with those two, and each stands
+     in for the other. Without the repaired blob every file comparison stays
+     `unknown`.
 4. Substitute both private paths in the last command. Keep inputs and output
    outside the checkout. The output repeats commit IDs, job links and the
    assertion. This local file format changes no shared schema.
@@ -540,11 +541,15 @@ report reads every saved attempt of every run on the **current** head. One
 result replaces another only if it is a `SUCCESS` or `FAILURE` on a verified
 checkout of that head and is either a later attempt of the same run or, in
 another run, completed strictly later. Pending, cancelled, skipped, timed
-out and unusable records replace nothing. A failure on a tree that contains
-the repair, or that could not be placed, yields only to a result whose tree
-contains it. All results left decide, including those with equal or unknown
-times, and the worst one wins in the order below. Each observation shows
-`decides`, its `checkout` and where its `tree` stands.
+out and unusable records replace nothing. Any failure on a tree that
+contains the repair, or that could not be placed, yields only to a result
+whose tree contains it, whether or not its saved detail shows the
+assertion. A recurrence therefore ends only at a pass on a repaired tree.
+All results left decide, including those with equal or unknown times, and
+the worst one wins in the order below. If a later attempt of a run finished
+before an earlier one, the two orders contradict, nothing is replaced and
+every result of that job decides. Each observation shows `decides`, its
+`checkout` and where its `tree` stands.
 
 - `failing_descendant`: the repair is an ancestor of the tested tree and the
   assertion still failed. `investigate_recurrence` asks for a comparison with
@@ -558,8 +563,12 @@ times, and the worst one wins in the order below. Each observation shows
 - `pre_fix_head`: every path from the tested tree ends in a known ancestor of
   the repair or a root. This is a negative result. `update_then_verify` needs
   a new tested tree. `confirm_repair_on_main` replaces it when no saved main
-  result for that job name establishes a pass. `await_current_checks`
-  replaces both while a run on a tree with the repair is still pending.
+  result for that job name establishes a pass. When a deciding result on a
+  tree with the repair is already saved, no further update is proposed. The
+  step then settles that result: `await_current_checks` if it is pending,
+  `collect_result` if it has no usable conclusion, `inspect_latest_result`
+  if it finished without a pass, and `order_results` if it passed but cannot
+  be placed after the stale failure.
 - `no_current_result`: the deciding result is explicitly pending with a
   null conclusion and no completion time (`await_current_checks`), absent
   from the snapshot (`find_current_check`, since the check may never have
@@ -567,8 +576,8 @@ times, and the worst one wins in the order below. Each observation shows
   finished without a pass and without this assertion in its saved detail
   (`inspect_latest_result`). `same_file_failures` lists other assertions the
   ranking saw in the same file, which may be a moved line.
-- `cleared`: the PR's own latest result for that job is `SUCCESS` on a
-  verified checkout of its head. The step says where that `tree` stands. A
+- `cleared`: every deciding result for that job is the PR's own `SUCCESS` on
+  a verified checkout of its head. The step says where that `tree` stands. A
   pass on a tree that lacks the repair did not test the repair.
 
 A main job counts as passed only when at least one saved attempt tested a
@@ -582,27 +591,27 @@ rerunning an unchanged checkout.
 Read `coverage` and `gaps` before any count. Gaps repeat those of the ranking
 and add missing parents of any deciding result (a cleared one included),
 unknown file identity, absent, failed, unplaced or partly saved main
-results, heads with no deciding result and job names left with several
-deciding results. An empty `prs` list is a negative result only when
-`coverage.complete` is true. `unmapped_prs` showed the assertion but have no
-current head in the snapshot. Reports with gaps exit 0. Malformed files,
-duplicate keys, conflicting or cyclic parent lists, conflicting blob IDs,
-main rows that reuse a PR's run or job or name another repository, a
-repair or main result on a PR's merge commit, and snapshot rows on
-`refs/heads/main` exit 2. If attempt order and completion times contradict
-one another so that every result would be replaced, all of them decide.
+results, heads with no deciding result, job names left with several
+deciding results and contradictory attempt order. An empty `prs` list is a
+negative result only when `coverage.complete` is true. `unmapped_prs` showed
+the assertion but have no current head in the snapshot. Reports with gaps
+exit 0. Malformed files, duplicate keys, conflicting or cyclic parent lists,
+conflicting blob IDs, main rows that reuse a PR's run or job or name another
+repository, and snapshot rows on `refs/heads/main` exit 2. So does a repair
+or main result on a PR's synthetic merge, meaning a commit some snapshot row
+tested whose saved parents in either file are that row's base and head.
 
 ### Compare with the public example and know the limits
 
-The scenario follows bigthonk/exograph#1449. Its public record shows a repair
-to one shared status test, a passing push run 52213769192 on main for the
-repair's merge commit, and other PRs still failing at line 357. Those facts
-map to `repair.commit`, one `main_checks` row and PR 1 above. This
-repository holds no export from that example. Its public description does
-not give each PR's tested checkout or parents, so **0** of its PR heads were
-classified here. Of the six synthetic replays, only the stale head mirrors a
-publicly described case. Recurrence, changed test, corrected merge, missing
-parent and rebase are extensions that no live record has confirmed.
+The scenario follows the symptoms that issue #473 reports for
+bigthonk/exograph#1449: a repair to one shared assertion, a passing main
+run 52213769192 after it, and other PRs still failing at line 357. PR 1
+above is a synthetic illustration consistent with those symptoms. This
+repository holds no export from that example. The public description does
+not give any PR's tested checkout or parents, so **0** of its PR heads were
+classified here and none is shown to be stale. Recurrence, changed test,
+corrected merge, missing parent and rebase are further synthetic cases that
+no live record has confirmed.
 
 - Ancestry follows commit IDs. A cherry-picked or squashed copy of the fix
   reads as lacking the repair, and a later revert still reads as containing
@@ -619,4 +628,5 @@ parent and rebase are extensions that no live record has confirmed.
 - The exporter attests completeness, checkout evidence and full parent
   lists. A truncated parent list can turn missing data into a false
   negative. The report cannot see base branches, required checks or
-  approvals, and `cleared` describes one job, never the whole PR.
+  approvals, and `cleared` covers only the jobs that showed this assertion,
+  never the whole PR.
