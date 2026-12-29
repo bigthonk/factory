@@ -31,6 +31,7 @@ def _readable(decision, current, now):
             or not is_count(access.observed_at) or access.observed_at != now
             or not is_count(access.expires_at) or access.observed_at >= access.expires_at
             or not isinstance(access.granted_projects, frozenset)
+            or not all(isinstance(p, str) and p.strip() for p in access.granted_projects)
             or not isinstance(current.granted_projects, frozenset)):
         return False
     # Check before even reporting a malformed procedure (intake validates
@@ -40,6 +41,24 @@ def _readable(decision, current, now):
     return (expected and available and all(
         source.project in access.granted_projects and source.project in current.granted_projects
         and available.get(ref) == source for ref, source in expected.items()))
+
+
+def _reference_gaps(premise):
+    """On failed pin validation name only known, authorized original refs."""
+    original = strict_json(SOUTH)
+    revised = strict_json(premise.proposal)
+    gaps = []
+    for field in ("decision_refs", "evidence_refs"):
+        pins = revised[field]
+        if not isinstance(pins, list) or not all(isinstance(pin, str) for pin in pins):
+            gaps.append(field)
+            continue
+        for pin in original[field]:
+            if pin not in pins:
+                ref = pin.rsplit("@", 1)[0]
+                suffix = ".revision" if any(p.startswith(ref + "@") for p in pins) else ""
+                gaps.append(f"{field}[{ref}]" + suffix)
+    return gaps or ["references"]
 
 
 def _request_changes(premise, compatibility):
@@ -81,8 +100,6 @@ def check(directory, receipt, *, approval=None, current=None, now=None,
                           current=decision.access.readable,
                           granted_projects=decision.access.granted_projects,
                           executor=SURVEY, cost_unit=SURVEY["cost_unit"])
-    if review.fields == ("references",):
-        return {"status": "withheld"}
     history = verify(directory, SOUTH, receipt, approval=approval, current=current, now=now)
     if history["status"] == "withheld":
         return history
@@ -91,12 +108,15 @@ def check(directory, receipt, *, approval=None, current=None, now=None,
     if history["status"] == "incomplete":
         report["missing"].append("evidence")
         return report
-    if review.status not in ("compatible", "unsupported"):
-        report["missing"].extend(review.fields)
-        return report
 
     changed, missing = report["changed"], report["missing"]
-    changed.extend(_request_changes(decision.premise, review))
+    if review.status in ("compatible", "unsupported"):
+        changed.extend(_request_changes(decision.premise, review))
+    elif review.fields == ("references",):
+        missing.extend(_reference_gaps(decision.premise))
+    else:
+        missing.extend(review.fields or ("request",))
+
     original = thresholds.get(receipt["sha256"]) if isinstance(thresholds, dict) else None
     if not is_count(original, 1):
         missing.append("original.threshold_mm")

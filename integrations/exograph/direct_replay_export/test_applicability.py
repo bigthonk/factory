@@ -66,8 +66,13 @@ class ApplicabilityTests(unittest.TestCase):
     def compare(self, **changes):
         args = dict(current=self.current, approval=APPROVAL, now=12,
                     thresholds=self.thresholds, decision=self.decision)
+        artifact, proof = self.artifact.read_bytes(), self.proof.read_bytes()
         with patch.object(Survey, "start", side_effect=AssertionError("repeat trial")):
-            return check(self.directory, self.receipt, **dict(args, **changes))
+            report = check(self.directory, self.receipt, **dict(args, **changes))
+        self.assertEqual(self.artifact.read_bytes(), artifact)
+        self.assertEqual(self.proof.read_bytes(), proof)
+        self.assertEqual(self.receipt, json.loads(proof))
+        return report
 
     def test_verify_revise_withdraw_restore_and_replay(self):
         self.save()
@@ -95,7 +100,6 @@ class ApplicabilityTests(unittest.TestCase):
                               missing=[], outcome="supported"))
         self.assertEqual(self.artifact.read_bytes(), artifact)
         self.assertEqual(self.proof.read_bytes(), proof)
-        self.assertEqual(self.receipt, json.loads(proof))
 
     def test_revised_question_procedure_and_prediction(self):
         self.save()
@@ -147,6 +151,29 @@ class ApplicabilityTests(unittest.TestCase):
         self.assertEqual(self.compare(decision=replace(self.decision, threshold_mm=2900)),
                          dict(history="measured", applicability="changed",
                               changed=["threshold_mm"], missing=[]))
+
+    def test_broken_pins_are_distinct_from_revoked_read_access(self):
+        self.save()
+        pins = json.loads(SOUTH)["evidence_refs"]
+        dropped = reviewed(self.decision, sources=SOURCES[:-1], evidence_refs=pins[:-1])
+        self.assertEqual(self.compare(decision=dropped),
+                         dict(history="measured", applicability="incomplete", changed=[],
+                              missing=[f"evidence_refs[{SOURCES[-1].ref}]"]))
+        pins[0] = SOURCES[1].ref + "@sha256:" + "c" * 64
+        stale = reviewed(self.decision, evidence_refs=pins)
+        self.assertEqual(self.compare(decision=stale),
+                         dict(history="measured", applicability="incomplete", changed=[],
+                              missing=[f"evidence_refs[{SOURCES[1].ref}].revision"]))
+        denied = replace(stale.access, readable=SOURCES[1:])
+        self.assertEqual(self.compare(decision=replace(stale, access=denied)),
+                         {"status": "withheld"})
+
+    def test_incomplete_plan_still_reports_threshold_change(self):
+        self.save()
+        revised = reviewed(self.decision, question=procedure(controls=[]))
+        self.assertEqual(self.compare(decision=replace(revised, threshold_mm=3100)),
+                         dict(history="measured", applicability="incomplete",
+                              changed=["threshold_mm"], missing=["controls"]))
 
     def test_open_and_incomplete_never_refute(self):
         for readings in (dict(tank="fail"), dict(west="fail")):

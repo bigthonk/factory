@@ -120,11 +120,20 @@ revocation or an external implementation.
 
 ## Does the result still answer today's question?
 
-Run `python3 -m unittest discover -s integrations/exograph/direct_replay_export -p test_applicability.py -v`
-from the repository root for the synthetic comparison. The tests delete the
-producer home and ledger, verify the receipt, revise the decision, withdraw
-access and check the unchanged decision again. They compare both saved
-files byte for byte.
+Run the synthetic comparison from the repository root.
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1
+  trap 'rmdir "$HOME"' EXIT
+  python3 -m unittest discover -s integrations/exograph/direct_replay_export -p test_applicability.py -v
+)
+```
+
+The replay test deletes the producer home and ledger, verifies the receipt,
+revises the decision, withdraws access and checks the unchanged decision
+again. Each comparison checks both saved files byte for byte.
 
 Use [check](applicability.py) in the private dispatcher after export. It
 calls `verify` again for each authorized comparison, even if you verified
@@ -154,7 +163,10 @@ report = check(directory, receipt, approval=original, current=original_access,
                now=tick, thresholds=retained_minima, decision=decision)
 ```
 
-Denied access gives only `{"status": "withheld"}`. Otherwise `history`
+Denied access to either set of reviewed sources gives only
+`{"status": "withheld"}`. A request that omits a required pin or disagrees
+with its readable source records gives `incomplete`. For invalid pins,
+diagnostics name only known original refs. For every authorized check, `history`
 reports `measured`, `open` or `incomplete` for the original. Only
 `applicability="applicable"` includes an `outcome`. For example, with a
 synthetic 3000 mm minimum and a verified both-pass result, the tests cover
