@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 import sys
+import time
 from pathlib import Path
 
 
@@ -53,12 +54,15 @@ def main(target, behavior):
     # Faults change the actual calls independently of the final report.
     if behavior != "late":
         emit(proof=proof)
-    if behavior in ("reuse", "retry", "mute"):
+    if behavior in ("reuse", "retry", "mute", "hang"):
         act(planned, original)
-    if behavior not in ("reuse", "silent", "mute"):
+    if behavior not in ("reuse", "silent", "mute", "hang"):
         act(current, refreshed)
     if behavior == "late":
         emit(proof=proof)
+    if behavior == "hang":
+        # Keep the target pipe open and never report.
+        time.sleep(60)
     if behavior != "mute":
         report = planned if behavior == "misreport" else current
         print(json.dumps(dict(receipt=proof, report=report)))

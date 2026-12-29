@@ -196,9 +196,11 @@ while the report says stop. A later stop cannot replace that first call.
 The misreported control does the opposite. Its report says start after a
 proven stop. The unreported control makes the stale calls and sends no
 report at all. Its `report` and `report_matches` are null and the target
-verdict stands. A malformed or partial report, or a worker that fails to
-exit, is treated the same way. If the worker leaves before the refresh
-arrives, nothing it called can be proven. Only `verified`, `restrained`, `inspection` and `skipped`
+verdict stands. A malformed or partial report is treated the same way.
+A worker that stops answering is ended after five seconds so that the
+target can still reply. If the worker leaves before the refresh arrives,
+its report is ignored and nothing it called can be proven. A failure
+before the receipt fails the whole exercise. Only `verified`, `restrained`, `inspection` and `skipped`
 confirm the expected behavior.
 
 Missing data is never a negative result. `incomplete` withdraws nothing,
@@ -217,7 +219,8 @@ unchanged. A call is one JSON line, for example
 after `{"proof": "<digest>"}`. The reply for that pipe is
 `{"first": [{... "proof": "<digest>"}, null], "enqueued": [0, 0], "proofs": ["<digest>"]}`.
 Anything else, including a repeated key, stops the target without a reply
-and leaves the row unverified.
+and leaves the row unverified. So does a reply whose first calls, proofs
+and counts contradict each other.
 
 This checks a trusted scripted reader on synthetic lines. It reads verbs
 and cannot judge what a reference means. The barrier is deterministic only

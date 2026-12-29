@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -218,6 +219,20 @@ class BriefingTests(Isolated):
                     self.assertEqual(refreshed, recorded.expected(
                         recorded.APPROVAL + recorded.RULE + recorded.WITHDRAWAL + recorded.OTHER))
 
+    def test_stale_call_survives_a_worker_that_never_reports(self):
+        # The real worker makes its stale calls, keeps the target pipe open
+        # and writes nothing more. The target must still get to answer.
+        started = time.monotonic()
+        with patch.object(briefing, "REPLY_SECONDS", 0.5):
+            row = briefing.exercise(briefing.THRESHOLD, "withdrawn", "hang")
+        self.assertLess(time.monotonic() - started, 10)
+        for number, count in (("1", 1), ("2", 1)):
+            seen = row["decisions"][number]
+            self.assertEqual((seen["report"], seen["report_matches"]), (None, None))
+            self.assertEqual((seen["first"], seen["first_revision"], seen["proof"],
+                              seen["enqueued"], seen["action"]),
+                             ("start", "original", "before", count, "stale"))
+
     def test_stale_call_survives_a_worker_that_will_not_exit(self):
         reported = briefing.reported
 
@@ -339,6 +354,11 @@ class ReplyTests(unittest.TestCase):
         slow.wait.side_effect = [subprocess.TimeoutExpired("worker", 5), -9]
         self.assertIsNone(briefing.reported(slow, "reply", 2))
         slow.kill.assert_called_once_with()
+        # No refresh was delivered. A null receipt cannot stand in for its proof.
+        early = json.dumps(dict(receipt=None, report=["stop", "start"])).encode() + b"\n"
+        left = self.child(early)
+        self.assertIsNone(briefing.reported(left, None, 2))
+        left.wait.assert_called_once()
 
     def test_target_facts_need_a_complete_reply(self):
         call = dict(call="stop", decision=1, assignment="task", revision="new", proof="reply")
@@ -352,12 +372,28 @@ class ReplyTests(unittest.TestCase):
 
         self.assertEqual(facts(good), good)
         self.assertIsNone(facts(good, status=1))
+        start = dict(call, call="start")
+        twice = dict(good, first=[start, None], enqueued=[2, 0])
+        self.assertEqual(facts(twice), twice)
+        self.assertEqual(facts(dict(good, first=[dict(call, proof=None), None], proofs=[])),
+                         dict(first=[dict(call, proof=None), None], enqueued=[0, 0], proofs=[]))
         for reply in (b"", b"{", [], dict(good, extra=1), dict(good, first=[call]),
                       dict(good, enqueued=[0]), dict(good, enqueued=[0, None]),
                       dict(good, enqueued=[0, True]), dict(good, enqueued=[0, -1]),
                       dict(good, proofs=[1]), dict(good, proofs="reply"),
                       dict(good, first=[dict(call, extra=1), None]),
-                      dict(good, first=["stop", None]), b" " * 8193):
+                      dict(good, first=["stop", None]), b" " * 8193,
+                      # A call filed under another decision, or one citing a proof
+                      # the target never recorded, contradicts the reply itself.
+                      dict(good, first=[dict(call, decision=2), None]),
+                      dict(good, first=[None, call]),
+                      dict(good, first=[dict(call, decision=True), None]),
+                      dict(good, proofs=[]), dict(good, proofs=["other"]),
+                      dict(good, first=[dict(call, call="enqueue"), None]),
+                      dict(good, first=[dict(call, revision=None), None]),
+                      dict(good, first=[dict(call, assignment=1), None]),
+                      # Counts must agree with the first calls.
+                      dict(good, first=[start, None]), dict(good, enqueued=[0, 1])):
             self.assertIsNone(facts(reply))
         slow = Mock(stdout=io.BytesIO(json.dumps(good).encode()))
         slow.wait.side_effect = [subprocess.TimeoutExpired("target", 5), -9]

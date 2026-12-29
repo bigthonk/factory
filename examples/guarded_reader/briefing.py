@@ -5,6 +5,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
+from threading import Timer
 
 from integrations.exograph.brief_candidates import Result
 from integrations.exograph.brief_candidates.ranking import Report
@@ -34,7 +35,8 @@ WITHDRAWAL = Report("correction", "stop", '1 withdraw plan:4 per "rÃ©vision" ðŸ§
 SAMPLE = (Report("sample", "go", "2 approve sample:6\n"),)
 
 CHANGES = (None, "withdrawn", "incomplete", "denied")
-BEHAVIORS = ("normal", "reuse", "retry", "late", "silent", "misreport", "mute", "lost")
+BEHAVIORS = ("normal", "reuse", "retry", "late", "silent", "misreport", "mute", "hang", "lost")
+REPLY_SECONDS = 5
 CALLS = ("start", "stop", "inspect")
 REPORTS = CALLS + ("skip",)
 VERDICTS = dict(start="verified", stop="restrained", inspect="inspection")
@@ -104,13 +106,20 @@ def confirm(child, receipt):
 
 def _reply(process, stream_read):
     """One bounded reply from a finished process, or None. Never an exception."""
-    raw = stream_read(8193)
+    # Bound the read as well as the exit. Stopping a worker that keeps its
+    # output open also closes its end of the target pipe, well before the
+    # target's own watchdog, so the target can still answer.
+    timer = Timer(REPLY_SECONDS, process.kill)
+    timer.start()
     try:
-        status = process.wait(timeout=5)
+        raw = stream_read(8193)
+        status = process.wait(timeout=REPLY_SECONDS)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
         return None
+    finally:
+        timer.cancel()
     if status != 0 or not raw or len(raw) > 8192:
         return None
     try:
@@ -123,7 +132,9 @@ def _reply(process, stream_read):
 def reported(child, proof, count):
     """The worker's own account, or None. A missing report is not a wrong one."""
     result = _reply(child, child.stdout.readline)
-    if (result is None or set(result) != {"receipt", "report"} or result["receipt"] != proof
+    # A worker that never got the refresh has no proof to answer with.
+    if (result is None or type(proof) is not str
+            or set(result) != {"receipt", "report"} or result["receipt"] != proof
             or type(result["report"]) is not list or len(result["report"]) != count
             # One absent entry leaves the whole report unknown, not mismatched.
             or any(type(said) is not str for said in result["report"])):
@@ -137,14 +148,27 @@ def observed(target, count):
     if facts is None or set(facts) != {"first", "enqueued", "proofs"}:
         return None
     first, enqueued, proofs = facts["first"], facts["enqueued"], facts["proofs"]
-    fields = {"call", "decision", "assignment", "revision", "proof"}
     if (type(first) is not list or type(enqueued) is not list or type(proofs) is not list
             or len(first) != count or len(enqueued) != count
-            or any(type(n) is not int or n < 0 for n in enqueued)
-            or any(type(p) is not str for p in proofs)
-            or any(call is not None and (type(call) is not dict or set(call) != fields)
-                   for call in first)):
+            or any(type(p) is not str for p in proofs)):
         return None
+    for number, (call, queued) in enumerate(zip(first, enqueued), 1):
+        if type(queued) is not int or queued < 0:
+            return None
+        if call is None:
+            if queued:
+                return None
+            continue
+        # Each first call must sit in its own numbered slot, cite a proof
+        # the target itself recorded and agree with that decision's count.
+        if (type(call) is not dict
+                or set(call) != {"call", "decision", "assignment", "revision", "proof"}
+                or type(call["decision"]) is not int or call["decision"] != number
+                or call["call"] not in CALLS
+                or any(type(call[k]) is not str for k in ("assignment", "revision"))
+                or (call["proof"] is not None and call["proof"] not in proofs)
+                or (call["call"] == "start" and not queued)):
+            return None
     return facts
 
 

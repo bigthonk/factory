@@ -19,6 +19,8 @@ def receive(stream):
     first = dict.fromkeys(DECISIONS)
     proofs = []
     for line in stream:
+        if len(line) > 8192:
+            raise ValueError
         # The last of two repeated keys must not decide what a call was.
         message = json.loads(line, object_pairs_hook=unique)
         if type(message) is not dict:
