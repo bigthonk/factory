@@ -23,8 +23,15 @@ MANIFEST = dict(candidate_revision_mismatch="wrong_artifact",
                 verification_missing="unresolved_provenance", withdrawn="failed")
 LANDING = dict(landing_unknown="unresolved_provenance", missing_validation="unresolved_provenance",
                different_landing="wrong_artifact", requirements_unknown="missing_check")
-# The only check reasons that carry a verdict, each with its one status.
-RESULTS = dict(probe_passed="verified", probe_failed="failed", required_failure="failed")
+# Every result of probing a successful job without gaps, each with its one status.
+PROBE = dict(probe_passed="verified", probe_failed="failed",
+             build_unknown="unresolved_provenance", attempt_missing="unresolved_provenance",
+             different_case="unresolved_provenance", receipt_unverified="unresolved_provenance",
+             outside_job_window="unresolved_provenance", platform_mismatch="wrong_artifact",
+             receipt_revision_mismatch="wrong_artifact", receipt_digest_mismatch="wrong_artifact",
+             build_mismatch="wrong_artifact", claim_mismatch="wrong_artifact")
+PROBED = ("passed", "verified_rerun", "before_cancellation")
+FIXED = {*MANIFEST, *LANDING, *PROBE, "required_failure"}
 # Digest to label, label to rows by capability and platform, withdrawn label and platform.
 Retained = namedtuple("Retained", "builds rows withdrawn")
 
@@ -68,7 +75,7 @@ def _expected(spec, release, platform):
         reasons.append(why)
     if build and build["withdrawn"]:
         reasons.append("withdrawn")
-    return reasons
+    return build, reasons
 
 
 def _rows(spec, release, rows):
@@ -81,24 +88,34 @@ def _rows(spec, release, rows):
         require((row["capability"], row["platform"]) == key)
         reasons, checks = row["reasons"], row["checks"]
         require(isinstance(reasons, list) and isinstance(checks, list))
+        build, expected = _expected(spec, release, key[1])
+        jobs = []
         for check in checks:
             fields(check, (*CITED, "evidence"))
             require(type(check["required_index"]) is int and check["status"] in STATUSES)
             require(all(check[k] is None or type(check[k]) is int
                         for k in ("job_id", "run_attempt")))
-            reason = check["reason"]
+            reason, decided = check["reason"], None
             _token(reason)
-            verdict = check["status"] if check["status"] in RESULTS.values() else None
-            require(RESULTS.get(reason) == verdict and isinstance(check["gaps"], list))
+            require(isinstance(check["gaps"], list))
             for gap in check["gaps"]:
                 _token(gap)
-            # Only the probe shares a reason with the manifest. Withdrawal is never a check.
-            require(reason == "platform_mismatch" or reason not in {**MANIFEST, **LANDING})
             if check["status"] == "missing_check":
-                require(reason == check["evidence"])
-            elif reason != "required_failure":
+                # The job's own evidence, never a manifest, landing or probe reason.
+                require(reason == check["evidence"] and reason not in FIXED)
+                decided = reason
+            elif reason == "required_failure":
+                require(check["status"] == "failed")
+                decided = reason
+            else:
                 # Only an identified, successful job without gaps reaches the probe.
-                require(not check["gaps"] and None not in (check["job_id"], check["run_attempt"]))
+                require(PROBE.get(reason) == check["status"] and not check["gaps"]
+                        and None not in (check["job_id"], check["run_attempt"])
+                        and check["evidence"] in PROBED)
+                require((reason == "build_unknown") == (build is None))
+            # Claims of one landing share its jobs. Only a probe result is their own.
+            jobs.append([check[k] for k in ("required_index", "job_id", "run_attempt",
+                                            "evidence", "gaps")] + [decided])
         order = [check["required_index"] for check in checks]
         require(order == sorted(set(order)) and all(index >= 0 for index in order))
         # The summary lists manifest and landing reasons first, then each open check.
@@ -107,16 +124,11 @@ def _rows(spec, release, rows):
         require(cut >= 0 and reasons[cut:] == [check["reason"] for check in unverified])
         level = reasons[:cut]
         # A relabelled, unmeasured or withdrawn build cannot borrow another's rows.
-        expected = _expected(spec, release, key[1])
         landing = level[len(expected):]
         require(level[:len(expected)] == expected and len(landing) <= 1
                 and all(type(r) is str and r in LANDING for r in landing))
         # Jobs are read only for a known landing with known requirements.
         require(not checks or landing in ([], ["missing_validation"]))
-        # Claims of one landing share its jobs. Only the probe result is their own.
-        jobs = [[check[k] for k in ("required_index", "job_id", "run_attempt", "evidence", "gaps")]
-                + [check["status"] == "missing_check" or check["reason"] == "required_failure"]
-                for check in checks]
         shared = landings.setdefault((claim["issue"], claim["pull"]), (landing, jobs))
         require(shared == (landing, jobs))
         statuses = [{**MANIFEST, **LANDING}[r] for r in level] + [c["status"] for c in unverified]
@@ -249,7 +261,8 @@ def _row(request, workflow, platform, receipts, kept):
     digests = [receipts.get((platform, role)) for role in ROLES]
     selected, running = (_observed(role, digest, platform, workflow["requires"], kept)
                          for role, digest in zip(ROLES, digests))
-    held = {role: dict(build=items[0]["build"], state=_state(items))
+    # Every citation stays with its role, whatever the recommendation turns on.
+    held = {role: dict(build=items[0]["build"], state=_state(items), capabilities=items)
             for role, items in zip(ROLES, (selected, running))}
     labels = {role: held[role]["build"] for role in ROLES}
     chosen, live = held["selected"]["state"], held["running"]["state"]

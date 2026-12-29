@@ -466,14 +466,17 @@ would leave negative or unknown. That workflow also has its own row.
 `deciding` cites the evidence behind the status. Each citation gives the
 role, manifest label, capability, state, candidate status and reasons, and
 the required index, job, attempt, result and inventory gaps of every
-check. `selected` and
-`running` give each role's label and combined state. A
+check. `selected` and `running` give each role's label, combined state
+and a citation for every required capability under `capabilities`,
+whatever the status turned on. A known failure of the running image
+therefore stays visible when the selection is unknown. A
 `needs_different_build` row whose `running` state is verified is still
-served by the attached image until it reconnects. `missing_checks`
-lists the outstanding reasons and open checks of every unverified
-capability for either role, whether or not they decided the status. It
-omits `probe_failed` and `withdrawn`, so a negative capability appears
-there only for what is still missing beside the negative result.
+served by the attached image until it reconnects.
+
+`missing_checks` lists the outstanding reasons and open checks of every
+unverified capability for either role, whether or not they decided the
+status. It omits `probe_failed` and `withdrawn`, so a negative capability
+appears there only for what is still missing beside the negative result.
 
 `alternatives` is filled only for `needs_different_build`. It lists, in
 input order, each retained manifest whose rows are verified for every
@@ -488,17 +491,25 @@ Use authorized public synthetic evidence only and recheck access before
 use. Keep one project, repository and client context per call. Mismatched
 scope, duplicate receipts or labels, a digest under two labels and a
 receipt for an unrequested platform stop the report with `ValueError`. So
-do rows that break these rules of the candidate summary. The manifest
-reasons (revision, measurement, asset and withdrawal) must match the
-paired manifest in both directions and never come from a check. The
-summary must list each open check and follow from the reasons. Only
-`probe_passed` verifies a check, and a probe result needs an identified
-job without gaps. Claims of one issue and pull must share one landing
-reason and one job list. Output holds the caller's labels, job numbers,
-this report's tokens and candidate reasons and gaps of short lowercase
-words. Digests, revisions, tags and the repository are never copied from
-the inputs. The report cannot tell whether a label or a workflow,
-capability or platform name discloses one, so approve those before use.
+do rows that break these rules of the candidate summary.
+
+- The manifest reasons (revision, measurement, asset and withdrawal) match
+  the paired manifest in both directions, in the candidate's order. At
+  most one landing reason follows, then the reason of each open check.
+- The status follows from those reasons by the candidate's priority.
+- Only `probe_passed` verifies a check. A probe result needs an identified
+  job without gaps and one of the probe's own reasons with its status. It
+  is `build_unknown` exactly when the manifest has no build for that
+  platform.
+- A job's own evidence cannot reuse a manifest, landing or probe reason.
+- Claims of one issue and pull share one landing reason and one job list,
+  including each job's own verdict.
+
+Output holds the caller's labels, job numbers, this report's tokens and
+candidate reasons and gaps of short lowercase words. Digests, revisions,
+tags and the repository are never copied from the inputs. The report
+cannot tell whether a label or a workflow, capability or platform name
+discloses one, so approve those before use.
 
 The report reads retained results in memory. It never launches, installs,
 reconnects or restarts anything and it prescribes no procedure for doing

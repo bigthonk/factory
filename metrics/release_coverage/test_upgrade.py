@@ -20,6 +20,10 @@ def gap(item):
     return item["role"], item["build"], item["capability"], item["reasons"]
 
 
+def role(row, name):
+    return row[name]["build"], row[name]["state"]
+
+
 class UpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -75,8 +79,8 @@ class UpgradeTests(unittest.TestCase):
                           ("running", "release", "lookup", "verified")])
         self.assertEqual((restore["status"], restore["reason"]),
                          ("needs_reconnect", "running_image_negative"))
-        self.assertEqual(restore["selected"], dict(build="rebuild", state="verified"))
-        self.assertEqual(restore["running"], dict(build="release", state="negative"))
+        self.assertEqual(role(restore, "selected"), ("rebuild", "verified"))
+        self.assertEqual(role(restore, "running"), ("release", "negative"))
         self.assertEqual([cite(i) for i in restore["deciding"]],
                          [("selected", "rebuild", "lookup", "verified", []),
                           ("selected", "rebuild", "batch-recovery", "verified", []),
@@ -115,7 +119,7 @@ class UpgradeTests(unittest.TestCase):
         for row in self.rows(request(X86), held):
             self.assertEqual((row["status"], row["reason"]),
                              ("insufficient_evidence", "running_image_unverified"))
-            self.assertEqual(row["selected"], dict(build="rebuild", state="verified"))
+            self.assertEqual(role(row, "selected"), ("rebuild", "verified"))
             self.assertEqual([cite(i) for i in row["deciding"]],
                              [("running", None, None, "unknown", ["candidate_missing"])])
             self.assertEqual([gap(i) for i in row["missing_checks"]],
@@ -148,6 +152,19 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual([gap(i) for i in row["missing_checks"]],
                              [(role, None, None, ["candidate_missing"])
                               for role in ("selected", "running")])
+        # What is known about the running image survives a missing selection.
+        _, restore = self.one(None, "release")
+        self.assertEqual((restore["reason"], role(restore, "running")),
+                         ("selected_receipt_missing", ("release", "negative")))
+        self.assertEqual([gap(i) for i in restore["missing_checks"]],
+                         [("selected", None, None, ["receipt_missing"])])
+        known = restore["running"]["capabilities"]
+        self.assertEqual([cite(i) for i in known],
+                         [("running", "release", "lookup", "verified", []),
+                          ("running", "release", "batch-recovery", "negative", ["probe_failed"])])
+        self.assertEqual([(c["job_id"], c["run_attempt"], c["reason"]) for c in known[1]["checks"]],
+                         [(15, 2, "probe_failed")])
+        self.assertEqual(restore["selected"]["capabilities"], restore["deciding"])
         for selected, running, reason in (
                 (None, "rebuild", "selected_receipt_missing"),
                 (None, None, "selected_receipt_missing"),
@@ -346,8 +363,8 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(restore["alternatives"], [])
         # The image still running an approved build keeps serving the unrelated workflow.
         read, restore = self.one("rebuild", "release", [self.release, withdrawn])
-        self.assertEqual(read["running"], dict(build="release", state="verified"))
-        self.assertEqual(restore["running"], dict(build="release", state="negative"))
+        self.assertEqual(role(read, "running"), ("release", "verified"))
+        self.assertEqual(role(restore, "running"), ("release", "negative"))
         # Withdrawal belongs to the executable, even for a capability it never claimed.
         partial = build(self.inputs, "rebuild", {(X86, "lookup"): "passed"}, withdrawn=True)
         _, restore = self.one("rebuild", "rebuild", [partial])
@@ -403,6 +420,18 @@ class UpgradeTests(unittest.TestCase):
         swapped["rows"][0]["checks"][1]["job_id"] = 17
         with self.assertRaises(ValueError):
             self.one("release", "release", [swapped])
+        # One job cannot be cancelled for one claim and failed for the next.
+        fresh = deepcopy(type(self).inputs)
+        fresh[4][0]["jobs"] = [j for j in fresh[4][0]["jobs"] if j["job_id"] != 15]
+        cancelled = build(fresh, "rebuild", BUILDS["rebuild"])
+        self.assertEqual([r["reasons"] for r in cancelled["rows"]], [["cancelled_job"]] * 2)
+        self.assertEqual(self.one("rebuild", "rebuild", [cancelled])[0]["reason"],
+                         "selected_build_unverified")
+        first = cancelled["rows"][0]
+        first.update(status="failed", reasons=["required_failure"], checks=[
+            dict(first["checks"][0], status="failed", reason="required_failure")])
+        with self.assertRaises(ValueError):
+            self.one("rebuild", "rebuild", [cancelled])
 
     def test_scope_access_ambiguity_and_output(self):
         asked, held = request(X86), receipts(X86, "release", "release")
@@ -485,6 +514,24 @@ class UpgradeTests(unittest.TestCase):
             (bad, dict(checks=[dict(failed, job_id=None)])),
             (bad, dict(checks=[dict(failed, job_id="15")])),
             (bad, dict(checks=[dict(failed, required_index=-1)])),
+            (bad, dict(checks=[dict(failed, evidence="cancelled_job")])),
+            (good, dict(checks=[dict(passed, evidence="unknown")])),
+            # A probe is unresolved exactly for its own reasons, and only with a build.
+            (bad, dict(status="unresolved_provenance", reasons=["build_unknown"], checks=[
+                dict(failed, status="unresolved_provenance", reason="build_unknown")])),
+            (bad, dict(status="unresolved_provenance", reasons=["claim_mismatch"], checks=[
+                dict(failed, status="unresolved_provenance", reason="claim_mismatch")])),
+            (bad, dict(status="wrong_artifact", reasons=["attempt_missing"], checks=[
+                dict(failed, status="wrong_artifact", reason="attempt_missing")])),
+            (bad, dict(status="wrong_artifact", reasons=["mismatch"], checks=[
+                dict(failed, status="wrong_artifact", reason="mismatch")])),
+            (bad, dict(checks=[dict(failed, reason="required_failure", status="missing_check")],
+                       reasons=["required_failure"], status="missing_check")),
+            (bad, dict(checks=[dict(failed, reason="required_failure", status="wrong_artifact")],
+                       reasons=["required_failure"], status="wrong_artifact")),
+            (good, dict(checks=[dict(passed, reason="required_failure")])),
+            # A job's own evidence cannot borrow a probe result.
+            (bad, renamed("probe_failed")), (bad, renamed("attempt_missing")),
             # Withdrawal and landing reasons never come from a check.
             (bad, renamed("withdrawn")), (bad, renamed("landing_unknown")),
             (bad, dict(renamed("cancelled_job"), checks=[dict(waiting, reason="cancelled_job")])),
@@ -528,7 +575,7 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(first, self.rows(asked, held))
         self.assertEqual([r["status"] for r in first],
                          ["verified_usable", "needs_different_build"])
-        self.assertEqual(first[1]["running"], dict(build="rebuild", state="verified"))
+        self.assertEqual(role(first[1], "running"), ("rebuild", "verified"))
         self.assertEqual([a["build"] for a in first[1]["alternatives"]], ["rebuild"])
 
 
