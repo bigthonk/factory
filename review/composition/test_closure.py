@@ -294,7 +294,10 @@ class ClosureReadinessTests(unittest.TestCase):
         dup_prov["findings"]["width"] = deepcopy(dup_prov["findings"]["empty"])
         empty_reports = deepcopy(cleared_with_findings)
         empty_reports["findings"]["width"]["reports"] = []
-        for bad_prov in (dup_prov, empty_reports):
+        swapped_alias = deepcopy(cleared_with_findings)
+        swapped_alias["findings"]["empty"]["source"]["reported_as"] = "empty"
+        swapped_alias["findings"]["width"]["source"]["reported_as"] = "zero"
+        for bad_prov in (dup_prov, empty_reports, swapped_alias):
             bad_bundle = self.bundle([{"branch": "bad-prov", "reconciliation": bad_prov}],
                                      [self.head_row("bad-prov", "h3")])
             with self.assertRaises(ValueError):
@@ -476,6 +479,46 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(by_branch_fail["grid-complete"]["required_checks"]["failed"], ["lint"])
         self.assertEqual(by_branch_fail["grid-complete"]["tested_revision"]["checks_revision"], "h2")
 
+        # Incomplete inventory (missing unrelated head) must not mask a pinned composition failure.
+        inconsistent = deepcopy(fixture)
+        inconsistent["landing"]["heads"] = [
+            h for h in inconsistent["landing"]["heads"] if h["branch"] != "grid-rejected"
+        ]
+        inconsistent["landing"]["reports"][0].update(status="failed", exit=1)
+        inc_report = summarize(inconsistent)
+        self.assertEqual(inc_report["landing_status"], "inconsistent_inventory")
+        by_inc = {r["branch"]: r for r in inc_report["cases"]}
+        self.assertEqual(by_inc["grid-complete"]["readiness"], "blocked")
+        self.assertEqual(by_inc["grid-complete"]["unmet_condition"]["condition"], "composition_failed")
+        self.assertEqual(by_inc["grid-complete"]["unmet_condition"]["evidence"], {"report": 0, "trial": 0})
+
+        # Missing check base alongside a stale check revision must preserve observations and report staleness.
+        stale_missing_base = deepcopy(fixture)
+        checks_obj = stale_missing_base["landing"]["heads"][1]["checks"]
+        del checks_obj["base"]
+        checks_obj["revision"] = "h2-old"
+        checks_obj["results"]["lint"] = "failed"
+        row_smb = {r["branch"]: r for r in summarize(stale_missing_base)["cases"]}["grid-complete"]
+        self.assertEqual(row_smb["readiness"], "blocked")
+        self.assertEqual(row_smb["unmet_condition"]["condition"], "stale_checks")
+        self.assertEqual(row_smb["unmet_condition"]["evidence"]["checks_revision"], "h2-old")
+        self.assertEqual(row_smb["unmet_condition"]["evidence"]["missing_pins"], ["base"])
+        self.assertEqual(row_smb["required_checks"]["status"], "stale")
+        self.assertEqual(row_smb["required_checks"]["failed"], ["lint"])
+        self.assertEqual(row_smb["required_checks"]["passed"], ["integration"])
+        self.assertFalse(row_smb["tested_revision"]["checks_match_head"])
+        self.assertIsNone(row_smb["tested_revision"]["checks_match_base"])
+
+        # Missing check base with current revision still preserves observed results and identifies missing base.
+        only_missing_base = deepcopy(fixture)
+        del only_missing_base["landing"]["heads"][1]["checks"]["base"]
+        only_missing_base["landing"]["heads"][1]["checks"]["results"]["lint"] = "failed"
+        row_omb = {r["branch"]: r for r in summarize(only_missing_base)["cases"]}["grid-complete"]
+        self.assertEqual(row_omb["readiness"], "unavailable_evidence")
+        self.assertEqual(row_omb["unmet_condition"]["condition"], "missing_checks")
+        self.assertEqual(row_omb["unmet_condition"]["evidence"]["missing_pins"], ["base"])
+        self.assertEqual(row_omb["required_checks"]["failed"], ["lint"])
+
         scope_bad = self.bundle(
             [{"branch": "b", "reconciliation": self.make_reconciliation("grid-scope", "h1")}],
             [self.head_row("b", "h1")],
@@ -580,16 +623,42 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(rows["b5"]["unmet_condition"]["evidence"]["missing_fields"],
                          {"empty": "evidence.observed"})
 
-        # Simultaneous source and missing evidence on the same finding is contradictory.
+        # Simultaneous source and missing evidence, missing accounting, or mismatched partial reason fail.
         contradictory = deepcopy(partial_rec)
         contradictory["findings"]["empty"]["source"] = dict(
             event="decision", reported_as="zero", decision="dismiss",
         )
-        bad_partial = self.bundle([{"branch": "b5", "reconciliation": contradictory}],
-                                  [self.head_row("b5", "h5")])
-        with self.assertRaises(ValueError):
-            summarize(bad_partial)
-        self.invoke(bad_partial, code=2)
+        mismatched_reason = deepcopy(partial_rec)
+        mismatched_reason["reason"] = "width.passed"
+        del mismatched_reason["findings"]["width"]["source"]
+        unaccounted = deepcopy(partial_rec)
+        del unaccounted["findings"]["width"]["source"]
+        for bad_rec in (contradictory, mismatched_reason, unaccounted):
+            bad_partial = self.bundle([{"branch": "b5", "reconciliation": bad_rec}],
+                                      [self.head_row("b5", "h5")])
+            with self.assertRaises(ValueError):
+                summarize(bad_partial)
+            self.invoke(bad_partial, code=2)
+
+        # Unacknowledged advisory nit with empty findings preserves prior dissent.
+        unack_hist = deepcopy(self.base_history)
+        unack_hist[1].update(verdict="clean", findings=[])
+        del unack_hist[2]["claimed"]
+        del unack_hist[-1]["findings"][0]["same_as"]
+        del unack_hist[-1]["findings"][0]["acknowledged"]
+        unack_rec = self.make_reconciliation("grid-unack", "h9", history=unack_hist, follow_up=[])
+        unack_rec["findings"] = {}
+        unack_rec["outstanding_ids"] = []
+        unack_rec["reason"] = "spacing: unacknowledged_nit"
+        row_unack = summarize(self.bundle(
+            [{"branch": "b9", "reconciliation": unack_rec}],
+            [self.head_row("b9", "h9")],
+        ))["cases"][0]
+        self.assertEqual(row_unack["readiness"], "blocked")
+        self.assertEqual(row_unack["unmet_condition"]["category"], "unresolved_objection")
+        self.assertEqual(row_unack["unmet_condition"]["condition"], "unacknowledged_nit")
+        self.assertTrue(row_unack["prior_dissent"]["has_prior_dissent"])
+        self.assertEqual(row_unack["prior_dissent"]["unacknowledged"], ["spacing"])
 
         self.assertEqual(rows["b6"]["readiness"], "blocked")
         self.assertEqual(rows["b6"]["unmet_condition"]["condition"], "composition_failed")
@@ -712,6 +781,18 @@ class ClosureReadinessTests(unittest.TestCase):
             stderr = self.invoke(bad, code=2)
             for sensitive in ("grid-complete", "grid-missing-check", "decision", "h1"):
                 self.assertNotIn(sensitive, stderr)
+
+        # Non-JSON containers (such as tuples) cannot bypass recursive access or type checks in API.
+        denied_tuple = deepcopy(both)
+        denied_tuple["landing"]["heads"][1]["checks"]["results"]["lint"] = (
+            {"authorized": False, "detail": "synthetic-denied"},
+        )
+        with self.assertRaises(AccessDenied):
+            summarize(denied_tuple)
+        plain_tuple = deepcopy(both)
+        plain_tuple["landing"]["heads"][1]["checks"]["results"]["lint"] = ("skipped",)
+        with self.assertRaises(ValueError):
+            summarize(plain_tuple)
 
         # Duplicate JSON key and non-finite numeric values (e.g. 1e400 -> Infinity) must fail closed.
         valid_minimal = {"access_boundary": both["access_boundary"], "cases": []}

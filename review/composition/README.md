@@ -254,17 +254,19 @@ Four readiness states stay strictly separate:
   failed checks are never masked by a missing sibling check.
 
 Prior dissent stays visible in `prior_dissent` (dismissed, fixed, upheld,
-pending, disputed and rejected objections with whatever report and source IDs
-the reconciliation export supplies),
+pending, disputed, unacknowledged and rejected objections with whatever report
+and source IDs the reconciliation export supplies),
 even on `ready_for_independent_consideration` cases. When a case's
 `reconciliation` is `null`, `disposition`, `outstanding_ids` and
 `prior_dissent` are all `null` rather than `[]` or `false`, keeping missing
 evidence distinct from verified empty findings. Exit 0 means the
-read-only summary was produced; exit 2 means invalid, inconsistent, duplicate
-or inaccessible input with no partial stdout and no leaked identifiers on
-stderr. Nested `authorized` values other than `true`, `authenticated` values
-other than `true` or mixed `access_boundary` declarations reject the entire
-input. Keep inputs and reports inside the original access boundary.
+read-only summary was produced; exit 2 means invalid, inconsistent, duplicate,
+non-finite or inaccessible input with no partial stdout and no leaked
+identifiers on stderr. The Python API accepts only JSON-compatible containers
+and finite numbers, and nested `authorized` values other than `true`,
+`authenticated` values other than `true` or mixed `access_boundary`
+declarations reject the entire input. Keep inputs and reports inside the
+original access boundary.
 
 **Limitations:** This read-only join trusts the supplied `#461` outputs,
 landing snapshot, check results and access labels. It validates internal

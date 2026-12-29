@@ -75,15 +75,38 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def reject_nonfinite(value):
+def reason_finding(reason, suffix):
+    if reason and reason.endswith(suffix):
+        name = reason[:-len(suffix)]
+        if planner.label(name):
+            return name
+    return None
+
+
+def validate_json_data(value):
+    """Enforce JSON-only container/scalar types, finite numbers and recursive access."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return
     if isinstance(value, float):
         require(math.isfinite(value), "non-finite numeric value")
-    elif isinstance(value, dict):
-        for child in value.values():
-            reject_nonfinite(child)
-    elif isinstance(value, list):
+        return
+    if isinstance(value, dict):
+        if value.get("authorized", True) is not True:
+            raise state.AccessDenied("access unavailable")
+        for key, child in value.items():
+            require(isinstance(key, str), "expected string keys")
+            validate_json_data(child)
+        return
+    if isinstance(value, list):
         for child in value:
-            reject_nonfinite(child)
+            validate_json_data(child)
+        return
+    if isinstance(value, (tuple, set, frozenset)):
+        for child in value:
+            if isinstance(child, (dict, list, tuple, set, frozenset)):
+                validate_json_data(child)
+        raise ValueError("expected JSON-compatible containers only")
+    raise ValueError("expected JSON-compatible values only")
 
 
 def validate_finding(key, row, status, disposition):
@@ -170,7 +193,7 @@ def validate_reconciliation(record):
     report_refs = set()
     source_events = set()
     source_refs = set()
-    finding_keys = set(findings)
+    alias_owner = {key: key for key in findings}
     for key, row in findings.items():
         validate_finding(key, row, status, disposition)
         for rep in row["reports"]:
@@ -179,13 +202,15 @@ def validate_reconciliation(record):
             require(ref not in report_refs, "duplicate finding report reference across findings")
             report_refs.add(ref)
             report_events.add(rep["event"])
+            owner = alias_owner.setdefault(rep["reported_as"], key)
+            require(owner == key, "contradictory finding alias across findings")
         if "source" in row:
             src_event = row["source"]["event"]
             src_as = row["source"]["reported_as"]
             require(src_event != case_id and src_event != review_id,
                     "finding source cannot overlap case or review event")
-            require(src_as not in (finding_keys - {key}),
-                    "finding source cannot reference another canonical finding")
+            owner = alias_owner.setdefault(src_as, key)
+            require(owner == key, "contradictory finding alias across findings")
             src_ref = (src_event, src_as)
             require(src_ref not in source_refs, "duplicate finding source reference across findings")
             source_refs.add(src_ref)
@@ -224,8 +249,15 @@ def validate_reconciliation(record):
         require(set(outstanding) == set(findings),
                 "held reconciliation outstanding IDs must match pending findings")
         if status == "partial":
-            require(any("missing" in row for row in findings.values()),
-                    "partial reconciliation requires a missing finding field")
+            require(all(("source" in row) != ("missing" in row) for row in findings.values()),
+                    "partial reconciliation must record either source or missing for every finding")
+            missing_reasons = {
+                f'{key}.{row["missing"]}'
+                for key, row in findings.items()
+                if "missing" in row
+            }
+            require(bool(missing_reasons) and reason in missing_reasons,
+                    "partial reason must match an exported missing finding field")
 
 
 def classify_reconciliation(record):
@@ -249,9 +281,9 @@ def classify_reconciliation(record):
             return "waiting_on_policy", "authority", "authority", "missing_authority_confirmation"
         if reason in ("incomplete policy", "missing owner identity"):
             return "unavailable_evidence", "authority", "authority", "missing_policy_evidence"
-        if reason.endswith(": disputed_rating"):
+        if reason_finding(reason, ": disputed_rating") is not None:
             return "blocked", "findings", "unresolved_objection", "disputed_rating"
-        if reason.endswith(": unacknowledged_nit"):
+        if reason_finding(reason, ": unacknowledged_nit") is not None:
             return "blocked", "findings", "unresolved_objection", "unacknowledged_nit"
         if reason == "current_revision":
             return "blocked", "reconciliation", "stale_revision", "stale_reconciliation"
@@ -278,7 +310,10 @@ def build_prior_dissent(record):
         for key, row in sorted(record["findings"].items())
     }
     reason = record["reason"]
-    disputed = [reason.partition(": ")[0]] if reason and reason.endswith(": disputed_rating") else []
+    disputed_id = reason_finding(reason, ": disputed_rating")
+    disputed = [disputed_id] if disputed_id is not None else []
+    unack_id = reason_finding(reason, ": unacknowledged_nit")
+    unacknowledged = [unack_id] if unack_id is not None else []
     dismissed = [k for k, row in findings.items() if row["status"] == "dismiss"]
     fixed = [k for k, row in findings.items() if row["status"] == "fixed"]
     upheld = [k for k, row in findings.items() if row["status"] == "uphold"]
@@ -286,7 +321,7 @@ def build_prior_dissent(record):
     rejected = record["status"] == "rejected"
     has_dissent = bool(
         findings or rejected or record["status"] == "repair"
-        or disputed or reason in DISSENT_REASONS
+        or disputed or unacknowledged or reason in DISSENT_REASONS
     )
     return dict(
         has_prior_dissent=has_dissent,
@@ -295,6 +330,7 @@ def build_prior_dissent(record):
         upheld=upheld,
         pending=pending,
         disputed=disputed,
+        unacknowledged=unacknowledged,
         rejected=rejected,
         findings=findings,
     )
@@ -310,8 +346,7 @@ def summarize_checks(head_row, current_head, current_base):
     if not planner.names(required) or "integration" not in required:
         return dict(status="missing", required=None, passed=[], failed=[], flaky=[],
                     pending=[], missing=[], unknown=[], results=None)
-    if not isinstance(checks, dict) or not all(
-            map(planner.label, (checks.get("base"), checks.get("revision")))):
+    if not isinstance(checks, dict):
         return dict(status="missing", required=list(required), passed=[], failed=[], flaky=[],
                     pending=[], missing=list(required), unknown=[], results=None)
     results = checks.get("results")
@@ -336,15 +371,19 @@ def summarize_checks(head_row, current_head, current_base):
         else:
             unknown.append(name)
 
-    stale = (current_head is not None and checks["revision"] != current_head) or (
-        current_base is not None and checks["base"] != current_base
+    checks_base = checks.get("base") if planner.label(checks.get("base")) else None
+    checks_rev = checks.get("revision") if planner.label(checks.get("revision")) else None
+    stale = (
+        (checks_rev is not None and current_head is not None and checks_rev != current_head)
+        or (checks_base is not None and current_base is not None and checks_base != current_base)
     )
+    missing_pin = checks_base is None or checks_rev is None
     if stale:
         status = "stale"
     elif failed or flaky or pending:
         status = "failed" if failed else "unmet"
-    elif missing or unknown:
-        status = "missing" if missing and not unknown else "unknown"
+    elif missing_pin or missing or unknown:
+        status = "unknown" if unknown and not (missing_pin or missing) else "missing"
     else:
         status = "passed"
     return dict(
@@ -486,29 +525,45 @@ def evaluate_landing_branch(branch, head_row, held_row, landing, current_head, c
             evidence=dict(required_checks=deepcopy(required)),
         )
     checks = head_row.get("checks")
-    if not isinstance(checks, dict) or not all(
-            map(planner.label, (checks.get("base"), checks.get("revision")))):
+    if not isinstance(checks, dict):
+        return "unavailable_evidence", dict(
+            stage="required_checks",
+            category="missing_validation",
+            condition="missing_checks",
+            reason="checks",
+            evidence=dict(checks_base=None, checks_revision=None, missing_pins=["base", "revision"]),
+        )
+    checks_base = checks.get("base") if planner.label(checks.get("base")) else None
+    checks_rev = checks.get("revision") if planner.label(checks.get("revision")) else None
+    missing_pins = [name for name, val in (("base", checks_base), ("revision", checks_rev))
+                    if val is None]
+    if ((checks_base is not None and checks_base != current_base)
+            or (checks_rev is not None and checks_rev != current_head)):
+        ev = dict(
+            checks_base=checks_base,
+            current_base=current_base,
+            checks_revision=checks_rev,
+            current_head=current_head,
+        )
+        if missing_pins:
+            ev["missing_pins"] = missing_pins
+        return "blocked", dict(
+            stage="required_checks",
+            category="stale_revision",
+            condition="stale_checks",
+            reason="stale/checks",
+            evidence=ev,
+        )
+    if missing_pins:
         return "unavailable_evidence", dict(
             stage="required_checks",
             category="missing_validation",
             condition="missing_checks",
             reason="checks",
             evidence=dict(
-                checks_base=checks.get("base") if isinstance(checks, dict) else None,
-                checks_revision=checks.get("revision") if isinstance(checks, dict) else None,
-            ),
-        )
-    if checks["base"] != current_base or checks["revision"] != current_head:
-        return "blocked", dict(
-            stage="required_checks",
-            category="stale_revision",
-            condition="stale_checks",
-            reason="stale/checks",
-            evidence=dict(
-                checks_base=checks["base"],
-                current_base=current_base,
-                checks_revision=checks["revision"],
-                current_head=current_head,
+                checks_base=checks_base,
+                checks_revision=checks_rev,
+                missing_pins=missing_pins,
             ),
         )
     results = checks.get("results")
@@ -739,9 +794,22 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
             ),
         )
     elif landing_plan["status"] != "ok":
-        if current_valid and current_head is not None and head_row is not None:
+        if (held_row and held_row.get("state") == "blocked"
+                and held_row.get("reason") in ("composition_failed", "composition_conflict")
+                and "report" in held_row and "trial" in held_row):
+            reason = held_row["reason"]
+            category = "missing_validation" if reason == "composition_failed" else "unresolved_objection"
+            readiness = "blocked"
+            unmet = dict(
+                stage="composition",
+                category=category,
+                condition=reason,
+                reason=reason,
+                evidence=dict(report=held_row["report"], trial=held_row["trial"]),
+            )
+        elif current_valid and current_head is not None and head_row is not None:
             head_readiness, head_unmet = evaluate_landing_branch(
-                branch, head_row, None, landing, current_head, current_base
+                branch, head_row, held_row, landing, current_head, current_base
             )
             if head_readiness == "blocked":
                 readiness, unmet = head_readiness, head_unmet
@@ -794,12 +862,12 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
 def summarize(data, *, landing=None):
     """Join #461 reconciliation outputs and landing checks for an exported set of cases."""
     require(isinstance(data, dict), "expected export object")
+    validate_json_data(data)
+    if landing is not None:
+        validate_json_data(landing)
     state.check_access(data)
     if landing is not None:
         state.check_access(landing)
-    reject_nonfinite(data)
-    if landing is not None:
-        reject_nonfinite(landing)
     allowed_top = {"access_boundary", "cases", "landing"} | ACCESS_KEYS
     require(not (data.keys() - allowed_top), "unexpected export fields")
     require("access_boundary" in data, "missing access_boundary")
@@ -854,6 +922,21 @@ def summarize(data, *, landing=None):
                 heads_by_branch = {row["branch"]: row for row in raw_heads}
         if landing_plan["status"] == "ok":
             held_by_branch = {row["branch"]: row for row in landing_plan["held"]}
+        elif (landing_plan["status"] != "scope_mismatch"
+              and planner.complete_pin(landing_data.get("current"))
+              and landing_data.get("reports") is not None):
+            raw_reports = landing_data["reports"]
+            require(isinstance(raw_reports, list), "expected composition reports list")
+            _, comp_failures = planner.composition(
+                raw_reports,
+                landing_data["current"],
+                dict(heads=0, trials=0, stale=0, inconclusive=0),
+            )
+            held_by_branch = {
+                name: dict(branch=name, state="blocked", reason="composition_" + status,
+                           report=report_idx, trial=trial_idx)
+                for name, (status, report_idx, trial_idx) in comp_failures.items()
+            }
 
     rows = [
         evaluate_case(entry, landing_data, landing_plan, heads_by_branch, held_by_branch)
