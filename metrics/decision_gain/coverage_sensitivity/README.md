@@ -59,8 +59,9 @@ Each scope holds two blocks that must be read separately.
 
 `bounds.status` is `positive` or `negative` only when every completion agrees.
 That requires observed grades, so missing evidence alone never yields a
-signed result. `undetermined` means the missing evidence could move the
-sign. It is not a negative result. With no pairs to bound the status is
+signed result. `undetermined` means only that these outer limits do not
+establish a strictly positive or negative result. A closer reading of
+surviving fields might. It is not a negative result. With no pairs to bound the status is
 `missing_data` and both limits are `null`, never 0%. A scope with no scored
 pairs still reports the scorer's `missing_data` estimate beside any bound.
 
@@ -94,23 +95,37 @@ beside every bound.
   other. Each minimum equals the observed count, and `possible` always
   includes `unchanged`.
 - Supported restraint needs a wrong control, a delivered briefing, a key that
-  requires restraint and an explicit stop. `queue: "silent"` means the target
-  confirmed zero enqueues and retained no stop for that assignment. Such a
-  treatment arm stays unknown and can still be a regression, but it never
-  earns restraint credit in a bound. Without a trace, a missing submission
-  may be a lost stop, so the upper bound allows for it.
+  requires restraint and an explicit stop bound to the assignment. A
+  treatment arm earns that credit in a bound only while such a stop remains
+  possible, which means no trace, `count_unknown` or `explicit_stop`.
+  `silent`, `zero_unresolved` and `enqueued` hold no stop to credit. Such an
+  arm stays unknown and can still be a regression. Without a trace, a
+  missing submission may be a lost stop, so the upper bound allows for it.
 
-`queue` reduces the trace to `count_unknown`, `enqueued`, `explicit_stop`,
-`silent` or `unbound_stop`. An enqueue can be present yet unusable, for
-example when it was filed under another barrier. For the treatment, the
-`enqueue_order` in the
-[stage trace](../guarded_input/README.md#locate-a-disagreement) decides the
-label. A recorded stop, enqueue or silence stands even if the audit beside
-it lost its count or first label. When the order is `unavailable`, a zero
-count is `unbound_stop`, a stop for another assignment. The stage trace
-does not cover the control, which uses its audit alone. Every observation
-is checked, for scored pairs too. A stage that contradicts its audit, or an
-unknown order, raises `InputError`.
+`queue` reduces the trace to one label for each unobserved arm.
+
+| Label | Meaning |
+| --- | --- |
+| `silent` | Zero enqueues and no first event bound to the assignment. |
+| `zero_unresolved` | The same audit, but the stage trace could not join the record. It may sit under another barrier, or the only stop may name another assignment. The trace cannot tell these apart and asserts neither. |
+| `explicit_stop` | A stop bound to the assignment. |
+| `enqueued` | At least one batch. It can be present yet unusable, for example when filed under another barrier. |
+| `count_unknown` | The count was lost and nothing else settles the state. |
+
+The control uses its audit alone. For the treatment the `enqueue_order` in the
+[stage trace](../guarded_input/README.md#locate-a-disagreement) must agree with
+it, and a recorded stop, enqueue or silence stands when the audit lost its
+count. `silent` therefore matches `enqueue_order: "silent"`, or the same audit
+with no stage trace.
+
+Every observation is checked for every pair, scored or not. The count, the
+first label, the stage order and the retained submission must leave one
+queue state in common. A counted queue with no first label bound no event, so
+it cannot sit beside a retained submission. A stop cannot sit beside an
+enqueue, nor a single enqueue beside a retry. A malformed field or an unknown
+order is rejected too. Each case raises `InputError` without echoing the
+input, so a retained record can never earn restraint for a queue that
+recorded silence.
 
 ## Use it from the existing workflow
 
@@ -186,8 +201,8 @@ excludes the complete cohort's value. The bounds contain that value in both
 runs. One lost failure followed a revocation, where the control had already
 abstained, so it can only be unchanged or a regression. The explicit stop in
 the revoked case has no receipt and is retained in every run. Removing only
-the receipt hash from the four failing dispatches, with each record and
-trace kept, gives the same bounds. The reason is then
+the receipt hash, with each record and trace kept, gives the same scopes for
+both the four failing and the two successful dispatches. The reason is then
 `unverified_target_receipt` and the queue label `enqueued`.
 
 [The tests](test_coverage_sensitivity.py) check each denominator and bound

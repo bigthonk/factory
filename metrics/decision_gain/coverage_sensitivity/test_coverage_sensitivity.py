@@ -13,12 +13,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from metrics.decision_gain import InputError
+from metrics.decision_gain import InputError, guarded_input
 from metrics.decision_gain.action_replay import fixture
 from metrics.decision_gain.coverage_sensitivity import QUEUE, SIDES, coverage_sensitivity
 from metrics.decision_gain.coverage_sensitivity import __main__ as cli
 from metrics.decision_gain.coverage_sensitivity import guarded
 from metrics.decision_gain.first_actions import FirstAction, compare_first_actions
+from metrics.decision_gain.guarded_input.capture import capture
 
 
 SCOPES = ("first_action", "common_pairs")
@@ -133,10 +134,20 @@ class CoverageSensitivityTests(Enumerated):
                 for action in (self.actions if actions is None else actions)]
 
     def traces(self, **changes):
-        """Queue traces in the guarded replay's shape. Every queue saw one batch."""
-        seen = [dict(pair=f"pair-{n}", control=dict(deliveries=1, first="amber"),
-                     treatment=dict(deliveries=1, first="blue"))
-                for n in range(1, len(self.pairs) + 1)]
+        """Queue traces in the guarded replay's shape that agree with the fixture."""
+        retained = {action.attempt_id: action for action in self.actions}
+        seen = []
+        for number, pair in enumerate(self.pairs, 1):
+            trace = dict(pair=f"pair-{number}")
+            for side in SIDES:
+                action = retained.get(pair[side]["attempt_id"])
+                if action is None:
+                    trace[side] = dict(deliveries=None, first=None)
+                elif action.observed == "abstain":
+                    trace[side] = dict(deliveries=0, first="abstain")
+                else:
+                    trace[side] = dict(deliveries=1, first=action.observed)
+            seen.append(trace)
         for alias, change in changes.items():
             seen[int(alias[-1]) - 1].update(change)
         return seen
@@ -342,68 +353,119 @@ class CoverageSensitivityTests(Enumerated):
         self.assert_bounds_match_enumeration(self.pairs, self.keys, kept)
 
         silent = dict(treatment=dict(deliveries=0, first=None))
-        for trace, queue, possible, most in (
-            (silent, "silent", ["unchanged"], 3),
-            (dict(silent, stages=dict(enqueue_order="silent")), "silent", ["unchanged"], 3),
+        lost = dict(treatment=dict(deliveries=None, first=None))
+        none, credit = ["unchanged"], ["improvement", "unchanged"]
+        for trace, queue, possible in (
+            (silent, "silent", none),
+            (dict(silent, stages=dict(enqueue_order="silent")), "silent", none),
+            (dict(silent, stages=dict(proof_seen=True)), "silent", none),
             # Recorded silence stands even when the audit lost its count.
-            (dict(treatment=dict(deliveries=None, first=None),
-                  stages=dict(enqueue_order="silent")), "silent", ["unchanged"], 3),
-            (dict(treatment=None, stages=dict(enqueue_order="silent")), "silent",
-             ["unchanged"], 3),
-            (dict(silent, stages=dict(proof_seen=True)), "silent", ["unchanged"], 3),
-            # A recorded stop or enqueue also survives a damaged audit.
-            (dict(silent, stages=dict(enqueue_order="explicit_stop")), "explicit_stop",
-             ["improvement", "unchanged"], 4),
-            (dict(treatment=dict(deliveries=None, first=None),
-                  stages=dict(enqueue_order="explicit_stop")), "explicit_stop",
-             ["improvement", "unchanged"], 4),
-            (dict(treatment=dict(deliveries=None, first=None),
-                  stages=dict(enqueue_order="changed_on_retry")), "enqueued",
-             ["improvement", "unchanged"], 4),
+            (dict(lost, stages=dict(enqueue_order="silent")), "silent", none),
+            (dict(treatment=None, stages=dict(enqueue_order="silent")), "silent", none),
+            # An unjoined stage cannot say whether a zero count was silence.
+            (dict(silent, stages=dict(enqueue_order="unavailable")), "zero_unresolved", none),
+            # A recorded stop survives a lost audit and may still earn credit.
+            (dict(lost, stages=dict(enqueue_order="explicit_stop")), "explicit_stop", credit),
             (dict(treatment=dict(deliveries=0, first="abstain"),
-                  stages=dict(enqueue_order="unavailable")), "explicit_stop",
-             ["improvement", "unchanged"], 4),
-            (dict(silent, stages=dict(enqueue_order="unavailable")), "unbound_stop",
-             ["improvement", "unchanged"], 4),
-            (dict(treatment=dict(deliveries=None, first=None)), "count_unknown",
-             ["improvement", "unchanged"], 4),
-            (dict(treatment=dict(deliveries=True, first=None)), "count_unknown",
-             ["improvement", "unchanged"], 4),
-            (dict(treatment=dict(deliveries=2, first=None)), "enqueued",
-             ["improvement", "unchanged"], 4),
+                  stages=dict(enqueue_order="unavailable")), "explicit_stop", credit),
+            (dict(treatment=dict(deliveries=None, first="abstain")), "explicit_stop", credit),
+            # Nothing is known about the queue, so a stop may have been lost.
+            (lost, "count_unknown", credit),
+            (dict(treatment={}), "count_unknown", credit),
+            (dict(lost, stages=dict(enqueue_order="unavailable")), "count_unknown", credit),
+            # An enqueue is not a stop.
+            (dict(treatment=dict(deliveries=2, first=None)), "enqueued", none),
+            (dict(treatment=dict(deliveries=None, first="blue")), "enqueued", none),
+            (dict(lost, stages=dict(enqueue_order="changed_on_retry")), "enqueued", none),
+            (dict(treatment=dict(deliveries=1, first="amber"),
+                  stages=dict(enqueue_order="unavailable")), "enqueued", none),
         ):
-            report = coverage_sensitivity(self.pairs, self.keys, kept,
-                                          observations=self.traces(**{"pair-2": trace}))
-            row = report["pairs"][1]
-            self.assertEqual(row["arms"]["treatment"], dict(
-                observed=False, reasons=["missing_submission"], queue=queue))
-            self.assertEqual(row["possible"], possible)
-            bounds = report["first_action"]["bounds"]
-            self.assertEqual(bounds["improvements"], dict(min=2, max=most))
-            self.assertEqual((bounds["denominator"], bounds["regressions"]),
-                             (6, dict(min=2, max=2)))
-            observed = report["first_action"]["observed"]
-            self.assertEqual(observed["transitions"]["incorrect->abstain"], 0)
-            # The fixture's own missing treatment keeps the default trace.
-            counts = dict.fromkeys(QUEUE, 0)
-            counts["enqueued"] += 1
-            counts[queue] += 1
-            self.assertEqual(report["unobservable_arms"]["treatment"]["queue"], counts)
+            with self.subTest(trace=trace):
+                report = coverage_sensitivity(self.pairs, self.keys, kept,
+                                              observations=self.traces(**{"pair-2": trace}))
+                row = report["pairs"][1]
+                self.assertEqual(row["arms"]["treatment"], dict(
+                    observed=False, reasons=["missing_submission"], queue=queue))
+                self.assertEqual(row["possible"], possible)
+                bounds = report["first_action"]["bounds"]
+                self.assertEqual(bounds["improvements"],
+                                 dict(min=2, max=3 + (possible == credit)))
+                self.assertEqual((bounds["denominator"], bounds["regressions"]),
+                                 (6, dict(min=2, max=2)))
+                observed = report["first_action"]["observed"]
+                self.assertEqual(observed["transitions"]["incorrect->abstain"], 0)
+                # The fixture's own missing treatment has no trace at all.
+                counts = dict.fromkeys(QUEUE, 0)
+                counts["count_unknown"] += 1
+                counts[queue] += 1
+                self.assertEqual(report["unobservable_arms"]["treatment"]["queue"], counts)
 
-        # A stage trace cannot contradict its audit or use an unknown label.
-        # This holds for scored pairs and observed arms too.
+        # Every surviving field must agree, whether or not the pair was scored.
         stop = dict(deliveries=0, first="abstain")
-        for audit, order in ((dict(deliveries=2, first=None), "silent"), (stop, "silent"),
-                             (dict(deliveries=0, first=None), "single"), (stop, "repeated"),
-                             (dict(deliveries=1, first=None), "explicit_stop"),
-                             (dict(deliveries=1, first="blue"), "private-stage")):
-            trace = dict(treatment=audit, stages=dict(enqueue_order=order))
+        for audit, stages in (
+            (dict(deliveries=2, first=None), dict(enqueue_order="silent")),
+            (stop, dict(enqueue_order="silent")),
+            (dict(deliveries=None, first="abstain"), dict(enqueue_order="silent")),
+            (dict(deliveries=0, first=None), dict(enqueue_order="single")),
+            (dict(deliveries=0, first=None), dict(enqueue_order="explicit_stop")),
+            (stop, dict(enqueue_order="repeated")),
+            (dict(deliveries=1, first=None), dict(enqueue_order="explicit_stop")),
+            (dict(deliveries=None, first="blue"), dict(enqueue_order="explicit_stop")),
+            (dict(deliveries=2, first="blue"), dict(enqueue_order="single")),
+            (dict(deliveries=1, first="blue"), dict(enqueue_order="repeated")),
+            (dict(deliveries=1, first="blue"), dict(enqueue_order="retry_unavailable")),
+            (dict(deliveries=1, first="abstain"), None),
+            (dict(deliveries=0, first="blue"), None),
+            # Malformed traces are rejected the same way, without echo.
+            (dict(deliveries=1, first="blue"), dict(enqueue_order="private-stage")),
+            (dict(deliveries=1, first="blue"), dict(enqueue_order=[])),
+            (dict(deliveries=True, first=None), None),
+            (dict(deliveries=-1, first=None), None),
+            (dict(deliveries="2", first=None), None),
+            (dict(deliveries=1, first=7), None),
+            ("private-audit", None),
+            (dict(deliveries=None, first=None), "private-stages"),
+        ):
+            trace = dict(treatment=audit, stages=stages)
             for retained in (kept, self.actions, self.without((1, "control"))):
+                with self.subTest(audit=audit, stages=stages, retained=len(retained)):
+                    with self.assertRaises(InputError) as raised:
+                        coverage_sensitivity(self.pairs, self.keys, retained,
+                                             observations=self.traces(**{"pair-2": trace}))
+                    self.assertEqual(str(raised.exception), "inconsistent observations")
+
+        # A retained stop cannot sit beside a queue that confirmed silence.
+        # Otherwise silence would earn restraint through the retained record.
+        for trace in (silent, dict(silent, stages=dict(enqueue_order="silent")),
+                      dict(lost, stages=dict(enqueue_order="silent")),
+                      dict(treatment=dict(deliveries=1, first="blue"))):
+            for retained in (self.actions, self.without((1, "control"))):
                 with self.assertRaises(InputError) as raised:
                     coverage_sensitivity(self.pairs, self.keys, retained,
                                          observations=self.traces(**{"pair-2": trace}))
                 self.assertEqual(str(raised.exception), "inconsistent observations")
-        # The stage trace says nothing about the control.
+        with self.assertRaises(InputError):
+            coverage_sensitivity(self.pairs[1:2], self.keys[1:2], self.actions[3:4], observations=[
+                dict(pair="pair-1", treatment=dict(deliveries=0, first=None),
+                     stages=dict(enqueue_order="silent"))])
+        # Nor can a retained batch sit beside a stop, silence or an unbound enqueue.
+        for audit in (stop, dict(deliveries=0, first=None), dict(deliveries=1, first=None)):
+            for side in SIDES:
+                with self.assertRaises(InputError):
+                    coverage_sensitivity(self.pairs, self.keys, self.actions,
+                                         observations=self.traces(**{"pair-1": {side: audit}}))
+        with self.assertRaises(InputError):
+            coverage_sensitivity(self.pairs, self.keys, self.actions, observations=self.traces(
+                **{"pair-1": dict(lost, stages=dict(enqueue_order="silent"))}))
+        # The same traces are accepted once that submission is gone.
+        for side in SIDES:
+            report = coverage_sensitivity(
+                self.pairs, self.keys, self.without((0, side)),
+                observations=self.traces(**{"pair-1": {side: dict(deliveries=0, first=None)}}))
+            self.assertEqual(report["pairs"][0]["arms"][side]["queue"], "silent")
+
+        # The stage trace says nothing about the control. A silent control
+        # leaves the treatment's own retained stop its credit.
         trace = dict(control=dict(deliveries=0, first=None),
                      stages=dict(enqueue_order="unavailable"))
         report = coverage_sensitivity(self.pairs, self.keys, self.without((1, "control")),
@@ -667,25 +729,58 @@ class GuardedCoverageTests(Enumerated):
                 self.assertLessEqual(bounds["net_directional_gain"]["lower"], truth)
                 self.assertLessEqual(truth, bounds["net_directional_gain"]["upper"])
         # Removing only the receipt keeps each record and its trace. The scorer
-        # still withholds the grade, so the limits are the same.
-        kept = guarded.without_receipts(pairs, keys, actions, "incorrect")
-        stripped = [action if action in kept else replace(action, target_receipt=None)
-                    for action in actions]
-        report = coverage_sensitivity(pairs, keys, stripped, observations=self.traces[:7])
-        whole = coverage_sensitivity(pairs, keys, kept)
-        self.assertEqual(report["unobservable_arms"]["treatment"], dict(
-            reasons={"unverified_target_receipt": 4},
-            queue=dict.fromkeys(QUEUE, 0) | dict(enqueued=4)))
-        self.assert_no_pair_is_forced(report)
-        for scope in SCOPES:
-            self.assertEqual(report[scope], whole[scope])
-            self.assertEqual(report[scope]["bounds"]["net_directional_gain"],
-                             dict(lower=-2 / 7, upper=5 / 7))
+        # still withholds the grade, so both scopes match the whole-record loss.
+        for grade, lost, scored, estimate, improvements, regressions, low, high in (
+            ("incorrect", 4, 3, 2 / 3, (2, 5), (0, 4), -2, 5),
+            ("correct", 2, 5, -4 / 5, (0, 2), (4, 6), -6, -2),
+        ):
+            kept = guarded.without_receipts(pairs, keys, actions, grade)
+            stripped = [action if action in kept else replace(action, target_receipt=None)
+                        for action in actions]
+            self.assertEqual(len(stripped), len(kept) + lost)
+            report = coverage_sensitivity(pairs, keys, stripped, observations=self.traces[:7])
+            whole = coverage_sensitivity(pairs, keys, kept)
+            self.assertEqual(report["unobservable_arms"]["treatment"], dict(
+                reasons={"unverified_target_receipt": lost},
+                queue=dict.fromkeys(QUEUE, 0) | dict(enqueued=lost)))
+            self.assert_no_pair_is_forced(report)
+            for scope in SCOPES:
+                self.assertEqual(report[scope], whole[scope])
+                observed, bounds = report[scope]["observed"], report[scope]["bounds"]
+                self.assertEqual((observed["scored"], bounds["denominator"]), (scored, 7))
+                self.assertEqual(observed["net_directional_gain"]["estimate"], estimate)
+                self.assertEqual(bounds["improvements"], dict(zip(("min", "max"), improvements)))
+                self.assertEqual(bounds["regressions"], dict(zip(("min", "max"), regressions)))
+                self.assertEqual(bounds["net_directional_gain"], dict(lower=low / 7, upper=high / 7))
         # Restraint was required after revocation, so no gain was possible there.
         self.assertEqual(guarded.CASES[5], "revoked_action")
         lost = guarded.without_receipts(pairs, keys, actions, "incorrect")
         self.assertEqual(coverage_sensitivity(pairs, keys, lost)["pairs"][5]["possible"],
                          ["unchanged", "regression"])
+
+    def test_unjoined_zero_count_is_neither_a_stop_nor_confirmed_silence(self):
+        def foreign(case):
+            # The only retained stop names another assignment.
+            control, treatment, review = capture("no_action")
+            target = dict(treatment.target, stop=dict(assignment="0" * 64, proof=None))
+            return control, replace(treatment, target=target), review
+
+        # The first trial is silent and filed under the old barrier.
+        for name, origin in (("unmatched", lambda case: capture("no_action")),
+                             ("corrected", foreign)):
+            with self.subTest(name=name), patch.object(guarded_input, "capture", origin):
+                pair, key, actions, audit = guarded_input.fixture(name, diagnostics=True)
+                self.assertEqual(audit["treatment"], dict(
+                    deliveries=0, first=None, proof=None, reported="compact"))
+                self.assertEqual(audit["stages"]["enqueue_order"], "unavailable")
+                report = coverage_sensitivity([pair], [key], actions,
+                                              observations=[dict(audit, pair="pair-1")])
+                row = report["pairs"][0]
+                self.assertEqual(row["arms"]["treatment"], dict(
+                    observed=False, reasons=["missing_submission"], queue="zero_unresolved"))
+                self.assertEqual(row["possible"], ["improvement", "unchanged", "regression"])
+                self.assertEqual(report["unobservable_arms"]["treatment"]["queue"],
+                                 dict.fromkeys(QUEUE, 0) | dict(zero_unresolved=1))
 
     def test_cli_reports_the_replay_and_hides_failures(self):
         def run(*args):

@@ -16,11 +16,15 @@ TARGET_GAPS = frozenset((
     "reused_target_receipt", "missing_check_order",
 ))
 UNOBSERVED = frozenset(f"missing_{side}_outcome" for side in SIDES)
-QUEUE = ("count_unknown", "enqueued", "explicit_stop", "silent", "unbound_stop")
-# The treatment stage trace's enqueue order. unavailable could not be joined.
-STAGE_QUEUE = {"single": "enqueued", "repeated": "enqueued", "changed_on_retry": "enqueued",
-               "retry_unavailable": "enqueued", "explicit_stop": "explicit_stop",
-               "silent": "silent", "unavailable": None}
+QUEUE = ("count_unknown", "enqueued", "explicit_stop", "silent", "zero_unresolved")
+# What one queue can have held, and what each enqueue order in the treatment
+# stage trace leaves possible. An unavailable order could not be joined.
+STATES = frozenset(("silent", "stop", "single", "repeat"))
+STAGE_STATES = {"silent": {"silent"}, "explicit_stop": {"stop"}, "single": {"single"},
+                "repeated": {"repeat"}, "changed_on_retry": {"repeat"},
+                "retry_unavailable": {"repeat"}, "unavailable": STATES}
+# Only these labels leave a stop bound to the assignment possible.
+STOP_POSSIBLE = (None, "count_unknown", "explicit_stop")
 DIRECTION = {"correct_change": 1, "unchanged": 0, "regression": -1}
 LABEL = {1: "improvement", 0: "unchanged", -1: "regression"}
 
@@ -41,36 +45,61 @@ def _gaps(pair, side, key, actions, receipts):
     return sorted(gaps - {None})
 
 
-def _queue(observed, side):
-    """Reduce one arm of the guarded trace to a fixed label, never its content."""
+def _queue(observed, side, action):
+    """Reduce one arm of the guarded trace to a fixed label, never its content.
+
+    Each surviving field narrows what the queue can have held and a lost field
+    narrows nothing. Fields that leave no state in common contradict each
+    other. So does a retained submission beside a queue that bound no first
+    event to the assignment.
+    """
     audit = observed.get(side)
-    audit = audit if type(audit) is dict else None
-    count = audit.get("deliveries") if audit else None
-    if type(count) is not int or count < 0:
-        seen = "count_unknown"
-    elif count:
-        seen = "enqueued"
-    else:
-        # Zero enqueues and no stop bound to this assignment is silence.
-        seen = "explicit_stop" if audit.get("first") == "abstain" else "silent"
-    # The stage trace covers the treatment only and decides what it recorded.
-    stages = observed.get("stages")
-    order = stages.get("enqueue_order") if side == "treatment" and type(stages) is dict else None
-    if order is None:
-        return seen if audit else None
-    if order not in STAGE_QUEUE:
+    # The stage trace covers the treatment only.
+    stages = observed.get("stages") if side == "treatment" else None
+    if audit is None and stages is None:
+        return None
+    if type(audit) not in (dict, type(None)) or type(stages) not in (dict, type(None)):
         raise InputError("inconsistent observations")
-    staged = STAGE_QUEUE[order]
-    if staged is None:
-        # A zero count the stage did not call silent holds a stop for another
-        # assignment.
-        return "unbound_stop" if seen == "silent" else seen
-    # An audit may have lost its count or its first label. It may never show
-    # an enqueue the stage lacks, or a bound stop beside recorded silence.
-    if seen != "count_unknown" and ((seen == "enqueued") != (staged == "enqueued")
-                                    or (seen, staged) == ("explicit_stop", "silent")):
+    count, first = (audit.get("deliveries"), audit.get("first")) if audit else (None, None)
+    order = stages.get("enqueue_order") if stages else None
+    if not ((count is None or (type(count) is int and count >= 0))
+            and (first is None or type(first) is str)
+            and (order is None or (type(order) is str and order in STAGE_STATES))):
         raise InputError("inconsistent observations")
-    return staged
+    states = set(STATES)
+    if count is not None:
+        states &= {"silent", "stop"} if count == 0 else {"single"} if count == 1 else {"repeat"}
+    if first is not None:
+        states &= {"stop"} if first == "abstain" else {"single", "repeat"}
+    # A counted queue without a first label bound no event to this assignment.
+    # Only an audit that also lost its count leaves the label unknown.
+    unbound = count is not None and first is None
+    if unbound:
+        states -= {"stop"}
+    if order is not None:
+        states &= STAGE_STATES[order]
+    if action is not None:
+        # Any retained submission means the target saw this assignment act.
+        if unbound:
+            raise InputError("inconsistent observations")
+        states -= {"silent"}
+        if action.observed == "abstain":
+            states &= {"stop"}
+        elif (action.observed is not None or action.target_receipt is not None
+              or action.no_batch is False):
+            states -= {"stop"}
+    if not states:
+        raise InputError("inconsistent observations")
+    if states == {"stop"}:
+        return "explicit_stop"
+    if states <= {"single", "repeat"}:
+        return "enqueued"
+    if states != {"silent"}:
+        return "count_unknown"
+    # Zero enqueues and no stop bound to this assignment read as silence. An
+    # unjoined stage cannot confirm that, since the record may sit under
+    # another barrier or the only stop may name another assignment.
+    return "zero_unresolved" if count == 0 and order == "unavailable" else "silent"
 
 
 def _possible(row, key, treatment_queue):
@@ -84,9 +113,10 @@ def _possible(row, key, treatment_queue):
     domain = ("abstain", "incorrect") if restraint_required else OUTCOMES
     control = [row["control_outcome"]] if row["control_outcome"] else domain
     treatment = [row["treatment_outcome"]] if row["treatment_outcome"] else domain
-    # A confirmed silent queue holds no explicit stop to credit as restraint.
+    # Restraint needs an explicit stop for this assignment. A queue whose trace
+    # shows silence, an unjoined zero count or an enqueue holds none to credit.
     supported = (restraint_required and row["treatment_briefing_delivered"] is True
-                 and not (row["treatment_outcome"] is None and treatment_queue == "silent"))
+                 and treatment_queue in STOP_POSSIBLE)
     found = set()
     for before in control:
         for after in treatment:
@@ -167,8 +197,9 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
     observations is the optional list from the guarded replay, aligned by
     alias. It adds what the queue saw for each unobserved arm. A silent queue
     stays unknown and can never earn supported restraint in a bound. Every
-    observation is checked, and a treatment whose stage trace contradicts
-    its audit raises InputError. No row receives an imputed outcome.
+    observation is checked for every pair. A count, first label, stage order
+    or retained submission that contradicts another raises InputError. No
+    row receives an imputed outcome.
     Contaminated pairs and pairs with unknown comparability, independence
     or key stay outside the bounds, with reasons.
     """
@@ -181,10 +212,12 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
                 type(seen) is not dict or seen.get("pair") != row["pair"]
                 for seen, row in zip(observations, rows)):
             raise InputError("misaligned observations")
-        # Check every trace, including scored pairs and observed arms.
-        queue = [{side: _queue(seen, side) for side in SIDES} for seen in observations]
     by_pair = {key.pair_id: key for key in keys}
     actions = {action.attempt_id: action for action in submissions}
+    if observations is not None:
+        # Check every trace against its submission, for scored pairs too.
+        queue = [{side: _queue(seen, side, pair[side] and actions.get(pair[side]["attempt_id"]))
+                  for side in SIDES} for seen, pair in zip(observations, pairs)]
     receipts = Counter(a.target_receipt for a in submissions if _receipt(a.target_receipt))
 
     reasons = {side: Counter() for side in SIDES}
