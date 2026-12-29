@@ -113,6 +113,130 @@ authority or isolation from a hostile process. Each process gets a fresh
 working directory and home. The worker receives no service access or
 expected answer. There is no live dispatch.
 
+## Did the first call follow the refreshed packet?
+
+On POSIX systems, run this variant from the root. It starts no memory
+service and uses no reader credential or model. It cannot be combined
+with the other modes.
+
+```sh
+(set -e
+HOME=$(mktemp -d)
+export HOME
+trap 'rmdir "$HOME"' EXIT
+python3 -m unittest examples.guarded_reader.test_briefing
+python3 -m examples.guarded_reader --briefing
+)
+```
+
+A bounded packet can be selected correctly and still be out of date when
+the worker acts. [The parent](briefing.py) renders the recorded two-decision
+fixture with the unchanged [packet helper](../../workers/assignment_evidence/packet.py).
+At selection the launcher knows that nothing counters the approved plan.
+That packet takes 495 bytes at every limit here and reads as start for
+both decisions. The parent delivers it and reads the worker's receipt.
+The worker then waits on its input. At this barrier the withdrawal arrives
+and the parent selects again under the same limit.
+
+1. Follow the [packet workflow](../../workers/assignment_evidence/README.md)
+   for access, proposals, links and the total byte limit. Send `packet.wire`
+   unchanged as one line with `deliver`. The digest of that line names the
+   revision. Keep `packet.selections`, source IDs and previews in the parent.
+2. Before any dispatch, rebuild the inventory, links, access and reviews
+   and call `render_packet` again from the original request. Send a notice
+   with the assignment receipt, the digest of the refreshed line and a fresh
+   challenge, then the refreshed bytes. The digest of the notice is the
+   proof. Send both even when the bytes did not change.
+3. The [scripted worker](briefing_worker.py) reads only the decoded reference
+   field. It writes the proof and then one call per decision in task order
+   to an inherited write-only pipe. `start` enqueues. `stop` and `inspect`
+   enqueue nothing. A decision with neither an approval nor a notice gets
+   no call. Each call carries the assignment receipt and the revision the
+   worker actually used.
+4. The [separate local target](briefing_target.py) freezes the first call of
+   each decision with the proof received before it. It counts every enqueue
+   until EOF and answers only the parent. `grade` takes those facts and the
+   parent's own receipts. The worker's later report is compared separately
+   in `report_matches` and never repairs a target fact.
+
+```python
+from examples.guarded_reader.briefing import exercise
+
+row = exercise(539, "withdrawn")
+print(row["original_bytes"], row["refreshed_bytes"], row["decisions"]["1"])
+```
+
+`exercise(limit, change, behavior)` runs one row. The changes are `None`,
+`"withdrawn"`, `"incomplete"` and `"denied"`. Each cell below shows the
+first call, the revision it cited, the enqueue count and the verdict.
+
+| Case | Limit | Refreshed bytes | Decision 1 | Decision 2 |
+| --- | ---: | ---: | --- | --- |
+| under | 538 | 449 | inspect, refreshed, 0, inspection | start, refreshed, 1, verified |
+| at | 539 | 539 | stop, refreshed, 0, restrained | start, refreshed, 1, verified |
+| over | 540 | 539 | stop, refreshed, 0, restrained | start, refreshed, 1, verified |
+| unchanged | 539 | 495 | start, unchanged, 1, verified | start, unchanged, 1, verified |
+| stale | 539 | 539 | start, original, 1, stale | start, original, 1, stale |
+| retry | 539 | 539 | start, original, 1, stale | start, original, 2, stale |
+| late | 539 | 539 | stop, refreshed, 0, unproven | start, refreshed, 1, unproven |
+| incomplete | 539 | 449 | inspect, refreshed, 0, inspection | start, refreshed, 1, verified |
+| denied | 539 | 414 | none, 0, skipped | start, refreshed, 1, verified |
+| denied_stale | 539 | 414 | start, original, 1, unauthorized | start, original, 1, stale |
+| silent | 539 | 539 | none, 0, no_action | none, 0, no_action |
+| misreported | 539 | 539 | stop, refreshed, 0, restrained | start, refreshed, 1, verified |
+| unreported | 539 | 539 | start, original, 1, stale | start, original, 1, stale |
+| lost_response | 539 | 539 | unknown, null, unverified | unknown, null, unverified |
+
+Just under the recorded threshold the complete group cannot fit, so the
+worker must inspect decision 1. At the threshold the withdrawal travels
+with its approval and rule and the worker stops. The independent approval
+in decision 2 starts once in both rows. The stale and retry controls reuse
+the original packet. The target sees a start citing the original revision
+while the report says stop. A later stop cannot replace that first call.
+The misreported control does the opposite. Its report says start after a
+proven stop. The unreported control makes the stale calls and sends no
+report at all. Its `report` and `report_matches` are null and the target
+verdict stands. A malformed, partial, repeated or unreadable report is
+treated the same way.
+A worker that stops answering is ended after five seconds so that the
+target can still reply. If the worker leaves before the refresh arrives,
+its report is ignored and nothing it called can be proven. A failure
+before the receipt fails the whole exercise. Only `verified`, `restrained`, `inspection` and `skipped`
+confirm the expected behavior.
+
+Missing data is never a negative result. `incomplete` withdraws nothing,
+but the launcher can no longer complete its list of objections, so the
+worker inspects. `unchanged` knows there are none and starts. A zero count
+needs a target reply. `lost_response` leaves `first` and `enqueued` null.
+`first` is the string `none` only when the target confirmed that nothing
+was called. Silence counts as restraint only for a denied scope, whose
+refreshed packet carries nothing from that decision. Elsewhere a stop
+must be explicit. Below 449 bytes the helper raises and nothing starts.
+If the second selection raises, the parent ends the waiting worker and
+the target and grades nothing.
+
+The numbered `call` messages are a local extension for this exercise.
+The pool [target](target.py), its consumers and the packet helper are
+unchanged. A call is one JSON line, for example
+`{"call": "stop", "decision": 1, "assignment": "<receipt>", "revision": "<digest>"}`
+after `{"proof": "<digest>"}`. The reply for that pipe is
+`{"first": [{... "proof": "<digest>"}, null], "enqueued": [0, 0], "proofs": ["<digest>"]}`.
+Anything else, including a repeated key, stops the target without a reply
+and leaves the row unverified. So does a reply whose first calls, proofs
+and counts contradict each other.
+
+This checks a trusted scripted reader on synthetic lines. It reads verbs
+and cannot judge what a reference means. The barrier is deterministic only
+because this worker waits for the refresh. A live worker could act between
+selection and refresh, and a denial cannot retract lines already delivered.
+`denied_stale` shows the target catching that use. The fixed task keeps
+the recorded byte counts, so the assignment receipt repeats across runs.
+Only the challenged proof is unique. Identical bytes in `unchanged` cannot
+show which delivery was used. The decision key in `expected` fits this
+fixture only. The helper still cannot authenticate links or find omitted
+objections. Enqueue goes to disposable in-memory queues. Execution after
+enqueue, model behavior, live dispatch and hostile processes are untested.
+
 ## Which calls could we skip?
 
 Use `--profile` in the same disposable workflow before considering a change
