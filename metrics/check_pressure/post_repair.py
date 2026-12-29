@@ -38,6 +38,9 @@ STEPS = dict(
         "The tested tree cannot be placed relative to the repair. Save the missing checkout or "
         "parent evidence from records you may already read, then run this report again. Until "
         "then neither a rerun nor a branch update is supported by evidence."),
+    find_current_check=(
+        "No result of this job is saved for the current head. Establish whether its check was "
+        "requested there and save that evidence. Earlier heads and the main pass do not count."),
     inspect_latest_result=(
         "The latest result of this job on the current head did not pass and did not report the "
         "repaired assertion at its saved position. Inspect that job. The assertion may have "
@@ -122,18 +125,25 @@ def file_identity(blob, fixed, prior, tree):
     return "changed" if prior or tree == "contains" else "unknown"
 
 
+def main_push(row):
+    return row.get("event") == "push" and row.get("ref") == "refs/heads/main"
+
+
 def main_results(rows, repo, placed, pr_jobs, pr_runs):
     """A name passed on main only if every saved push attempt on a repaired tree succeeded."""
     if not isinstance(rows, list):
         raise ValueError
-    jobs, attempts = {}, {}
+    jobs, attempts, numbers = {}, {}, defaultdict(set)
     for row in rows:
         job, run, attempt = (number(row[k]) for k in ("job_id", "run_id", "run_attempt"))
         key = run, label(row["checkRun"]["name"]), attempt
         # A job or run recorded for a PR can never also serve as the main result.
-        if (job in pr_jobs or run in pr_runs or jobs.setdefault(job, row) != row
-                or attempts.setdefault(key, job) != job):
+        if (row.get("repository", repo) != repo or job in pr_jobs or run in pr_runs
+                or jobs.setdefault(job, row) != row or attempts.setdefault(key, job) != job):
             raise ValueError
+        numbers[run].add(attempt)
+    gaps = [dict(run_id=run, reason="missing main attempt")
+            for run, seen in sorted(numbers.items()) if len(seen) < max(seen)]
     results, repaired = [], defaultdict(list)
     for (run, name, attempt), job in sorted(attempts.items()):
         row = jobs[job]
@@ -141,7 +151,7 @@ def main_results(rows, repo, placed, pr_jobs, pr_runs):
         tree = placed(tested)[0] if commit(tested) else "unknown"
         conclusion = row["checkRun"].get("conclusion")
         # Only a saved push to main is a main result. A PR job on a repaired tree is not.
-        pushed = row.get("event") == "push" and row.get("ref") == "refs/heads/main"
+        pushed = main_push(row)
         results.append(dict(name=name, run_id=run, run_attempt=attempt, job_id=job,
                             url=annotations.job_link(repo, run, job), conclusion=conclusion,
                             tested_revision=tested if commit(tested) else None, tree=tree,
@@ -149,7 +159,7 @@ def main_results(rows, repo, placed, pr_jobs, pr_runs):
         repaired[name].extend([conclusion == "SUCCESS" and pushed] if tree == "contains" else [])
     status = {name: "passed" if seen and all(seen) else "not_passed"
               for name, seen in repaired.items()}
-    return results, status
+    return results, status, gaps
 
 
 def step(state, name_rows, row, main):
@@ -168,14 +178,16 @@ def step(state, name_rows, row, main):
     elif state == "cleared":
         action = "none"
     else:
-        other = row and row["kind"] == "other"
-        action = "inspect_latest_result" if other else "await_current_checks"
+        action = dict(other="inspect_latest_result", pending="await_current_checks").get(
+            row and row["kind"], "find_current_check")
     detail = STEPS[action]
     if action == "investigate_recurrence":
         detail += MAIN_NOTE[main]
     elif action == "none":
         detail += PASS_NOTE[row["tree"]]
     result = dict(action=action, detail=detail)
+    if action == "collect_parents":
+        result.update(checkout=row["checkout"], missing_parents=row["missing_parents"])
     if row:
         result.update(job_id=row["job_id"], url=row["url"])
     return result
@@ -204,8 +216,11 @@ def classify(data, evidence):
 
     heads, _ = mapping(data)
     jobs, latest, _ = annotations.index_checks(data["checks"], repo)
-    main, main_status = main_results(evidence.get("main_checks", []), repo, placed, jobs,
-                                     {row["run_id"] for row in jobs.values()})
+    if any(map(main_push, jobs.values())):
+        raise ValueError  # A push to main filed under a PR could pass as that PR's result.
+    main, main_status, main_gaps = main_results(
+        evidence.get("main_checks", []), repo, placed, jobs,
+        {row["run_id"] for row in jobs.values()})
 
     # The #459 report supplies verified matches. Its checkout gaps hide the rest.
     matched, elsewhere = set(), defaultdict(list)
@@ -224,14 +239,22 @@ def classify(data, evidence):
                     and target in annotations.assertions(check.get("annotations"), set())):
                 matched.add(gap["job_id"])
 
-    names, current = defaultdict(set), defaultdict(list)
+    names, current, verified_attempts = defaultdict(set), defaultdict(list), defaultdict(list)
     for job in matched:
         names[jobs[job]["pr"]].add(jobs[job]["checkRun"]["name"])
+    for job, row in jobs.items():
+        if annotations.verified_checkout(row, checkouts):
+            verified_attempts[row["run_id"], row["checkRun"]["name"]].append(
+                (row["run_attempt"], job))
     for (run, name), (attempt, job) in latest.items():
         row = jobs[job]
         head = heads.get((repo, row["pr"]))
         if name in names.get(row["pr"], ()) and head and head[0] == row.get("head_sha"):
             current[row["pr"], name].append(job)
+            # An unverified later attempt cannot replace the last verified one of its run.
+            kept = max(verified_attempts[run, name], default=(attempt, job))[1]
+            if kept != job:
+                current[row["pr"], name].append(kept)
 
     def observe(job):
         row = jobs[job]
@@ -261,7 +284,7 @@ def classify(data, evidence):
                     f["line"], f["column"] or 0, f["normalized_failure"]))
         return item, when if verified else None, when
 
-    prs, unmapped, gaps = [], [], list(report["gaps"])
+    prs, unmapped, gaps = [], [], report["gaps"] + main_gaps
     for name in sorted({n for group in names.values() for n in group}
                        - {n for n, status in main_status.items() if status == "passed"}):
         reason = "main result not passed" if name in main_status else "no saved main result"
@@ -273,12 +296,17 @@ def classify(data, evidence):
         checks, worst = [], None
         for name in sorted(names[pr]):
             timed = [observe(job) for job in sorted(current[pr, name])]
-            last = max((trusted for _, trusted, _ in timed if trusted), default=None)
             rows = []
             for item, _, when in timed:
                 # Only a strictly later known completion of the same job name on a verified
-                # checkout of this head supersedes.
-                item["decides"] = not (when and last and when < last)
+                # checkout of this head supersedes, and never an earlier attempt of the run.
+                # A failure seen with the repair yields only to a result that also had it.
+                sticky = item["state"] == "failing_descendant"
+                later = [trusted for other, trusted, _ in timed if trusted and not (
+                    other["run_id"] == item["run_id"]
+                    and other["run_attempt"] <= item["run_attempt"])
+                    and not (sticky and other["tree"] != "contains")]
+                item["decides"] = not (when and later and when < max(later))
                 rows.append(item)
             deciding = sorted((o for o in rows if o["decides"]),
                               key=lambda o: (STATES.index(o["state"]), o["job_id"]))
@@ -288,7 +316,7 @@ def classify(data, evidence):
                                observations=rows))
             for item in deciding:
                 where = dict(pr=pr, job_id=item["job_id"], url=item["url"])
-                if item["kind"] == "failing" and item["missing_parents"]:
+                if item["missing_parents"]:
                     gaps.append(dict(where, reason="missing parents",
                                      commits=item["missing_parents"]))
                 if item["state"] == "failing_descendant" and item["test"] == "unknown":

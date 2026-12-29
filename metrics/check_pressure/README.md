@@ -516,7 +516,8 @@ The main pass changed no PR state.
      `tested_revision` and the `checkRun` name, conclusion and completion
      time. Include every attempt you hold. Only a `push` to
      `refs/heads/main` counts. A run or job that the snapshot records for a
-     PR is rejected here.
+     PR is rejected here, as is a snapshot row that carries those two push
+     fields or a main row naming another `repository`.
    - Optionally give the Git blob ID of `path` at the repair (`fixed_blob`),
      at its first parent (`prior_blob`) and at tested checkouts
      (`tested_blobs`, keyed by tested revision). Without `fixed_blob` every
@@ -532,12 +533,15 @@ The main pass changed no PR state.
 ### Read the states
 
 For each job name that reported the assertion on any head of a PR, the
-report reads the latest attempt of every run on the **current** head. A
-result is set aside only when another one on a verified checkout of that
-head completed strictly later. All remaining results decide, including
-those with equal or unknown times, and the worst one wins in the order
-below. Each observation shows `decides`, its `checkout` and where its `tree`
-stands.
+report reads the latest attempt of every run on the **current** head. When
+that attempt's checkout is unverified, the last verified attempt of the run
+stays in view beside it. A result is set aside only when another one on a
+verified checkout of that head completed strictly later. An earlier attempt
+never sets aside a later one of its run, and a failure seen with the repair
+yields only to a result whose tree also contains it. All remaining results
+decide, including those with equal or unknown times, and the worst one wins
+in the order below. Each observation shows `decides`, its `checkout` and
+where its `tree` stands.
 
 - `failing_descendant`: the repair is an ancestor of the tested tree and the
   assertion still failed. `investigate_recurrence` asks for a comparison with
@@ -553,9 +557,12 @@ stands.
   a new tested tree. `confirm_repair_on_main` replaces it when no saved main
   result for that job name establishes a pass. `await_current_checks`
   replaces both while a run on a tree with the repair is still pending.
-- `no_current_result`: the deciding result is pending, absent, or ended
-  without a pass and without this assertion. `same_file_failures` lists other
-  assertions the ranking saw in the same file, which may be a moved line.
+- `no_current_result`: the deciding result is pending
+  (`await_current_checks`), absent from the snapshot (`find_current_check`,
+  since the check may never have been requested), or ended without a pass
+  and without this assertion (`inspect_latest_result`). `same_file_failures`
+  lists other assertions the ranking saw in the same file, which may be a
+  moved line.
 - `cleared`: the PR's own latest result for that job is `SUCCESS` on a
   verified checkout of its head. The step says where that `tree` stands. A
   pass on a tree that lacks the repair did not test the repair.
@@ -567,12 +574,14 @@ recurrence step. It never moves a PR to `cleared`, and no step proposes
 rerunning an unchanged checkout.
 
 Read `coverage` and `gaps` before any count. Gaps repeat those of the ranking
-and add missing parents, unknown file identity, absent or failed main
-results and heads with no deciding result. An empty `prs` list is a negative
+and add missing parents of any deciding result (a cleared one included),
+unknown file identity, absent, failed or partly saved main results and
+heads with no deciding result. An empty `prs` list is a negative
 result only when `coverage.complete` is true. `unmapped_prs` showed the
 assertion but have no current head in the snapshot. Reports with gaps exit
-0. Malformed files, duplicate keys, conflicting or cyclic parent lists and
-main rows that reuse a PR's run or job exit 2.
+0. Malformed files, duplicate keys, conflicting or cyclic parent lists,
+main rows that reuse a PR's run or job or name another repository, and
+snapshot rows marked as pushes to main exit 2.
 
 ### Compare with the public example and know the limits
 

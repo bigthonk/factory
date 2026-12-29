@@ -66,7 +66,8 @@ class PostRepairTests(unittest.TestCase):
                          [(5, "missing parents", [sha("55"), sha("c5")])])
         self.assertEqual(result["unmapped_prs"], [])
         saved, = result["repair"]["main_checks"]
-        self.assertEqual((saved["tree"], saved["main_push"], saved["job_id"]), ("contains", True, 91))
+        self.assertEqual((saved["tree"], saved["main_push"], saved["job_id"]),
+                         ("contains", True, 91))
 
         stale = self.observation(1, 12)
         self.assertEqual((stale["checkout"], stale["tree"], stale["test"], stale["run_attempt"]),
@@ -117,12 +118,19 @@ class PostRepairTests(unittest.TestCase):
         self.evidence["main_checks"] = [main, dict(main, job_id=92, run_id=901,
                                                    tested_revision=sha("a2"))]
         self.assertEqual(self.outcome(1), ("pre_fix_head", "update_then_verify"))
+        # A saved second attempt without the first leaves the main evidence incomplete.
+        self.evidence["main_checks"] = [dict(main, run_attempt=2)]
+        result = classify(self.data, self.evidence)
+        self.assertIn(dict(run_id=900, reason="missing main attempt"), result["gaps"])
+        self.assertEqual(result["prs"][0]["checks"][0]["main"], "passed")
 
     def test_missing_parent_is_unknown_while_a_closed_walk_is_negative(self):
         parents = self.evidence["parents"]
         removed = parents.pop(sha("11"))
         self.assertEqual(self.outcome(1), ("unknown_ancestry", "collect_parents"))
         self.assertEqual(self.observation(1, 12)["missing_parents"], [sha("11")])
+        step = self.rows()[1]["next_step"]
+        self.assertEqual((step["checkout"], step["missing_parents"]), ("merge", [sha("11")]))
         parents[sha("11")] = []  # An explicit root commit ends the walk.
         self.assertEqual(self.outcome(1), ("pre_fix_head", "update_then_verify"))
         parents[sha("11")] = [sha("9f")]
@@ -165,6 +173,15 @@ class PostRepairTests(unittest.TestCase):
         self.jobs[42].update(tested_revision=sha("4f"), base_sha=sha("a2"))
         passed.update(self.jobs[41]["checkRun"], completedAt="2025-03-01T00:40:00Z")
         self.assertEqual(self.outcome(4), ("failing_descendant", "investigate_recurrence"))
+        # A later pass of the stale merge says nothing about a failure seen with the repair.
+        self.jobs[41]["checkRun"] = dict(name="web", conclusion="SUCCESS",
+                                         completedAt="2025-03-01T00:59:00Z")
+        self.assertEqual(self.outcome(4), ("failing_descendant", "investigate_recurrence"))
+        self.assertEqual([(o["job_id"], o["tree"], o["decides"])
+                          for o in self.rows()[4]["checks"][0]["observations"]],
+                         [(41, "lacks", True), (42, "contains", True)])
+        self.jobs[41]["checkRun"] = dict(self.jobs[42]["checkRun"],
+                                         completedAt="2025-03-01T00:10:00Z")
         self.assertEqual(self.observation(4, 42)["test"], "unknown")
         self.assertIn("unknown file identity",
                       [g["reason"] for g in classify(self.data, self.evidence)["gaps"]])
@@ -193,9 +210,45 @@ class PostRepairTests(unittest.TestCase):
         # A verified pass whose ancestry is unsaved is still the PR's own result.
         self.data["parents"][sha("4f")] = [sha("c5"), sha("44")]
         self.jobs[42]["base_sha"] = sha("c5")
-        row = self.rows()[4]
+        result = classify(dict(self.data, checks=[self.jobs[41], self.jobs[42]],
+                               heads=[self.data["heads"][3]]), self.evidence)
+        row, = result["prs"]
         self.assertEqual((row["state"], row["next_step"]["detail"]),
                          ("cleared", STEPS["none"] + PASS_NOTE["unknown"]))
+        # The pass is the PR's own, yet its unplaced tree keeps coverage incomplete.
+        self.assertFalse(result["coverage"]["complete"])
+        self.assertEqual([(g["job_id"], g["reason"], g["commits"]) for g in result["gaps"]],
+                         [(42, "missing parents", [sha("c5")])])
+
+    def test_unverified_rerun_keeps_the_last_verified_attempt_of_its_run(self):
+        rerun = dict(self.jobs[21], job_id=22, run_attempt=2,
+                     checkRun=dict(name="web", conclusion="SUCCESS",
+                                   completedAt="2025-03-01T00:58:00Z"))
+        del rerun["tested_revision"]
+        self.data["checks"].append(rerun)
+        row = self.rows()[2]
+        self.assertEqual((row["state"], row["next_step"]["action"], row["next_step"]["job_id"]),
+                         ("failing_descendant", "investigate_recurrence", 21))
+        self.assertEqual([(o["job_id"], o["checkout"], o["state"], o["decides"])
+                          for o in row["checks"][0]["observations"]],
+                         [(21, "head", "failing_descendant", True),
+                          (22, "unverified", "unknown_ancestry", True)])
+        # With its checkout saved, the same rerun is the latest result of that run.
+        rerun["tested_revision"] = sha("22")
+        self.assertEqual(self.outcome(2), ("cleared", "none"))
+        self.assertEqual([o["job_id"] for o in self.rows()[2]["checks"][0]["observations"]], [22])
+        # An unverified failing rerun leaves an earlier verified pass in view, and that
+        # earlier attempt never sets the rerun aside, whatever their recorded times.
+        first = self.jobs[21]
+        first["checkRun"], rerun["checkRun"] = rerun["checkRun"], first["checkRun"]
+        rerun["tested_revision"] = sha("60")
+        for early, late in ((first, rerun), (rerun, first)):
+            early["checkRun"]["completedAt"] = "2025-03-01T00:45:00Z"
+            late["checkRun"]["completedAt"] = "2025-03-01T00:58:00Z"
+            self.assertEqual(self.outcome(2), ("unknown_ancestry", "collect_parents"))
+            self.assertEqual([(o["job_id"], o["state"], o["decides"])
+                              for o in self.rows()[2]["checks"][0]["observations"]],
+                             [(21, "cleared", True), (22, "unknown_ancestry", True)])
 
     def test_rerun_of_the_unchanged_checkout_keeps_or_clears_by_its_own_result(self):
         self.assertEqual(self.observation(1, 12)["completed_at"], "2025-03-01T00:50:00+00:00")
@@ -228,14 +281,15 @@ class PostRepairTests(unittest.TestCase):
         new["checkRun"] = dict(name="web", conclusion=None)
         self.assertEqual(self.outcome(6), ("no_current_result", "await_current_checks"))
         new["checkRun"] = dict(name="other job", conclusion="SUCCESS")
-        self.assertEqual(self.outcome(6), ("no_current_result", "await_current_checks"))
+        self.assertEqual(self.outcome(6), ("no_current_result", "find_current_check"))
 
         self.data["checks"].remove(new)
         result = classify(self.data, self.evidence)
         row = result["prs"][-1]
         self.assertEqual((row["state"], row["next_step"]),
-                         ("no_current_result", dict(action="await_current_checks",
-                                                    detail=STEPS["await_current_checks"])))
+                         ("no_current_result", dict(action="find_current_check",
+                                                    detail=STEPS["find_current_check"])))
+        self.assertNotIn("outstanding", row["next_step"]["detail"])
         self.assertEqual([g["reason"] for g in result["gaps"] if g.get("pr") == 6],
                          ["no checks on current head", "no result on current head"])
 
@@ -325,6 +379,7 @@ class PostRepairTests(unittest.TestCase):
             lambda e: e["main_checks"].append(dict(main, job_id=0)),
             lambda e: e["main_checks"].append(dict(main, job_id=62, run_id=901)),
             lambda e: e["main_checks"].append(dict(main, job_id=92, run_id=602)),
+            lambda e: e["main_checks"][0].update(repository="other/widget"),
             lambda e: e.pop("repair"),
         ]
         for index, change in enumerate(changes):
@@ -332,7 +387,15 @@ class PostRepairTests(unittest.TestCase):
                 evidence = json.loads(good)
                 change(evidence)
                 classify(self.data, evidence)
-        self.assertEqual(classify(self.data, json.loads(good))["coverage"]["affected_prs"], 6)
+        evidence = json.loads(good)
+        evidence["main_checks"][0]["repository"] = "sample/widget"
+        self.assertEqual(classify(self.data, evidence)["coverage"]["affected_prs"], 6)
+        # A push to main filed under a PR is rejected even when main_checks omits it.
+        self.jobs[62].update(event="push", ref="refs/heads/main")
+        with self.assertRaises(ValueError):
+            classify(self.data, self.evidence)
+        self.jobs[62]["ref"] = "refs/heads/topic"
+        self.assertEqual(self.outcome(6), ("cleared", "none"))
         with self.assertRaises(MALFORMED):
             classify(dict(self.data, parents=[]), self.evidence)
 
@@ -353,7 +416,15 @@ class PostRepairTests(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout), classify(self.data, self.evidence))
             self.assertEqual((SNAPSHOT.read_bytes(), path.read_bytes()), before)
             self.assertEqual(os.listdir(directory), ["repair.json"])
-            path.write_text('{"omit-this": 1, "omit-this": 2}', encoding="utf-8")
+            # Each document is valid except for one repeated key with an identical value.
+            good = json.dumps(self.evidence)
+            for repeated in ('{"repository": "sample/widget", ' + good[1:],
+                             good.replace('"line": 357,', '"line": 357, "line": 357,')):
+                self.assertEqual(json.loads(repeated), self.evidence)
+                path.write_text(repeated, encoding="utf-8")
+                result = run()
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+            path.write_text('{"omit-this": 1}', encoding="utf-8")
             result = run()
             self.assertEqual((result.returncode, result.stdout), (2, ""))
             self.assertNotIn("omit-this", result.stderr)
