@@ -106,8 +106,9 @@ During an outage the queue stays readable and shows no new claims, exactly
 like a dispatcher that confirmed nothing is claimed. Add `--freshness` to
 the observation above to keep the two apart, with the same export,
 heartbeat, minute and state directory. It adds one `freshness` section
-to the report, with or without a roster, and saves nothing. Individual
-assignment diagnosis (#122) stays elsewhere. Run from the repository root.
+to the report, with or without a roster. The other report fields and
+`claims.json` stay byte for byte the same. Individual assignment
+diagnosis (#122) stays elsewhere. Run from the repository root.
 
 ```sh
 (
@@ -121,7 +122,7 @@ assignment diagnosis (#122) stays elsewhere. Run from the repository root.
   python3 -m integrations.queue_export "$HOME/bundle.json" --minute 60 --audit "$HOME/audit.json" > "$HOME/queue.json"
   python3 -m operations.dispatch_observer "$HOME/queue.json" --state-dir "$HOME/state" --minute 60 --heartbeat operations/dispatch_observer/heartbeat.json --freshness
   python3 -m operations.dispatch_observer "$HOME/queue.json" --state-dir "$HOME/state" --minute 61 --probe operations/dispatch_observer/probe.json
-  rm "$HOME/bundle.json" "$HOME/queue.json" "$HOME/audit.json" "$HOME/state/claims.json"
+  rm "$HOME/bundle.json" "$HOME/queue.json" "$HOME/audit.json" "$HOME/state/claims.json" "$HOME/state/freshness.json"
   rmdir "$HOME/state" "$HOME"
 )
 ```
@@ -130,8 +131,8 @@ At minute 60 Apple is `healthy_claimed` with 12 claims and exactly 18 of
 30 open issues unclaimed. Berry is `healthy_empty` with all 30 unclaimed.
 At minute 61 the recorded [probe](probe.json) says unreachable. Both become
 `lost_connectivity` with unclaimed work between 0 and 30. Apple still
-shows its 12 last known claims from minute 58. Berry shows 0 last known
-claims and is no longer a confirmed empty list.
+shows the 12 claims of its last inventory, dated minute 58. Berry shows 0
+from the same minute and is no longer a confirmed empty list.
 
 The [replay](freshness_example.py) starts healthy, exports a changing
 queue for 60 minutes with no dispatcher data, then reconnects at minute
@@ -168,60 +169,100 @@ Each project gets one `condition`. The first matching row wins.
 | --- | --- | --- |
 | `lost_connectivity` | A usable probe says unreachable. A reconciled inventory from the same or an earlier minute cannot vouch for now. | unknown |
 | `healthy_claimed` | The observer reconciled this observation and holds at least one claim. | reconciled |
-| `healthy_empty` | The observer reconciled this observation and holds no claim. Only this row is a confirmed empty claim list. | reconciled |
-| `unreconciled_evidence` | Claim evidence carries a new time that is not over three minutes old, and it could not be reconciled. It was partial, withheld, contradictory, rejected, dated in the future or lacked a usable heartbeat or queue. See `gaps`. | unknown |
-| `delayed_publication` | Claim evidence has no time, is over three minutes old or is replayed, while this observation's heartbeat was accepted or a usable probe says reachable. | unknown |
-| `stale_cache` | Claim evidence has no time, is old or is replayed and nothing usable says why. The holds come from an earlier reconciled snapshot of any age. | unknown |
+| `unconfirmed_empty` | The observer reconciled this observation and holds no claim, but a dropped hold or a gap is still `pending`. | reconciled |
+| `healthy_empty` | The observer reconciled this observation, holds no claim and nothing is pending. Only this row is a confirmed empty claim list. | reconciled |
+| `unreconciled_evidence` | Claim evidence carries a time newer than the saved watermark and not over three minutes old, and it could not be reconciled. It was partial, withheld, contradictory, rejected, dated in the future or lacked a usable heartbeat or queue. See `gaps`. | unknown |
+| `delayed_publication` | Claim evidence has no time, is over three minutes old or does not pass the saved watermark, while this observation's heartbeat was accepted or a usable probe says reachable. | unknown |
+| `stale_cache` | Claim evidence has no time, is old or does not pass the watermark, and nothing usable says why. The holds come from an earlier reconciled snapshot of any age. | unknown |
 | `never_reconciled` | The same, with no reconciled snapshot for this project at all. | unknown |
 
 - `queue.open` counts the open issues in a usable queue export. It is
   null when the queue is missing, stale, in the future or out of order,
   with the reason in `queue.problem`. Zero means a verified empty queue.
-- `last_known.claims` counts the holds the observer retains. These are
-  the last reconciled claims plus any claim seen since. `reconciled`
-  and `age` date that last successful inventory and are null if there
-  was none. `in_queue` is how many of the holds are still open issues.
-  With no inventory and no claim ever seen, both counts are null.
+- `last_known` describes the last reconciled inventory. `reconciled` and
+  `age` date it and `claims` is the number of claims it contained. All
+  three are null if there never was one. `claims` alone is null when the
+  inventory was reconciled by an observation without `--freshness`,
+  because the observer does not keep that count.
+- `holds.count` is how many holds the observer retains now. These are
+  the last reconciled claims plus any claim seen since, so the number
+  can exceed `last_known.claims`. `in_queue` is how many of them are
+  still open issues.
 - `current.claims` is the claim count for this observation. It is null
   whenever `current.ownership` is `unknown`, even if `last_known.claims`
   is zero. Read the two separately.
 - `unclaimed.lower` and `upper` bound the open issues without a claim,
   lease or open PR. When ownership is unknown the lower bound is 0 and
   the upper bound is every open issue, because an unseen dispatcher may
-  have claimed all of them or released every last known claim. Subtract
-  `last_known.in_queue` for the count with no known claim. The observer's
+  have claimed all of them or released every hold. Subtract
+  `holds.in_queue` for the count with no known claim. The observer's
   own `ready.upper` applies that exclusion to approved issues. An
   unusable queue gives a null upper bound.
-- `unclaimed.confirmed` lists the unclaimed issue IDs as of
-  `last_known.reconciled`. It is null when ownership is unknown and `[]`
-  only after a reconciled check found none. No issue with a stale claim
-  or an unseen owner appears there.
+- `unclaimed.confirmed` lists the issue IDs confirmed unclaimed as of
+  `last_known.reconciled`. `unclaimed.unverified` lists the open issues
+  the inventory no longer claims but that are still `pending`. They
+  count toward the upper bound only. Both lists are null when ownership
+  is unknown. No issue with a stale claim, an unseen owner or a pending
+  release is ever confirmed.
+- `pending.released` maps each hold dropped by a reconciled inventory to
+  the minute it was dropped. `pending.floor` is a minute before which
+  nothing can be confirmed. Both are explained below.
 - `last_heartbeat` is the last accepted pulse and its age. `probe` echoes
   the recorded outcome.
 
-Null always means missing data. A `current.claims` of 0 and a `confirmed`
-of `[]` are negative results and need reconciled ownership. A
-`last_known.claims` of 0 only says the last inventory held nothing then.
-A lower bound of 0 under unknown ownership is a bound and finds nothing.
+Null always means missing data. A `current.claims` of 0 means the
+inventory held nothing, and two empty lists mean no open issue is
+unclaimed. Both need reconciled ownership. A `holds.count` of 0 only
+says the observer retains no hold. A lower bound of 0 under unknown
+ownership is a bound and finds nothing.
+
+### Why a dropped hold stays unverified
+
+The queue export dates claim evidence by its oldest source. One source,
+such as a lease page, can therefore be older than a claim the observer
+already saw while that oldest minute still advances. The observer then
+drops the hold. The freshness report does not call such an issue
+unclaimed until a reconciled inventory arrives whose claim time is later
+than the minute of the drop. Every source then postdates the last
+sighting. A hold dropped at minute 61 is confirmed by an inventory dated
+62 or later. A new sighting removes it from `pending` and restores the hold.
+
+To remember this across runs the report keeps one private sidecar,
+`freshness.json` (0600), next to `claims.json` and under the same lock.
+Per project it holds the minute and claim count of the last reconciled
+inventory, the floor and the dropped issue IDs with their minutes. It
+saves no probe, scope or task detail. Projects omitted from an export
+keep their entry.
+
+Request `--freshness` on every observation. If a reconciled observation
+ran without it, or `claims.json` or the sidecar was deleted or restored,
+the saved minutes stop matching. The report then sets `pending.floor`
+to the current minute and confirms nothing for that project until an
+inventory dated after the floor. The claims file is written first, so
+a failed sidecar write has the same effect. A sidecar with unknown
+fields or loose permissions exits 2 and changes nothing.
 
 ### Limits
 
 Unclaimed is not ready. The count includes blocked, umbrella and
 incompatible issues, and no figure here grants eligibility or authority
 to dispatch. A reconciled inventory can be up to three minutes old, so
-claims made since are invisible. The queue export folds dispatcher,
-lease and PR sources into one claim time. A late PR page therefore reads
-as `delayed_publication` or `stale_cache`. Check the exporter's audit
+a claim made since and never seen is invisible. Time has whole-minute
+resolution. With sources that lag by up to three minutes, a real release
+can stay unverified for four. The queue export folds dispatcher, lease
+and PR sources into one claim time. A late PR page therefore reads as
+`delayed_publication` or `stale_cache`. Check the exporter's audit
 `problems` to tell them apart. A source stamped with a current time and
 a null or partial payload reads as `unreconciled_evidence`, so leave the
-time null when nothing was collected. The probe is one trusted statement from
-one vantage point. `lost_connectivity` does not prove the dispatcher
+time null when nothing was collected. The probe is one trusted statement
+from one vantage point. `lost_connectivity` does not prove the dispatcher
 stopped, and `reachable` does not prove it is publishing. The report
 covers only projects in the supplied export, within the same access
-boundary as the observation. It prints counts and the opaque issue IDs
-already in that export. It cannot detect a false probe, a wrong clock or
-a mispaired file. The freshness section never contacts a host, reclaims
-or releases a claim, restarts anything or dispatches work.
+boundary as the observation. It prints counts and opaque issue IDs from
+that export and from earlier holds. It cannot detect a false probe, a
+wrong clock, a mispaired file or a rollback of both saved files together.
+The freshness section never contacts a host, reclaims or releases a
+claim, restarts anything or dispatches work.
 
 ## Preserve attempts for restart reconciliation
 

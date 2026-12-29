@@ -69,10 +69,11 @@ def steps():
 
 
 def rows():
-    state = dict(version=1, heartbeat=None, projects={})
+    state, memory = dict(version=1, heartbeat=None, projects={}), None
     for minute, queue, pulse, check in steps():
+        before = state
         state, report = observe(queue, pulse, state, minute)
-        fresh = summarize(queue, report, check, minute)
+        fresh, memory = summarize(queue, report, check, minute, before, memory)
         for repo, row in fresh["projects"].items():
             issues, claims = truth(minute)[repo]
             known, bound = row["last_known"], row["unclaimed"]
@@ -81,7 +82,7 @@ def rows():
                 f"probe {fresh['probe']['problem'] or fresh['probe']['outcome']:<12}",
                 f"open {row['queue']['open']}",
                 f"last known {known['claims']} at {known['reconciled']!s:<2} "
-                f"({known['in_queue']} open)",
+                f"({row['holds']['in_queue']} held open)",
                 f"unclaimed {bound['lower']}..{bound['upper']}",
                 # Every fictional issue here lacks an open PR.
                 f"no-PR count {len(issues)}", f"actual {len(set(issues) - claims)}")

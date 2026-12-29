@@ -9,13 +9,25 @@ import tempfile
 
 from dispatcher.plan import unique
 from operations.restart_reconciliation.__main__ import read as read_private
-from .freshness import summarize
+from .freshness import MEMORY, summarize
 from .observer import observe
 from .roster import refresh
 
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
+def replace(directory, path, data):
+    with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8",
+                                     delete=False) as out:
+        try:
+            json.dump(data, out, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
 
 
 def run(args):
@@ -35,6 +47,7 @@ def run(args):
             state = dict(version=1, heartbeat=None, projects={})
         export = read(args.export)
         pulse = read(args.heartbeat) if args.heartbeat else None
+        before = state
         if args.roster_source or (isinstance(state, dict) and state.get("version") == 2):
             source = read_private(args.roster_source) if args.roster_source else None
             state, report = refresh(export, pulse, state, args.minute, source)
@@ -42,20 +55,21 @@ def run(args):
             state, report = observe(export, pulse, state, args.minute)
         # Callers that build their own arguments predate these two options.
         check = getattr(args, "probe", None)
+        memory = None
         if check or getattr(args, "freshness", False):
-            # Report only. Validate the probe before the write. Nothing here is saved.
-            probe = read(check) if check else None
-            report["freshness"] = summarize(export, report, probe, args.minute)
-        with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8",
-                                         delete=False) as out:
             try:
-                json.dump(state, out, sort_keys=True)
-                out.flush()
-                os.fsync(out.fileno())
-                os.replace(out.name, path)
-                os.fsync(lock)
-            finally:
-                Path(out.name).unlink(missing_ok=True)
+                memory = read_private(directory / MEMORY)
+            except FileNotFoundError:
+                pass
+            # Validate the probe and the sidecar before either write.
+            report["freshness"], memory = summarize(
+                export, report, read(check) if check else None, args.minute, before, memory)
+        replace(directory, path, state)
+        # Claims first. A sidecar left behind by a failed second write only
+        # delays confirmation, whereas one left ahead could forget a sighting.
+        if memory is not None:
+            replace(directory, directory / MEMORY, memory)
+        os.fsync(lock)
         return report
     finally:
         os.close(lock)
