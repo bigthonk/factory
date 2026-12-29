@@ -22,8 +22,8 @@ def cohort(cases=CASES):
     return pairs, keys, actions, observations
 
 
-def without_receipts(pairs, keys, actions, grade):
-    """Drop the treatment submissions that the complete cohort graded this way."""
+def without_submissions(pairs, keys, actions, grade):
+    """Drop each complete treatment submission the full cohort graded this way."""
     rows = compare_first_actions(pairs, keys, actions)["first_action"]["pairs"]
     lost = {pair["treatment"]["attempt_id"] for pair, row in zip(pairs, rows)
             if pair["treatment"] is not None and row["treatment_outcome"] == grade}
@@ -31,12 +31,12 @@ def without_receipts(pairs, keys, actions, grade):
 
 
 def replay(*, lose=None, aggregate=False):
-    """Bound the whole replay, or the common cases after a selective loss."""
+    """Bound the whole replay, or the common cases after losing whole submissions."""
     if lose is None:
         pairs, keys, actions, observations = cohort()
         return coverage_sensitivity(pairs, keys, actions, observations=observations,
                                     aggregate=aggregate)
-    # The trace still describes the dropped receipts, so it is withheld.
+    # The trace still describes the dropped submissions, so it is withheld.
     pairs, keys, actions, _ = cohort(COMMON)
-    kept = without_receipts(pairs, keys, actions, LOSSES[lose])
+    kept = without_submissions(pairs, keys, actions, LOSSES[lose])
     return coverage_sensitivity(pairs, keys, kept, aggregate=aggregate)

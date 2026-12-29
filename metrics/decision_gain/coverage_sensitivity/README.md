@@ -51,19 +51,20 @@ Each scope holds two blocks that must be read separately.
   `net_directional_gain` gives `lower` and `upper` over `denominator`,
   which is observed scored plus `eligible_incomplete`. A bound is not an
   estimate and not a confidence interval. It carries no probability and no
-  sampling uncertainty. When the ungraded arms have no usable submission,
-  each limit is attained by some completion. Otherwise a limit can be wider
-  than the retained fields require. The four count limits need not be
-  attainable together. `observed_share` is the scored fraction of the
-  denominator.
+  sampling uncertainty. When the ungraded arms have neither a retained
+  submission nor a queue trace, each limit is attained by some completion.
+  Otherwise a limit can be wider than the surviving fields require. The
+  four count limits need not be attainable together. `observed_share` is
+  the scored fraction of the denominator.
 
 `bounds.status` is `positive` or `negative` only when every completion agrees.
 That requires observed grades, so missing evidence alone never yields a
 signed result. `undetermined` means only that these outer limits do not
 establish a strictly positive or negative result. A closer reading of
-surviving fields might. It is not a negative result. With no pairs to bound the status is
-`missing_data` and both limits are `null`, never 0%. A scope with no scored
-pairs still reports the scorer's `missing_data` estimate beside any bound.
+surviving fields might. It is not a negative result. With no pairs to bound
+the status is `missing_data` and both limits are `null`, never 0%. A scope
+with no scored pairs still reports the scorer's `missing_data` estimate
+beside any bound.
 
 ### Which pairs are bounded
 
@@ -90,42 +91,51 @@ beside every bound.
 - The report never grades what the scorer declined to grade. An arm with a
   retry, an unmatched or unverified submission, a missing choice or an
   unknown check order is as unknown as an arm with no submission, even if
-  the surviving fields would settle its grade. A missing grade therefore
-  never forces a change, because the ungraded arm could have matched the
-  other. Each minimum equals the observed count, and `possible` always
-  includes `unchanged`.
+  the surviving fields or the queue trace would settle its grade. A missing
+  grade therefore never forces a change, because the ungraded arm could
+  have matched the other. Each minimum equals the observed count, and
+  `possible` always includes `unchanged`.
 - Supported restraint needs a wrong control, a delivered briefing, a key that
-  requires restraint and an explicit stop bound to the assignment. A
-  treatment arm earns that credit in a bound only while such a stop remains
-  possible, which means no trace, `count_unknown` or `explicit_stop`.
-  `silent`, `zero_unresolved` and `enqueued` hold no stop to credit. Such an
-  arm stays unknown and can still be a regression. Without a trace, a
-  missing submission may be a lost stop, so the upper bound allows for it.
+  requires restraint and an explicit stop bound to the assignment. An
+  ungraded treatment arm earns that credit in a bound only while such a stop
+  remains possible. Its retained submission, if any, must be a stop whose
+  own fields agree. Its trace, if any, must read `count_unknown` or
+  `explicit_stop`. `silent`, `zero_unresolved` and `enqueued` hold no stop
+  to credit, and neither does a record without a choice or one that also
+  claims a batch. Such an arm stays unknown and can still be a regression.
+  With no record and no trace, a missing submission may be a lost stop, so
+  the upper bound allows for it.
+- The trace is used for nothing else. A recorded stop under a key that
+  requires a dispatch still leaves `improvement` possible.
 
 `queue` reduces the trace to one label for each unobserved arm.
 
 | Label | Meaning |
 | --- | --- |
-| `silent` | Zero enqueues and no first event bound to the assignment. |
-| `zero_unresolved` | The same audit, but the stage trace could not join the record. It may sit under another barrier, or the only stop may name another assignment. The trace cannot tell these apart and asserts neither. |
+| `silent` | Zero enqueues and no stop bound to the assignment. |
+| `zero_unresolved` | The same audit, but the stage trace could not join the record. It may sit under another barrier, or the only stop could not be bound to this assignment. The trace cannot tell these apart and asserts neither. |
 | `explicit_stop` | A stop bound to the assignment. |
 | `enqueued` | At least one batch. It can be present yet unusable, for example when filed under another barrier. |
 | `count_unknown` | The count was lost and nothing else settles the state. |
 
-The control uses its audit alone. For the treatment the `enqueue_order` in the
+The control has no stage trace and uses its audit. For the treatment the
+`enqueue_order` in the
 [stage trace](../guarded_input/README.md#locate-a-disagreement) must agree with
-it, and a recorded stop, enqueue or silence stands when the audit lost its
-count. `silent` therefore matches `enqueue_order: "silent"`, or the same audit
-with no stage trace.
+the audit, and a recorded stop, enqueue or silence stands when the audit lost
+its count. `silent` therefore matches `enqueue_order: "silent"`, or a zero
+count without a stop when no stage trace is supplied.
 
 Every observation is checked for every pair, scored or not. The count, the
 first label, the stage order and the retained submission must leave one
-queue state in common. A counted queue with no first label bound no event, so
-it cannot sit beside a retained submission. A stop cannot sit beside an
-enqueue, nor a single enqueue beside a retry. A malformed field or an unknown
-order is rejected too. Each case raises `InputError` without echoing the
-input, so a retained record can never earn restraint for a queue that
-recorded silence.
+queue state in common. A stop always carries its label, so a zero count
+without one bound no stop and cannot sit beside a retained stop. A counted
+batch may lack its label, for example when its pool was not recognized. A
+stop cannot sit beside an enqueue, nor a single enqueue beside a retry. A
+malformed field or an unknown order is rejected too. Each case raises
+`InputError` without echoing the input, so a retained record can never earn
+restraint for a queue that recorded silence. A submission whose own fields
+disagree, such as a stop with a receipt, is not an error. The scorer
+already leaves it ungraded and it settles nothing about the queue.
 
 ## Use it from the existing workflow
 
@@ -185,8 +195,8 @@ first action is scored.
 The written reports score +80.0% on the same ten pairs. Even the most
 favourable completion of the first actions reaches only +10.0%.
 
-`--lose` replays the seven common cases, grades them, then drops treatment
-submissions by grade. The queue trace still describes the dropped receipts,
+`--lose` replays the seven common cases, grades them, then drops complete
+treatment submissions by grade. The queue trace still describes the dropped receipts,
 so it is withheld. Complete, the seven give 2 improvements, 4 regressions
 and −28.6%.
 
@@ -208,16 +218,16 @@ both the four failing and the two successful dispatches. The reason is then
 [The tests](test_coverage_sensitivity.py) check each denominator and bound
 through the real scorer. For each arm without a submission they grade one
 first action per possible grade and require equality with every limit. This
-covers 37 small cohorts and all three runs above. For 33 more cohorts with
-an unknown check order they grade both orders and require every result to
-fall inside the limits.
+covers 37 small cohorts and all three runs above, with no queue trace
+supplied. For 33 more cohorts with an unknown check order they grade both
+orders and require every result to fall inside the limits.
 
 ## Limitations
 
 - The bounds condition on the eligible pairs. Contaminated pairs and pairs
   outside the bounds could move the cohort value further.
-- The limits are outer bounds. Where a submission survives in part, they
-  can be wider than its fields require. A late dispatch with a lost choice
+- The limits are outer bounds. Where a submission survives in part, or a
+  queue trace is supplied, they can be wider than those fields require. A late dispatch with a lost choice
   is a regression against a correct control under every choice, yet the
   bound still allows `unchanged`. Narrowing would assign a direction to one
   ungraded pair, which this report never does.

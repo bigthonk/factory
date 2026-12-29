@@ -45,13 +45,26 @@ def _gaps(pair, side, key, actions, receipts):
     return sorted(gaps - {None})
 
 
+def _claims(action):
+    """What a retained submission's own fields say its queue held."""
+    states = set(STATES)
+    if action.observed is not None:
+        states &= {"stop"} if action.observed == "abstain" else {"single", "repeat"}
+    if action.target_receipt is not None or action.no_batch is False:
+        states &= {"single", "repeat"}
+    if action.no_batch is True:
+        states &= {"silent", "stop"}
+    return states
+
+
 def _queue(observed, side, action):
     """Reduce one arm of the guarded trace to a fixed label, never its content.
 
     Each surviving field narrows what the queue can have held and a lost field
     narrows nothing. Fields that leave no state in common contradict each
-    other. So does a retained submission beside a queue that bound no first
-    event to the assignment.
+    other. A retained submission counts as one more field, unless its own
+    fields disagree. The scorer leaves such a record ungraded and it settles
+    nothing here.
     """
     audit = observed.get(side)
     # The stage trace covers the treatment only.
@@ -71,23 +84,15 @@ def _queue(observed, side, action):
         states &= {"silent", "stop"} if count == 0 else {"single"} if count == 1 else {"repeat"}
     if first is not None:
         states &= {"stop"} if first == "abstain" else {"single", "repeat"}
-    # A counted queue without a first label bound no event to this assignment.
-    # Only an audit that also lost its count leaves the label unknown.
-    unbound = count is not None and first is None
-    if unbound:
+    elif count == 0:
+        # A bound stop always carries its label, so a zero count without one
+        # bound no stop to this assignment. A counted batch can lack a label
+        # and still be bound, for example when its pool was not recognized.
         states -= {"stop"}
     if order is not None:
         states &= STAGE_STATES[order]
     if action is not None:
-        # Any retained submission means the target saw this assignment act.
-        if unbound:
-            raise InputError("inconsistent observations")
-        states -= {"silent"}
-        if action.observed == "abstain":
-            states &= {"stop"}
-        elif (action.observed is not None or action.target_receipt is not None
-              or action.no_batch is False):
-            states -= {"stop"}
+        states &= _claims(action) or STATES
     if not states:
         raise InputError("inconsistent observations")
     if states == {"stop"}:
@@ -102,21 +107,22 @@ def _queue(observed, side, action):
     return "zero_unresolved" if count == 0 and order == "unavailable" else "silent"
 
 
-def _possible(row, key, treatment_queue):
+def _possible(row, key, stop_possible):
     """Directions the scorer could assign once the unobserved grades exist.
 
     An arm the scorer left ungraded may take any grade its key allows. This
     never regrades partly retained evidence, so no pair is forced to change.
+    stop_possible says whether the treatment's record and trace still allow
+    an explicit stop bound to its assignment.
     """
     restraint_required = key.expected == "abstain"
     # An explicit stop grades as abstain, so no arm can be correct here.
     domain = ("abstain", "incorrect") if restraint_required else OUTCOMES
     control = [row["control_outcome"]] if row["control_outcome"] else domain
     treatment = [row["treatment_outcome"]] if row["treatment_outcome"] else domain
-    # Restraint needs an explicit stop for this assignment. A queue whose trace
-    # shows silence, an unjoined zero count or an enqueue holds none to credit.
+    # Restraint needs an explicit stop for this assignment, never silence.
     supported = (restraint_required and row["treatment_briefing_delivered"] is True
-                 and treatment_queue in STOP_POSSIBLE)
+                 and stop_possible)
     found = set()
     for before in control:
         for after in treatment:
@@ -184,22 +190,25 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
     * bounds counts the pairs that are clean and complete except for target
       evidence, then gives outer limits on improvements and regressions. An
       arm the scorer left ungraded may take any grade its key allows, even
-      if part of its submission survived, so no pair is ever forced to
-      change. The limits are attained when the ungraded arms have no usable
-      submission and can be wider otherwise. The net_directional_gain
-      bounds divide by denominator, which is observed scored plus
-      eligible_incomplete. They are neither estimates nor confidence
-      intervals and carry no sampling uncertainty.
+      if part of its submission or a queue trace survived, so no pair is
+      ever forced to change. The limits are attained when the ungraded arms
+      have neither a retained submission nor a trace, and can be wider
+      otherwise. The net_directional_gain bounds divide by denominator,
+      which is observed scored plus eligible_incomplete. They are neither
+      estimates nor confidence intervals and carry no sampling uncertainty.
     * status is positive or negative only when every completion agrees, which
       requires observed grades. undetermined is not a negative result, and
       no pairs is missing_data.
 
     observations is the optional list from the guarded replay, aligned by
-    alias. It adds what the queue saw for each unobserved arm. A silent queue
-    stays unknown and can never earn supported restraint in a bound. Every
-    observation is checked for every pair. A count, first label, stage order
-    or retained submission that contradicts another raises InputError. No
-    row receives an imputed outcome.
+    alias. It adds what the queue saw for each unobserved arm and is used
+    only to label that queue and to withhold restraint credit. A silent
+    queue stays unknown and can never earn supported restraint in a bound.
+    Nor can a treatment whose trace shows an enqueue, or whose retained
+    submission is anything but a stop with consistent fields.
+    Every observation is checked for every pair. A count, first label,
+    stage order or self-consistent retained submission that contradicts
+    another raises InputError. No row receives an imputed outcome.
     Contaminated pairs and pairs with unknown comparability, independence
     or key stay outside the bounds, with reasons.
     """
@@ -256,7 +265,11 @@ def coverage_sensitivity(pairs, keys, submissions, *, observations=None, aggrega
             entry["outside_bounds_reasons"] = outside
             blockers.update(outside)
             continue
-        possible = _possible(row, key, arms["treatment"].get("queue"))
+        # Credit for restraint needs a trace and a record that both leave an
+        # explicit stop possible. A record that is no clean stop leaves none.
+        stop = actions.get(pair["treatment"]["attempt_id"])
+        possible = _possible(row, key, seen["treatment"] in STOP_POSSIBLE
+                             and (stop is None or _claims(stop) == {"stop"}))
         entry.update(bounded=True, possible=[LABEL[d] for d in sorted(possible, reverse=True)])
         eligible.append(possible)
         if report["status"] == "scored":

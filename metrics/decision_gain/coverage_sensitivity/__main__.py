@@ -11,7 +11,8 @@ def main(argv=None):
     parser = _SafeArgumentParser(description=__doc__)
     parser.add_argument("--aggregate", action="store_true", help="omit individual trials")
     parser.add_argument("--lose", choices=sorted(LOSSES),
-                        help="replay the seven common cases without these treatment receipts")
+                        help="replay the seven common cases, drop every complete treatment "
+                             "submission with this grade and withhold the queue trace")
     args = parser.parse_args(argv)
     try:
         result = replay(lose=args.lose, aggregate=args.aggregate)
