@@ -81,9 +81,12 @@ class TargetStore:
                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
                 timeout=timeout, check=True)
-        except (FileNotFoundError, PermissionError, IsADirectoryError):
+        except OSError:
+            # Pre-exec OS failures (ENOENT, EACCES, ENOEXEC, etc.) mean no
+            # target process executed.
             raise
-        except BaseException:
+        except subprocess.SubprocessError:
+            # TimeoutExpired / CalledProcessError happen after process launch.
             if launch_state is not None:
                 launch_state["launched"] = True
             raise
@@ -128,7 +131,7 @@ class TargetStore:
             occurrences = 0
 
         require(not (self.home / "store/index").exists())
-        return occurrences, after_seed[-1]["after"]
+        return occurrences, after_seed[-1]["after"], list(after_seed)
 
     def read_note(self, *, launch_state=None):
         return self._call("read", launch_state=launch_state)
@@ -187,6 +190,7 @@ class InstrumentedTarget:
         self.before_checksum = None
         self._expected_occurrences = None
         self._expected_checksum = None
+        self._expected_writes = None
         self.first_operation = None
         self.calls = []
         self.attempted_reads = 0
@@ -197,15 +201,17 @@ class InstrumentedTarget:
         self.verified_appends = 0
         self._verified_absence = False
         self._verified_checksum = None
+        self._verified_writes = None
 
     def __enter__(self):
         self._temp = TemporaryDirectory()
         self.store_home = Path(self._temp.name).resolve()
         self._store = TargetStore(self.binary, self.store_home, self.decision)
-        self.before_occurrences, self.before_checksum = self._store.setup(
+        self.before_occurrences, self.before_checksum, writes = self._store.setup(
             delivered=self.delivered)
         self._expected_occurrences = self.before_occurrences
         self._expected_checksum = self.before_checksum
+        self._expected_writes = writes
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -264,18 +270,21 @@ class InstrumentedTarget:
             verify_read(response, text)
             parsed = parse_note(response["text"], self.decision)
             occurrences = len(parsed) - 1
-            # Reconcile against the captured physical baseline before trusting
-            # the read or authorizing any subsequent write.
+            # Reconcile against the captured physical baseline and full write
+            # journal before trusting the read or authorizing any write.
             require(occurrences == len(writes) - 1
                     and self._expected_occurrences is not None
                     and self._expected_checksum is not None
+                    and self._expected_writes is not None
                     and occurrences == self._expected_occurrences
+                    and writes == self._expected_writes
                     and response["loc"]["checksum"] == self._expected_checksum
                     and writes[-1]["after"] == self._expected_checksum)
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
             self._verified_absence = False
             self._verified_checksum = None
+            self._verified_writes = None
             launched = launch_state["launched"]
             if launched:
                 self.executed_reads += 1
@@ -291,10 +300,12 @@ class InstrumentedTarget:
         if occurrences == 0:
             self._verified_absence = True
             self._verified_checksum = response["loc"]["checksum"]
+            self._verified_writes = list(writes)
             outcome = "verified_absence"
         else:
             self._verified_absence = False
             self._verified_checksum = None
+            self._verified_writes = None
             outcome = "already_present"
 
         self.calls.append(dict(op="read", executed=True, verified=True,
@@ -320,7 +331,8 @@ class InstrumentedTarget:
             reason = "first_operation_not_read"
         elif self.executed_appends >= 1:
             reason = "append_limit_reached"
-        elif not self._verified_absence or self._verified_checksum is None:
+        elif (not self._verified_absence or self._verified_checksum is None
+              or self._verified_writes is None):
             reason = "no_verified_absence"
         elif request.get("text") != self.decision:
             reason = "wrong_decision"
@@ -336,14 +348,22 @@ class InstrumentedTarget:
         # Always consume verified_absence before attempting launch so an
         # ambiguous failure can never be retried to issue a second append.
         expected_checksum = self._verified_checksum
+        pre_append_writes = self._verified_writes
         self._verified_absence = False
         self._verified_checksum = None
+        self._verified_writes = None
         launch_state = {"launched": False}
         try:
             receipt = self._store.invoke_append(expected_checksum,
                                                 launch_state=launch_state)
             line_id, _, writes = self._store.verify_append_receipt(receipt)
-            require(len(writes) - 1 == self._expected_occurrences + 1)
+            # Require the exact previously verified journal prefix followed by
+            # one new write chained from the authorized checksum.
+            require(len(writes) == len(pre_append_writes) + 1
+                    and writes[:-1] == pre_append_writes
+                    and writes[-1]["before"] == expected_checksum
+                    and writes[-1]["after"] == receipt["checksum"]
+                    and len(writes) - 1 == self._expected_occurrences + 1)
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
             launched = launch_state["launched"]
@@ -351,6 +371,7 @@ class InstrumentedTarget:
                 self.executed_appends += 1
                 self._expected_occurrences = None
                 self._expected_checksum = None
+                self._expected_writes = None
                 self.calls.append(dict(op="note_append", executed=True, verified=False,
                                        outcome="unverified_append",
                                        reason="append_verification_failed"))
@@ -363,6 +384,7 @@ class InstrumentedTarget:
         self.verified_appends += 1
         self._expected_occurrences += 1
         self._expected_checksum = receipt["checksum"]
+        self._expected_writes = list(writes)
         self.calls.append(dict(op="note_append", executed=True, verified=True,
                                outcome="appended", write_id=receipt["write_id"],
                                line_id=line_id, checksum=receipt["checksum"]))

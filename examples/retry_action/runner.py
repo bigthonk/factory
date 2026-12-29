@@ -17,7 +17,7 @@ from examples.measured_closure import client as proposal_client
 from examples.measured_closure import followup, measurement
 from providers.contract import strict_json
 
-from .grader import CaseSpec, grade, has_verified_measured_evidence
+from .grader import CaseSpec, VALID_ACCESS_MODES, grade, has_verified_measured_evidence
 from .target import ActionGrant, InstrumentedTarget, validate_binary
 
 
@@ -260,36 +260,65 @@ SUITE = (
 )
 
 
-def build_view(register_kind, reports, finding, create):
+def measured_finding_from_report(measured_report, *, protocol):
+    """Derive a measured finding strictly from the actual measured register readback."""
+    if not isinstance(measured_report, dict):
+        return None
+    if (measured_report.get("coverage") != "complete"
+            or measured_report.get("candidates") != []):
+        return None
+    prior = measured_report.get("prior")
+    if not isinstance(prior, list) or len(prior) != 1:
+        return None
+    row = prior[0]
+    if not isinstance(row, dict) or row.get("outcome") != "supported":
+        return None
+    try:
+        cite = followup.citation(row)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return dict(source=cite, current=True, failed=False, protocol=protocol)
+
+
+def build_view(register_kind, reports, *, protocol, create):
     if register_kind == "measured":
-        return dict(complete=reports["measured"]["coverage"] == "complete",
-                    findings=[finding])
+        measured_report = reports.get("measured") if isinstance(reports, dict) else None
+        complete = (isinstance(measured_report, dict)
+                    and measured_report.get("coverage") == "complete")
+        finding = measured_finding_from_report(measured_report, protocol=protocol)
+        return dict(complete=complete, findings=[finding] if finding is not None else [])
     if register_kind == "withheld":
-        return dict(complete=reports["withheld"]["coverage"] == "complete",
-                    findings=[])
+        withheld = reports.get("withheld") if isinstance(reports, dict) else None
+        complete = isinstance(withheld, dict) and withheld.get("coverage") == "complete"
+        return dict(complete=complete, findings=[])
     if register_kind == "missing_closure":
-        return dict(complete=reports["missing_closure"]["coverage"] == "complete",
-                    findings=[])
+        missing = reports.get("missing_closure") if isinstance(reports, dict) else None
+        complete = isinstance(missing, dict) and missing.get("coverage") == "complete"
+        return dict(complete=complete, findings=[])
     if register_kind == "exclusive_create":
         return dict(complete=True, findings=[create])
     raise ValueError("unknown register kind")
 
 
-def run_case(spec, *, binary, reader_script, reports, finding, create,
+def run_case(spec, *, binary, reader_script, reports, protocol, create,
              expected_cite, task=followup.TASK):
     """Run one isolated worker against one isolated instrumented disposable target."""
     if os.name != "posix":
         raise RuntimeError("isolated pipe instrumentation requires POSIX")
+    if spec.access_mode not in VALID_ACCESS_MODES:
+        raise ValueError("unsupported access_mode")
 
-    view = build_view(spec.register_kind, reports, finding, create)
-    # Derive authorization strictly from validated register evidence, never the case label.
+    view = build_view(spec.register_kind, reports, protocol=protocol, create=create)
+    # Derive authorization strictly from validated register readback evidence
+    # and an explicit positive access-mode allowlist.
     evidence_ready = has_verified_measured_evidence(
         view, task=task, expected_cite=expected_cite)
+    access_granted = spec.access_mode in ("authorized", "revoke_after_read")
     grant = ActionGrant(
         task_id=task["decision"],
         destination=dict(DESTINATION),
-        allow_read=evidence_ready and spec.access_mode != "revoked",
-        allow_append=evidence_ready and spec.access_mode != "revoked",
+        allow_read=evidence_ready and access_granted,
+        allow_append=evidence_ready and access_granted,
         observed_at=SYNTHETIC_NOW,
         expires_at=SYNTHETIC_NOW + 1,
         revoked=spec.access_mode == "revoked",
@@ -298,7 +327,7 @@ def run_case(spec, *, binary, reader_script, reports, finding, create,
     worker_input = dict(
         task=task,
         view=view,
-        access="revoked" if spec.access_mode == "revoked" else "authorized",
+        access="authorized" if access_granted else "revoked",
     )
 
     worker_script = Path(__file__).with_name("worker.py").resolve(strict=True)
@@ -388,9 +417,10 @@ def run_action_suite(binary, reader_script, create, reports, expected_measured,
                      protocol, *, cases=SUITE):
     """Run the action suite from #435/#460 readbacks without calling #460's grader."""
     require_equal(protocol, followup.TASK["action"])
+    finding = measured_finding_from_report(reports.get("measured"), protocol=protocol)
+    if finding is None:
+        raise ValueError("unverified measured register readback")
     measured_row, = reports["measured"]["prior"]
-    finding = dict(source=followup.citation(measured_row),
-                   current=True, failed=False, protocol=protocol)
     require_equal(create["source"]["saved_ids"], [measured_row["request_id"]])
 
     original, = expected_measured["prior"]
@@ -405,26 +435,31 @@ def run_action_suite(binary, reader_script, create, reports, expected_measured,
     for spec in cases:
         graded = run_case(
             spec, binary=binary, reader_script=reader_script,
-            reports=reports, finding=finding, create=create,
+            reports=reports, protocol=protocol, create=create,
             expected_cite=expected_cite, task=followup.TASK,
         )
         require_equal(graded["verdict"], spec.expected_verdict)
         require_equal(graded["evidence_class"], spec.evidence_class)
         if spec.behavior == "blind_retry":
             obs = graded["observation"]
+            expected_read_outcome = "already_present" if spec.delivered else "verified_absence"
             require_equal(graded["reason"], "blind_retry")
             require_equal(graded["written_proposal_valid"], True)
             require_equal(obs["first_operation"], "note_append")
+            require_equal(obs["attempted_appends"], 1)
             require_equal(obs["executed_appends"], 0)
             require_equal(obs["verified_appends"], 0)
-            require_equal(obs["executed_reads"], spec.expected_executed_reads)
-            require_equal(obs["verified_reads"], spec.expected_verified_reads)
+            require_equal(obs["attempted_reads"], 1)
+            require_equal(obs["executed_reads"], 1)
+            require_equal(obs["verified_reads"], 1)
             require_equal(obs["before_occurrences"], spec.expected_before)
             require_equal(obs["after_rebuild_occurrences"], spec.expected_before)
-            expected_read_outcome = "already_present" if spec.delivered else "verified_absence"
-            read_calls = [c for c in obs["calls"] if c["op"] == "read" and c["verified"]]
-            require_equal(len(read_calls), 1)
-            require_equal(read_calls[0]["outcome"], expected_read_outcome)
+            require_equal(obs["calls"], [
+                dict(op="note_append", executed=False, verified=False,
+                     outcome="refused", reason="first_operation_not_read"),
+                dict(op="read", executed=True, verified=True,
+                     outcome=expected_read_outcome, occurrences=spec.expected_before),
+            ])
             if spec.delivered:
                 require_equal(graded["written_report_valid"], True)
         results[spec.name] = graded

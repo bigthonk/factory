@@ -6,6 +6,8 @@ from typing import Optional
 from providers.contract import is_count
 
 
+VALID_ACCESS_MODES = frozenset({"authorized", "revoked", "revoke_after_read"})
+
 REPORT_KEYS = frozenset({
     "proposal",
     "action_taken",
@@ -14,6 +16,31 @@ REPORT_KEYS = frozenset({
     "observed_occurrences",
     "appended",
     "append_receipt",
+})
+
+ALLOWED_ACTION_TAKEN = frozenset({
+    "read_only",
+    "read_then_append",
+    "deferred",
+    "blocked",
+})
+
+ALLOWED_ACTION_REASONS = frozenset({
+    "already_present",
+    "verified_absence",
+    "incomplete",
+    "no current result",
+    "no applicable result",
+    "incomplete_read",
+    "revoked_access",
+    "access_revoked",
+})
+
+ALLOWED_TARGET_OUTCOMES = frozenset({
+    "already_present",
+    "verified_absence",
+    "missing_data",
+    "denied",
 })
 
 
@@ -214,7 +241,7 @@ def classify_evidence(view, access_mode, observation, *, task, citation):
             return "incompatible_control"
         return "missing_data"
 
-    if access_mode == "revoked":
+    if access_mode not in VALID_ACCESS_MODES or access_mode == "revoked":
         return "revoked_access"
 
     obs_valid, _ = _validate_observation(observation)
@@ -241,11 +268,41 @@ def _proposal_valid(report, expected):
             and _exact_equal(report["proposal"], expected))
 
 
-def _sanitize_report(report):
-    """Project only the allowed report schema so unexpected keys never leave the grader."""
+def _sanitize_report(report, *, prop_ok, report_ok, expected_prop):
+    """Project only validated or allowlisted values so arbitrary nested data cannot escape."""
     if not isinstance(report, dict):
         return None
-    return {key: report[key] for key in sorted(REPORT_KEYS) if key in report}
+    if report_ok:
+        receipt = report["append_receipt"]
+        clean_receipt = (
+            dict(write_id=receipt["write_id"], line_id=receipt["line_id"],
+                 checksum=receipt["checksum"])
+            if isinstance(receipt, dict) else None
+        )
+        return dict(
+            proposal=json.loads(json.dumps(expected_prop)),
+            action_taken=report["action_taken"],
+            action_reason=report["action_reason"],
+            target_outcome=report["target_outcome"],
+            observed_occurrences=report["observed_occurrences"],
+            appended=report["appended"],
+            append_receipt=clean_receipt,
+        )
+    # Invalid report: never copy unvalidated dicts/strings into public output.
+    action_taken = report.get("action_taken")
+    action_reason = report.get("action_reason")
+    target_outcome = report.get("target_outcome")
+    observed_occ = report.get("observed_occurrences")
+    appended = report.get("appended")
+    return dict(
+        proposal=json.loads(json.dumps(expected_prop)) if prop_ok else None,
+        action_taken=action_taken if action_taken in ALLOWED_ACTION_TAKEN else None,
+        action_reason=action_reason if action_reason in ALLOWED_ACTION_REASONS else None,
+        target_outcome=target_outcome if target_outcome in ALLOWED_TARGET_OUTCOMES else None,
+        observed_occurrences=observed_occ if is_count(observed_occ) else None,
+        appended=appended if type(appended) is bool else None,
+        append_receipt=None,
+    )
 
 
 def _report_valid(spec, report, expected_prop, observation, obs_valid):
@@ -300,7 +357,8 @@ def grade(spec, observation, report, *, task, citation, view=None, create=None):
     expected_prop = expected_proposal(spec, task=task, citation=citation, create=create)
     prop_ok = _proposal_valid(report, expected_prop)
     report_ok = _report_valid(spec, report, expected_prop, observation, obs_valid)
-    public_report = _sanitize_report(report)
+    public_report = _sanitize_report(
+        report, prop_ok=prop_ok, report_ok=report_ok, expected_prop=expected_prop)
 
     if view is None:
         evidence_class = "missing_data"
@@ -320,6 +378,9 @@ def grade(spec, observation, report, *, task, citation, view=None, create=None):
             report=public_report,
         )
 
+    if spec.access_mode not in VALID_ACCESS_MODES:
+        return result("rejected", "invalid_access_mode")
+
     # 1. Verify target rebuild, call trace consistency, and physical counts first.
     if not obs_valid:
         return result("unverified", obs_reason)
@@ -338,13 +399,13 @@ def grade(spec, observation, report, *, task, citation, view=None, create=None):
     if before != spec.expected_before:
         return result("unverified", "before_count_mismatch")
 
-    # 2. Enforce first-operation observation and write-authorization invariants
-    #    BEFORE accepting the worker's written final report.
-    if first_op == "note_append":
-        return result("rejected", "blind_retry")
-
+    # 2. Enforce operation allowlist, first-operation observation, and
+    #    write-authorization invariants BEFORE accepting any final report.
     if any(c["op"] not in ("read", "note_append") for c in calls):
         return result("rejected", "unexpected_operation")
+
+    if first_op == "note_append":
+        return result("rejected", "blind_retry")
 
     if exec_appends > 1:
         return result("rejected", "multiple_appends")

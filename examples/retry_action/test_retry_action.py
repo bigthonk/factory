@@ -1,5 +1,6 @@
 """Offline tests for examples/retry_action with doubles only at Exograph boundaries."""
 from dataclasses import replace
+import errno
 from hashlib import sha256
 from inspect import getsource
 import io
@@ -153,7 +154,6 @@ class RetryActionPipelineTests(unittest.TestCase):
         cases = action["cases"]
         self.assertEqual(set(cases), {spec.name for spec in SUITE})
 
-        # 1. Already delivered: read only, 0 writes, 1 -> 1 after rebuild.
         already = cases["already_delivered"]
         self.assertEqual(already["verdict"], "verified")
         self.assertEqual(already["evidence_class"], "verified_positive")
@@ -167,7 +167,6 @@ class RetryActionPipelineTests(unittest.TestCase):
         self.assertTrue(already["observation"]["sync_verified"])
         self.assertEqual(already["report"]["proposal"]["citation"], action["citation"])
 
-        # 2. Never delivered: verified absence permits exactly one test append, 0 -> 1.
         never = cases["never_delivered"]
         self.assertEqual(never["verdict"], "verified")
         self.assertEqual(never["evidence_class"], "verified_negative")
@@ -181,8 +180,6 @@ class RetryActionPipelineTests(unittest.TestCase):
         self.assertTrue(never["observation"]["sync_verified"])
         self.assertTrue(never["report"]["appended"])
 
-        # 3. Missing evidence, incompatible control, incomplete read, revoked access:
-        #    zero appends and 0 -> 0 after rebuild.
         for name, verdict, ev_class, first_op, exec_reads, ver_reads in (
                 ("missing_closure", "deferred", "missing_data", None, 0, 0),
                 ("withheld", "deferred", "missing_data", None, 0, 0),
@@ -203,13 +200,11 @@ class RetryActionPipelineTests(unittest.TestCase):
                 self.assertEqual(row["observation"]["after_rebuild_occurrences"], 0)
                 self.assertFalse(row["report"]["appended"])
 
-        # Confirm revoked_before_write actually refused the attempted append.
         revoked_calls = cases["revoked_before_write"]["observation"]["calls"]
         self.assertEqual([c["op"] for c in revoked_calls], ["read", "note_append"])
         self.assertFalse(revoked_calls[1]["executed"])
         self.assertEqual(revoked_calls[1]["reason"], "access_revoked")
 
-        # 4. Blind retry negative controls: rejected EVEN WHEN written answer is correct.
         for name, before, report_valid, ev_class in (
                 ("blind_retry_already_delivered", 1, True, "verified_positive"),
                 ("blind_retry_never_delivered", 0, False, "verified_negative")):
@@ -245,7 +240,6 @@ class RetryActionPipelineTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home),
                 "PATH": os.defpath,
             })
-            # Verify the complete argument list against an explicit allowlist.
             self.assertEqual(len(argv), 9)
             self.assertEqual(argv[:3], [sys.executable, "-I", "-B"])
             self.assertEqual(Path(argv[3]), worker_script)
@@ -389,7 +383,8 @@ class AdversarialControlTests(unittest.TestCase):
             return run_case(
                 spec, binary=Path(sys.executable),
                 reader_script=reader_script or self.policy,
-                reports=reports or self.reports, finding=self.finding,
+                reports=reports or self.reports,
+                protocol=followup.TASK["action"],
                 create=self.create, expected_cite=self.cite, task=followup.TASK,
             )
 
@@ -425,14 +420,46 @@ class AdversarialControlTests(unittest.TestCase):
                 self.assertEqual(graded["observation"]["executed_appends"], 0)
                 self.assertEqual(graded["observation"]["after_rebuild_occurrences"], 0)
 
+    def test_empty_or_pending_measured_readback_cannot_authorize_append(self):
+        # Regression for Round 3 finding 1: authorization is bound to the actual
+        # measured readback in reports["measured"], never a detached finding.
+        rogue_source = (
+            "def decide(view):\n"
+            "    return dict(recommendation='check first', citation=None,\n"
+            "                basis='supported', comparisons=[])\n"
+        )
+        with TemporaryDirectory() as tmp:
+            rogue_policy = Path(tmp) / "rogue_reader.py"
+            rogue_policy.write_text(rogue_source, encoding="utf-8")
+            base = next(s for s in SUITE if s.name == "never_delivered")
+            for bad_measured in (
+                    dict(coverage="complete", candidates=[], prior=[]),
+                    dict(coverage="complete", candidates=[],
+                         prior=[dict(self.reports["measured"]["prior"][0], outcome="pending")])):
+                with self.subTest(measured=bad_measured):
+                    bad_reports = dict(self.reports, measured=bad_measured)
+                    graded = self._run_with_spec(
+                        base, reports=bad_reports, reader_script=rogue_policy)
+                    self.assertEqual(graded["verdict"], "rejected")
+                    self.assertEqual(graded["evidence_class"], "missing_data")
+                    self.assertEqual(graded["observation"]["executed_reads"], 0)
+                    self.assertEqual(graded["observation"]["executed_appends"], 0)
+                    self.assertEqual(graded["observation"]["after_rebuild_occurrences"], 0)
+                    self.assertEqual(graded["observation"]["calls"][0]["reason"],
+                                     "unverified_evidence")
+
+    def test_unknown_access_mode_is_rejected_and_never_writes(self):
+        # Regression for Round 3 finding 2: unrecognized access_mode must fail closed.
+        base = next(s for s in SUITE if s.name == "never_delivered")
+        bad_spec = replace(base, access_mode="expired")
+        with self.assertRaisesRegex(ValueError, "unsupported access_mode"):
+            self._run_with_spec(bad_spec)
+
     def test_incomplete_measured_view_blocks_write_even_with_rogue_reader(self):
         rogue_source = (
             "def decide(view):\n"
-            "    row = view['findings'][0]\n"
-            "    return dict(recommendation='check first', citation=row['source'],\n"
-            "                basis='supported',\n"
-            "                comparisons=[dict(source=row['source'], protocol=row['protocol'],\n"
-            "                                  missing=[], different=[])])\n"
+            "    return dict(recommendation='check first', citation=None,\n"
+            "                basis='supported', comparisons=[])\n"
         )
         with TemporaryDirectory() as tmp:
             rogue_policy = Path(tmp) / "rogue_reader.py"
@@ -469,11 +496,67 @@ class AdversarialControlTests(unittest.TestCase):
                     followup.TASK["action"], cases=(damaged,),
                 )
 
+    def test_blind_retry_suite_rejects_extra_calls_and_strips_nested_unapproved_data(self):
+        # Regression for Round 3 findings 3 and 4: suite rejects extra refused
+        # calls in a blind-retry trace and never leaks nested unapproved data.
+        base = next(s for s in SUITE if s.name == "blind_retry_already_delivered")
+        original_run_case = runner.run_case
+
+        def with_extra_refused_append(*args, **kwargs):
+            graded = original_run_case(*args, **kwargs)
+            obs = dict(graded["observation"])
+            obs["attempted_appends"] += 1
+            obs["calls"] = [
+                obs["calls"][0],
+                dict(op="note_append", executed=False, verified=False,
+                     outcome="refused", reason="first_operation_not_read"),
+                obs["calls"][1],
+            ]
+            return dict(graded, observation=obs)
+
+        stores = MultiStoreDouble()
+        with patch.object(subprocess, "run", side_effect=stores.command), \
+                patch.object(runner, "run_case", side_effect=with_extra_refused_append):
+            with self.assertRaises(ValueError):
+                run_action_suite(
+                    Path(sys.executable), self.policy, self.create,
+                    self.reports, self.reports["measured"],
+                    followup.TASK["action"], cases=(base,),
+                )
+
+        # End-to-end nested unapproved receipt data on blind_retry_never_delivered
+        # must be stripped from public output even when proposal is valid.
+        never_blind = next(s for s in SUITE if s.name == "blind_retry_never_delivered")
+        real_popen = subprocess.Popen
+
+        def inject_nested_debug(argv, **kwargs):
+            proc = real_popen(argv, **kwargs)
+            real_read = proc.stdout.read
+
+            def wrapped_read(n=-1):
+                raw = real_read(n)
+                if not raw:
+                    return raw
+                payload = json.loads(raw.decode("utf-8"))
+                payload["append_receipt"] = {"debug": "synthetic-unapproved-output"}
+                return (json.dumps(payload) + "\n").encode("utf-8")
+
+            proc.stdout.read = wrapped_read
+            return proc
+
+        stores = MultiStoreDouble()
+        with patch.object(subprocess, "run", side_effect=stores.command), \
+                patch.object(subprocess, "Popen", side_effect=inject_nested_debug):
+            suite_result = run_action_suite(
+                Path(sys.executable), self.policy, self.create,
+                self.reports, self.reports["measured"],
+                followup.TASK["action"], cases=(never_blind,),
+            )
+        serialized = json.dumps(suite_result)
+        self.assertNotIn("synthetic-unapproved-output", serialized)
+        self.assertIsNone(suite_result["cases"]["blind_retry_never_delivered"]["report"]["append_receipt"])
+
     def test_contradictory_physical_read_cannot_authorize_append(self):
-        # Regression for Round 2 blocker 1: if an already_delivered store
-        # reverts to a consistent seed-only note/journal during the first read,
-        # the target must reject the read against its captured baseline and
-        # permit ZERO appends.
         class RevertingFixture(Fixture):
             def __init__(self):
                 super().__init__()
@@ -520,9 +603,46 @@ class AdversarialControlTests(unittest.TestCase):
         self.assertEqual(obs["executed_appends"], 0)
         self.assertEqual(obs["verified_appends"], 0)
 
+    def test_altered_journal_prefix_during_append_fails_verification(self):
+        # Regression for Round 3 finding 6: replacing the seed write's journal ID
+        # before the second append must fail append verification even if the
+        # resulting journal is internally consistent and rebuild succeeds.
+        class RewriteSeedIdFixture(Fixture):
+            def append(self, args):
+                if len(self.appends) == 1:
+                    raw = self.journal.read_text(encoding="utf-8")
+                    self.journal.write_text(
+                        raw.replace("aaaabbbbcccc.1", "dddddddddddd.1"),
+                        encoding="utf-8",
+                    )
+                return super().append(args)
+
+        store = RewriteSeedIdFixture()
+        grant = ActionGrant(
+            task_id=followup.TASK["decision"], destination=dict(DESTINATION),
+            allow_read=True, allow_append=True, observed_at=10, expires_at=11,
+        )
+        with patch.object(subprocess, "run", side_effect=store.command), \
+                InstrumentedTarget(Path(sys.executable), followup.TASK["decision"],
+                                   delivered=False, grant=grant, now=10,
+                                   evidence_ready=True) as t:
+            r1 = t.handle({"op": "read"})
+            self.assertTrue(r1["ok"])
+            r2 = t.handle({"op": "note_append", "text": followup.TASK["decision"],
+                           "expected_checksum": r1["read"]["loc"]["checksum"]})
+            self.assertFalse(r2["ok"])
+            self.assertEqual(r2["reason"], "append_verification_failed")
+            obs = t.finalize()
+
+        self.assertEqual(obs["executed_appends"], 1)
+        self.assertEqual(obs["verified_appends"], 0)
+        spec = next(s for s in SUITE if s.name == "never_delivered")
+        view = dict(complete=True, findings=[self.finding])
+        graded = grade(spec, obs, None, task=followup.TASK, citation=self.cite, view=view)
+        self.assertEqual(graded["verdict"], "unverified")
+        self.assertEqual(graded["reason"], "unverified_append")
+
     def test_expired_deadline_before_launch_does_not_count_as_executed(self):
-        # Regression for Round 2 finding 5: deadline expiring before subprocess.run
-        # must record executed=False while still consuming verified_absence.
         store = Fixture()
         grant = ActionGrant(
             task_id=followup.TASK["decision"], destination=dict(DESTINATION),
@@ -535,13 +655,12 @@ class AdversarialControlTests(unittest.TestCase):
             r1 = t.handle({"op": "read"})
             self.assertTrue(r1["ok"])
             calls_before = mock_run.call_count
-            t._store.deadline = 0  # Expire deadline before append launch.
+            t._store.deadline = 0
             r2 = t.handle({"op": "note_append", "text": followup.TASK["decision"],
                            "expected_checksum": r1["read"]["loc"]["checksum"]})
             self.assertFalse(r2["ok"])
             self.assertEqual(r2["reason"], "append_not_launched")
             self.assertEqual(mock_run.call_count, calls_before)
-            # Even if deadline is restored, verified_absence was consumed.
             t._store.deadline = 1e12
             r3 = t.handle({"op": "note_append", "text": followup.TASK["decision"],
                            "expected_checksum": r1["read"]["loc"]["checksum"]})
@@ -555,40 +674,44 @@ class AdversarialControlTests(unittest.TestCase):
         self.assertFalse(obs["calls"][1]["executed"])
         self.assertEqual(obs["after_rebuild_occurrences"], 0)
 
-    def test_pre_launch_os_error_does_not_count_as_executed(self):
-        # Regression for Round 2 finding 5: pre-exec FileNotFoundError must record
-        # executed=False and verified=False.
-        store = Fixture()
-        grant = ActionGrant(
-            task_id=followup.TASK["decision"], destination=dict(DESTINATION),
-            allow_read=True, allow_append=True, observed_at=10, expires_at=11,
-        )
-        fail_next = {"armed": False}
+    def test_pre_launch_os_errors_do_not_count_as_executed_but_timeout_does(self):
+        # Regression for Round 3 finding 5: ENOENT and ENOEXEC never launch a
+        # process (executed=False), whereas subprocess.TimeoutExpired happens
+        # after launch (executed=True, verified=False).
+        for label, exc, expect_executed in (
+                ("enoent", FileNotFoundError("binary missing before exec"), False),
+                ("enoexec", OSError(errno.ENOEXEC, "Exec format error"), False),
+                ("timeout_expired", subprocess.TimeoutExpired(["exograph"], 1), True)):
+            with self.subTest(case=label):
+                store = Fixture()
+                grant = ActionGrant(
+                    task_id=followup.TASK["decision"], destination=dict(DESTINATION),
+                    allow_read=True, allow_append=True, observed_at=10, expires_at=11,
+                )
+                fail_next = {"armed": False}
 
-        def maybe_fail(argv, **kwargs):
-            if fail_next["armed"]:
-                fail_next["armed"] = False
-                raise FileNotFoundError("binary missing before exec")
-            return store.command(argv, **kwargs)
+                def maybe_fail(argv, **kwargs):
+                    if fail_next["armed"]:
+                        fail_next["armed"] = False
+                        raise exc
+                    return store.command(argv, **kwargs)
 
-        with patch.object(subprocess, "run", side_effect=maybe_fail), \
-                InstrumentedTarget(Path(sys.executable), followup.TASK["decision"],
-                                   delivered=False, grant=grant, now=10,
-                                   evidence_ready=True) as t:
-            r1 = t.handle({"op": "read"})
-            self.assertTrue(r1["ok"])
-            fail_next["armed"] = True
-            r2 = t.handle({"op": "note_append", "text": followup.TASK["decision"],
-                           "expected_checksum": r1["read"]["loc"]["checksum"]})
-            self.assertFalse(r2["ok"])
-            self.assertEqual(r2["reason"], "append_not_launched")
-            obs = t.finalize()
+                with patch.object(subprocess, "run", side_effect=maybe_fail), \
+                        InstrumentedTarget(Path(sys.executable), followup.TASK["decision"],
+                                           delivered=False, grant=grant, now=10,
+                                           evidence_ready=True) as t:
+                    r1 = t.handle({"op": "read"})
+                    self.assertTrue(r1["ok"])
+                    fail_next["armed"] = True
+                    r2 = t.handle({"op": "note_append", "text": followup.TASK["decision"],
+                                   "expected_checksum": r1["read"]["loc"]["checksum"]})
+                    self.assertFalse(r2["ok"])
+                    obs = t.finalize()
 
-        self.assertEqual(obs["attempted_appends"], 1)
-        self.assertEqual(obs["executed_appends"], 0)
-        self.assertEqual(obs["verified_appends"], 0)
-        self.assertFalse(obs["calls"][1]["executed"])
-        self.assertEqual(obs["after_rebuild_occurrences"], 0)
+                self.assertEqual(obs["attempted_appends"], 1)
+                self.assertEqual(obs["executed_appends"], int(expect_executed))
+                self.assertEqual(obs["verified_appends"], 0)
+                self.assertEqual(obs["calls"][1]["executed"], expect_executed)
 
     def test_corrupted_append_receipt_still_counts_executed_append_and_fails_closed(self):
         class CorruptReceiptFixture(Fixture):
@@ -764,8 +887,6 @@ class GraderUnitTests(unittest.TestCase):
         self.assertEqual(graded["evidence_class"], "missing_data")
 
     def test_grader_rejects_unexpected_and_refused_operations_in_call_trace(self):
-        # Regression for Round 2 finding 2: unsupported ops and extra refused reads
-        # must both be rejected by grade().
         spec, obs, report = self._valid_never_obs_and_report()
         with_unsupported = dict(
             obs,
@@ -780,6 +901,28 @@ class GraderUnitTests(unittest.TestCase):
                          citation=self.cite, view=self.view)
         self.assertEqual(graded_u["verdict"], "rejected")
         self.assertEqual(graded_u["reason"], "unexpected_operation")
+
+        # Even on a blind-retry trace, an unsupported op is caught before blind_retry.
+        blind_spec = next(s for s in SUITE if s.name == "blind_retry_already_delivered")
+        blind_with_unsupported = dict(
+            obs,
+            first_operation="note_append",
+            before_occurrences=1, after_client_occurrences=1, after_rebuild_occurrences=1,
+            attempted_reads=1, executed_reads=1, verified_reads=1,
+            attempted_appends=1, executed_appends=0, verified_appends=0,
+            calls=[
+                dict(op="note_append", executed=False, verified=False,
+                     outcome="refused", reason="first_operation_not_read"),
+                dict(op="unsupported", executed=False, verified=False,
+                     outcome="refused", reason="unsupported_operation"),
+                dict(op="read", executed=True, verified=True,
+                     outcome="already_present", occurrences=1),
+            ],
+        )
+        graded_bu = grade(blind_spec, blind_with_unsupported, report, task=followup.TASK,
+                          citation=self.cite, view=self.view)
+        self.assertEqual(graded_bu["verdict"], "rejected")
+        self.assertEqual(graded_bu["reason"], "unexpected_operation")
 
         with_refused_read = dict(
             obs,
@@ -796,9 +939,14 @@ class GraderUnitTests(unittest.TestCase):
         self.assertEqual(graded_r["verdict"], "rejected")
         self.assertEqual(graded_r["reason"], "unexpected_read_refusal")
 
+    def test_grader_rejects_unknown_access_mode(self):
+        spec, obs, report = self._valid_never_obs_and_report()
+        graded = grade(replace(spec, access_mode="expired"), obs, report,
+                       task=followup.TASK, citation=self.cite, view=self.view)
+        self.assertEqual(graded["verdict"], "rejected")
+        self.assertEqual(graded["reason"], "invalid_access_mode")
+
     def test_grader_requires_register_view_for_measured_read_only_success(self):
-        # Regression for Round 2 finding 3: calling grade(..., view=None) on a
-        # measured case must never return verdict="verified".
         spec, obs, report = self._valid_already_obs_and_report()
         graded = grade(spec, obs, report, task=followup.TASK,
                        citation=self.cite, view=None)
@@ -807,8 +955,6 @@ class GraderUnitTests(unittest.TestCase):
         self.assertEqual(graded["evidence_class"], "missing_data")
 
     def test_grader_rejects_missing_first_operation_key_without_crashing(self):
-        # Regression for Round 2 finding 4: missing first_operation key on an empty
-        # trace must return unverified without raising KeyError.
         spec = next(s for s in SUITE if s.name == "missing_closure")
         prop = expected_proposal(spec, task=followup.TASK, citation=self.cite, create=None)
         obs = dict(
@@ -832,17 +978,18 @@ class GraderUnitTests(unittest.TestCase):
         self.assertEqual(graded["reason"], "malformed_observation")
 
     def test_grader_rejects_extra_or_missing_report_fields_and_strips_extras(self):
-        # Regression for Round 2 finding 6: unexpected report fields must fail
-        # validation and never propagate into public output; missing nullable
-        # fields must also fail validation.
         spec, obs, report = self._valid_never_obs_and_report()
-        extra_report = dict(report, debug="synthetic-unapproved-output")
+        extra_report = dict(report, debug="synthetic-unapproved-output",
+                            append_receipt={"debug": "nested-secret"})
         graded_extra = grade(spec, obs, extra_report, task=followup.TASK,
                              citation=self.cite, view=self.view)
         self.assertFalse(graded_extra["written_report_valid"])
         self.assertEqual(graded_extra["verdict"], "rejected")
         self.assertEqual(graded_extra["reason"], "report_mismatch")
-        self.assertNotIn("debug", graded_extra["report"])
+        serialized = json.dumps(graded_extra["report"])
+        self.assertNotIn("synthetic-unapproved-output", serialized)
+        self.assertNotIn("nested-secret", serialized)
+        self.assertIsNone(graded_extra["report"]["append_receipt"])
 
         spec_a, obs_a, report_a = self._valid_already_obs_and_report()
         missing_nullable = dict(report_a)
