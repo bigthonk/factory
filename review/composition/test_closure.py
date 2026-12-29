@@ -267,6 +267,28 @@ class ClosureReadinessTests(unittest.TestCase):
             summarize(bad)
         self.invoke(bad, code=2)
 
+        # Overlapping event IDs (review == disposition, case == disposition, case == review,
+        # or disposition == finding report event) cannot produce a ready result.
+        for bad_record in (
+            dict(with_disp, disposition=with_disp["review"]),
+            dict(with_disp, disposition=with_disp["case"]),
+            dict(with_disp, review=with_disp["case"]),
+        ):
+            bad_overlap = self.bundle([{"branch": "overlap", "reconciliation": bad_record}],
+                                      [self.head_row("overlap", "h2")])
+            with self.assertRaises(ValueError):
+                summarize(bad_overlap)
+            self.invoke(bad_overlap, code=2)
+
+        cleared_with_findings = self.make_reconciliation("grid-overlap", "h3")
+        colliding = deepcopy(cleared_with_findings)
+        colliding["disposition"] = "r1"
+        for row in colliding["findings"].values():
+            row["source"]["event"] = "r1"
+        with self.assertRaises(ValueError):
+            summarize(self.bundle([{"branch": "collide", "reconciliation": colliding}],
+                                  [self.head_row("collide", "h3")]))
+
     def test_missing_data_is_distinct_from_negative_results(self):
         cleared = self.make_reconciliation("grid", "h1")
         for label, results, expected_readiness, expected_cond in (
@@ -287,6 +309,19 @@ class ClosureReadinessTests(unittest.TestCase):
                 row = summarize(data)["cases"][0]
                 self.assertEqual(row["readiness"], expected_readiness)
                 self.assertEqual(row["unmet_condition"]["condition"], expected_cond)
+
+        # Required check names that match composition blocker codes must not abort the export.
+        for check_name in ("composition_failed", "composition_conflict"):
+            with self.subTest(check_name=check_name):
+                data = self.bundle(
+                    [{"branch": "b", "reconciliation": cleared}],
+                    [self.head_row("b", "h1", results={"integration": "passed"},
+                                   required_checks=("integration", check_name))],
+                )
+                row = self.invoke(data)["cases"][0]
+                self.assertEqual(row["readiness"], "unavailable_evidence")
+                self.assertEqual(row["unmet_condition"]["condition"], "missing_required_check")
+                self.assertEqual(row["unmet_condition"]["evidence"]["check"], check_name)
 
         # Missing test receipt vs failed test receipt in #461.
         no_receipt = self.make_reconciliation("grid-a", "h1", recs=[])
@@ -370,7 +405,7 @@ class ClosureReadinessTests(unittest.TestCase):
             self.assertEqual(row["readiness"], "blocked")
             self.assertEqual(row["unmet_condition"]["category"], "stale_revision")
 
-        # Stale landing snapshot vs scope mismatch.
+        # Stale landing snapshot (generation, base revision, or sibling branch) vs scope mismatch.
         snap_stale = self.bundle(
             [{"branch": "b", "reconciliation": self.make_reconciliation("grid-snap", "h1")}],
             [self.head_row("b", "h1")],
@@ -379,6 +414,42 @@ class ClosureReadinessTests(unittest.TestCase):
         row_snap = summarize(snap_stale)["cases"][0]
         self.assertEqual(row_snap["readiness"], "blocked")
         self.assertEqual(row_snap["unmet_condition"]["condition"], "stale_landing_snapshot")
+        self.assertEqual(row_snap["unmet_condition"]["evidence"]["snapshot_generation"], "gen-0")
+        self.assertEqual(row_snap["unmet_condition"]["evidence"]["current_generation"], "gen-1")
+
+        # Changing only snapshot.revisions.main or a sibling tip must surface the differing pins.
+        fixture = read_object(FIXTURES / "closure.json")
+        base_drift = deepcopy(fixture)
+        base_drift["landing"]["snapshot"]["revisions"]["main"] = "m0"
+        by_branch = {r["branch"]: r for r in summarize(base_drift)["cases"]}
+        ev = by_branch["grid-complete"]["unmet_condition"]["evidence"]
+        self.assertEqual(by_branch["grid-complete"]["unmet_condition"]["condition"], "stale_landing_snapshot")
+        self.assertEqual(ev["snapshot_base"], "m0")
+        self.assertEqual(ev["current_base"], "m1")
+        self.assertEqual(ev["differing_revisions"], {"main": {"snapshot": "m0", "current": "m1"}})
+
+        sibling_drift = deepcopy(fixture)
+        sibling_drift["landing"]["snapshot"]["revisions"]["grid-rejected"] = "h6-old"
+        by_branch = {r["branch"]: r for r in summarize(sibling_drift)["cases"]}
+        ev_sib = by_branch["grid-complete"]["unmet_condition"]["evidence"]
+        self.assertEqual(ev_sib["differing_revisions"],
+                         {"grid-rejected": {"snapshot": "h6-old", "current": "h6"}})
+
+        # Missing landing.reports (unknown_inventory) must not mask a verifiable stale disposition.
+        no_reports = deepcopy(fixture)
+        del no_reports["landing"]["reports"]
+        report_no_rep = summarize(no_reports)
+        self.assertEqual(report_no_rep["landing_status"], "unknown_inventory")
+        by_branch = {r["branch"]: r for r in report_no_rep["cases"]}
+        self.assertEqual(by_branch["grid-stale-approval"]["readiness"], "blocked")
+        self.assertEqual(by_branch["grid-stale-approval"]["unmet_condition"]["condition"],
+                         "stale_reconciled_revision")
+        self.assertEqual(by_branch["grid-stale-approval"]["unmet_condition"]["evidence"]["reconciled_head"],
+                         "h3-old")
+        self.assertEqual(by_branch["grid-stale-approval"]["unmet_condition"]["evidence"]["current_head"],
+                         "h3")
+        self.assertEqual(by_branch["grid-complete"]["readiness"], "unavailable_evidence")
+        self.assertEqual(by_branch["grid-complete"]["unmet_condition"]["condition"], "unknown_inventory")
 
         scope_bad = self.bundle(
             [{"branch": "b", "reconciliation": self.make_reconciliation("grid-scope", "h1")}],
@@ -548,6 +619,13 @@ class ClosureReadinessTests(unittest.TestCase):
         self.assertEqual(rows["b2"]["unmet_condition"]["condition"], "human_required")
         self.assertEqual(rows["b3"]["readiness"], "unavailable_evidence")
         self.assertEqual(rows["b3"]["unmet_condition"]["condition"], "missing_reconciliation")
+        # Unavailable reconciliation must report null outstanding_ids and prior_dissent,
+        # distinct from verified empty findings ([] and has_prior_dissent=False).
+        self.assertIsNone(rows["b3"]["outstanding_ids"])
+        self.assertIsNone(rows["b3"]["prior_dissent"])
+        verified_empty = summarize(read_object(FIXTURES / "closure.json"))["cases"][4]
+        self.assertEqual(verified_empty["outstanding_ids"], [])
+        self.assertEqual(verified_empty["prior_dissent"]["has_prior_dissent"], False)
 
         # Branch missing from landing heads.
         partial_landing = self.bundle(
@@ -599,12 +677,30 @@ class ClosureReadinessTests(unittest.TestCase):
             for sensitive in ("grid-complete", "grid-missing-check", "decision", "h1"):
                 self.assertNotIn(sensitive, stderr)
 
-        # Duplicate JSON keys, duplicate branches, duplicate cases, and empty cases.
-        self.invoke(None, raw_export='{"cases":[],"cases":[]}', code=2)
+        # Duplicate JSON key in an otherwise valid export must be rejected by the parser.
+        valid_minimal = {"access_boundary": both["access_boundary"], "cases": []}
+        self.assertEqual(self.invoke(valid_minimal)["counts"], {k: 0 for k in READINESS_STATES})
+        dup_key_raw = ('{"access_boundary":{"source":"public-synthetic","target":"public-synthetic",'
+                       '"redacted":false},"cases":[],"cases":[]}')
+        self.invoke(None, raw_export=dup_key_raw, code=2)
+
+        # Duplicate branch and duplicate (issue, case) with or without reconciliation.
         dup_branch = deepcopy(both)
         dup_branch["cases"].append(deepcopy(dup_branch["cases"][0]))
         with self.assertRaises(ValueError):
             summarize(dup_branch)
+        dup_case_rec = deepcopy(both)
+        dup_case_rec["cases"].append(dict(branch="grid-copy",
+                                          reconciliation=deepcopy(both["cases"][1]["reconciliation"])))
+        with self.assertRaises(ValueError):
+            summarize(dup_case_rec)
+        dup_case_null = deepcopy(both)
+        dup_case_null["cases"].append(dict(branch="grid-copy", issue="grid-complete",
+                                           case="start", reconciliation=None))
+        with self.assertRaises(ValueError):
+            summarize(dup_case_null)
+        self.invoke(dup_case_null, code=2)
+
         empty_cases = dict(both, cases=[])
         empty_report = summarize(empty_cases)
         self.assertEqual(empty_report["counts"], {k: 0 for k in READINESS_STATES})

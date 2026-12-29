@@ -140,8 +140,32 @@ def validate_reconciliation(record):
     require(planner.names(outstanding), "invalid outstanding_ids")
     findings = record["findings"]
     require(isinstance(findings, dict), "expected findings map")
+    case_id = record["case"]
+    review_id = record["review"]
+    if review_id is not None:
+        require(review_id != case_id, "review ID cannot match case start event")
+    if disposition is not None:
+        require(disposition != case_id and disposition != review_id,
+                "disposition ID cannot overlap case or review event")
+    report_events = set()
+    source_events = set()
     for key, row in findings.items():
         validate_finding(key, row, status, disposition)
+        for rep in row["reports"]:
+            require(rep["event"] != case_id, "finding report cannot reuse case start event")
+            report_events.add(rep["event"])
+        if "source" in row:
+            src_event = row["source"]["event"]
+            require(src_event != case_id and src_event != review_id,
+                    "finding source cannot overlap case or review event")
+            source_events.add(src_event)
+    if disposition is not None:
+        require(disposition not in report_events,
+                "disposition ID cannot overlap finding report event")
+    if source_events:
+        require(len(source_events) == 1, "expected a single disposition event across findings")
+        require(not (source_events & report_events),
+                "finding source cannot overlap finding report event")
 
     if status == "cleared":
         # An empty finding list never grants clearance without an explicit disposition.
@@ -217,8 +241,7 @@ def classify_reconciliation(record):
 def build_prior_dissent(record):
     """Preserve dismissed, fixed, upheld, disputed and rejected objections."""
     if record is None:
-        return dict(has_prior_dissent=False, dismissed=[], fixed=[], upheld=[],
-                    pending=[], disputed=[], rejected=False, findings={})
+        return None
     findings = {
         key: {k: deepcopy(v) for k, v in row.items() if k not in ACCESS_KEYS}
         for key, row in sorted(record["findings"].items())
@@ -356,7 +379,9 @@ def evaluate_landing_branch(branch, head_row, held_row, landing, current_head, c
     tips = pin["revisions"]
     base_name = pin["base"]
 
-    if held_row and held_row["reason"] in ("composition_failed", "composition_conflict"):
+    if (held_row and held_row.get("state") == "blocked"
+            and held_row.get("reason") in ("composition_failed", "composition_conflict")
+            and "report" in held_row and "trial" in held_row):
         reason = held_row["reason"]
         category = "missing_validation" if reason == "composition_failed" else "unresolved_objection"
         return "blocked", dict(
@@ -558,13 +583,19 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
 
     current_pin = landing.get("current") if isinstance(landing, dict) else None
     snapshot_pin = landing.get("snapshot") if isinstance(landing, dict) else None
-    current_tips = (current_pin.get("revisions")
-                    if isinstance(current_pin, dict) and isinstance(current_pin.get("revisions"), dict)
-                    else {})
-    current_base = (current_tips.get(current_pin.get("base"))
-                    if isinstance(current_pin, dict) else None)
-    current_head = current_tips.get(branch) if landing_plan and landing_plan["status"] in (
-        "ok", "stale_snapshot") else None
+    current_valid = (
+        landing_plan is not None
+        and landing_plan["status"] != "scope_mismatch"
+        and planner.complete_pin(current_pin)
+    )
+    current_tips = current_pin["revisions"] if current_valid else {}
+    current_base_name = current_pin["base"] if current_valid else None
+    current_base = current_tips[current_base_name] if current_valid else None
+    current_head = (
+        current_tips.get(branch)
+        if current_valid and branch != current_base_name
+        else None
+    )
     head_row = heads_by_branch.get(branch)
     held_row = held_by_branch.get(branch)
 
@@ -581,7 +612,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
         )
         if record is not None else None
     )
-    outstanding_ids = list(record["outstanding_ids"]) if record is not None else []
+    outstanding_ids = list(record["outstanding_ids"]) if record is not None else None
 
     if record is None:
         readiness = "unavailable_evidence"
@@ -592,8 +623,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
             reason="missing held case reconciliation",
             evidence=dict(branch=branch, issue=issue, case=case_id),
         )
-    elif (landing_plan is not None and landing_plan["status"] in ("ok", "stale_snapshot")
-          and current_head is not None and record["head"] != current_head):
+    elif current_valid and current_head is not None and record["head"] != current_head:
         readiness = "blocked"
         unmet = dict(
             stage="revision",
@@ -640,7 +670,12 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
             evidence=dict(branch=branch, reconciled_head=record["head"]),
         )
     elif landing_plan["status"] == "stale_snapshot":
-        snap_tips = snapshot_pin.get("revisions", {}) if isinstance(snapshot_pin, dict) else {}
+        snap_tips = snapshot_pin["revisions"]
+        differing_revisions = {
+            name: dict(snapshot=snap_tips.get(name), current=current_tips.get(name))
+            for name in sorted(set(snap_tips) | set(current_tips))
+            if snap_tips.get(name) != current_tips.get(name)
+        }
         readiness = "blocked"
         unmet = dict(
             stage="landing",
@@ -648,11 +683,14 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch)
             condition="stale_landing_snapshot",
             reason="stale_snapshot",
             evidence=dict(
-                snapshot_generation=snapshot_pin.get("generation") if isinstance(snapshot_pin, dict) else None,
-                current_generation=current_pin.get("generation") if isinstance(current_pin, dict) else None,
+                snapshot_generation=snapshot_pin["generation"],
+                current_generation=current_pin["generation"],
+                snapshot_base=snap_tips.get(current_base_name),
+                current_base=current_base,
                 snapshot_head=snap_tips.get(branch),
                 current_head=current_tips.get(branch),
                 reconciled_head=record["head"],
+                differing_revisions=differing_revisions,
             ),
         )
     elif landing_plan["status"] == "scope_mismatch":
@@ -739,13 +777,16 @@ def summarize(data, *, landing=None):
                 require(entry["issue"] == record["issue"], "case issue mismatch")
             if "case" in entry and entry["case"] is not None:
                 require(entry["case"] == record["case"], "case ID mismatch")
-            pair = (record["issue"], record["case"])
-            require(pair not in seen_cases, "duplicate held case in export")
-            seen_cases.add(pair)
+            issue, case_id = record["issue"], record["case"]
         else:
             for key in ("issue", "case"):
                 if entry.get(key) is not None:
                     require(planner.label(entry[key]), f"invalid {key}")
+            issue, case_id = entry.get("issue"), entry.get("case")
+        if issue is not None and case_id is not None:
+            pair = (issue, case_id)
+            require(pair not in seen_cases, "duplicate held case in export")
+            seen_cases.add(pair)
 
     landing_plan = None
     heads_by_branch = {}

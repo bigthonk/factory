@@ -255,7 +255,10 @@ Four readiness states stay strictly separate:
 
 Prior dissent stays visible in `prior_dissent` (dismissed, fixed, upheld,
 pending, disputed and rejected objections with their report and source IDs),
-even on `ready_for_independent_consideration` cases. Exit 0 means the
+even on `ready_for_independent_consideration` cases. When a case's
+`reconciliation` is `null`, `disposition`, `outstanding_ids` and
+`prior_dissent` are all `null` rather than `[]` or `false`, keeping missing
+evidence distinct from verified empty findings. Exit 0 means the
 read-only summary was produced; exit 2 means invalid, inconsistent, duplicate
 or inaccessible input with no partial stdout and no leaked identifiers on
 stderr. Nested `authorized` values other than `true`, `authenticated` values
