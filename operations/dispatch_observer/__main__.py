@@ -9,6 +9,7 @@ import tempfile
 
 from dispatcher.plan import unique
 from operations.restart_reconciliation.__main__ import read as read_private
+from .freshness import summarize
 from .observer import observe
 from .roster import refresh
 
@@ -39,6 +40,12 @@ def run(args):
             state, report = refresh(export, pulse, state, args.minute, source)
         else:
             state, report = observe(export, pulse, state, args.minute)
+        # Callers that build their own arguments predate these two options.
+        check = getattr(args, "probe", None)
+        if check or getattr(args, "freshness", False):
+            # Report only. Validate the probe before the write. Nothing here is saved.
+            probe = read(check) if check else None
+            report["freshness"] = summarize(export, report, probe, args.minute)
         with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8",
                                          delete=False) as out:
             try:
@@ -59,6 +66,9 @@ def main():
     parser.add_argument("export", type=Path, help="saved integrations.queue_export stdout")
     parser.add_argument("--heartbeat", type=Path, help="omit for missing telemetry")
     parser.add_argument("--roster-source", type=Path, help="enable private attempt inventory capture")
+    parser.add_argument("--freshness", action="store_true", help="add a freshness report")
+    parser.add_argument("--probe", type=Path,
+                        help="recorded reachability outcome, implies --freshness")
     parser.add_argument("--state-dir", type=Path, required=True, help="dedicated private directory")
     parser.add_argument("--minute", type=int, required=True, help="independent current minute")
     args = parser.parse_args()

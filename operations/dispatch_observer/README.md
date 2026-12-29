@@ -100,6 +100,129 @@ observer cannot detect false attestations, aliases, hidden assignments
 or changes after collection. It never contacts hosts, installs services,
 releases leases, starts workers or changes shared state.
 
+## Tell an unreachable dispatcher from an empty claim list
+
+During an outage the queue stays readable and shows no new claims, exactly
+like a dispatcher that confirmed nothing is claimed. Add `--freshness` to
+the observation above to keep the two apart, with the same export,
+heartbeat, minute and state directory. It adds one `freshness` section
+to the report, with or without a roster, and saves nothing. Individual
+assignment diagnosis (#122) stays elsewhere. Run from the repository root.
+
+```sh
+(
+  set -eu
+  export HOME="$(mktemp -d)"
+  mkdir -m 700 "$HOME/state"
+  python3 -m unittest discover -s examples/replay
+  python3 -m unittest discover -s operations/dispatch_observer
+  python3 -m operations.dispatch_observer.freshness_example
+  python3 -m integrations.queue_export.example > "$HOME/bundle.json"
+  python3 -m integrations.queue_export "$HOME/bundle.json" --minute 60 --audit "$HOME/audit.json" > "$HOME/queue.json"
+  python3 -m operations.dispatch_observer "$HOME/queue.json" --state-dir "$HOME/state" --minute 60 --heartbeat operations/dispatch_observer/heartbeat.json --freshness
+  python3 -m operations.dispatch_observer "$HOME/queue.json" --state-dir "$HOME/state" --minute 61 --probe operations/dispatch_observer/probe.json
+  rm "$HOME/bundle.json" "$HOME/queue.json" "$HOME/audit.json" "$HOME/state/claims.json"
+  rmdir "$HOME/state" "$HOME"
+)
+```
+
+At minute 60 Apple is `healthy_claimed` with 12 claims and exactly 18 of
+30 open issues unclaimed. Berry is `healthy_empty` with all 30 unclaimed.
+At minute 61 the recorded [probe](probe.json) says unreachable. Both become
+`lost_connectivity` with unclaimed work between 0 and 30. Apple still
+shows its 12 last known claims from minute 58. Berry shows 0 last known
+claims and is no longer a confirmed empty list.
+
+The [replay](freshness_example.py) starts healthy, exports a changing
+queue for 60 minutes with no dispatcher data, then reconnects at minute
+61 with three claims made in between. Each line gives the minutes, the
+project, the condition, the probe, the bounds, the count of open issues
+without a PR and the fictional truth. Over the silent hour the no-PR
+count totals 622 issue-minutes against 420 actually unclaimed. The
+report confirms none of them as unclaimed until the reconnect.
+
+### Record a probe outcome
+
+The observer never probes. Check reachability yourself, by a means your
+deployment already authorizes, and record only the result in a local
+file like the [example](probe.json). `producer` is the heartbeat's
+opaque label, `observed` the minute of the check on the common clock and
+`outcome` one of `reachable`, `unreachable` or `inconclusive`. Leave out
+host names, addresses, commands and error text. Any other field exits 2.
+`--probe` implies `--freshness`. Omit it, or supply JSON null, when
+nobody checked.
+
+`probe.problem` is null for a usable outcome. Otherwise the outcome is
+ignored. `missing` means no check was supplied. `stale` is over three
+minutes old and `future` is ahead of the clock. `different_producer`
+does not match the pinned heartbeat producer. `superseded` is older than
+the last accepted heartbeat, which says more about the producer.
+`inconclusive` is a check that ran and could not tell. An ignored probe
+is missing data. It never counts as reachable or unreachable.
+
+### Read the freshness section
+
+Each project gets one `condition`. The first matching row wins.
+
+| `condition` | When | Ownership |
+| --- | --- | --- |
+| `lost_connectivity` | A usable probe says unreachable. A reconciled inventory from the same or an earlier minute cannot vouch for now. | unknown |
+| `healthy_claimed` | The observer reconciled this observation and holds at least one claim. | reconciled |
+| `healthy_empty` | The observer reconciled this observation and holds no claim. Only this row is a confirmed empty claim list. | reconciled |
+| `unreconciled_evidence` | Claim evidence carries a new time that is not over three minutes old, and it could not be reconciled. It was partial, withheld, contradictory, rejected, dated in the future or lacked a usable heartbeat or queue. See `gaps`. | unknown |
+| `delayed_publication` | Claim evidence has no time, is over three minutes old or is replayed, while this observation's heartbeat was accepted or a usable probe says reachable. | unknown |
+| `stale_cache` | Claim evidence has no time, is old or is replayed and nothing usable says why. The holds come from an earlier reconciled snapshot of any age. | unknown |
+| `never_reconciled` | The same, with no reconciled snapshot for this project at all. | unknown |
+
+- `queue.open` counts the open issues in a usable queue export. It is
+  null when the queue is missing, stale, in the future or out of order,
+  with the reason in `queue.problem`. Zero means a verified empty queue.
+- `last_known.claims` counts the holds the observer retains. These are
+  the last reconciled claims plus any claim seen since. `reconciled`
+  and `age` date that last successful inventory and are null if there
+  was none. `in_queue` is how many of the holds are still open issues.
+  With no inventory and no claim ever seen, both counts are null.
+- `current.claims` is the claim count for this observation. It is null
+  whenever `current.ownership` is `unknown`, even if `last_known.claims`
+  is zero. Read the two separately.
+- `unclaimed.lower` and `upper` bound the open issues without a claim,
+  lease or open PR. When ownership is unknown the lower bound is 0 and
+  the upper bound is every open issue, because an unseen dispatcher may
+  have claimed all of them or released every last known claim. Subtract
+  `last_known.in_queue` for the count with no known claim. The observer's
+  own `ready.upper` applies that exclusion to approved issues. An
+  unusable queue gives a null upper bound.
+- `unclaimed.confirmed` lists the unclaimed issue IDs as of
+  `last_known.reconciled`. It is null when ownership is unknown and `[]`
+  only after a reconciled check found none. No issue with a stale claim
+  or an unseen owner appears there.
+- `last_heartbeat` is the last accepted pulse and its age. `probe` echoes
+  the recorded outcome.
+
+Null always means missing data. A `current.claims` of 0 and a `confirmed`
+of `[]` are negative results and need reconciled ownership. A
+`last_known.claims` of 0 only says the last inventory held nothing then.
+A lower bound of 0 under unknown ownership is a bound and finds nothing.
+
+### Limits
+
+Unclaimed is not ready. The count includes blocked, umbrella and
+incompatible issues, and no figure here grants eligibility or authority
+to dispatch. A reconciled inventory can be up to three minutes old, so
+claims made since are invisible. The queue export folds dispatcher,
+lease and PR sources into one claim time. A late PR page therefore reads
+as `delayed_publication` or `stale_cache`. Check the exporter's audit
+`problems` to tell them apart. A source stamped with a current time and
+a null or partial payload reads as `unreconciled_evidence`, so leave the
+time null when nothing was collected. The probe is one trusted statement from
+one vantage point. `lost_connectivity` does not prove the dispatcher
+stopped, and `reachable` does not prove it is publishing. The report
+covers only projects in the supplied export, within the same access
+boundary as the observation. It prints counts and the opaque issue IDs
+already in that export. It cannot detect a false probe, a wrong clock or
+a mispaired file. The freshness section never contacts a host, reclaims
+or releases a claim, restarts anything or dispatches work.
+
 ## Preserve attempts for restart reconciliation
 
 Opt in with `--roster-source` during normal observation, **before** a
