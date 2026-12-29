@@ -82,6 +82,30 @@ class UpgradeTests(unittest.TestCase):
                           ("running", "release", "batch-recovery", "negative",
                            ["probe_failed"])])
         self.assertEqual(restore["missing_checks"] + restore["alternatives"], [])
+        self.assertEqual(restore["regresses"], [])
+
+    def test_reconnect_names_the_running_workflows_the_selection_would_lose(self):
+        common = {(X86, "lookup"): "passed"}
+        live = build(self.inputs, "live", {**common, (X86, "export"): "passed",
+                                           (X86, "batch-recovery"): "failed"})
+        chosen = build(self.inputs, "chosen", {**common, (X86, "export"): "failed",
+                                               (X86, "batch-recovery"): "passed"})
+        asked = request(X86)
+        asked["workflows"].append(dict(name="export-notes", platforms=[X86, ARM],
+                                       requires=["export"]))
+        rows = self.rows(asked, receipts(X86, "chosen", "live"), [live, chosen])
+        read, restore, export, _ = rows
+        self.assertEqual((read["status"], read["regresses"]), ("verified_usable", []))
+        self.assertEqual((restore["status"], restore["reason"]),
+                         ("needs_reconnect", "running_image_negative"))
+        self.assertEqual(restore["regresses"], [dict(workflow="export-notes", state="negative",
+                                                     verified_on=["running"])])
+        # The workflow at stake gets its own row, and its alternative costs the other one.
+        self.assertEqual((export["status"], export["regresses"]), ("needs_different_build", []))
+        option, = export["alternatives"]
+        self.assertEqual((option["build"], option["regresses"]),
+                         ("live", [dict(workflow="restore-batch", state="negative",
+                                        verified_on=["selected"])]))
 
     def test_unreconciled_running_image_is_missing_data_not_a_reconnect(self):
         # A different digest shows another image. It does not show what that image supports.
@@ -262,6 +286,14 @@ class UpgradeTests(unittest.TestCase):
                 jobs=[j for j in w["jobs"] if j["job_id"] != 15]), None),
             ("failed", "required_failure", lambda s, w: next(
                 j for j in w["jobs"] if j["job_id"] == 15).update(conclusion="failure"), None),
+            # A failed job keeps its verdict even with an unexplained newer cancellation.
+            ("failed", "required_failure", lambda s, w: (
+                next(j for j in w["jobs"] if j["job_id"] == 15).update(conclusion="failure"),
+                w["cancellations"].append(dict(w["cancellations"][-1], run_attempt=3,
+                                               cancelled_at="2026-01-03T00:04:00Z"))), None),
+            ("missing_check", None, lambda s, w: w["cancellations"].append(dict(
+                w["cancellations"][-1], run_attempt=3, cancelled_at="2026-01-03T00:04:00Z")),
+             None),
             ("unresolved_provenance", "release_missing", None, lambda r: r.clear()),
             ("unresolved_provenance", "asset_missing", None, lambda r: r[0]["assets"].clear()),
             ("unresolved_provenance", "platform_mismatch", None,
@@ -306,6 +338,18 @@ class UpgradeTests(unittest.TestCase):
         read, restore = self.one("rebuild", "release", [self.release, withdrawn])
         self.assertEqual(read["running"], dict(build="release", state="verified"))
         self.assertEqual(restore["running"], dict(build="release", state="negative"))
+        # Withdrawal belongs to the executable, even for a capability it never claimed.
+        partial = build(self.inputs, "rebuild", {(X86, "lookup"): "passed"}, withdrawn=True)
+        _, restore = self.one("rebuild", "rebuild", [partial])
+        self.assertEqual(restore["status"], "needs_different_build")
+        self.assertEqual(cite(restore["deciding"][1]), (
+            "selected", "rebuild", "batch-recovery", "negative", ["withdrawn", "claim_missing"]))
+        self.assertEqual([gap(i) for i in restore["missing_checks"]],
+                         [(role, "rebuild", "batch-recovery", ["claim_missing"])
+                          for role in ("selected", "running")])
+        partial = build(self.inputs, "rebuild", {(X86, "lookup"): "passed"})
+        self.assertEqual(self.one("rebuild", "rebuild", [partial])[1]["reason"],
+                         "selected_build_unverified")
 
     def test_negative_result_does_not_hide_an_outstanding_check(self):
         withdrawn = build(self.inputs, "release", BUILDS["release"], withdrawn=True)
@@ -390,6 +434,23 @@ class UpgradeTests(unittest.TestCase):
             broken = dict(self.release, rows=[dict(rows[0], **change)] + rows[1:])
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.rows(asked, held, [broken])
+        # A probe result needs a job without gaps, and withdrawal is never a check.
+        gaps = ["cancellation_without_inventory_attempt"]
+        open_check = dict(failed, status="missing_check")
+        for row, change in (
+                (0, dict(checks=[dict(passed, gaps=gaps)])),
+                (1, dict(checks=[dict(failed, gaps=gaps)])),
+                (1, dict(checks=[dict(failed, gaps=None)])),
+                (1, dict(status="missing_check", reasons=["withdrawn"],
+                         checks=[dict(open_check, reason="withdrawn", evidence="withdrawn")])),
+                (1, dict(status="missing_check", reasons=["landing_unknown"], checks=[
+                    dict(open_check, reason="landing_unknown", evidence="landing_unknown")])),
+                (1, dict(status="missing_check", reasons=["cancelled_job"],
+                         checks=[dict(open_check, reason="cancelled_job")]))):
+            broken = list(rows)
+            broken[row] = dict(rows[row], **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.rows(asked, held, [dict(self.release, rows=broken)])
         # Only word tokens from the candidate report may reach the output.
         for change in (dict(reasons=["Probe failed"]), dict(reasons=[]),
                        dict(reasons=["probe_failed", "probe_failed"]),
@@ -406,7 +467,8 @@ class UpgradeTests(unittest.TestCase):
                 self.rows(asked, held, [broken])
         # The same relabelled check with a word token is ordinary missing evidence.
         renamed = dict(rows[1], status="missing_check", reasons=["cancelled_job"], checks=[
-            dict(failed, status="missing_check", reason="cancelled_job")])
+            dict(failed, status="missing_check", reason="cancelled_job",
+                 evidence="cancelled_job")])
         _, restore = self.rows(asked, held, [dict(self.release, rows=[rows[0], renamed] + rows[2:])])
         self.assertEqual(restore["reason"], "selected_build_unverified")
         # Verified rows cannot follow a manifest built from another revision.

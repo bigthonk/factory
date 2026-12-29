@@ -442,8 +442,10 @@ manifest's row for the same platform and takes one of three states.
 
 A failed required job (`required_failure`) describes CI and stays unknown.
 So does evidence for other bytes or another target (`wrong_artifact`). A
-build is negative if any required capability is, otherwise unknown if any
-is, otherwise verified. The first applicable status wins.
+withdrawn executable is negative for every capability on its platform,
+including one its manifest never claimed. A build is negative if any
+required capability is, otherwise unknown if any is, otherwise verified.
+The first applicable status wins.
 
 | Status | Condition | Reasons |
 | --- | --- | --- |
@@ -457,7 +459,9 @@ A different running digest shows another image. It says nothing about what
 that image supports, so an image no retained manifest explains leaves the
 row unknown. A running image on another verified build stays
 `verified_usable`. A stale image therefore needs a reconnect only for the
-workflows it is known to fail.
+workflows it is known to fail. On such a row `regresses` names each other
+requested workflow that the running image verifies and the selected build
+would leave negative or unknown. That workflow also has its own row.
 
 `deciding` cites the evidence behind the status. Each citation gives the
 role, manifest label, capability, state, candidate status and reasons, and
@@ -470,12 +474,12 @@ there only for what is still missing beside the negative result.
 
 `alternatives` is filled only for `needs_different_build`. It lists, in
 input order, each retained manifest whose rows are verified for every
-required capability on this exact platform. `regresses` names each other
-requested workflow that is verified on the selected or running build
-(`verified_on`) and would be negative or unknown on that alternative. On
-such a row an empty `alternatives` list means no retained build is
-verified. It is never a suggestion to build from source, borrow another
-platform's build or accept unmeasured bytes.
+required capability on this exact platform. Its own `regresses` names
+each other requested workflow that is verified on the selected or running
+build (`verified_on`) and would be negative or unknown on that
+alternative. On such a row an empty `alternatives` list means no retained
+build is verified. It is never a suggestion to build from source, borrow
+another platform's build or accept unmeasured bytes.
 
 Use authorized public synthetic evidence only and recheck access before
 use. Keep one project, repository and client context per call. Mismatched
@@ -483,11 +487,14 @@ scope, duplicate receipts or labels, a digest under two labels and a
 receipt for an unrequested platform stop the report with `ValueError`. So
 do rows the candidate report could not have produced for their manifest.
 The manifest reasons (revision, measurement, asset and withdrawal) must
-match in both directions, the summary must list each open check and
-follow from the reasons, and only `probe_passed` verifies a check. Output
-holds approved labels, job numbers, this report's tokens and candidate
-reasons of short lowercase words. Digests, revisions, tags and the
-repository stay in the inputs.
+match in both directions and never come from a check. The summary must
+list each open check and follow from the reasons. Only `probe_passed`
+verifies a check, and a probe result needs a job without gaps. Output
+holds the caller's labels, job numbers, this report's tokens and
+candidate reasons of short lowercase words. Digests, revisions, tags and
+the repository are never copied from the inputs. The report cannot tell
+whether a label or a workflow, capability or platform name discloses one,
+so approve those before use.
 
 The report reads retained results in memory. It never launches, installs,
 reconnects or restarts anything and it prescribes no procedure for doing

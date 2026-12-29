@@ -1,4 +1,5 @@
 """Explain which requested workflows the selected and running executables can serve."""
+from collections import namedtuple
 import re
 
 from metrics.handoff_audit.inputs import fields, require
@@ -24,6 +25,8 @@ LANDING = dict(landing_unknown="unresolved_provenance", missing_validation="unre
                different_landing="wrong_artifact", requirements_unknown="missing_check")
 # The only check reasons that carry a verdict, each with its one status.
 RESULTS = dict(probe_passed="verified", probe_failed="failed", required_failure="failed")
+# Digest to label, label to rows by capability and platform, withdrawn label and platform.
+Retained = namedtuple("Retained", "builds rows withdrawn")
 
 
 def _token(value):
@@ -83,9 +86,17 @@ def _rows(spec, release, rows):
             require(type(check["required_index"]) is int and check["status"] in STATUSES)
             require(all(check[k] is None or type(check[k]) is int
                         for k in ("job_id", "run_attempt")))
-            _token(check["reason"])
+            reason = check["reason"]
+            _token(reason)
             verdict = check["status"] if check["status"] in RESULTS.values() else None
-            require(RESULTS.get(check["reason"]) == verdict)
+            require(RESULTS.get(reason) == verdict and isinstance(check["gaps"], list))
+            # Only the probe shares a reason with the manifest. Withdrawal is never a check.
+            require(reason == "platform_mismatch" or reason not in {**MANIFEST, **LANDING})
+            if check["status"] == "missing_check":
+                require(reason == check["evidence"])
+            elif reason != "required_failure":
+                # Only a successful job without gaps reaches the probe.
+                require(not check["gaps"])
         # The summary lists manifest and landing reasons first, then each open check.
         unverified = [check for check in checks if check["status"] != "verified"]
         cut = len(reasons) - len(unverified)
@@ -103,22 +114,24 @@ def _rows(spec, release, rows):
 
 def _candidates(request, candidates):
     require(isinstance(candidates, list) and len(candidates) <= 32)
-    builds, rows = {}, {}
+    kept = Retained({}, {}, set())
     for item in candidates:
         fields(item, ("label", "spec", "releases", "rows"))
         label, spec = item["label"], item["spec"]
         _label(label)
-        require(label not in rows)
+        require(label not in kept.rows)
         release = _manifest(spec, item["releases"])
         require((spec["project"], spec["repository"])
                 == (request["project"], request["repository"]))
-        rows[label] = _rows(spec, release, item["rows"])
+        kept.rows[label] = _rows(spec, release, item["rows"])
         for asset in release["assets"] if release else ():
             # Identical bytes under two labels would make every citation ambiguous.
             key = asset["platform"], asset["sha256"]
-            require(key not in builds)
-            builds[key] = label
-    return builds, rows
+            require(key not in kept.builds)
+            kept.builds[key] = label
+            if asset["withdrawn"]:
+                kept.withdrawn.add((label, asset["platform"]))
+    return kept
 
 
 def _receipts(request, receipts):
@@ -136,9 +149,12 @@ def _receipts(request, receipts):
     return indexed
 
 
-def _cite(role, label, capability, row):
+def _cite(role, label, capability, row, withdrawn):
     if row is None:
-        state, status, reasons, checks = "unknown", None, ["claim_missing"], []
+        # Withdrawal belongs to the executable, whatever its manifest claims.
+        status, checks = None, []
+        reasons = ["withdrawn"] * withdrawn + ["claim_missing"]
+        state = "negative" if withdrawn else "unknown"
     else:
         status, reasons = row["status"], list(row["reasons"])
         checks = [{key: check[key] for key in CITED} for check in row["checks"]]
@@ -153,16 +169,17 @@ def _cite(role, label, capability, row):
                 status=status, reasons=reasons, checks=checks)
 
 
-def _coverage(role, label, platform, requires, rows):
+def _coverage(role, label, platform, requires, kept):
     # Exact platform only. Another target's row never answers for this one.
-    return [_cite(role, label, name, rows[label].get((name, platform))) for name in requires]
+    return [_cite(role, label, name, kept.rows[label].get((name, platform)),
+                  (label, platform) in kept.withdrawn) for name in requires]
 
 
-def _observed(role, digest, platform, requires, builds, rows):
+def _observed(role, digest, platform, requires, kept):
     """Cite each required capability, or the one gap that hides all of them."""
-    label = builds.get((platform, digest))
+    label = kept.builds.get((platform, digest))
     if label is not None:
-        return _coverage(role, label, platform, requires, rows)
+        return _coverage(role, label, platform, requires, kept)
     gap = "receipt_missing" if digest is None else "candidate_missing"
     return [dict(role=role, build=None, capability=None, state="unknown",
                  status=None, reasons=[gap], checks=[])]
@@ -173,21 +190,30 @@ def _state(items):
     return next(s for s in ("negative", "unknown", "verified") if s in states)
 
 
-def _alternatives(request, requires, platform, held, rows):
-    """List retained builds verified here and what else each would stop verifying."""
-    def state(label, other):
-        return label and _state(_coverage("alternative", label, platform, other["requires"], rows))
+def _regresses(request, platform, target, held, kept):
+    """Requested workflows a held build verifies that the target build would not."""
+    def state(label, workflow):
+        return label and _state(
+            _coverage("alternative", label, platform, workflow["requires"], kept))
 
-    # An alternative verifies the asked workflow, so only the others can regress.
-    kept = [(w, [role for role in ROLES if state(held[role], w) == "verified"])
-            for w in request["workflows"] if platform in w["platforms"]]
     found = []
-    for label in rows:
-        evidence = _coverage("alternative", label, platform, requires, rows)
+    for workflow in request["workflows"]:
+        if platform in workflow["platforms"] and state(target, workflow) != "verified":
+            roles = [role for role in ROLES if state(held[role], workflow) == "verified"]
+            if roles:
+                found.append(dict(workflow=workflow["name"], state=state(target, workflow),
+                                  verified_on=roles))
+    return found
+
+
+def _alternatives(request, requires, platform, held, kept):
+    """List retained builds verified here and what else each would stop verifying."""
+    found = []
+    for label in kept.rows:
+        evidence = _coverage("alternative", label, platform, requires, kept)
         if _state(evidence) == "verified":
-            regresses = [dict(workflow=w["name"], state=state(label, w), verified_on=roles)
-                         for w, roles in kept if roles and state(label, w) != "verified"]
-            found.append(dict(build=label, evidence=evidence, regresses=regresses))
+            found.append(dict(build=label, evidence=evidence,
+                              regresses=_regresses(request, platform, label, held, kept)))
     return found
 
 
@@ -204,20 +230,19 @@ def _missing(items):
     return found
 
 
-def _row(request, workflow, platform, receipts, builds, rows):
+def _row(request, workflow, platform, receipts, kept):
     digests = [receipts.get((platform, role)) for role in ROLES]
-    selected, running = (
-        _observed(role, digest, platform, workflow["requires"], builds, rows)
-        for role, digest in zip(ROLES, digests))
+    selected, running = (_observed(role, digest, platform, workflow["requires"], kept)
+                         for role, digest in zip(ROLES, digests))
     held = {role: dict(build=items[0]["build"], state=_state(items))
             for role, items in zip(ROLES, (selected, running))}
+    labels = {role: held[role]["build"] for role in ROLES}
     chosen, live = held["selected"]["state"], held["running"]["state"]
-    alternatives = []
+    regresses, alternatives = [], []
     if chosen == "negative":
         status, reason = "needs_different_build", "selected_build_negative"
         deciding = [item for item in selected if item["state"] == "negative"]
-        labels = {role: held[role]["build"] for role in ROLES}
-        alternatives = _alternatives(request, workflow["requires"], platform, labels, rows)
+        alternatives = _alternatives(request, workflow["requires"], platform, labels, kept)
     elif chosen == "unknown":
         status = "insufficient_evidence"
         reason = "selected_build_unverified" if digests[0] else "selected_receipt_missing"
@@ -231,6 +256,7 @@ def _row(request, workflow, platform, receipts, builds, rows):
         # Both images are reconciled, and only the running one fails the workflow.
         status, reason = "needs_reconnect", "running_image_negative"
         deciding = selected + [item for item in running if item["state"] == "negative"]
+        regresses = _regresses(request, platform, labels["selected"], labels, kept)
     else:
         # A differing digest alone says nothing about what the running image supports.
         status = "insufficient_evidence"
@@ -238,7 +264,7 @@ def _row(request, workflow, platform, receipts, builds, rows):
         deciding = [item for item in running if item["state"] == "unknown"]
     return dict(workflow=workflow["name"], platform=platform, status=status, reason=reason,
                 **held, deciding=deciding, missing_checks=_missing(selected + running),
-                alternatives=alternatives)
+                regresses=regresses, alternatives=alternatives)
 
 
 def report(request, candidates, receipts, *, access):
@@ -246,7 +272,7 @@ def report(request, candidates, receipts, *, access):
     if access != "public-synthetic":
         raise PermissionError("upgrade evidence unavailable")
     _request(request)
-    builds, rows = _candidates(request, candidates)
+    kept = _candidates(request, candidates)
     indexed = _receipts(request, receipts)
-    return [_row(request, workflow, platform, indexed, builds, rows)
+    return [_row(request, workflow, platform, indexed, kept)
             for workflow in request["workflows"] for platform in workflow["platforms"]]
