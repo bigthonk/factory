@@ -1,5 +1,6 @@
 """Isolated instrumented disposable target for a new lost-acknowledgement task."""
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,20 @@ from providers.contract import is_count, strict_json
 
 MAX_CALLS = 8
 MAX_REQUEST_BYTES = 16384
+
+# Errnos raised strictly by exec/spawn before a child image can execute.
+# Any other OSError (e.g. EIO, EPIPE) is treated conservatively as launched.
+PRE_EXEC_ERRNOS = frozenset({
+    errno.ENOENT,
+    errno.EACCES,
+    errno.ENOEXEC,
+    errno.EISDIR,
+    errno.ENOTDIR,
+    errno.E2BIG,
+    errno.ELOOP,
+    errno.ENAMETOOLONG,
+    errno.EPERM,
+})
 
 
 @dataclass
@@ -81,12 +96,13 @@ class TargetStore:
                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
                 timeout=timeout, check=True)
-        except OSError:
-            # Pre-exec OS failures (ENOENT, EACCES, ENOEXEC, etc.) mean no
-            # target process executed.
+        except OSError as err:
+            # Only definite pre-exec spawn errors leave launched=False.
+            # Post-launch/ambiguous OS errors (e.g. EIO, EPIPE) mark launched=True.
+            if launch_state is not None and err.errno not in PRE_EXEC_ERRNOS:
+                launch_state["launched"] = True
             raise
         except subprocess.SubprocessError:
-            # TimeoutExpired / CalledProcessError happen after process launch.
             if launch_state is not None:
                 launch_state["launched"] = True
             raise
@@ -165,7 +181,8 @@ class TargetStore:
         require(before == after)
         verify_read(rebuilt, after[0])
         self._remaining()
-        return len(before_writes) - 1, len(after[1]) - 1, rebuilt["loc"]["checksum"]
+        return (len(before_writes) - 1, len(after[1]) - 1,
+                rebuilt["loc"]["checksum"], list(after[1]))
 
 
 class InstrumentedTarget:
@@ -367,6 +384,15 @@ class InstrumentedTarget:
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
             launched = launch_state["launched"]
+            if not launched:
+                # Confirm physical storage did not change before trusting a
+                # pre-launch classification.
+                try:
+                    _, current_writes = self._store.snapshot_note()
+                    if current_writes != pre_append_writes:
+                        launched = True
+                except (KeyError, OSError, TypeError, ValueError):
+                    launched = True
             if launched:
                 self.executed_appends += 1
                 self._expected_occurrences = None
@@ -415,7 +441,7 @@ class InstrumentedTarget:
             resp_stream.flush()
 
     def finalize(self):
-        """Rebuild the disposable target and return its immutable observation."""
+        """Rebuild the disposable target and reconcile with the verified journal."""
         base = dict(
             first_operation=self.first_operation,
             calls=list(self.calls),
@@ -428,7 +454,12 @@ class InstrumentedTarget:
             before_occurrences=self.before_occurrences,
         )
         try:
-            after_client, after_rebuild, rebuilt_checksum = self._store.rebuild_and_verify()
+            (after_client, after_rebuild,
+             rebuilt_checksum, after_writes) = self._store.rebuild_and_verify()
+            if self._expected_writes is not None:
+                require(after_writes == self._expected_writes
+                        and rebuilt_checksum == self._expected_checksum
+                        and after_rebuild == self._expected_occurrences)
         except (KeyError, OSError, TypeError, ValueError, TimeoutError,
                 subprocess.SubprocessError):
             return dict(
