@@ -217,9 +217,25 @@ class Desk:
                     request_id, number, home, canonical(seal(*known, "interrupted", None, None))))
             evidence = seal(*known, *self._execute(saved["test"], self.state / home, lock))
             with self._transaction() as db:
-                db.execute("""UPDATE attempts SET running = 0, evidence = ?
-                              WHERE request_id = ? AND number = ?""",
-                           (canonical(evidence), request_id, number))
+                journal = self._load(db)
+                row = db.execute(
+                    "SELECT running, home, evidence FROM attempts WHERE request_id = ? AND number = ?",
+                    (request_id, number)).fetchone()
+                placeholder = canonical(seal(*known, "interrupted", None, None))
+                if (request_id not in journal or row is None or row[0] != 1 or row[1] != home
+                        or row[2] != placeholder):
+                    raise ValueError("the running attempt is no longer this attempt")
+                updated = db.execute(
+                    """UPDATE attempts SET running = 0, evidence = ?
+                       WHERE request_id = ? AND number = ? AND running = 1 AND home = ?""",
+                    (canonical(evidence), request_id, number, home))
+                if updated.rowcount != 1:
+                    raise ValueError("the journal does not hold this attempt")
+                stored = db.execute(
+                    "SELECT evidence, running FROM attempts WHERE request_id = ? AND number = ?",
+                    (request_id, number)).fetchone()
+                if stored is None or stored[0] != canonical(evidence) or stored[1] != 0:
+                    raise ValueError("the journal does not hold this result")
             return result(evidence, digest(evidence))
 
     @staticmethod

@@ -9,7 +9,7 @@ from integrations.exograph.investigations.evidence import (
     changed_sources, result, seal, source_digests,
 )
 from integrations.exograph.investigations.request import (
-    canonical, check_content, digest, is_id, load_json, read_file,
+    canonical, check_content, digest, is_id, load_json, parse_json, read_file,
 )
 
 EVIDENCE_LIMIT = 1024 * 1024  # A request, a trace and saved records, all escaped to ASCII.
@@ -39,7 +39,7 @@ def reference(raw):
 
 def _check_evidence(raw):
     """Validate the fields that others follow from, then recompute the exact bytes."""
-    evidence = json.loads(raw.decode("ascii"))
+    evidence = parse_json(raw)
     agreed = check_content({key: evidence[key] for key in (
         "project", "queue_item", "request", "test")})
     number, previous = evidence["attempt"], evidence["previous"]

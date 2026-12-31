@@ -116,6 +116,8 @@ def content(project, queue_item, request, settings):
 def check_content(value):
     """Validate content that was read back from the journal or an export."""
     _fields(value, ("project", "queue_item", "request", "test"), "content")
+    if type(value["test"]) is not dict:
+        raise ValueError("content: the test is not an object")
     test = dict(value["test"])
     if test.pop("id") != parse_request(value["request"])["test_id"]:
         raise ValueError("content: the test is not the requested one")

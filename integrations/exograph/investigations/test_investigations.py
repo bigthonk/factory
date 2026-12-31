@@ -93,6 +93,20 @@ class IntakeTests(Case):
         self.assertTrue(self.intake()["duplicate"])
         self.assertEqual(len(self.attempts()), 1)
 
+    def test_stored_test_must_be_an_object_before_intake_or_run(self):
+        self.intake()
+        desk = Desk(self.state)
+        with desk._transaction() as db:
+            saved = json.loads(db.execute("SELECT content FROM requests").fetchone()[0])
+            saved["test"] = list(saved["test"].items())
+            db.execute("UPDATE requests SET content = ?", (canonical(saved),))
+        with self.subTest("duplicate intake"):
+            self.assertRaises(ValueError, desk.intake, self.request, PROJECT, self.config)
+        with self.subTest("run"), patch.object(Desk, "_execute", side_effect=AssertionError):
+            self.assertRaises(ValueError, desk.run, NAME, self.config)
+        with desk._transaction() as db:
+            self.assertEqual(db.execute("SELECT * FROM attempts").fetchall(), [])
+
     def test_concurrent_deliveries_make_one_assignment(self):
         Desk(self.state)
         with ThreadPoolExecutor(8) as pool:
@@ -447,6 +461,29 @@ class RunTests(Case):
             self.export()
         self.assertFalse((self.root / "export").exists())
 
+    def test_final_write_requires_a_sound_journal_and_the_same_running_attempt(self):
+        for index, statement in enumerate((
+                "DELETE FROM attempts",
+                "UPDATE attempts SET running = 0",
+                "UPDATE attempts SET home = 'attempt-00000000000000000000000000000000'",
+                "UPDATE attempts SET evidence = replace(evidence, 'approval-1', 'approval-2')",
+                "PRAGMA user_version = 2")):
+            with self.subTest(statement):
+                self.state = self.root / str(index)
+                self.intake()
+                desk = Desk(self.state)
+
+                def change_journal(*args):
+                    with desk._transaction() as db:
+                        db.execute(statement)
+                    return "completed", None, None
+
+                with patch.object(desk, "_execute", side_effect=change_journal):
+                    self.assertRaises(ValueError, desk.run, NAME, self.config)
+                with desk._transaction() as db:
+                    for (raw,) in db.execute("SELECT evidence FROM attempts"):
+                        self.assertEqual(json.loads(raw)["execution"], "interrupted")
+
     def test_a_killed_runner_leaves_an_interrupted_attempt(self):
         config = self.use("stalled", timeout_seconds=600)
         bystander = self.state / "attempt-archive"
@@ -535,6 +572,25 @@ class RunTests(Case):
             self.assertRefused(self.intake(second), "denied", "recursive_request")
             self.assertRefused(self.run_once(), "denied", "recursive_request")
         self.assertEqual(self.attempts(), [])
+
+    def test_non_json_numbers_in_rehashed_exports_and_journal_evidence(self):
+        self.run_once(self.use("ack_kept"))
+        directory, result = self.export()
+        desk = Desk(self.state)
+        evidence = desk.history(NAME)[0]
+        read = next(step for step in evidence["trace"] if step["event"] == "read")
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            read["records"] = float(literal)
+            raw, name = canonical(evidence), digest(evidence)
+            (directory / "evidence" / f"{name}.json").write_text(raw)
+            result["result_refs"] = [f"sha256:{name}"]
+            (directory / "result.json").write_text(json.dumps(result))
+            with self.subTest("export", literal=literal):
+                self.assertRaises(ValueError, verify, directory)
+            with desk._transaction() as db:
+                db.execute("UPDATE attempts SET evidence = ?", (raw,))
+            with self.subTest("journal", literal=literal):
+                self.assertRaises(ValueError, desk.history, NAME)
 
     def test_verify_rejects_altered_exports(self):
         config = self.use("ack_kept")
