@@ -1,0 +1,23 @@
+{
+  "artifact_version": 1,
+  "issue": "journal-discrepancy",
+  "adjudicator": "adjudicator-1",
+  "revision": "r5",
+  "base_revision": "base-100",
+  "access_boundary": "public-synthetic",
+  "verdict": "uphold_fixes_required",
+  "summary": "Uphold journal verification blocker against AC2 and require missing-record marker per AC3.",
+  "decisions": [
+    {
+      "id": "final-write-journal",
+      "decision": "uphold",
+      "reason": "Violates AC2: returning an unrecorded result breaks journal consistency."
+    },
+    {
+      "id": "partial-export-header",
+      "decision": "uphold",
+      "reason": "Violates AC3: exports must distinguish missing observations from negative results."
+    }
+  ],
+  "missing_verdict_decisions": []
+}

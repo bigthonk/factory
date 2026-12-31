@@ -1,0 +1,70 @@
+{
+  "issue": "repeated-nits",
+  "limit": 5,
+  "reviewed_revision": "n1",
+  "reviewed_base": "base-300",
+  "current_base": "base-300",
+  "access_boundary": "public-synthetic",
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "text": "Format summary columns deterministically across repeated offline runs."
+    },
+    {
+      "id": "AC2",
+      "text": "Keep existing CLI flags and exit codes unchanged."
+    }
+  ],
+  "authorized_rounds": [
+    {
+      "round": 1,
+      "status": "completed",
+      "event_id": "rn-03",
+      "reviewer": "reviewer-1",
+      "revision": "n1",
+      "base_revision": "base-300"
+    },
+    {
+      "round": 2,
+      "status": "completed",
+      "event_id": "rn-04",
+      "reviewer": "reviewer-2",
+      "revision": "n1",
+      "base_revision": "base-300"
+    },
+    {
+      "round": 3,
+      "status": "completed",
+      "event_id": "rn-05",
+      "reviewer": "reviewer-3",
+      "revision": "n1",
+      "base_revision": "base-300"
+    },
+    {
+      "round": 4,
+      "status": "completed",
+      "event_id": "rn-06",
+      "reviewer": "reviewer-4",
+      "revision": "n1",
+      "base_revision": "base-300"
+    },
+    {
+      "round": 5,
+      "status": "completed",
+      "event_id": "rn-07",
+      "reviewer": "reviewer-5",
+      "revision": "n1",
+      "base_revision": "base-300"
+    }
+  ],
+  "prior_responses": [
+    {
+      "finding_id": "trailing-comma",
+      "by": "worker-c",
+      "revision": "n1",
+      "round": 2,
+      "action": "declined",
+      "message": "Style nit outside acceptance criteria AC1 and AC2."
+    }
+  ]
+}

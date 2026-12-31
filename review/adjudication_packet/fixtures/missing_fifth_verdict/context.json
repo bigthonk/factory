@@ -1,0 +1,71 @@
+{
+  "issue": "missing-fifth-verdict",
+  "limit": 5,
+  "reviewed_revision": "r5",
+  "reviewed_base": "base-200",
+  "current_base": "base-200",
+  "access_boundary": "public-synthetic",
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "text": "Count each observed issue once and keep stale or missing ownership sources visible."
+    },
+    {
+      "id": "AC2",
+      "text": "Distinguish missing observations from known zero counts across every configured feed."
+    }
+  ],
+  "authorized_rounds": [
+    {
+      "round": 1,
+      "status": "completed",
+      "event_id": "mv-03",
+      "reviewer": "reviewer-1",
+      "revision": "r1",
+      "base_revision": "base-200"
+    },
+    {
+      "round": 2,
+      "status": "completed",
+      "event_id": "mv-06",
+      "reviewer": "reviewer-2",
+      "revision": "r2",
+      "base_revision": "base-200"
+    },
+    {
+      "round": 3,
+      "status": "completed",
+      "event_id": "mv-09",
+      "reviewer": "reviewer-3",
+      "revision": "r3",
+      "base_revision": "base-200"
+    },
+    {
+      "round": 4,
+      "status": "completed",
+      "event_id": "mv-12",
+      "reviewer": "reviewer-4",
+      "revision": "r4",
+      "base_revision": "base-200"
+    },
+    {
+      "round": 5,
+      "status": "missing_verdict",
+      "event_id": null,
+      "reviewer": "reviewer-5",
+      "revision": "r5",
+      "base_revision": "base-200",
+      "reason": "Fifth review attempt ended before returning a verdict."
+    }
+  ],
+  "prior_responses": [
+    {
+      "finding_id": "cancelled-assignment",
+      "by": "worker-b",
+      "revision": "r5",
+      "round": 4,
+      "action": "note",
+      "message": "Added label clarification and zero-assignment regression test in r5."
+    }
+  ]
+}

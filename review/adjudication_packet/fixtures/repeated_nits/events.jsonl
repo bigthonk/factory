@@ -1,0 +1,7 @@
+{"id":"rn-01","minute":0,"issue":"repeated-nits","kind":"started","author":"worker-c","revision":"n1"}
+{"id":"rn-02","minute":2,"issue":"repeated-nits","kind":"passed","revision":"n1"}
+{"id":"rn-03","minute":5,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-1","revision":"n1","findings":[{"id":"trailing-comma","severity":"nit","scope":"in","claim":"Prefer a trailing comma in multi-line lists"}]}
+{"id":"rn-04","minute":8,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-2","revision":"n1","findings":[{"id":"trailing-comma","severity":"nit","scope":"in","claim":"Prefer a trailing comma in multi-line lists"}]}
+{"id":"rn-05","minute":11,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-3","revision":"n1","findings":[{"id":"trailing-comma","severity":"nit","scope":"in","claim":"Prefer a trailing comma in multi-line lists"},{"id":"dark-mode","severity":"should-fix","scope":"out","claim":"Add an optional dark color palette"}]}
+{"id":"rn-06","minute":14,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-4","revision":"n1","findings":[{"id":"trailing-comma","severity":"nit","scope":"in","claim":"Prefer a trailing comma in multi-line lists"}]}
+{"id":"rn-07","minute":17,"issue":"repeated-nits","kind":"review","reviewer":"reviewer-5","revision":"n1","findings":[{"id":"trailing-comma","severity":"nit","scope":"in","claim":"Prefer a trailing comma in multi-line lists"}]}

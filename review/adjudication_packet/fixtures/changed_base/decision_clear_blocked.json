@@ -1,0 +1,18 @@
+{
+  "artifact_version": 1,
+  "issue": "changed-base",
+  "adjudicator": "adjudicator-1",
+  "revision": "b2",
+  "base_revision": "main-base-2",
+  "access_boundary": "public-synthetic",
+  "verdict": "clear_findings",
+  "summary": "Attempt to clear findings without rebasing onto main-base-2.",
+  "decisions": [
+    {
+      "id": "schema-contract",
+      "decision": "dismiss",
+      "reason": "Trying to clear against a moved base."
+    }
+  ],
+  "missing_verdict_decisions": []
+}
