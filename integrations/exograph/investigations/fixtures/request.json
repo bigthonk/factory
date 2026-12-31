@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "investigation-1",
+  "question": "Does retrying after a lost acknowledgement duplicate a saved decision?",
+  "decision_refs": ["exograph:decision:12"],
+  "evidence_refs": ["exograph:observation:14", "exograph:observation:15"],
+  "hypotheses": [
+    "The retry saves the decision a second time.",
+    "The retry leaves one saved decision."
+  ],
+  "test_id": "retry_after_ack_loss",
+  "outcome_rules": {"duplicate_save": "supported", "single_save": "refuted"},
+  "max_attempts": 2
+}
