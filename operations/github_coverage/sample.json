@@ -1,0 +1,61 @@
+{
+  "repositories": {
+    "p1": {"pr": 7, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  },
+  "snapshots": [
+    {"through": 100, "reads": {"p1": {
+      "check_runs": {"at": 98, "pages": [
+        {"page": 1, "status": 200, "end": true, "body": {"total_count": 1, "check_runs": [
+          {"id": 1, "name": "build", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status": "in_progress"}
+        ]}}
+      ]},
+      "workflow_runs": {"at": 100, "pages": [
+        {"page": 1, "status": 200, "end": true, "body": {"total_count": 2, "workflow_runs": [
+          {"id": 8, "status": "completed", "conclusion": "failure"},
+          {"id": 9, "status": "queued"}
+        ]}}
+      ]}
+    }}},
+    {"through": 120, "reads": {"p1": {
+      "check_runs": {"at": 115, "pages": [
+        {"page": 1, "status": 200, "end": true, "body": {"total_count": 1, "check_runs": [
+          {"id": 1, "name": "build", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status": "completed", "conclusion": "success"}
+        ]}}
+      ]},
+      "workflow_runs": {"at": 118, "pages": [
+        {"page": 1, "status": 403, "headers": {"retry-after": "60", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "190"}}
+      ]}
+    }}},
+    {"through": 200, "reads": {"p1": {
+      "check_runs": {"at": 195, "pages": [
+        {"page": 1, "status": 200, "end": true, "body": {"total_count": 1, "check_runs": [
+          {"id": 1, "name": "build", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status": "completed", "conclusion": "success"}
+        ]}}
+      ]},
+      "workflow_runs": {"at": 200, "pages": [
+        {"page": 1, "status": 200, "end": false, "body": {"total_count": 3, "workflow_runs": [
+          {"id": 10, "status": "queued"}
+        ]}},
+        {"page": 2, "status": 200, "end": null, "body": {"total_count": 3, "workflow_runs": [
+          {"id": 9, "status": "completed", "conclusion": "failure"}
+        ]}}
+      ]}
+    }}},
+    {"through": 240, "reads": {"p1": {
+      "check_runs": {"at": 235, "pages": [
+        {"page": 1, "status": 200, "end": true, "body": {"total_count": 1, "check_runs": [
+          {"id": 1, "name": "build", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status": "completed", "conclusion": "success"}
+        ]}}
+      ]},
+      "workflow_runs": {"at": 240, "pages": [
+        {"page": 1, "status": 200, "end": false, "body": {"total_count": 3, "workflow_runs": [
+          {"id": 10, "status": "in_progress"},
+          {"id": 9, "status": "completed", "conclusion": "failure"}
+        ]}},
+        {"page": 2, "status": 200, "end": true, "body": {"total_count": 3, "workflow_runs": [
+          {"id": 8, "status": "completed", "conclusion": "failure"}
+        ]}}
+      ]}
+    }}}
+  ]
+}

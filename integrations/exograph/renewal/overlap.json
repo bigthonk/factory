@@ -1,0 +1,11 @@
+{
+  "skew": 0,
+  "credentials": [
+    {"id": 1, "starts": 10, "expires": 460, "revoked": null},
+    {"id": 2, "starts": 350, "expires": 860, "revoked": null}
+  ],
+  "receipts": [
+    {"id": 1, "at": 10, "result": "issued", "expires": 460},
+    {"id": 2, "at": 90, "result": "issued", "expires": 860}
+  ]
+}

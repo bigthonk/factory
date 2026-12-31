@@ -1,0 +1,6 @@
+{"id":"r1","minute":5,"issue":"trim-log","kind":"started","author":"worker-c","revision":"t1"}
+{"id":"r2","minute":14,"issue":"trim-log","kind":"passed","revision":"t1"}
+{"id":"r3","minute":17,"issue":"trim-log","kind":"review","reviewer":"reviewer-1","revision":"t1","findings":[{"id":"note-missing","severity":"blocker","scope":"in","claim":"The saved handoff note is missing its last line","evidence":{"command":"handoff --show","observed":"one of two lines"}},{"id":"naming","severity":"nit","scope":"in","claim":"A shorter name would do"}]}
+{"id":"r4","minute":20,"issue":"trim-log","kind":"revised","author":"worker-c","revision":"t2"}
+{"id":"r5","minute":22,"issue":"trim-log","kind":"passed","revision":"t2"}
+{"id":"r6","minute":24,"issue":"trim-log","kind":"landed"}

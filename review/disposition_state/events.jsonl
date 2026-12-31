@@ -1,0 +1,7 @@
+{"issue":"grid","id":"start","minute":0,"kind":"started","revision":"g1","author":"writer"}
+{"issue":"grid","id":"r1","minute":1,"kind":"review","revision":"g1","reviewer":"reader","findings":[{"id":"empty","scope":"in","severity":"blocker","claim":"Empty input drops a row"}]}
+{"issue":"grid","id":"r2","minute":2,"kind":"review","revision":"g1","reviewer":"reader","findings":[]}
+{"issue":"grid","id":"r3","minute":3,"kind":"review","revision":"g1","reviewer":"reader","findings":[]}
+{"issue":"grid","id":"r4","minute":4,"kind":"review","revision":"g1","reviewer":"reader","findings":[]}
+{"issue":"grid","id":"r5","minute":5,"kind":"review","revision":"g1","reviewer":"reader","verdict":"complete","findings":[{"id":"width","scope":"in","severity":"should-fix","claim":"The last column is truncated"}]}
+{"issue":"grid","id":"decision","minute":6,"kind":"adjudication","revision":"g1","review":"r5","adjudicator":"arbiter","disposition":"clear","decisions":[{"id":"empty","decision":"dismiss","reason":"Empty input requires zero rows","evidence":{"command":"grid empty","observed":"zero rows"}},{"id":"width","decision":"dismiss","reason":"All columns are present at the required width","evidence":{"command":"grid wide","observed":"three full columns"}}]}

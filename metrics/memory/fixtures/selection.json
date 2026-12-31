@@ -1,0 +1,25 @@
+{
+  "snapshot": "sample-v1",
+  "baseline": "keywords",
+  "references": [
+    {"id": "parse", "keywords": ["parser", "syntax"], "paths": ["codec/read.py"], "bytes": 110},
+    {"id": "emit", "keywords": ["writer", "format"], "paths": ["codec/write.py"], "bytes": 125},
+    {"id": "legacy", "keywords": ["search"], "paths": ["index/search.py"], "bytes": 90},
+    {"id": "batch", "keywords": ["batch"], "paths": ["batch/read.py"], "bytes": 105},
+    {"id": "limits", "keywords": ["quota"], "paths": ["limits/check.py", "budget/check.py"], "bytes": 130},
+    {"id": "policy", "keywords": ["release"], "paths": [], "bytes": 100},
+    {"id": "restricted", "keywords": ["parser"], "paths": ["codec/read.py"], "bytes": 240}
+  ],
+  "tasks": [
+    {"issue": "1", "title": "Handle empty input", "writes": ["codec/read.py"], "eligible": ["parse", "emit", "batch"]},
+    {"issue": "2", "title": "Fix the last row", "writes": ["codec/"], "eligible": ["parse", "emit", "batch"]},
+    {"issue": "3", "title": "Batch read retry", "writes": ["batch/read.py"], "eligible": ["parse", "batch"]},
+    {"issue": "4", "title": "Read escaped fields", "writes": ["codec/read.py"], "eligible": ["parse", "batch", "restricted"]},
+    {"issue": "5", "title": "Search after module move", "writes": ["lookup/query.py"], "eligible": ["legacy", "limits"]},
+    {"issue": "6", "title": "Restore checks after move", "writes": ["budget/*.py"], "eligible": ["legacy", "limits"]},
+    {"issue": "7", "title": "Format the guide", "writes": ["guide/"], "eligible": ["parse", "emit", "policy"]},
+    {"issue": "8", "title": "Parser benchmark for batch loads", "writes": ["batch/"], "eligible": ["parse", "batch"]},
+    {"issue": "9", "title": "Release notes", "writes": ["guide/changes.md"], "eligible": ["policy"]},
+    {"issue": "10", "title": "Parser syntax checks", "writes": [], "eligible": []}
+  ]
+}

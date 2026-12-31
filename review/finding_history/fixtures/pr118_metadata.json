@@ -1,0 +1,23 @@
+{
+  "issue": "pr118-journal",
+  "head": "rev-5",
+  "access_boundary": {
+    "source": "public-synthetic",
+    "target": "public-synthetic",
+    "redacted": false
+  },
+  "revisions": [
+    {"revision": "rev-1", "author": "worker-1"},
+    {"revision": "rev-2", "author": "worker-1"},
+    {"revision": "rev-3", "author": "worker-1"},
+    {"revision": "rev-4", "author": "worker-1"},
+    {"revision": "rev-5", "author": "worker-1"}
+  ],
+  "reviewers": [
+    {"event": "r1", "round": 1, "reviewer": "reviewer-1", "revision": "rev-1", "verdict_complete": true},
+    {"event": "r2", "round": 2, "reviewer": "reviewer-2", "revision": "rev-2", "verdict_complete": true},
+    {"event": "r3", "round": 3, "reviewer": "reviewer-3", "revision": "rev-3", "verdict_complete": true},
+    {"event": "r4", "round": 4, "reviewer": "reviewer-4", "revision": "rev-4", "verdict_complete": true},
+    {"event": "r5", "round": 5, "reviewer": "reviewer-5", "revision": "rev-5", "verdict_complete": true}
+  ]
+}

@@ -200,6 +200,82 @@ def plan(snapshot):
             "slots_left": slots, "budget_left": budget_left}
 
 
+def plan_intake(snapshot, minute, readings, *, row_limit, lookup_limit):
+    """Preview one bounded pass over an authorized refill Snapshot.
+
+    From the repository root run python3 -m doctest dispatcher/plan.py
+    and python3 -m unittest discover -s dispatcher. This offline example
+    uses the same ordered candidates as scheduling.idle.eligibility_replay.
+
+    >>> from dispatcher.plan import plan_intake
+    >>> from scheduling.idle.eligibility_replay import example
+    >>> snapshot, _, readings = example()
+    >>> result = plan_intake(snapshot, 60, readings, row_limit=36, lookup_limit=2)
+    >>> [row["issue"] for row in result["assigned"]]
+    ['work-24']
+    >>> result["rows"], result["checks"], result["skipped_checks"], result["model_calls"]
+    (36, 2, 34, 0)
+
+    Use the inputs described in scheduling/refill/README.md. Supply the
+    original export, priority-ordered resumes then backlog, current minute,
+    trusted claim controls (including route authorization and reviewer
+    independence), and free slots after external limits and reservations.
+    Pass a fixed local Scope -> Reading map for that minute. A hold covers
+    one account, provider, role and window across authorized projects.
+    Keep inputs and results within one access boundary outside the checkout.
+    Reports include attempt IDs. Refill's supplied order determines priority.
+    This preview cannot verify attestations, reserve capacity, renew leases
+    or dispatch. Each pass starts at the front with no saved holds or cursor.
+
+    Full validation and inventory planning precede the candidate bounds.
+    Each decision costs a row, including a final lookup_limit row when a
+    fresh check would exceed the allowance. Only actual map probes count as
+    checks. Confirmed holds can still be reused at zero remaining lookups.
+    Missing evidence (None) leaves the affected work unassigned. A complete
+    pass filled the slots or reached the end without gaps or unknowns.
+    Inspect stop, gaps and decisions before interpreting an empty assignment.
+    """
+    # Refill itself imports this module for ordinary project plans.
+    from scheduling.refill.intake import _candidates, _prepare, _scan
+    from scheduling.resume_gate.gate import Gate
+
+    integer(row_limit, "row limit")
+    integer(lookup_limit, "lookup limit")
+    prepared = _prepare(snapshot, minute)
+    if readings is None:
+        readings = {}
+    checks = 0
+    limited = False
+
+    def check(scope):
+        nonlocal checks, limited
+        if checks == lookup_limit:
+            limited = True
+            return None
+        checks += 1
+        return readings.get(scope)
+
+    def candidates():
+        for row in _candidates(snapshot):
+            yield row
+            if limited:
+                return
+
+    result = _scan(prepared, candidates(), minute, check, Gate(), row_limit)
+    decisions = result["decisions"]
+    if limited:
+        # Gate treats a withheld reading as unknown and consumes no slot.
+        # Distinguish that last request from a real probe with missing data.
+        decisions[-1]["reason"] = result["stop"] = "lookup_limit"
+    elif result["stop"] == "limit":
+        result["stop"] = "row_limit"
+    complete = (result["stop"] in ("end", "filled")
+                and all(row["reason"] != "unknown" for row in decisions))
+    assigned = [row for row in decisions if row["reason"] == "eligible"]
+    return dict(result, dry_run=True, rows=len(decisions), checks=checks, model_calls=0,
+                complete=complete, assigned=assigned)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", nargs="?", type=Path, default=SAMPLE)

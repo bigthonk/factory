@@ -1,0 +1,94 @@
+{
+  "repository": "example/site",
+  "default_branch": "main",
+  "lists": {
+    "issues": [
+      {
+        "number": 1,
+        "state": "closed",
+        "updated_at": "2026-01-03T00:01:40Z"
+      },
+      {
+        "number": 2,
+        "state": "closed",
+        "updated_at": "2026-01-03T00:01:40Z"
+      },
+      {
+        "number": 3,
+        "state": "closed",
+        "updated_at": "2026-01-03T00:01:40Z"
+      },
+      {
+        "number": 4,
+        "state": "closed",
+        "updated_at": "2026-01-03T00:01:40Z"
+      }
+    ],
+    "issues/events": [],
+    "pulls": [
+      {
+        "number": 30,
+        "state": "closed",
+        "body": "Closes #2",
+        "created_at": "2026-01-02T23:00:00Z",
+        "updated_at": "2026-01-03T00:00:00Z",
+        "merged_at": "2026-01-03T00:00:00Z",
+        "merge_commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+        "head": {"sha": "4444444444444444444444444444444444444444"},
+        "base": {"ref": "stack"}
+      },
+      {
+        "number": 31,
+        "state": "closed",
+        "body": "Closes #1",
+        "created_at": "2026-01-02T23:00:00Z",
+        "updated_at": "2026-01-03T00:00:20Z",
+        "merged_at": "2026-01-03T00:00:20Z",
+        "merge_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "head": {"sha": "5555555555555555555555555555555555555555"},
+        "base": {"ref": "main"}
+      },
+      {
+        "number": 32,
+        "state": "closed",
+        "body": "Closes #3",
+        "created_at": "2026-01-02T23:00:00Z",
+        "updated_at": "2026-01-03T00:01:00Z",
+        "merged_at": "2026-01-03T00:01:00Z",
+        "merge_commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "head": {"sha": "6666666666666666666666666666666666666666"},
+        "base": {"ref": "main"}
+      },
+      {
+        "number": 33,
+        "state": "closed",
+        "body": "Closes #4",
+        "created_at": "2026-01-02T23:00:00Z",
+        "updated_at": "2026-01-03T00:01:40Z",
+        "merged_at": "2026-01-03T00:01:40Z",
+        "merge_commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "head": {"sha": "7777777777777777777777777777777777777777"},
+        "base": {"ref": "main"}
+      }
+    ],
+    "pulls/30/commits": [
+      {"sha": "4444444444444444444444444444444444444444"}
+    ],
+    "pulls/31/commits": [
+      {"sha": "dddddddddddddddddddddddddddddddddddddddd"},
+      {"sha": "5555555555555555555555555555555555555555"}
+    ],
+    "pulls/32/commits": [
+      {"sha": "6666666666666666666666666666666666666666"}
+    ],
+    "pulls/33/commits": [
+      {"sha": "7777777777777777777777777777777777777777"}
+    ],
+    "commits": [
+      {"sha": "cccccccccccccccccccccccccccccccccccccccc"},
+      {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+      {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    ]
+  },
+  "check_runs": []
+}

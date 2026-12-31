@@ -1,0 +1,16 @@
+{
+  "request": {
+    "version": 1,
+    "id": "retry-1",
+    "question": "Does retrying a save after losing its acknowledgement duplicate a decision?",
+    "decision_refs": ["decision-a"],
+    "evidence_refs": ["report-a", "report-b"],
+    "hypotheses": ["Two copies survive", "One save survives"],
+    "test_id": "retry_after_ack_loss",
+    "outcome_rules": {"single_save": "refuted", "duplicate_save": "supported"},
+    "max_attempts": 2
+  },
+  "novelty_reason": "The workers disagree and neither tried losing the acknowledgement.",
+  "estimated_resources": {"tokens": 3, "seconds": 60},
+  "stop_condition": {"tokens": 5, "seconds": 120}
+}

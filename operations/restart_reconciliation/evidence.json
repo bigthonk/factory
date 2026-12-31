@@ -1,0 +1,55 @@
+{
+  "previous": {"producer": "stream-a", "generation": 1, "observed": 60},
+  "generation": 2,
+  "projects": {
+    "example/widgets": {
+      "attempts": {"8": ["a"], "9": ["b"], "10": ["c"]},
+      "expected": ["east", "west"],
+      "shards": {
+        "east": {
+          "producer": "stream-a", "generation": 2, "observed": 65, "complete": true,
+          "data": [
+            {"issue": "8", "attempt_id": "a", "state": "expired", "expires": 65, "worker": "exited", "pull": 20},
+            {"issue": "9", "attempt_id": "b", "state": "active", "expires": 68, "worker": "running"}
+          ]
+        },
+        "west": {
+          "producer": "stream-a", "generation": 2, "observed": 65, "complete": true,
+          "data": [
+            {"issue": "10", "attempt_id": "c", "state": "expired", "expires": 65, "worker": "exited"}
+          ]
+        }
+      },
+      "github": {
+        "observed": 66, "complete": true,
+        "data": {
+          "issues": {
+            "8": {"status": "in_progress", "github_state": "open", "attempts": 1, "associations": [{"pull": 20, "strength": "stated"}], "unidentified_links": 0, "unidentified_commits": []},
+            "9": {"status": "open", "github_state": "open", "attempts": 0, "associations": [], "unidentified_links": 0, "unidentified_commits": []},
+            "10": {"status": "open", "github_state": "open", "attempts": 0, "associations": [], "unidentified_links": 0, "unidentified_commits": []}
+          }
+        }
+      }
+    },
+    "example/parts": {
+      "attempts": {"10": ["c"]},
+      "expected": ["east", "west"],
+      "shards": {
+        "west": {
+          "producer": "stream-a", "generation": 2, "observed": 65, "complete": true,
+          "data": [
+            {"issue": "10", "attempt_id": "c", "state": "expired", "expires": 65, "worker": "exited"}
+          ]
+        }
+      },
+      "github": {
+        "observed": 66, "complete": true,
+        "data": {
+          "issues": {
+            "10": {"status": "open", "github_state": "open", "attempts": 0, "associations": [], "unidentified_links": 0, "unidentified_commits": []}
+          }
+        }
+      }
+    }
+  }
+}

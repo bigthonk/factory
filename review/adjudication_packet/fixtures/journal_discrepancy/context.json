@@ -1,0 +1,86 @@
+{
+  "issue": "journal-discrepancy",
+  "limit": 5,
+  "reviewed_revision": "r5",
+  "reviewed_base": "base-100",
+  "current_base": "base-100",
+  "access_boundary": "public-synthetic",
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "text": "Intake maps an approved request to one queue item across restarts and duplicate deliveries."
+    },
+    {
+      "id": "AC2",
+      "text": "Every returned attempt result matches a committed journal row and preserves content-addressed evidence."
+    },
+    {
+      "id": "AC3",
+      "text": "Exports and guides distinguish missing observations from negative results."
+    }
+  ],
+  "authorized_rounds": [
+    {
+      "round": 1,
+      "status": "completed",
+      "event_id": "jd-03",
+      "reviewer": "reviewer-1",
+      "revision": "r1",
+      "base_revision": "base-100"
+    },
+    {
+      "round": 2,
+      "status": "completed",
+      "event_id": "jd-06",
+      "reviewer": "reviewer-2",
+      "revision": "r2",
+      "base_revision": "base-100"
+    },
+    {
+      "round": 3,
+      "status": "completed",
+      "event_id": "jd-09",
+      "reviewer": "reviewer-3",
+      "revision": "r3",
+      "base_revision": "base-100"
+    },
+    {
+      "round": 4,
+      "status": "completed",
+      "event_id": "jd-12",
+      "reviewer": "reviewer-4",
+      "revision": "r4",
+      "base_revision": "base-100"
+    },
+    {
+      "round": 5,
+      "status": "completed",
+      "event_id": "jd-15",
+      "reviewer": "reviewer-5",
+      "revision": "r5",
+      "base_revision": "base-100"
+    }
+  ],
+  "finding_criteria": {
+    "final-write-journal": ["AC2"],
+    "partial-export-header": ["AC3"]
+  },
+  "prior_responses": [
+    {
+      "finding_id": "cleanup-untracked",
+      "by": "worker-a",
+      "revision": "r2",
+      "round": 1,
+      "action": "fixed_claim",
+      "message": "Restricted cleanup to directories recorded in the journal."
+    },
+    {
+      "finding_id": "final-write-journal",
+      "by": "worker-a",
+      "revision": "r5",
+      "round": 5,
+      "action": "response",
+      "message": "Reproduced when the row is removed mid-attempt; held at round 5 cap for independent adjudication."
+    }
+  ]
+}

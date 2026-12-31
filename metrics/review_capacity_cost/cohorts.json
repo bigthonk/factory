@@ -1,0 +1,118 @@
+{
+  "epoch": "2026-01-01T00:00:00Z",
+  "window_minutes": 8,
+  "decisions": [
+    {"repository": "demo/grove", "minute": 3, "task_class": "tooling", "waiting": [1, 2], "candidate": 3, "action": "wait", "complete": true},
+    {"repository": "demo/grove", "minute": 13, "task_class": "tooling", "waiting": [4, 5], "candidate": 6, "action": "start", "complete": true},
+    {"repository": "demo/grove", "minute": 23, "task_class": "tooling", "waiting": [7], "candidate": 8, "action": "start", "complete": true},
+    {"repository": "demo/grove", "minute": 33, "task_class": "tooling", "waiting": [9], "candidate": 10, "action": "wait", "complete": true}
+  ],
+  "attempts": {"demo/grove#b1": 1, "demo/grove#b2": 2, "demo/grove#b4": 4, "demo/grove#b5": 5, "demo/grove#b6": 6, "demo/grove#b7": 7, "demo/grove#b9": 9},
+  "capacity": {
+    "through": 37,
+    "builds": {
+      "demo/grove#b1": {
+        "completed": 1,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-1",
+        "base": "green",
+        "changes": [{"minute": 4, "base": "blue"}],
+        "checks": {
+          "complete": true,
+          "jobs": [
+            {"id": 1, "head_sha": "branch-1", "base": "green", "workflow": "ci", "name": "test", "started": 0, "completed": 1},
+            {"id": 2, "head_sha": "branch-1", "base": "blue", "workflow": "ci", "name": "test", "started": 7, "completed": 9},
+            {"id": 2, "head_sha": "branch-1", "base": "blue", "workflow": "ci", "name": "test", "started": 7, "completed": 9}
+          ]
+        }
+      },
+      "demo/grove#b2": {
+        "completed": 2,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-2",
+        "base": "green",
+        "changes": [],
+        "checks": {"complete": true, "jobs": []}
+      },
+      "demo/grove#b4": {
+        "completed": 11,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-4",
+        "base": "green",
+        "changes": [],
+        "checks": {"complete": true, "jobs": []}
+      },
+      "demo/grove#b5": {
+        "completed": 12,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-5",
+        "base": "green",
+        "changes": [],
+        "checks": {"complete": true, "jobs": []}
+      },
+      "demo/grove#b6": {
+        "completed": 15,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-6",
+        "base": "green",
+        "changes": [],
+        "checks": {"complete": true, "jobs": []}
+      },
+      "demo/grove#b7": {
+        "completed": 22,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-7",
+        "base": "green",
+        "changes": [],
+        "checks": {"complete": true, "jobs": []}
+      },
+      "demo/grove#b9": {
+        "completed": 32,
+        "builder": "codex",
+        "reviewer": "claude",
+        "route": "claude-plan",
+        "head_sha": "branch-9",
+        "base": "green",
+        "changes": [],
+        "checks": {"complete": true, "jobs": []}
+      }
+    },
+    "observations": {
+      "demo/grove#b1": {"ready": 1, "events": [{"minute": 6, "kind": "started", "provider": "claude"}]},
+      "demo/grove#b2": {"ready": 2, "events": [{"minute": 8, "kind": "started", "provider": "claude"}]},
+      "demo/grove#b4": {"ready": 11, "events": [{"minute": 18, "kind": "started", "provider": "claude"}]},
+      "demo/grove#b5": {"ready": 12, "events": [{"minute": 21, "kind": "started", "provider": "claude"}]},
+      "demo/grove#b6": {"ready": 15, "events": [{"minute": 17, "kind": "started", "provider": "claude"}]},
+      "demo/grove#b7": {"ready": 22, "events": [{"minute": 26, "kind": "started", "provider": "claude"}]},
+      "demo/grove#b9": {"ready": 32, "events": []}
+    }
+  },
+  "verified": {
+    "as_of": "2026-01-01T00:37:00Z",
+    "repositories": {"demo/grove": {"read_at": "2026-01-01T00:37:00Z", "observed_through": "2026-01-01T00:37:00Z"}},
+    "issues": [
+      {"repository": "demo/grove", "issue": 1, "state": "accepted", "accepted_at": "2026-01-01T00:08:00Z", "evidence": "audit/1", "evidence_recorded_at": "2026-01-01T00:08:00Z", "pulls": [101]},
+      {"repository": "demo/grove", "issue": 2, "state": "accepted", "accepted_at": "2026-01-01T00:11:00Z", "evidence": "audit/2", "evidence_recorded_at": "2026-01-01T00:11:00Z", "pulls": [102]},
+      {"repository": "demo/grove", "issue": 3, "state": "not_landed", "accepted_at": null},
+      {"repository": "demo/grove", "issue": 4, "state": "accepted", "accepted_at": "2026-01-01T00:19:00Z", "evidence": "audit/4", "evidence_recorded_at": "2026-01-01T00:19:00Z", "pulls": [104]},
+      {"repository": "demo/grove", "issue": 5, "state": "unverified", "accepted_at": null},
+      {"repository": "demo/grove", "issue": 6, "state": "accepted", "accepted_at": "2026-01-01T00:20:00Z", "evidence": "audit/6", "evidence_recorded_at": "2026-01-01T00:20:00Z", "pulls": [106]},
+      {"repository": "demo/grove", "issue": 7, "state": "not_landed", "accepted_at": null},
+      {"repository": "demo/grove", "issue": 8, "state": "not_landed", "accepted_at": null},
+      {"repository": "demo/grove", "issue": 9, "state": "not_landed", "accepted_at": null},
+      {"repository": "demo/grove", "issue": 10, "state": "not_landed", "accepted_at": null}
+    ]
+  }
+}

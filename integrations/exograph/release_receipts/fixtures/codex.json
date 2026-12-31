@@ -1,0 +1,10 @@
+[
+  {
+    "version": "0.2.0",
+    "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "checkout_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "results": [
+      {"workflow": "codex-workflow", "status": "unavailable_command", "step": "codex-workflow"}
+    ]
+  }
+]

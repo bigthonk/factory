@@ -1,0 +1,18 @@
+{
+  "artifact_version": 1,
+  "issue": "changed-base",
+  "adjudicator": "adjudicator-1",
+  "revision": "b2",
+  "base_revision": "main-base-2",
+  "access_boundary": "public-synthetic",
+  "verdict": "uphold_fixes_required",
+  "summary": "Uphold schema-contract under AC1 and require rebase onto main-base-2 with fresh checks.",
+  "decisions": [
+    {
+      "id": "schema-contract",
+      "decision": "uphold",
+      "reason": "Base moved to main-base-2 and AC1 contract mismatch remains open on b2; rebase and fix required."
+    }
+  ],
+  "missing_verdict_decisions": []
+}

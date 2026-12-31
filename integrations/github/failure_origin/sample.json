@@ -1,0 +1,88 @@
+{
+  "repository": "example/cart",
+  "head": "cccccccccccccccccccccccccccccccccccccccc",
+  "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "merge": "dddddddddddddddddddddddddddddddddddddddd",
+  "start": "ffffffffffffffffffffffffffffffffffffffff",
+  "parents": {
+    "dddddddddddddddddddddddddddddddddddddddd": [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "cccccccccccccccccccccccccccccccccccccccc"
+    ],
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+      "ffffffffffffffffffffffffffffffffffffffff"
+    ]
+  },
+  "sources": {
+    "dddddddddddddddddddddddddddddddddddddddd": "1111111111111111111111111111111111111111",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "1111111111111111111111111111111111111111",
+    "ffffffffffffffffffffffffffffffffffffffff": "1111111111111111111111111111111111111111"
+  },
+  "complete": true,
+  "jobs": [
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "job_id": 11,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "target": "main",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "suite_complete": true,
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/cart.spec.ts:8:1 › Cart › Remove item\nError: expect(locator).toBeVisible() failed\nLocator: getByText('Empty')\nExpected: visible\nat tests/cart.spec.ts:24:9\n"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 1,
+      "job_id": 12,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "target": "pr",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/cart.spec.ts:8:1 › Cart › Remove item\nError: expect(locator).toBeVisible() failed\nLocator: getByText('Empty')\nExpected: visible\nat tests/cart.spec.ts:24:9\n2) [chromium] › tests/cart.spec.ts:8:1 › Cart › Remove item\nError: expect(locator).toBeVisible() failed\nLocator: getByText('Empty')\nExpected: visible\nat tests/cart.spec.ts:41:9\n"
+    },
+    {
+      "run_id": 103,
+      "run_attempt": 1,
+      "job_id": 13,
+      "revision": "ffffffffffffffffffffffffffffffffffffffff",
+      "target": "main",
+      "tested_revision": "ffffffffffffffffffffffffffffffffffffffff",
+      "suite_complete": true,
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "log": "1) [chromium] › tests/cart.spec.ts:8:1 › Cart › Remove item\nError: expect(locator).toBeVisible() failed\nLocator: getByText('Empty')\nExpected: visible\nat tests/cart.spec.ts:24:9\n"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 2,
+      "job_id": 14,
+      "revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "target": "pr",
+      "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "success"
+    },
+    {
+      "run_id": 101,
+      "run_attempt": 2,
+      "job_id": 15,
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "target": "main",
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "suite_complete": true,
+      "name": "browser (chromium)",
+      "kind": "browser",
+      "conclusion": "success"
+    }
+  ]
+}

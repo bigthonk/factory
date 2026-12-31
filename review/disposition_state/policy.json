@@ -1,0 +1,18 @@
+{
+  "id": "grid-policy",
+  "issue": "grid",
+  "case": "start",
+  "head": "g1",
+  "review": "r5",
+  "disposition": "decision",
+  "decision_class": "routine",
+  "human_only": false,
+  "verified": true,
+  "adjudicator": "arbiter",
+  "kind": "agent",
+  "owners": {
+    "writer": "oak",
+    "reader": "elm",
+    "arbiter": "ash"
+  }
+}

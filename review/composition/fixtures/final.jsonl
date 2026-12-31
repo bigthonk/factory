@@ -1,0 +1,6 @@
+{"id":"start","issue":"grid","minute":0,"kind":"started","revision":"grid-b","author":"writer"}
+{"id":"r1","issue":"grid","minute":1,"kind":"review","revision":"grid-b","reviewer":"reader","findings":[]}
+{"id":"r2","issue":"grid","minute":2,"kind":"review","revision":"grid-b","reviewer":"reader","findings":[]}
+{"id":"r3","issue":"grid","minute":3,"kind":"review","revision":"grid-b","reviewer":"reader","findings":[]}
+{"id":"r4","issue":"grid","minute":4,"kind":"review","revision":"grid-b","reviewer":"reader","findings":[]}
+{"id":"r5","issue":"grid","minute":5,"kind":"review","revision":"grid-b","reviewer":"reader","verdict":"complete","findings":[{"id":"wording","scope":"in","severity":"nit","claim":"Use sentence case in the caption","acknowledged":true}],"test_refs":[{"run_id":"run-7","platform":"sample","suite":"grid:layout","case":"empty","outcome":"passed"},{"run_id":"run-7","platform":"sample","suite":"grid:layout","case":"wide","outcome":"passed"}]}

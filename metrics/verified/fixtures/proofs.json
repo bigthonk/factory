@@ -1,0 +1,82 @@
+[
+  {
+    "repository": "example/widgets",
+    "issue": 1,
+    "accepted_at": "2026-01-03T04:00:00Z",
+    "evidence": "acceptance/widgets-1",
+    "complete": true,
+    "required": [
+      {
+        "run_id": 101,
+        "run_attempt": 1,
+        "job_id": 1001,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "browser (small)",
+        "kind": "browser",
+        "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "conclusion": "success",
+        "workflow_id": 7
+      }
+    ]
+  },
+  {
+    "repository": "example/widgets",
+    "issue": 3,
+    "accepted_at": "2026-01-06T00:00:00Z",
+    "evidence": "acceptance/widgets-3",
+    "complete": true,
+    "required": [
+      {
+        "run_id": 103,
+        "run_attempt": 1,
+        "job_id": 1003,
+        "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "browser (small)",
+        "kind": "browser",
+        "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "conclusion": "success",
+        "workflow_id": 7
+      }
+    ]
+  },
+  {
+    "repository": "example/widgets",
+    "issue": 5,
+    "accepted_at": "2026-01-03T05:00:00Z",
+    "evidence": "acceptance/widgets-5",
+    "complete": true,
+    "required": [
+      {
+        "run_id": 105,
+        "run_attempt": 1,
+        "job_id": 1005,
+        "revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "name": "browser (small)",
+        "kind": "browser",
+        "tested_revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "conclusion": "success",
+        "workflow_id": 7
+      }
+    ]
+  },
+  {
+    "repository": "example/widgets",
+    "issue": 7,
+    "accepted_at": "2026-01-06T03:00:00Z",
+    "evidence": "acceptance/widgets-7",
+    "complete": true,
+    "required": [
+      {
+        "run_id": 107,
+        "run_attempt": 1,
+        "job_id": 1007,
+        "revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "name": "browser (small)",
+        "kind": "browser",
+        "tested_revision": "dddddddddddddddddddddddddddddddddddddddd",
+        "conclusion": "success",
+        "workflow_id": 7
+      }
+    ]
+  }
+]

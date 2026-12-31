@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "heartbeat": {"producer": "stream-a", "generation": 1, "observed": 60},
+  "projects": {
+    "example/widgets": {"claims": ["8", "9", "10"], "queue": 60, "dispatcher": 60, "reconciled": 60},
+    "example/parts": {"claims": ["10"], "queue": 60, "dispatcher": 60, "reconciled": 60}
+  }
+}

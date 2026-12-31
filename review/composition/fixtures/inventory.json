@@ -1,0 +1,11 @@
+{
+  "run_id": "run-7",
+  "revision": "grid-b",
+  "platform": "sample",
+  "suites": {
+    "grid:layout": [
+      "empty",
+      "wide"
+    ]
+  }
+}

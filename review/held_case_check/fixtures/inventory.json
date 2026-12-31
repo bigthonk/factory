@@ -1,0 +1,6 @@
+{
+  "run_id": "run-7",
+  "revision": "g1",
+  "platform": "sample",
+  "suites": {"grid:layout": ["empty", "rollback"]}
+}

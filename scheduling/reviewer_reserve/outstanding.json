@@ -1,0 +1,48 @@
+{
+  "snapshot": "batch-7",
+  "minute": 10,
+  "observed": 10,
+  "limit": 2,
+  "windows": {"codex": {"idle": 2, "remaining": 3, "observed": 10, "reset": 20}},
+  "review_reserve": {"codex": 1},
+  "roster": {
+    "snapshot": "batch-7",
+    "reviewers": {
+      "arbiter": {"provider": "human", "state": "available"},
+      "cedar": {"provider": "codex", "state": "available"},
+      "reader": {"provider": "human", "state": "available"}
+    }
+  },
+  "cases": [{
+    "snapshot": "batch-7",
+    "case": "start",
+    "issue": "orchard#grid",
+    "revision": "g1",
+    "human_only": true,
+    "eligible": ["reader", "cedar", "arbiter"],
+    "excluded": ["claude"],
+    "resolvers": ["reader", "arbiter"],
+    "events": [
+      {"issue":"grid","id":"start","minute":0,"kind":"started","revision":"g1","author":"writer"},
+      {"issue":"grid","id":"r1","minute":1,"kind":"review","revision":"g1","reviewer":"reader","findings":[{"id":"empty","scope":"in","severity":"blocker","claim":"Empty input drops a row"}]},
+      {"issue":"grid","id":"r2","minute":2,"kind":"review","revision":"g1","reviewer":"reader","findings":[]},
+      {"issue":"grid","id":"r3","minute":3,"kind":"review","revision":"g1","reviewer":"reader","findings":[]},
+      {"issue":"grid","id":"r4","minute":4,"kind":"review","revision":"g1","reviewer":"reader","findings":[]},
+      {"issue":"grid","id":"r5","minute":5,"kind":"review","revision":"g1","reviewer":"reader","verdict":"complete",
+       "findings":[{"id":"width","scope":"in","severity":"should-fix","claim":"The last column is truncated"}],
+       "test_refs":[
+         {"run_id":"run-7","platform":"sample","suite":"grid:layout","case":"empty","outcome":"passed"},
+         {"run_id":"run-7","platform":"sample","suite":"grid:layout","case":"wide","outcome":"passed"}
+       ]}
+    ],
+    "inventory": {"run_id":"run-7","revision":"g1","platform":"sample","suites":{"grid:layout":["empty","wide"]}},
+    "receipts": [{
+      "run_id":"run-7","revision":"g1","platform":"sample",
+      "suites":{"grid:layout":{"state":"finished","selection":"all",
+        "started_at":"2026-01-01T00:01:00Z","ended_at":"2026-01-01T00:01:30Z",
+        "checks":{"empty":"passed","wide":"passed"}}},
+      "totals":{"passed":2,"failed":0,"skipped":0,"filtered":0,"absent":0,"cancelled":0},
+      "verdict":"passed"
+    }]
+  }]
+}

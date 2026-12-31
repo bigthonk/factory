@@ -1,0 +1,225 @@
+{
+  "format": "exograph-924-raw-v1",
+  "repository": "sample/exograph-fixture",
+  "start": "2025-02-01T00:00:00Z",
+  "end": "2025-02-01T04:00:00Z",
+  "regime": "baseline",
+  "complete": true,
+  "synthetic": true,
+  "ci_workflow": {"id": 457391709, "name": "CI", "path": ".github/workflows/ci.yml"},
+  "web_workflow": {"id": 466324692, "name": "Web", "path": ".github/workflows/web.yml"},
+  "pull_requests": [],
+  "ci_runs": [
+    {
+      "run_id": 1001,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "pr": null,
+      "requested_at": "2025-02-01T00:10:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "1000000000000000000000000000000000000000",
+        "head_sha": "1111111111111111111111111111111111111111",
+        "files": [
+          {"filename": "site/index.html", "status": "modified"},
+          {"filename": "docs/GUIDE.md", "status": "modified"}
+        ],
+        "files_complete": true,
+        "push_range_verified": true
+      },
+      "pages": [{
+        "total_count": 7,
+        "jobs": [
+          {"id": 10011, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:11:10Z"},
+          {"id": 10012, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:10:20Z"},
+          {"id": 10013, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:11:00Z"},
+          {"id": 10014, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:20:10Z"},
+          {"id": 10015, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:21:50Z"},
+          {"id": 10016, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:13:10Z"},
+          {"id": 10017, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:20:10Z", "started_at": "2025-02-01T00:20:10Z", "completed_at": "2025-02-01T00:24:10Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 1002,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "2222222222222222222222222222222222222222",
+      "pr": null,
+      "requested_at": "2025-02-01T00:30:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "1111111111111111111111111111111111111111",
+        "head_sha": "2222222222222222222222222222222222222222",
+        "files": [
+          {"filename": "ui/src/app.tsx", "status": "modified"},
+          {"filename": "ui/index.html", "status": "modified"}
+        ],
+        "files_complete": true,
+        "push_range_verified": true
+      },
+      "pages": [{
+        "total_count": 7,
+        "jobs": [
+          {"id": 10021, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:31:10Z"},
+          {"id": 10022, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:30:20Z"},
+          {"id": 10023, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:31:00Z"},
+          {"id": 10024, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:40:10Z"},
+          {"id": 10025, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:41:50Z"},
+          {"id": 10026, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:33:10Z"},
+          {"id": 10027, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:40:10Z", "started_at": "2025-02-01T00:40:10Z", "completed_at": "2025-02-01T00:44:10Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 1003,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI",
+      "title": "docs: misleading title ignored by collector",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "3333333333333333333333333333333333333333",
+      "pr": null,
+      "requested_at": "2025-02-01T00:50:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "2222222222222222222222222222222222222222",
+        "head_sha": "3333333333333333333333333333333333333333",
+        "files": [
+          {"filename": "site/moved.html", "previous_filename": "src/old.rs", "status": "renamed"}
+        ],
+        "files_complete": true,
+        "push_range_verified": true
+      },
+      "pages": [{
+        "total_count": 7,
+        "jobs": [
+          {"id": 10031, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:51:10Z"},
+          {"id": 10032, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:50:20Z"},
+          {"id": 10033, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:51:00Z"},
+          {"id": 10034, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T01:00:10Z"},
+          {"id": 10035, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T01:01:50Z"},
+          {"id": 10036, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:53:10Z"},
+          {"id": 10037, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:00:10Z", "started_at": "2025-02-01T01:00:10Z", "completed_at": "2025-02-01T01:04:10Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 1004,
+      "run_attempt": 1,
+      "workflow_id": 457391709,
+      "name": "CI",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "4444444444444444444444444444444444444444",
+      "pr": null,
+      "requested_at": "2025-02-01T01:10:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "revision": {
+        "source": "commit",
+        "base_sha": "3333333333333333333333333333333333333333",
+        "head_sha": "4444444444444444444444444444444444444444",
+        "files": [
+          {"filename": "site/start/index.html", "status": "modified"}
+        ],
+        "files_complete": true,
+        "push_range_verified": true
+      },
+      "pages": [{
+        "total_count": 7,
+        "jobs": [
+          {"id": 10041, "name": "cargo-deny (licences, advisories, sources)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:10:00Z", "started_at": "2025-02-01T01:10:10Z", "completed_at": "2025-02-01T01:11:10Z"},
+          {"id": 10042, "name": "install scripts (shellcheck)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:10:00Z", "started_at": "2025-02-01T01:10:10Z", "completed_at": "2025-02-01T01:10:20Z"},
+          {"id": 10043, "name": "comparison results (token gate, scores)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:10:00Z", "started_at": "2025-02-01T01:10:10Z", "completed_at": "2025-02-01T01:11:00Z"},
+          {"id": 10044, "name": "fmt, clippy, build, test", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:10:00Z", "started_at": "2025-02-01T01:10:10Z", "completed_at": "2025-02-01T01:20:10Z"},
+          {"id": 10045, "name": "Rattle rewrite (fmt, clippy, build, test)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:10:00Z", "started_at": "2025-02-01T01:10:10Z", "completed_at": "2025-02-01T01:21:50Z"},
+          {"id": 10046, "name": "property tests (audit P1 harness, 64 cases)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:10:00Z", "started_at": "2025-02-01T01:10:10Z", "completed_at": "2025-02-01T01:13:10Z"},
+          {"id": 10047, "name": "demo (setup, tour --check, viz check)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T01:20:10Z", "started_at": "2025-02-01T01:20:10Z", "completed_at": "2025-02-01T01:24:10Z"}
+        ]
+      }]
+    }
+  ],
+  "web_runs": [
+    {
+      "run_id": 2001,
+      "run_attempt": 1,
+      "workflow_id": 466324692,
+      "name": "Web",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "requested_at": "2025-02-01T00:10:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "pages": [{
+        "total_count": 5,
+        "jobs": [
+          {"id": 20011, "name": "web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:16:50Z"},
+          {"id": 20012, "name": "web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:15:10Z"},
+          {"id": 20013, "name": "web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:15:10Z"},
+          {"id": 20014, "name": "web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:15:10Z"},
+          {"id": 20015, "name": "web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:10:00Z", "started_at": "2025-02-01T00:10:10Z", "completed_at": "2025-02-01T00:15:10Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 2002,
+      "run_attempt": 1,
+      "workflow_id": 466324692,
+      "name": "Web",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "2222222222222222222222222222222222222222",
+      "requested_at": "2025-02-01T00:30:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "pages": [{
+        "total_count": 5,
+        "jobs": [
+          {"id": 20021, "name": "web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:36:50Z"},
+          {"id": 20022, "name": "web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:35:10Z"},
+          {"id": 20023, "name": "web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:35:10Z"},
+          {"id": 20024, "name": "web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:35:10Z"},
+          {"id": 20025, "name": "web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:30:00Z", "started_at": "2025-02-01T00:30:10Z", "completed_at": "2025-02-01T00:35:10Z"}
+        ]
+      }]
+    },
+    {
+      "run_id": 2003,
+      "run_attempt": 1,
+      "workflow_id": 466324692,
+      "name": "Web",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "3333333333333333333333333333333333333333",
+      "requested_at": "2025-02-01T00:50:00Z",
+      "status": "completed",
+      "conclusion": "success",
+      "pages": [{
+        "total_count": 5,
+        "jobs": [
+          {"id": 20031, "name": "web (checks)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:56:50Z"},
+          {"id": 20032, "name": "web (journeys --project=local --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:55:10Z"},
+          {"id": 20033, "name": "web (journeys --project=local --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:55:10Z"},
+          {"id": 20034, "name": "web (journeys --project=hosted --shard=1/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:55:10Z"},
+          {"id": 20035, "name": "web (journeys --project=hosted --shard=2/2)", "status": "completed", "conclusion": "success", "created_at": "2025-02-01T00:50:00Z", "started_at": "2025-02-01T00:50:10Z", "completed_at": "2025-02-01T00:55:10Z"}
+        ]
+      }]
+    }
+  ]
+}

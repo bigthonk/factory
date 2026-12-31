@@ -14,7 +14,7 @@ python3 -m unittest discover -s integrations/exograph/reconciliation
 python3 -m unittest discover -s examples/replay
 ```
 
-The suites run 64 and 4 tests and each prints `OK`. The first command follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
+Both unittest suites print `OK`. The separate demo (`python3 -m integrations.exograph.reconciliation`) follows two workers through real processes and a disposable HTTP service on loopback. It checks every step itself. The first surprise or error prints `{"step": "failed", ...}` and exits 1. Otherwise it prints exactly this:
 
 ```text
 {"step": "worker A hands off an approved ruling", "check": ["nested-values"], "author": "agent:writer-a", "records": 1, "appends": 1}
@@ -52,6 +52,113 @@ Add `--report FOLDER` to write the report and the logs behind it. They are publi
 python3 -m metrics.memory.report --events integrations/exograph/reconciliation/fixtures/report/job.jsonl \
   --memory integrations/exograph/reconciliation/fixtures/report/memory.jsonl
 ```
+
+## Cross-check an interrupted local append
+
+This separate, opt-in trial adds a second opinion to [worker recovery](../../../workers/append_recovery/README.md).
+The offline tests simulate only the Exograph subprocess. To run the trial with a trusted local
+Cargo build that supports [reconcile-append](https://github.com/bigthonk/exograph/blob/main/rattle/rust/crates/exograph/cargo/reconcile.md),
+set `BINARY` to its absolute path. Run from the repository root.
+
+```sh
+python3 -m unittest integrations.exograph.reconciliation.test_cross_check -v
+python3 -m integrations.exograph.reconciliation.cross_check --binary "$BINARY"
+```
+
+Two builds can both report 0.2.0. The trial probes `reconcile-append --help` before
+creating a note. Missing support prints a hold with zero sends and exits 1.
+Each supported case has its own temporary home, local team and SQLite journal.
+All subprocesses in that case share one 30-second deadline. The trial exits 1
+on an unexpected result.
+
+| Case | Worker | CLI | Combined decision | Physical observations, including seed |
+| --- | --- | --- | --- | ---: |
+| Lost reply to a marked append | already_recorded | matched | already_recorded | 2 |
+| Prior identical observation, lost reply to an unmarked copy | hold | matched | hold | 2 |
+| Request dropped before launch | retry_original | unchanged | retry_original | 1 |
+
+Use [CrossCheck](cross_check.py) at the first delivery in the disposable worker workflow.
+
+1. Supply the worker's synthetic `Trial` and exact approval lookup. Call `capture()` and
+   stop unless it returns `captured`. Keep the same object and private home. Capture
+   saves the worker's original snapshot and a private CLI baseline outside the store.
+   The adapter follows the current CLI reader's 150-byte baseline limit.
+2. Call `send_once()` once. The worker rechecks approval and the original checksum.
+   The trial withholds stdout or drops the request to produce `review`.
+3. On interruption, use **only** `recover().decision`. Both the worker's detailed
+   read and the CLI check use the same executable, root and writer. Capture and
+   check receive the exact append arguments on stdin. A match requires one new
+   physical line with the same line number, line ID and distinct write ID, full
+   author and approved worker markers. Identical unmarked observations share a
+   citation ID and lack the attempt and evidence IDs. The worker veto stands.
+4. A hold means unknown. Stop on disagreement, unavailable or incomplete evidence,
+   changed identity or lost access. Never switch callers or fall back from hosted
+   access to local files. Only two unchanged verdicts allow considering a separately
+   approved retry with the original checksum. The request could still be in flight.
+   This trial never retries. The worker can journal its own result before comparison.
+
+Only after the decision does the existing test observer count physical lines,
+rebuild the index locally and compare citations and journal writes. Its separate
+access supplies no evidence to recovery. The adapter accepts only the fixed
+synthetic decision format and a single local caller. It assumes trusted files,
+serial append-only history and an intact in-memory attempt. It cannot distinguish
+another session reusing the same author and markers. It does not exercise a
+restart, real transport loss, concurrent writers, hosted access or the launcher.
+
+### Explain a hold privately
+
+In step 3, keep the result of the **one** recovery and inspect the same client
+in memory. On a capture or initial send failure, stop there and call only
+`client.explain()`. The offline test command above exercises both paths.
+
+```python
+result = client.recover()
+decision = result.decision
+detail = client.explain()
+```
+
+Use `result.worker`, `result.cli` and `result.exact_match` to see what the clients
+reported. Only `decision` controls the workflow. The frozen explanation uses
+fixed labels and makes no calls. Keep it with the authorized reviewer. It
+describes the latest check on this serial client, expires with the workflow
+and is omitted from the command output. Do not publish the client, request,
+exception, baseline or decision object.
+
+For the identical unmarked copy, the CLI matches the new write exactly but
+the worker holds. The explanation records `scope=matched` for the checked
+caller and destination, `condition=changed` for the checksum against capture,
+`occurrence=repeated_line_id` for one new write sharing a prior citation,
+and `attribution=unmarked`. The `reason` is `missing_markers`. The minimum
+missing evidence (`needed=attempt_and_evidence_for_write`) would bind the
+approved attempt and evidence to that specific write. Another copy of the
+text cannot establish that link.
+
+| Observation | What the reviewer still needs |
+| --- | --- |
+| Two new writes with the same markers (`ambiguous_writes`) | Independent evidence binding the attempt to a unique write. Picking either CLI match leaves the hold in place. |
+| `scope_changed` or `prefix_changed` | Confirmation of the original scope or an intact sequence of prior writes, respectively. |
+| `read_unavailable` at capture or recovery | A complete authorized read for the original caller. |
+| `cli_unavailable` or `invalid_cli_answer` | A usable CLI check. The command failed to return, or it returned invalid output or an unexpected exit status, respectively. |
+| `cli_unresolved` or `condition_disagreement` | A conclusive check or observations of the same condition, respectively. |
+| `incomplete_match` or `occurrence_mismatch` | A complete CLI occurrence or agreement on the same new line and write, respectively. |
+| `capability_unavailable` | Confirmation that the CLI supports both capture and check. |
+| `access_unconfirmed` | Usable status for the original caller. This applies during capture and recovery alike. |
+| `access_denied` at capture or `access_lost` on recheck | The original caller's grants. A grant list explicitly excludes the required vault. Stop without an alternate reader. |
+| `markers_already_present` at capture | Evidence explaining the prior use of these markers. |
+| `cli_capture_unconfirmed` | A successful CLI capture result. A file left behind by a failed command is insufficient. |
+| `baseline_unavailable` or `stale_baseline` | The original private file. It was missing or unusable, or it differed from the captured baseline. |
+
+Capture and send are single-use after interruption. `recapture_blocked` and
+`resend_blocked` refer to the original delivery. Neither call can establish
+its outcome. Do not recapture after sending, as this invalidates the trial.
+
+`unknown` means the check lacks usable evidence. Only a complete authorized
+read can show `none_new` or `unchanged`. A failed scope recheck discards the
+read details. When the CLI cannot confirm an unmarked write, `reason` describes
+the CLI gap and `attribution` still records `unmarked`. Both gaps matter.
+`needed` names one missing observation, which may be impossible
+to fill in this trial. It grants no permission to retry or override a hold.
+On agreement it is `None`, even when a retry would still require approval.
 
 ## Give a new worker the approved handoffs
 

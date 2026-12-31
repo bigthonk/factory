@@ -1,0 +1,23 @@
+{
+  "snapshot": "bounded-sample",
+  "baseline": "keywords",
+  "references": [
+    {"id": "cache", "keywords": ["cache"], "paths": ["store/cache.py"], "bytes": 96},
+    {"id": "drain", "keywords": ["queue"], "paths": ["queue/end.py"], "bytes": 176},
+    {"id": "archive", "keywords": ["archive"], "paths": ["old/save.py"], "bytes": 118},
+    {"id": "chunks", "keywords": ["chunks"], "paths": ["old/load.py", "store/load.py"], "bytes": 128},
+    {"id": "alarm", "keywords": ["alarm"], "paths": ["timer/clock.py"], "bytes": 128},
+    {"id": "offset", "keywords": ["offset"], "paths": ["timer/clock.py"], "bytes": 128},
+    {"id": "expiry", "keywords": ["expiry"], "paths": ["timer/clock.py"], "bytes": 136},
+    {"id": "withdrawn", "keywords": ["queue"], "paths": ["queue/end.py"], "bytes": 32}
+  ],
+  "tasks": [
+    {"issue": "a", "title": "Cache pending work", "writes": ["queue/end.py"], "eligible": ["cache", "drain"]},
+    {"issue": "b", "title": "Archive results", "writes": ["store/save.py"], "eligible": ["archive", "chunks"]},
+    {"issue": "c", "title": "Handle partial input", "writes": ["store/load.py"], "eligible": ["archive", "chunks"]},
+    {"issue": "d", "title": "Check expiry", "writes": ["timer/"], "eligible": ["alarm", "offset", "expiry"]},
+    {"issue": "e", "title": "Queue shutdown", "writes": ["queue/"], "eligible": ["drain"]},
+    {"issue": "f", "title": "Queue pending work", "writes": ["store/cache.py"], "eligible": ["drain", "cache"]},
+    {"issue": "g", "title": "Queue examples", "writes": [], "eligible": []}
+  ]
+}

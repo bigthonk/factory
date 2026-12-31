@@ -1,0 +1,50 @@
+{
+  "repository": "example/site",
+  "workflow_id": 7,
+  "complete": true,
+  "jobs": [
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "job_id": 11,
+      "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "browser",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "log_sha256": "821a0bf1c1ce44773ead2986fb1c10eed6c9e933a054c41bcc63fd9690bb46a2"
+    },
+    {
+      "run_id": 102,
+      "run_attempt": 1,
+      "job_id": 12,
+      "revision": "ffffffffffffffffffffffffffffffffffffffff",
+      "name": "browser",
+      "kind": "browser",
+      "conclusion": "failure",
+      "log_complete": true,
+      "tested_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "log_sha256": "75c6d181e67620ad0f35f8cfbd1b5739646dd536a637e0851a562953e03a6dae"
+    },
+    {
+      "run_id": 101,
+      "run_attempt": 1,
+      "job_id": 19,
+      "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "required",
+      "kind": "aggregate",
+      "conclusion": "failure"
+    },
+    {
+      "run_id": 101,
+      "run_attempt": 2,
+      "job_id": 20,
+      "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "browser",
+      "kind": "browser",
+      "conclusion": "success",
+      "tested_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ]
+}

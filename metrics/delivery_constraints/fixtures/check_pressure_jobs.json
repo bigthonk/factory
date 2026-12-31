@@ -1,0 +1,169 @@
+{
+  "start": "2026-01-12T00:00:00Z",
+  "end": "2026-01-12T01:30:00Z",
+  "complete": true,
+  "pull_requests": [
+    {"repository": "example/demo", "number": 101, "state": "closed", "merged_at": "2026-01-12T00:50:00Z"},
+    {"repository": "example/demo", "number": 102, "state": "closed", "merged_at": "2026-01-12T01:25:00Z"},
+    {"repository": "example/demo", "number": 103, "state": "closed", "merged_at": "2026-01-12T00:40:00Z"},
+    {"repository": "example/demo", "number": 104, "state": "closed", "merged_at": "2026-01-12T01:00:00Z"},
+    {"repository": "example/demo", "number": 105, "state": "closed", "merged_at": null},
+    {"repository": "example/demo", "number": 106, "state": "open", "merged_at": null}
+  ],
+  "attempts": [
+    {
+      "repository": "example/demo",
+      "run_id": 1011,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 101,
+      "head_sha": "sha-101-r1",
+      "requested_at": "2026-01-12T00:10:00Z",
+      "pages": [
+        {
+          "total_count": 2,
+          "jobs": [
+            {"id": 1001, "name": "lint", "labels": ["general"], "created_at": "2026-01-12T00:10:00Z", "started_at": "2026-01-12T00:15:00Z", "completed_at": "2026-01-12T00:22:00Z", "conclusion": "success"},
+            {"id": 1002, "name": "native", "labels": ["native"], "created_at": "2026-01-12T00:10:00Z", "started_at": "2026-01-12T00:20:00Z", "completed_at": "2026-01-12T00:35:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1021,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 102,
+      "head_sha": "sha-102-r1",
+      "requested_at": "2026-01-12T00:05:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1003, "name": "native", "labels": ["native"], "created_at": "2026-01-12T00:05:00Z", "started_at": "2026-01-12T00:07:00Z", "completed_at": "2026-01-12T00:10:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1022,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 102,
+      "head_sha": "sha-102-r2",
+      "requested_at": "2026-01-12T00:22:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1004, "name": "native", "labels": ["native"], "created_at": "2026-01-12T00:22:00Z", "started_at": "2026-01-12T00:24:00Z", "completed_at": "2026-01-12T00:27:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1023,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 102,
+      "head_sha": "sha-102-r3",
+      "requested_at": "2026-01-12T00:38:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1005, "name": "native", "labels": ["native"], "created_at": "2026-01-12T00:38:00Z", "started_at": "2026-01-12T00:40:00Z", "completed_at": "2026-01-12T00:43:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1024,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 102,
+      "head_sha": "sha-102-r4",
+      "requested_at": "2026-01-12T01:03:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1006, "name": "native", "labels": ["native"], "created_at": "2026-01-12T01:03:00Z", "started_at": "2026-01-12T01:07:00Z", "completed_at": "2026-01-12T01:13:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1031,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 103,
+      "head_sha": "sha-103-r1",
+      "requested_at": "2026-01-12T00:10:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1007, "name": "lint", "labels": ["general"], "created_at": "2026-01-12T00:10:00Z", "started_at": "2026-01-12T00:15:00Z", "completed_at": "2026-01-12T00:25:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1041,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 104,
+      "head_sha": "sha-104-r2",
+      "requested_at": "2026-01-12T00:30:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1008, "name": "lint", "labels": ["general"], "created_at": "2026-01-12T00:30:00Z", "started_at": "2026-01-12T00:38:00Z", "completed_at": "2026-01-12T00:48:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1051,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 105,
+      "head_sha": "sha-105-r1",
+      "requested_at": "2026-01-12T00:12:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1009, "name": "native", "labels": ["native"], "created_at": "2026-01-12T00:12:00Z", "started_at": "2026-01-12T00:18:00Z", "completed_at": "2026-01-12T00:28:00Z", "conclusion": "failure"}
+          ]
+        }
+      ]
+    },
+    {
+      "repository": "example/demo",
+      "run_id": 1061,
+      "run_attempt": 1,
+      "workflow": "ci",
+      "pr": 106,
+      "head_sha": "sha-106-r1",
+      "requested_at": "2026-01-12T00:40:00Z",
+      "pages": [
+        {
+          "total_count": 1,
+          "jobs": [
+            {"id": 1010, "name": "package", "labels": ["special"], "created_at": "2026-01-12T00:40:00Z", "started_at": null, "completed_at": "2026-01-12T00:50:00Z", "conclusion": "success"}
+          ]
+        }
+      ]
+    }
+  ]
+}
