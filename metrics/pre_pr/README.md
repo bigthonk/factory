@@ -92,9 +92,11 @@ existing interfaces read-only:
     `unidentified_links` or `unidentified_commits` emit `unidentified_link` PR
     records suppressing reclaim, earlier merged PRs on `reopened` issues are
     emitted as historical `closed` PRs so reopened work is never hidden, closed
-    unmerged PRs never reuse `created_at` as a closing timestamp, and entries
-    without an explicit `epoch_iso` mapping carry `time_known: false` so
-    repeated polls do not reset useful-work age.
+    unmerged PRs and merges preserve a dated opening separately from the
+    terminal event, and entries without an explicit `epoch_iso` mapping carry
+    `time_known: false` so repeated polls do not reset useful-work age. When a
+    merge cannot be ordered against an assignment or reopening, refresh the
+    snapshot with a common epoch before acting.
   - `from_scorecard_events(events, repo=..., worker_map=..., slot_map=...)`
     materializes iterable inputs once (safe for one-shot iterators) and returns
     `(assignments, checks)` validated via `scorecard.collect` and
@@ -105,9 +107,10 @@ existing interfaces read-only:
     a pre-PR export from scorecard events alone must explicitly pass
     `leases: None`, `progress: None`, and `prs: None` (with `null` observation
     timestamps) so absent signals remain visible. Both `from_leases_db` and
-    `from_scorecard_events` default to attempt-scoped identities
-    (`attempt-<id>`, `slot-<id>`) so they compose cleanly on matching attempt
-    IDs without false worker mismatches or shared-slot collisions.
+    `from_scorecard_events` use `attempt-<id>` as the default worker.
+    Scorecard event IDs and default
+    slots (`slot-<owner/repo>:<attempt>`) include the repository so independent
+    exports can be combined. Use `slot_map` for intentionally shared slots.
 
 ## Using this from an existing workflow
 
@@ -165,7 +168,9 @@ Every source distinguishes three states explicitly:
   and yields `signal_degraded`. Missing, stale, or denied `assignments` or
   `leases` marks both total and active blocked slot-hours as lower bounds
   (`>=`), even when zero issue rows are present, and sets
-  `blocked_slot_minutes: null` on affected issues. Stale or missing signals
+  `blocked_slot_minutes: null` on affected issues. Missing or denied PR history
+  makes recovered time unknown at issue, repository and fleet level. Unverified
+  recovery intervals are excluded from the total lower bound. Stale or missing signals
   take precedence over acting on cached pre-PR diagnostics.
 - **Access denied (`"denied"` in `observed`):** The operator lacks read access
   to that source (globally or for one repository). Any event supplied for a
@@ -195,6 +200,9 @@ not reset useful work):
 | `testing` | 30m | 60m |
 | `preparing_pr` | 15m | 30m |
 
+When the final assignment is released, the intake wait starts again at
+release. The report keeps the last useful work timestamp separate from that wait.
+
 ### Classifications and smallest safe interventions
 
 | Classification | Meaning | Smallest safe intervention | Safe to reclaim |
@@ -222,7 +230,9 @@ completed/cancelled/released lease with an open assignment, unassigned expired
 lease, unleased worker activity, ambiguous ownership (including cross-repo
 shared-slot conflicts from open assignments or live leases under `--repo`),
 candidate/mentioned/unidentified PR link, snapshot lagging `now_minute` or any
-attempt's expiry horizon, or missing/stale/denied signal. Because analysis is
+attempt's expiry horizon, or missing/stale/denied signal. A closed, unmerged
+PR can still show work at or after expiry. An undated terminal lease on a
+predecessor also prevents reclaiming a replacement. Because analysis is
 point-in-time and read-only, `safe_to_reclaim: true` certifies only the
 observed snapshot; live reclamation must still revalidate lease state
 atomically against the authoritative lease store immediately before acting.

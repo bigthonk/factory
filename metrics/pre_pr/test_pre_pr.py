@@ -2210,6 +2210,268 @@ class AdapterIntegrationTests(unittest.TestCase):
         self.assertFalse(row["safe_to_reclaim"])
 
 
+class ReclaimAndHistoryTests(unittest.TestCase):
+    issue = "demo/alpha#1"
+
+    def _claim(self, data, attempt, start, expiry, *, issue=None, slot=None, replace=False):
+        owner = {"issue": issue or self.issue, "attempt": attempt, "worker": "w-" + attempt}
+        data["assignments"].append({
+            **owner, "id": "a-" + attempt, "minute": start, "slot": slot or "slot-" + attempt,
+            "kind": "reassigned" if replace else "assigned",
+        })
+        data["leases"].append({
+            **owner, "id": "l-" + attempt, "minute": start, "kind": "claimed",
+            "expires_minute": expiry,
+        })
+
+    def _snapshot(self, merged):
+        pull = {
+            "number": 7, "state": "merged" if merged else "closed", "head": "head-7",
+            "base": "main", "created_at": "2026-01-01T00:10:00Z",
+            "merged_at": "2026-01-01T00:50:00Z" if merged else None,
+            "merge_commit": "merge-7" if merged else None,
+            "closes": [1], "mentions": [], "replaces": [],
+        }
+        return {
+            "": {"complete": True, "items": {"default_branch": "main"}},
+            "issues": {"complete": True, "items": {
+                "1": {"number": 1, "state": "closed" if merged else "open", "state_reason": None},
+            }},
+            "issues/events": {"complete": True, "items": {}},
+            "pulls": {"complete": True, "items": {"7": pull}},
+            "pulls/7/commits": {"complete": True, "items": {"head-7": {}}},
+            "commits": {"complete": True, "items": {"merge-7": {}}},
+            "commits/head-7/check-runs": {"complete": True, "items": {}},
+        }
+
+    def test_distinct_check_names_in_one_suite_keep_running_check(self):
+        for running, passed in [("tests", "tests_"), ("a b", "a_b"), ("a b", "a!b")]:
+            with self.subTest(running=running, passed=passed):
+                snapshot = self._snapshot(merged=False)
+                snapshot["commits/head-7/check-runs"]["items"] = {
+                    "1": {"id": 1, "suite": 1, "name": running, "revision": "head-7",
+                          "status": "in_progress", "conclusion": None},
+                    "2": {"id": 2, "suite": 1, "name": passed, "revision": "head-7",
+                          "status": "completed", "conclusion": "success"},
+                }
+                gh = from_github_snapshot(snapshot, "demo/alpha", 20)
+                data = _empty_export(now=20)
+                self._claim(data, "A", 0, 5)
+                data["checks"], data["prs"] = gh["checks"], gh["prs"]
+                row = analyze(data)["issues"][self.issue]
+                self.assertTrue(row["active_build_or_check"])
+                self.assertFalse(row["safe_to_reclaim"])
+
+    def test_firm_attempt_conflict_preserves_third_issue_mention(self):
+        data = _empty_export()
+        self._claim(data, "A", 0, 5)
+        self._claim(data, "B", 0, 5, issue="demo/alpha#2")
+        data["prs"] = [
+            {"id": "p", "repo": "demo/alpha", "pr": 7, "kind": "opened", "minute": 4,
+             "issue": "demo/alpha#3", "attempt": "B", "mentions": [self.issue]},
+        ]
+        rows = analyze(data)["issues"]
+        self.assertFalse(rows[self.issue]["safe_to_reclaim"])
+        self.assertEqual(rows[self.issue]["candidate_prs"][0]["basis"], "mention_match")
+        for issue in ("demo/alpha#2", "demo/alpha#3"):
+            self.assertEqual(rows[issue]["classification"], "ambiguous_ownership")
+
+    def test_released_slot_with_stale_but_unexpired_lease(self):
+        data = _empty_export(now=20, repos=("demo/alpha", "demo/beta"))
+        self._claim(data, "A", 11, 16, slot="shared")
+        self._claim(data, "B", 0, 30, slot="shared", issue="demo/beta#1")
+        data["leases"][1]["kind"] = "heartbeat"
+        data["assignments"].append(
+            {"id": "rel", "issue": "demo/beta#1", "minute": 4, "kind": "released", "attempt": "B"}
+        )
+        data["observed"]["leases"] = {"demo/alpha": 20, "demo/beta": 10}
+        report = analyze(data, repo_filter="demo/alpha")
+        self.assertFalse(report["issues"][self.issue]["safe_to_reclaim"])
+        self.assertNotIn("demo/beta", to_json(report))
+
+    def test_ambiguous_running_check_protects_shared_slot_after_release(self):
+        data = _empty_export(now=20, repos=("demo/alpha", "demo/beta"))
+        self._claim(data, "A", 11, 16, slot="shared")
+        self._claim(data, "B", 0, 5, slot="shared", issue="demo/beta#1")
+        self._claim(data, "C", 5, 10, issue="demo/beta#1", replace=True)
+        data["assignments"].append(
+            {"id": "rel", "issue": "demo/beta#1", "minute": 10, "kind": "released", "attempt": "C"}
+        )
+        data["checks"] = [{"id": "c", "issue": "demo/beta#1", "minute": 5, "kind": "started"}]
+        report = analyze(data, repo_filter="demo/alpha")
+        self.assertFalse(report["issues"][self.issue]["safe_to_reclaim"])
+        self.assertNotIn("demo/beta", to_markdown(report))
+
+    def test_undated_terminal_on_predecessor_blocks_reclaim(self):
+        for kind in ("cancelled", "released", "completed"):
+            with self.subTest(kind=kind):
+                data = _empty_export(now=20)
+                self._claim(data, "A", 0, 5)
+                self._claim(data, "B", 10, 15, replace=True)
+                data["leases"].append({
+                    "id": "end", "issue": self.issue, "kind": kind, "minute": 20,
+                    "attempt": "A", "worker": "w-A", "time_known": False,
+                })
+                data["progress"] = [
+                    {"id": "p", "issue": self.issue, "minute": 19, "attempt": "A",
+                     "stage": "implementing", "kind": "edit"},
+                ]
+                row = analyze(data)["issues"][self.issue]
+                self.assertFalse(row["safe_to_reclaim"])
+                self.assertEqual(row["intervention"], "inspect_live_worker")
+                data["progress"] = []
+                self.assertEqual(analyze(data)["issues"][self.issue]["intervention"], "refresh_signals")
+
+    def test_closed_pr_activity_at_or_after_expiry_protects_attempt(self):
+        for link in ({"attempt": "A"}, {"issue": self.issue}, {"worker": "w-A"},
+                     {"mentions": [self.issue]}):
+            for minute in (4, 5, 12):
+                with self.subTest(link=link, minute=minute):
+                    data = _empty_export(now=20)
+                    self._claim(data, "A", 0, 5)
+                    data["prs"] = [
+                        {"id": "p1", "repo": "demo/alpha", "pr": 7, "minute": minute - 2,
+                         "kind": "opened", **link},
+                        {"id": "p2", "repo": "demo/alpha", "pr": 7, "minute": minute, "kind": "closed"},
+                    ]
+                    row = analyze(data)["issues"][self.issue]
+                    self.assertEqual(row["safe_to_reclaim"], minute < 5)
+                    if minute >= 5:
+                        self.assertEqual(row["intervention"], "inspect_live_worker")
+
+    def test_closed_snapshot_preserves_post_expiry_creation_without_dating_close(self):
+        data = _empty_export(now=20)
+        self._claim(data, "A", 0, 5)
+        data["prs"] = from_github_snapshot(
+            self._snapshot(merged=False), "demo/alpha", 20, epoch_iso="2026-01-01T00:00:00Z"
+        )["prs"]
+        row = analyze(data)["issues"][self.issue]
+        self.assertEqual(row["closed_prs"], [{"pr": 7, "closed_at": None}])
+        self.assertEqual(row["intervention"], "inspect_live_worker")
+
+    def test_expired_reassigned_lease_keeps_conflict_minutes_on_old_slot(self):
+        data = _empty_export(now=35)
+        self._claim(data, "A", 0, 30)
+        self._claim(data, "B", 10, 50, replace=True)
+        data["progress"] = [
+            {"id": "p", "issue": self.issue, "minute": 15, "attempt": "B",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        summary = analyze(data)["summary"]
+        self.assertEqual(summary["recovered_blocked_slot_minutes"], 20)
+        self.assertEqual(summary["by_slot"]["slot-A"]["blocked_slot_minutes"], 20)
+        self.assertEqual(summary["active_blocked_slot_minutes"], 0)
+
+    def test_merged_snapshot_caps_recovered_stall_at_creation(self):
+        data = _empty_export()
+        self._claim(data, "A", 0, 70)
+        data["prs"] = from_github_snapshot(
+            self._snapshot(merged=True), "demo/alpha", 60, epoch_iso="2026-01-01T00:00:00Z"
+        )["prs"]
+        row = analyze(data)["issues"][self.issue]
+        self.assertEqual(row["classification"], "pr_opened")
+        self.assertEqual(row["recovered_blocked_slot_minutes"], 0)
+
+    def test_missing_pr_history_cannot_certify_recovered_minutes(self):
+        data = _empty_export(now=50)
+        self._claim(data, "A", 0, 45)
+        data["progress"] = [
+            {"id": "p", "issue": self.issue, "minute": 30, "attempt": "A",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        self.assertEqual(analyze(data)["summary"]["recovered_blocked_slot_minutes"], 10)
+        data["prs"] = data["observed"]["prs"] = None
+        report = analyze(data)
+        for row in (report["issues"][self.issue], report["repositories"]["demo/alpha"], report["summary"]):
+            self.assertIsNone(row["recovered_blocked_slot_minutes"])
+            self.assertIsNone(row["recovered_blocked_slot_hours"])
+        self.assertEqual(report["summary"]["blocked_slot_minutes"], 0)
+        self.assertNotIn("slot-A", report["summary"]["by_slot"])
+        self.assertIn("recovered: unknown", to_markdown(report))
+
+    def test_historical_merge_cannot_rematch_its_old_attempt(self):
+        data = _empty_export()
+        self._claim(data, "A", 0, 5)
+        data["assignments"].append({"id": "r", "issue": self.issue, "minute": 10, "kind": "reopened"})
+        self._claim(data, "B", 20, 25, replace=True)
+        data["prs"] = [
+            {"id": "p", "repo": "demo/alpha", "pr": 7, "minute": 15, "kind": "merged",
+             "issue": self.issue, "link_strength": "confirmed", "attempt": "A", "worker": "w-A"},
+        ]
+        row = analyze(data)["issues"][self.issue]
+        self.assertEqual(row["classification"], "orphaned_claim")
+        self.assertEqual(row["candidate_prs"], [])
+
+    def test_undated_merge_cannot_certify_current_assignment(self):
+        data = _empty_export(now=80)
+        self._claim(data, "A", 0, 5)
+        self._claim(data, "B", 60, 65, replace=True)
+        data["prs"] = from_github_snapshot(self._snapshot(merged=True), "demo/alpha", 80)["prs"]
+        row = analyze(data)["issues"][self.issue]
+        self.assertEqual(row["current_attempt"], "B")
+        self.assertEqual(row["intervention"], "refresh_signals")
+        self.assertFalse(row["safe_to_reclaim"])
+
+    def test_live_replacement_cannot_hide_predecessor_build(self):
+        data = _empty_export(now=20)
+        self._claim(data, "A", 0, 5)
+        self._claim(data, "B", 10, 30, replace=True)
+        data["progress"] = [
+            {"id": "p", "issue": self.issue, "minute": 4, "attempt": "A",
+             "stage": "building", "kind": "build_started"},
+        ]
+        row = analyze(data)["issues"][self.issue]
+        self.assertEqual(row["intervention"], "inspect_live_worker")
+        self.assertTrue(row["active_build_or_check"])
+
+    def test_release_restarts_intake_wait(self):
+        data = _empty_export(now=51)
+        data["assignments"].append({"id": "q", "issue": self.issue, "minute": 0, "kind": "queued"})
+        self._claim(data, "A", 1, 55)
+        data["progress"] = [
+            {"id": "p", "issue": self.issue, "minute": 49, "attempt": "A",
+             "stage": "implementing", "kind": "edit"},
+        ]
+        release = {"id": "rel", "issue": self.issue, "minute": 50, "kind": "released", "attempt": "A"}
+        data["assignments"].append(release)
+        data["leases"].append(dict(release, worker="w-A"))
+        row = analyze(data)["issues"][self.issue]
+        self.assertEqual(row["classification"], "queued_fresh")
+        self.assertEqual(row["stage"], "intake")
+        self.assertEqual(row["age_since_useful_work_minutes"], 2)
+        self.assertIn("queued 1m", row["reasons"][0])
+        data["progress"][0]["minute"] = 50
+        self.assertEqual(analyze(data)["issues"][self.issue]["classification"], "queued_fresh")
+        data["progress"][0]["minute"] = 51
+        self.assertEqual(analyze(data)["issues"][self.issue]["intervention"], "inspect_live_worker")
+
+    def test_independent_scorecard_exports_namespace_events_and_default_slots(self):
+        data = _empty_export(now=2, repos=("demo/alpha", "demo/beta"))
+        events = [
+            {"id": "e1", "issue": "1", "minute": 0, "kind": "started", "attempt": "1"},
+            {"id": "e2", "issue": "1", "minute": 1, "kind": "passed", "change": "test"},
+        ]
+        for repo in data["repos"]:
+            assignments, checks = from_scorecard_events(events, repo=repo)
+            data["assignments"].extend(assignments)
+            data["checks"].extend(checks)
+        for stream in ("assignments", "checks"):
+            self.assertEqual(len({e["id"] for e in data[stream]}), 2)
+        self.assertEqual(len({a["slot"] for a in data["assignments"]}), 2)
+        self.assertEqual(analyze(data)["summary"]["issues_total"], 2)
+        mapped, _ = from_scorecard_events(events, repo="demo/alpha", slot_map={"1": "shared"})
+        self.assertEqual(mapped[0]["slot"], "shared")
+
+    def test_markdown_includes_repo_actions_alongside_issue_actions(self):
+        data = _empty_export(now=20, repos=("demo/alpha", "demo/beta", "demo/gamma"))
+        self._claim(data, "A", 0, 5)
+        data["observed"]["leases"] = {"demo/alpha": 20, "demo/beta": "denied", "demo/gamma": None}
+        actions = to_markdown(analyze(data)).split("## Recommended interventions")[1]
+        self.assertIn("`reclaim_and_requeue`", actions)
+        self.assertIn("`demo/beta` | `check_access_boundary`", actions)
+        self.assertIn("`demo/gamma` | `refresh_signals`", actions)
+
+
 class CliTests(unittest.TestCase):
     def test_cli_markdown_and_json_output(self):
         out_md = io.StringIO()

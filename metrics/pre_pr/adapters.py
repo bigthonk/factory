@@ -30,10 +30,6 @@ def _default_worker(attempt_id):
     return f"attempt-{attempt_id}"
 
 
-def _default_slot(attempt_id):
-    return f"slot-{attempt_id}"
-
-
 def _parse_iso(value):
     if not isinstance(value, str):
         raise PrePrError("expected ISO-8601 timestamp")
@@ -48,8 +44,8 @@ def _parse_iso(value):
 
 
 def _safe_check_name(pr_num, suite_id, raw_name):
-    """Preserve suite identity alongside PR and check name so concurrent suites never collide."""
-    cleaned = re.sub(r"[^A-Za-z0-9._/#:-]+", "_", str(raw_name)).strip("_") or "check"
+    """Escape each unsafe character, including the escape delimiter itself."""
+    cleaned = re.sub(r"[^A-Za-z0-9._/#-]", lambda m: f":{ord(m[0]):x}:", raw_name)
     return f"pr-{pr_num}:s{suite_id}:{cleaned}"
 
 
@@ -154,6 +150,13 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         raise PrePrError("observed_minute must be a nonnegative integer")
     epoch = _parse_iso(epoch_iso) if epoch_iso is not None else None
 
+    def mapped_minute(timestamp):
+        if epoch is not None and timestamp is not None:
+            minute = int((_parse_iso(timestamp) - epoch).total_seconds() // 60)
+            if 0 <= minute <= observed_minute:
+                return minute
+        return None
+
     incomplete = []
     for key in ("pulls", "issues", "issues/events"):
         entry = snapshot.get(key)
@@ -249,25 +252,14 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
         else:
             ts_str = raw.get("closed_at")
 
-        if epoch is not None and ts_str is not None:
-            delta_min = int((_parse_iso(ts_str) - epoch).total_seconds() // 60)
-            if 0 <= delta_min <= observed_minute:
-                event_minute = delta_min
-                time_known = True
-            else:
-                event_minute = observed_minute
-                time_known = False
-        else:
-            event_minute = observed_minute
-            time_known = False
-
+        event_minute = mapped_minute(ts_str)
         event = {
             "id": f"gh-pr-{repo_slug}-{pr_num}-{kind}",
             "repo": repo,
             "pr": pr_num,
-            "minute": event_minute,
+            "minute": event_minute if event_minute is not None else observed_minute,
             "kind": kind,
-            "time_known": time_known,
+            "time_known": event_minute is not None,
         }
         associated_issues = []
         if len(firm_links) == 1:
@@ -296,6 +288,12 @@ def from_github_snapshot(snapshot, repo, observed_minute, *, epoch_iso=None):
             if combined:
                 event["mentions"] = combined
                 associated_issues.extend(mentions)
+        # Retain creation separately from the terminal event, even for a single snapshot.
+        if kind == "merged" or state == "closed":
+            opened = mapped_minute(raw.get("created_at"))
+            if opened is not None and opened <= event["minute"]:
+                pr_events.append(dict(event, id=f"gh-pr-{repo_slug}-{pr_num}-opened",
+                                      kind="opened", minute=opened, time_known=True))
         pr_events.append(event)
 
         # Inspect individual head check runs directly, keyed by (suite, name) so concurrent
@@ -362,7 +360,7 @@ def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
     branch. Reopened issues emit `"reopened"`, and `stopped` events without a preceding
     `started` preserve missing-start status cleanly in the analyzer.
 
-    Defaults to attempt-scoped worker and slot IDs (`attempt-<id>`, `slot-<id>`) so
+    Defaults to attempt-scoped workers and repository-scoped slots so
     unrelated starts never collide on one shared slot and `from_leases_db` composes cleanly
     on matching attempt IDs. Callers must supply `leases`, `progress`, and `prs` (or `null`
     when unavailable) separately when assembling an export.
@@ -388,34 +386,36 @@ def from_scorecard_events(events, *, repo=None, worker_map=None, slot_map=None):
             continue
         seen[event["id"]] = event
         issue = _canonical_issue(event["issue"], repo)
+        issue_repo = issue.split("#", 1)[0]
+        event_id = f"sc-{issue_repo}:{event['id']}"
         minute, kind = event["minute"], event["kind"]
         attempt = event.get("attempt", f"{issue.replace('/', '-').replace('#', '-')}-1")
         worker = workers.get(attempt, _default_worker(attempt))
-        slot = slots.get(attempt, _default_slot(attempt))
+        slot = slots.get(attempt, f"slot-{issue_repo}:{attempt}")
         if kind == "queued":
-            assignments.append({"id": f"sc-{event['id']}", "issue": issue, "minute": minute, "kind": "queued"})
+            assignments.append({"id": event_id, "issue": issue, "minute": minute, "kind": "queued"})
         elif kind == "reopened":
-            assignments.append({"id": f"sc-{event['id']}", "issue": issue, "minute": minute, "kind": "reopened"})
+            assignments.append({"id": event_id, "issue": issue, "minute": minute, "kind": "reopened"})
         elif kind == "started":
             assignments.append({
-                "id": f"sc-{event['id']}", "issue": issue, "minute": minute,
+                "id": event_id, "issue": issue, "minute": minute,
                 "kind": "assigned", "attempt": attempt, "worker": worker, "slot": slot,
             })
         elif kind == "stopped":
             assignments.append({
-                "id": f"sc-{event['id']}", "issue": issue, "minute": minute,
+                "id": event_id, "issue": issue, "minute": minute,
                 "kind": "released", "attempt": attempt, "reason": "abandoned",
             })
         elif kind in ("passed", "failed"):
             checks.append({
-                "id": f"sc-{event['id']}", "issue": issue, "minute": minute,
+                "id": event_id, "issue": issue, "minute": minute,
                 "kind": kind, "name": event.get("change", "default"),
             })
 
     for raw_name, accepted_minute in sorted(accepted_by_issue.items()):
         issue = _canonical_issue(raw_name, repo)
         assignments.append({
-            "id": f"sc-completed-{issue.replace('/', '-').replace('#', '-')}",
+            "id": f"sc-completed:{issue}",
             "issue": issue,
             "minute": accepted_minute,
             "kind": "completed",
