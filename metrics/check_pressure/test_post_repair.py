@@ -217,6 +217,16 @@ class PostRepairTests(unittest.TestCase):
         rerun.update(tested_revision=sha("4f"))  # The same rerun on the repaired merge clears.
         self.assertEqual(self.outcome(4), ("cleared", "none"))
 
+    def test_equal_completion_times_call_for_a_later_result(self):
+        for when in ("2025-03-01T00:10:00Z", "2025-03-01T01:10:00+01:00"):
+            with self.subTest(completed=when):
+                self.jobs[42]["checkRun"]["completedAt"] = when
+                step = self.rows()[4]["next_step"]
+                self.assertEqual(step["action"], "order_results")
+                self.assertNotIn("Save the completion times", step["detail"])
+                self.assertIn("later verified result", step["detail"])
+                self.assertIn("Do not rerun the stale checkout", step["detail"])
+
     def test_record_without_a_conclusion_is_neither_pending_nor_a_replacement(self):
         check = self.jobs[42]["checkRun"]
         del check["conclusion"]
@@ -337,6 +347,30 @@ class PostRepairTests(unittest.TestCase):
         row = self.rows()[pr]
         return row["state"], row["next_step"]["action"], [
             (o["job_id"], o["decides"]) for o in row["checks"][0]["observations"]]
+
+    def test_later_failure_without_head_identity_prevents_clearance(self):
+        self.run_on("4f", 43, 403, 50)
+        failure = self.data["checks"][-1]
+        del failure["head_sha"]
+        for fields in ({}, dict(head_sha=None), dict(head_sha="0" * 40)):
+            with self.subTest(fields=fields):
+                failure.update(fields)
+                self.assertEqual(self.decided(), ("unknown_ancestry", "collect_parents",
+                                                  [(41, False), (42, True), (43, True)]))
+                step = self.rows()[4]["next_step"]
+                self.assertEqual((step["job_id"], step["checkout"]), (43, "unverified"))
+                self.assertIn("head SHA", step["detail"])
+        # A known previous head is excluded. A confirmed current head proves recurrence.
+        failure["head_sha"] = sha("40")
+        self.assertEqual(self.outcome(4), ("cleared", "none"))
+        failure["head_sha"] = sha("44")
+        self.assertEqual(self.outcome(4), ("failing_descendant", "investigate_recurrence"))
+
+    def test_unidentified_check_cannot_be_assumed_to_be_pending_on_this_head(self):
+        del self.jobs[42]["head_sha"]
+        self.jobs[42]["checkRun"].update(conclusion=None, completedAt=None)
+        self.assertEqual(self.outcome(4), ("unknown_ancestry", "collect_parents"))
+        self.assertEqual(self.rows()[4]["next_step"]["job_id"], 42)
 
     def test_recurrence_survives_a_chain_through_another_failure_to_a_stale_pass(self):
         self.data["checks"] = [row for row in self.data["checks"] if row["pr"] != 4]

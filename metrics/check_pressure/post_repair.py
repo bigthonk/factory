@@ -34,14 +34,15 @@ STEPS = dict(
         "version, so the same position may be different code. Compare the two versions before "
         "attributing this failure to the repaired assertion."),
     collect_parents=(
-        "The tested tree cannot be placed relative to the repair. Save the missing checkout or "
-        "parent evidence from records you may already read, then run this report again. Until "
-        "then neither a rerun nor a branch update is supported by evidence."),
+        "The tested tree cannot be placed relative to the repair. Save any missing head SHA, "
+        "checkout or parent evidence from records you may already read, then run this report "
+        "again. Until then neither a rerun nor a branch update is supported by evidence."),
     order_results=(
         "A result of this job on a tree containing the repair is saved for the current head, but "
         "saved attempt numbers and completion times do not place it after the stale failure. "
-        "Save the completion times of both jobs, then run this report again. Do not rerun the "
-        "stale checkout."),
+        "If times are missing, save them. If they are equal, look for a later verified result "
+        "on a checkout of this head containing the repair. Run this report again with the new "
+        "evidence. Do not rerun the stale checkout."),
     find_current_check=(
         "No result of this job is saved for the current head. Establish whether its check was "
         "requested there and save that evidence. Earlier heads and the main pass do not count."),
@@ -279,7 +280,11 @@ def classify(data, evidence):
         names[jobs[job]["pr"]].add(jobs[job]["checkRun"]["name"])
     for job, row in jobs.items():
         head, name = heads.get((repo, row["pr"])), row["checkRun"]["name"]
-        if name in names.get(row["pr"], ()) and head and head[0] == row.get("head_sha"):
+        # Only a known different head rules out this job. An unidentified checkout
+        # can block clearance but cannot replace a verified result.
+        saved_head = row.get("head_sha")
+        if (name in names.get(row["pr"], ()) and head
+                and (not commit(saved_head) or head[0] == saved_head)):
             current[row["pr"], name].append(job)
 
     def observe(job):
@@ -309,7 +314,8 @@ def classify(data, evidence):
                 kind = "pending"
             else:
                 kind = "unknown"  # Missing, unrecognized, or none despite a completion time.
-            item.update(kind=kind, state="no_current_result")
+            state = "no_current_result" if commit(row.get("head_sha")) else "unknown_ancestry"
+            item.update(kind=kind, state=state)
             if elsewhere.get(job):
                 item["same_file_failures"] = sorted(elsewhere[job], key=lambda f: (
                     f["line"], f["column"] or 0, f["normalized_failure"]))
