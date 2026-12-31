@@ -874,6 +874,59 @@ class RecoveryRegressionTests(unittest.TestCase):
             status=status, seconds=10, output=kw.pop("output", {"findings": []}), **kw,
         )
 
+    def test_late_interruption_preserves_new_blocker_without_a_head_attempt(self):
+        failed = self.outcome("failed")
+        partial = blocker("B-2", line=5, claim="Partial blocker on r2.")
+        self.review.update_head(make_change("r3"))
+        assessment = self.review.record_attempt(
+            failed, self.config, partial_findings=[partial], resolved_ids=["B-1", "B-2"],
+        )
+        self.assertEqual((assessment.reason, assessment.verdict_state), ("stale_revision", "partial_findings"))
+        self.assertFalse(assessment.is_complete)
+        self.assertFalse(assessment.is_clean)
+        restored = ReviewRecovery.from_dict(self.review.to_dict())
+        self.assertEqual([row["id"] for row in restored.open_blockers], ["B-1", "B-2"])
+        self.assertEqual(restored.open_blockers[1], dict(
+            partial, revision="r2", source="partial", route="gemini-plan", confirmed=False,
+        ))
+        self.assertIsNone(restored.head_verdict_state)
+        self.assertEqual(restored.counts["head_completed_reviews"], 0)
+        self.assertEqual(restored.counts["total_attempts"], 0)
+        self.assertEqual(restored.counts["stale_attempts_rejected"], 1)
+        self.assertEqual(restored.counts["resolved_findings"], 0)
+
+    def test_stale_classification_keeps_interrupted_output_only(self):
+        row = blocker(line=7)
+        del row["id"]
+        done = self.outcome(output={"findings": [row]})
+        self.review.update_head(make_change("r3"))
+        late = classify_attempt(done, expected_request_id=self.review.request_id(), disconnected=True)
+        self.assertEqual(late.reason, "stale_revision")
+        self.assertEqual(late.findings, (dict(row, id=None),))
+        self.assertFalse(late.is_complete)
+        self.assertFalse(self.review.record_attempt(done, self.config).findings)
+        unrelated = ReviewRecovery(make_change("other"))
+        unrelated.record_attempt(done, self.config, disconnected=True)
+        self.assertFalse(unrelated.unresolved_findings)
+
+    def test_late_selection_keeps_intermediate_rows_without_reopening_resolutions(self):
+        from selection import run
+        clients = fake_clients(self.config, {
+            "gemini-plan": [RESPONSES["gemini_quota_exhausted"]],
+            "claude-plan": [claude_findings([])],
+        })
+        result = run(self.config, self.review.request(BUDGET), self.obs, clients)
+        self.review.update_head(make_change("r3"))
+        self.review.record_attempt(self.outcome(), self.config, resolved_ids=["B-1"])
+        self.review.record_attempt(
+            result, self.config, intermediate_findings={1: [blocker(), blocker("B-2", line=7)]},
+        )
+        self.assertEqual([row["id"] for row in self.review.open_blockers], ["B-2"])
+        self.assertEqual(self.review.open_blockers[0]["route"], "gemini-plan")
+        self.assertEqual([row["id"] for row in self.review.resolved_findings], ["B-1"])
+        self.assertEqual(self.review.counts["total_attempts"], 1)
+        self.assertFalse(self.review.is_target_clear)
+
     def test_external_alternative_needs_authorized_fallback_evidence(self):
         plan = self.review.plan_recovery(self.config, {
             **self.obs, "gemini-plan": {"state": "quota_exhausted"},
@@ -1204,6 +1257,41 @@ class RecoveryRegressionTests(unittest.TestCase):
         self.assertEqual((partial.reason, partial.verdict_state), ("malformed", "partial_findings"))
         self.assertEqual(self.review.counts["unresolved_blockers"], 2)
 
+
+    def test_unknown_resolution_records_completed_call_before_raising(self):
+        review = ReviewRecovery(make_change(), [blocker()], completed_reviews=1)
+        clients = fake_clients(self.config, {"gemini-plan": [gemini_success([]), gemini_success([])]})
+        with self.assertRaisesRegex(ValueError, "unknown unresolved"):
+            review.run_recovery(
+                self.config, self.obs, clients, budget=BUDGET, resolved_ids=["B-999"],
+            )
+        restored = ReviewRecovery.from_dict(review.to_dict())
+        plan, result, _ = restored.run_recovery(
+            self.config, self.obs, clients, budget=BUDGET, resolved_ids=["B-1"],
+        )
+        self.assertEqual(len(clients["gemini-plan"].invocations), 1)
+        self.assertEqual(plan.action, "completed")
+        self.assertIsNone(result)
+        self.assertEqual(restored.counts["completed_reviews"], 2)
+        self.assertEqual(restored.counts["interrupted_attempts"], 0)
+        self.assertEqual([row["id"] for row in restored.open_blockers], ["B-1"])
+        usage = restored.to_dict()["budget_usage"]
+        self.assertEqual((usage["head_seconds_used"], usage["head_tokens_used"]), (22, 560))
+
+    def test_unknown_resolution_on_fallback_preserves_all_findings_and_usage(self):
+        clients = fake_clients(self.config, {"claude-plan": [claude_findings([])]})
+        clients["gemini-plan"].invoke = mock.Mock(return_value=self.outcome(
+            "quota_exhausted", output={"findings": [blocker("B-2", line=8)]}, usage={"total_tokens": 7},
+        ))
+        with self.assertRaisesRegex(ValueError, "unknown unresolved"):
+            self.review.run_recovery(
+                self.config, self.obs, clients, budget=BUDGET, resolved_ids=["B-1", "B-2", "unknown"],
+            )
+        self.assertEqual([row["id"] for row in self.review.open_blockers], ["B-1", "B-2"])
+        self.assertEqual(self.review.counts["partial_findings_attempts"], 1)
+        self.assertEqual(self.review.counts["completed_reviews"], 1)
+        usage = self.review.to_dict()["budget_usage"]
+        self.assertEqual((usage["head_seconds_used"], usage["head_tokens_used"]), (35, 527))
 
     def test_resolve_new_partial_on_completing_fallback(self):
         clients = fake_clients(self.config, {"claude-plan": [claude_findings([])]})

@@ -78,7 +78,9 @@ recovery = ReviewRecovery.load(state_path)
 - `completed` ends recovery for this revision, even if findings remain.
   On a new commit, call `update_head(new_change)`. It preserves open findings,
   route failures, operator stops and prior authors. It starts a new request
-  budget and head counts. Late outcomes from superseded heads are rejected.
+  budget and head counts. Late verdicts from superseded heads are rejected.
+  New partial findings from those requests stay unconfirmed and retain their
+  original revision. Late results cannot close or reopen known findings.
   A completed review provides evidence only. It cannot authorize a merge.
 
 ### Recording an external attempt
@@ -99,8 +101,13 @@ The original observation time stays fixed. A conflicting reset, changed plan
 or different resolutions raise an error. Include all confirmed resolutions
 in the first recording of a completed review. This can include explicit
 IDs introduced by partial findings in the same dispatch. Recovery stages
-those findings before checking resolutions. Unknown or duplicate IDs raise
-an error without changing the checkpoint. A defect reported again in final
+those findings before checking resolutions. For external recordings, unknown
+or duplicate IDs raise an error without changing the checkpoint.
+`run_recovery` rejects duplicate IDs before dispatch. If a completed dispatch
+still has an unknown resolution ID, it records all attempts, findings and
+usage without applying any resolutions, then raises `ValueError`. Save this
+checkpoint on error so a retry recognizes the completed review.
+A defect reported again in final
 output stays open. Omitted IDs stay open until a later revision. Without an ID, identical
 external payloads are treated as replays. Use distinct IDs for identical
 retries. `run_recovery` supplies IDs for its own calls. Use the same total

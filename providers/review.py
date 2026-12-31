@@ -364,16 +364,18 @@ def classify_attempt(
         model_verified=outcome.reported_model is not None and outcome.reported_model == outcome.model,
     )
 
+    stale = expected_request_id is not None and outcome.request != expected_request_id
+
     def incomplete(reason, *, stop=False, missing=False, retain=False):
         rows = captured if retain else ()
+        if stale:
+            reason, stop, missing = "stale_revision", False, False
         return AttemptAssessment(
             verdict_state="partial_findings" if rows else "no_verdict",
             reason=reason, is_complete=False, is_clean=False, missing_data=missing,
             operator_stop=stop, findings=rows, **base,
         )
 
-    if expected_request_id is not None and outcome.request != expected_request_id:
-        return incomplete("stale_revision")
     if outcome.access != "subscription":
         return incomplete("paid_calls_not_permitted", stop=True)
     if outcome.cost_cents is not None and (
@@ -408,6 +410,11 @@ def classify_attempt(
         return incomplete("disconnected", retain=True)
     if not valid_output("findings", outcome.output):
         return incomplete("malformed", retain=True)
+    if stale:
+        # A completed old verdict is inapplicable. Separate adapter partials
+        # can still contain evidence from an interruption.
+        captured = _extract_partial_findings(None, partial_findings)
+        return incomplete("stale_revision", retain=True)
 
     return AttemptAssessment(
         verdict_state="completed_review", reason="completed", is_complete=True,
@@ -727,7 +734,10 @@ class ReviewRecovery:
         }
 
     def request_id(self):
-        return "review-%s-%s" % (self._change["id"], self._change["revision"])
+        return self._request_id_for_revision(self.revision)
+
+    def _request_id_for_revision(self, revision):
+        return "review-%s-%s" % (self._change["id"], revision)
 
     def request(self, budget, policy=None):
         """Build a read-only findings request for the current head revision."""
@@ -928,21 +938,15 @@ class ReviewRecovery:
             )
         )
 
-    def _record_intermediate_attempts(
-        self,
-        result,
-        observed_at,
+    @staticmethod
+    def _intermediate_attempts(
+        earlier,
         *,
         captured_outcomes,
         partial_findings_for_last_interrupted=(),
         intermediate_findings=None,
-        observations=None,
     ):
-        """Account for earlier failed attempts inside a multi-attempt selection.Result."""
-        attempted = [entry for entry in result.log if entry.get("event") == "attempted"]
-        if len(attempted) <= 1:
-            return
-        earlier = attempted[:-1]
+        """Extract earlier attempts without charging them to a revision."""
         for idx, entry in enumerate(earlier):
             route_name = entry.get("route")
             attempt_num = entry.get("attempt", idx + 1)
@@ -957,7 +961,10 @@ class ReviewRecovery:
             if idx == len(earlier) - 1 and partial_findings_for_last_interrupted:
                 captured.extend(partial_findings_for_last_interrupted)
 
-            validated_partial = [_validate_finding_payload(row) for row in captured]
+            yield route_name, status, previous, [_validate_finding_payload(row) for row in captured]
+
+    def _record_intermediate_attempts(self, attempts, observed_at, observations):
+        for route_name, status, previous, validated_partial in attempts:
             verdict_state = "partial_findings" if validated_partial else "no_verdict"
 
             self._interrupted_attempts += 1
@@ -1009,6 +1016,19 @@ class ReviewRecovery:
                     "findings_added": len(validated_partial),
                 }
             )
+
+    def _preserve_stale_findings(self, rows, revision, route):
+        # Late evidence can add defects, but cannot change or reopen known ones.
+        for row in rows:
+            if any(
+                _same_defect(row, known)
+                for findings in (self._unresolved, self._resolved)
+                for known in findings.values()
+            ):
+                continue
+            self._merge_finding(_make_tracked_finding(
+                row, revision=revision, source="partial", route=route, confirmed=False,
+            ))
 
     @staticmethod
     def _resolution_ids(resolved_ids):
@@ -1081,38 +1101,56 @@ class ReviewRecovery:
         else:
             raise ValueError("expected a selection.Result, contract.Outcome, or None")
 
-        if selection_result is not None and selection_result.request != self.request_id():
-            self._stale_attempts_rejected += 1
-            return AttemptAssessment(
-                verdict_state="no_verdict",
-                provider_status=outcome.status if outcome is not None else selection_result.reason,
-                reason="stale_revision",
-                is_complete=False,
-                is_clean=False,
-                missing_data=False,
-                operator_stop=False,
-                findings=(),
-                route=selection_result.route,
-                provider=outcome.provider if outcome is not None else None,
-                model=outcome.model if outcome is not None else None,
-                request_id=selection_result.request,
-            )
+        # A successful fallback can still have partial findings from its predecessor.
+        attempted = [
+            e for e in selection_result.log if e["event"] == "attempted"
+        ] if selection_result is not None else []
+        successful_fallback = len(attempted) > 1 and outcome is not None and outcome.status == "succeeded"
+        final_partial_arg = None if successful_fallback else partial_findings
+        earlier = self._intermediate_attempts(
+            attempted[:-1],
+            captured_outcomes=_captured_outcomes or {},
+            partial_findings_for_last_interrupted=validated_partial_arg if successful_fallback else (),
+            intermediate_findings=intermediate_findings,
+        )
 
-        if outcome is not None and outcome.request != self.request_id():
+        assessment = classify_attempt(
+            outcome,
+            expected_request_id=self.request_id(),
+            route_config=config.routes.get(outcome.route) if outcome is not None else None,
+            expected_route=attempted[-1]["route"] if attempted else None,
+            author_providers=self._author_providers,
+            author_identities=self._author_identities,
+            reviewer_identity=reviewer_identity,
+            partial_findings=final_partial_arg,
+            disconnected=disconnected,
+        )
+
+        stale_result = selection_result is not None and selection_result.request != self.request_id()
+        if stale_result or assessment.reason == "stale_revision":
             self._stale_attempts_rejected += 1
-            return AttemptAssessment(
-                verdict_state="no_verdict",
-                provider_status=outcome.status,
-                reason="stale_revision",
-                is_complete=False,
-                is_clean=False,
-                missing_data=False,
-                operator_stop=False,
-                findings=(),
-                route=outcome.route,
-                provider=outcome.provider,
-                model=outcome.model,
-                request_id=outcome.request,
+            request = selection_result.request if stale_result else outcome.request
+            revision = next((
+                rev for rev in self._seen_revisions[:-1] if self._request_id_for_revision(rev) == request
+            ), None)
+            # Accept evidence only from a known prior request for this change.
+            # Neither an unrelated result nor mixed request IDs identify one.
+            consistent = all(
+                item is None or item.request == request for item in (selection_result, outcome)
+            )
+            final_route = outcome.route if outcome is not None else selection_result.route
+            rows = ()
+            if revision is not None and consistent:
+                for route, _, _, partial in earlier:
+                    self._preserve_stale_findings(partial, revision, route)
+                rows = assessment.findings
+                self._preserve_stale_findings(rows, revision, final_route)
+            return replace(
+                assessment, reason="stale_revision", request_id=request,
+                verdict_state="partial_findings" if rows else "no_verdict", findings=rows,
+                is_complete=False, is_clean=False, missing_data=False, operator_stop=False,
+                route=final_route,
+                provider_status=outcome.status if outcome is not None else selection_result.reason,
             )
 
         if outcome is not None:
@@ -1215,28 +1253,6 @@ class ReviewRecovery:
 
         pol = config.policies[chosen_policy]
         allowed_policy_routes = {pol.primary, *pol.alternatives}
-        route_cfg = config.routes.get(outcome.route) if outcome is not None else None
-
-        # Check multi-attempt intermediate entries before finalizing.
-        attempted = [
-            e["route"] for e in selection_result.log if e["event"] == "attempted"
-        ] if selection_result is not None else []
-        has_intermediate = len(attempted) > 1
-        # A successful fallback can still have partial findings from its predecessor.
-        final_partial_arg = None if (has_intermediate and outcome is not None and outcome.status == "succeeded") else partial_findings
-
-        assessment = classify_attempt(
-            outcome,
-            expected_request_id=self.request_id(),
-            route_config=route_cfg,
-            expected_route=attempted[-1] if attempted else None,
-            author_providers=self._author_providers,
-            author_identities=self._author_identities,
-            reviewer_identity=reviewer_identity,
-            partial_findings=final_partial_arg,
-            disconnected=disconnected,
-        )
-
         if outcome is None and plan is not None:
             if plan.revision != self.revision or plan.action not in ("resume", "reassign"):
                 raise ValueError("missing outcome requires a current dispatch plan")
@@ -1279,18 +1295,11 @@ class ReviewRecovery:
 
         # Stage the whole dispatch when resolving findings. Earlier attempts
         # can introduce new IDs, deduplicate findings or disambiguate collisions.
-        # A bad resolution must leave the original checkpoint untouched.
+        # A bad external recording must leave the original checkpoint untouched.
         resolved_list = resolved_ids if assessment.is_complete else []
         staged = copy.deepcopy(self) if resolved_list else self
-        if has_intermediate:
-            staged._record_intermediate_attempts(
-                selection_result,
-                observed_at,
-                captured_outcomes=_captured_outcomes or {},
-                partial_findings_for_last_interrupted=validated_partial_arg if outcome.status == "succeeded" else (),
-                intermediate_findings=intermediate_findings,
-                observations=observations,
-            )
+        if len(attempted) > 1:
+            staged._record_intermediate_attempts(earlier, observed_at, observations)
         elif assessment.is_complete:
             for item in validated_partial_arg:
                 staged._merge_finding(
@@ -1300,9 +1309,15 @@ class ReviewRecovery:
                     )
                 )
 
+        resolution_error = None
         if resolved_list:
             if not set(resolved_list) <= staged._unresolved.keys():
-                raise ValueError("unknown unresolved finding id")
+                resolution_error = ValueError("unknown unresolved finding id")
+                if _captured_outcomes is None:
+                    raise resolution_error
+                # run_recovery has already spent the calls. Record the entire
+                # dispatch with no resolutions before reporting the error.
+                resolved_list = []
             self.__dict__.update(staged.__dict__)
 
         if outcome is not None:
@@ -1404,6 +1419,8 @@ class ReviewRecovery:
             }
         )
         self._recorded_attempts[fingerprint] = dict(digest=digest, evidence=evidence, assessment=assessment.to_dict())
+        if resolution_error is not None:
+            raise resolution_error
         return assessment
 
     def clear_operator_stop(self, route=None):
