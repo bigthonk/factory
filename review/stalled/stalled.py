@@ -90,8 +90,12 @@ def results(pull):
             continue  # Replaced, or one of its own jobs explains it.
         if suite.conclusion == "ACTION_REQUIRED":
             found["approval"].append((suite.name, suite.created))
+        elif not suite.runs and not suite.group[2] and suite.conclusion == "FAILURE":
+            found["app failure"].append((suite.name, suite.created))
         elif suite.conclusion not in GOOD:
             found["unexplained" if suite.runs else "never ran"].append((suite.name, None))
+        elif not suite.runs and not suite.group[2]:
+            found["passed"].append((suite.name, None))
     return found
 
 
@@ -128,6 +132,9 @@ def check_steps(pull, found, patience):
         yield Step(83, "failing_checks", "operator", "rerun %s once" % names(found["no verdict"]),
                    "it was cancelled, timed out or broke on %s before giving a verdict%s" % (head, optional),
                    None, None)
+    if found["app failure"]:
+        yield Step(85, "failing_checks", "operator", "inspect " + names(found["app failure"]),
+                   "the app reported failure on %s without listing any jobs%s" % (head, optional), None, None)
     if found["never ran"]:
         yield Step(94, "failing_checks", "operator", "find out why %s never ran" % names(found["never ran"]),
                    "it ended on %s before starting any job%s" % (head, optional), None, None)
@@ -150,8 +157,9 @@ def review_steps(pull, patience):
         yield Step(40, "unresolved_review", "owner", "address the requested changes",
                    "a reviewer asked for changes on the current head " + head, patience, min(current))
     elif changes:
+        where = "an unknown head" if any(commit is None for commit, _ in changes) else "an older head"
         yield Step(90, "unresolved_review", "reviewer", "check whether %s settles the requested changes" % head,
-                   "changes were requested on an older head, and %s" % asked, held, pull.asked_at)
+                   "changes were requested on %s, and %s" % (where, asked), held, pull.asked_at)
     if pull.owner_threads:
         yield Step(50, "unresolved_review", "owner", "answer or resolve %d review thread(s)" % len(pull.owner_threads),
                    "the last word is not known to be the owner's", patience, min(pull.owner_threads))
@@ -196,8 +204,12 @@ def dependency_steps(pull, graph, patience):
         return
     for parent in pull.parents:
         # A parent in this export has its own entry, so waiting for it hides nothing.
-        yield Step(70, "pending_dependency", parent, "land " + parent, "this change is stacked on it",
-                   FOREVER if parent in graph.pulls else patience, None)
+        if parent in graph.pulls:
+            yield Step(70, "pending_dependency", parent, "land " + parent, "this change is stacked on it",
+                       FOREVER, None)
+        else:
+            yield Step(70, "pending_dependency", parent, "check the status of " + parent,
+                       "this change is stacked on an open parent missing from the export", patience, None)
     for issue, needed in pull.blockers:
         via = graph.routes[pull.key, needed]
         yield Step(71, "pending_dependency", " or ".join(via) or "operator",
@@ -249,7 +261,7 @@ class Graph:
 
     def ready(self, pull, landable):
         needs = [self.closers(needed) for _, needed in pull.blockers]
-        return (all(parent in landable or parent not in self.pulls for parent in pull.parents)
+        return (all(parent in landable for parent in pull.parents)
                 and all(not via or landable.intersection(via) for via in needs))
 
     def closers(self, issue):
@@ -281,7 +293,7 @@ def assess(pull, graph, now, patience):
              *check_steps(pull, found, patience), *review_steps(pull, patience)]
     notes = list(pull.notes)
     if "checks" in pull.unknown:  # A run that was not read may have replaced any of these.
-        for outcomes, what in ((("failed", "unstable", "flaky"), "failed"),
+        for outcomes, what in ((("failed", "unstable", "flaky", "app failure"), "failed"),
                                (("no verdict", "repeated", "never ran", "unexplained"), "ended without passing"),
                                (("approval", "pending"), "had not finished")):
             seen = [entry for outcome in outcomes for entry in found[outcome]]
@@ -291,7 +303,8 @@ def assess(pull, graph, now, patience):
     if pull.draft:
         steps.append(Step(0, "draft", "owner", "finish the draft", "the owner has not marked it ready",
                           FOREVER, None))
-    steps.sort(key=lambda step: step.rank)
+    # Among equally ranked blockers, surface work without its own entry first, in a stable order.
+    steps.sort(key=lambda step: (step.rank, step.patience == FOREVER, step.reason, step.action))
     if steps and steps[0].role == "owner" and pull.owner == "none":  # A draft still waits, with this next.
         steps.insert(int(pull.draft), Step(0, "missing_owner", "operator", "assign someone to " + steps[0].action,
                              "nobody is assigned and no personal account wrote it", None, None))

@@ -19,7 +19,7 @@ query($owner: String!, $name: String!, $endCursor: String) {
         mergeQueueEntry { enqueuedAt }
         autoMergeRequest { enabledAt }
         author { __typename login }
-        assignees(first: 10) { nodes { login } }
+        assignees(first: 10) { pageInfo { hasNextPage } nodes { login } }
         reviewRequests(first: 1) { totalCount }
         baseRef {
           associatedPullRequests(first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {

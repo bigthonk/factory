@@ -82,7 +82,7 @@ def rows(node, key, parse, paged=True):
     if paged:
         info = field.get("pageInfo") or {}
         more = [info[flag] for flag in ("hasNextPage", "hasPreviousPage") if flag in info]
-        whole = whole and more == [False]
+        whole = whole and len(more) == 1 and more[0] is False
     return found, whole
 
 
@@ -96,6 +96,18 @@ def flag(value):
     if type(value) is not bool:
         raise ValueError("expected true or false")
     return value
+
+
+def number_of(entry):
+    number = entry["number"]
+    if type(number) is not int or number < 1:
+        raise ValueError("expected a positive integer")
+    return number
+
+
+def conclusion_of(entry):
+    value = entry["conclusion"]
+    return None if value is None else text(value)
 
 
 def state_of(entry):
@@ -142,7 +154,7 @@ class Pull:
         author = raw.get("author") or {}
         if raw.get("author") is not None and not (author.get("__typename") and author.get("login")):
             self.gap("ownership", "the author was not read")
-        assignees, whole = rows(raw, "assignees", lambda entry: text(entry["login"]), paged=False)
+        assignees, whole = rows(raw, "assignees", lambda entry: text(entry["login"]))
         if not whole:
             self.gap("ownership", "not every assignee was read")
         self.owner = "none"
@@ -158,6 +170,10 @@ class Pull:
 
     def read_merge(self, raw):
         self.mergeable, self.merge_state = raw.get("mergeable"), raw.get("mergeStateStatus")
+        if (self.mergeable not in ("MERGEABLE", "CONFLICTING", "UNKNOWN") or
+                self.merge_state not in ("BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS",
+                                         "UNKNOWN", "UNSTABLE")):
+            self.gap("mergeability", "the export lacks a recognized merge state")
         # When someone asked GitHub to merge it, or None.
         asked, whole = each([(raw[field], key) for field, key in (
             ("mergeQueueEntry", "enqueuedAt"), ("autoMergeRequest", "enabledAt")) if raw.get(field) is not None],
@@ -181,7 +197,7 @@ class Pull:
                 self.finished_base = "its base branch was deleted"
             else:
                 carriers, whole = rows(raw["baseRef"], "associatedPullRequests",
-                                       lambda entry: (int(entry["number"]), state_of(entry)))
+                                       lambda entry: (number_of(entry), state_of(entry)))
                 self.parents = [name_of(self.repository, number) for number, state in carriers if state == "OPEN"]
                 if not whole:
                     gaps.append("not every pull request from the base branch was read")
@@ -192,7 +208,7 @@ class Pull:
                     self.notes.append("the base is not a default branch and has no pull request of its own")
 
         def link(entry):
-            return state_of(entry), name_of(text(entry["repository"]["nameWithOwner"]), entry["number"])
+            return state_of(entry), name_of(text(entry["repository"]["nameWithOwner"]), number_of(entry))
 
         issues, whole = rows(raw, "closingIssuesReferences", lambda entry: (*link(entry), entry))
         if not whole:
@@ -267,8 +283,13 @@ class Pull:
         else:
             self.gap("progress", "the date of the head commit was not read")
         status = commit.get("status", {})  # Null means that nobody reported one.
-        contexts = [] if status is None else status.get("contexts")
-        self.statuses, statuses_whole = each(contexts or [], lambda entry: (
+        contexts = status.get("contexts") if isinstance(status, dict) else None
+        if status is None:
+            contexts = []
+        if not isinstance(contexts, list):
+            self.gap("checks", "the commit statuses could not be read")
+            contexts = []
+        self.statuses, statuses_whole = each(contexts, lambda entry: (
             text(entry["context"]), text(entry["state"]), when(entry["createdAt"])))
         self.stamps += [at for _, _, at in self.statuses]
         suites, whole = rows(commit, "checkSuites", self.read_suite)
@@ -276,10 +297,10 @@ class Pull:
             whole = whole and runs_whole
             self.stamps.append(suite.created)
             self.runs += runs
-            # Apps open suites they never use. Only a workflow with no jobs means anything.
-            if runs or suite.group[2]:
+            # Apps can leave unused suites queued. Once started, the suite itself is evidence.
+            if runs or suite.group[2] or suite.status != "QUEUED" or suite.conclusion is not None:
                 self.suites.append(suite)
-        if not (whole and statuses_whole and contexts is not None):
+        if not (whole and statuses_whole):
             self.gap("checks", "not every check on the current head was read")
 
     @staticmethod
@@ -292,13 +313,13 @@ class Pull:
         created = when(entry["createdAt"])
 
         def read_run(run):
-            return Run(int(run["databaseId"]), group, text(run["name"]), text(run["status"]), run["conclusion"],
+            return Run(int(run["databaseId"]), group, text(run["name"]), text(run["status"]), conclusion_of(run),
                        run["startedAt"] and when(run["startedAt"]), run["completedAt"] and when(run["completedAt"]), created)
 
         runs, whole = rows(entry, "checkRuns", read_run)
         unfinished = sum(run.status != "COMPLETED" for run in runs)
         ended = max((run.completed for run in runs if run.completed), default=created)
-        suite = Suite(group, name, text(entry["status"]), entry["conclusion"], created, len(runs), unfinished, ended)
+        suite = Suite(group, name, text(entry["status"]), conclusion_of(entry), created, len(runs), unfinished, ended)
         return suite, runs, whole
 
 
@@ -308,7 +329,7 @@ def read(paths, trunks=(), shared=()):
     shared = {login.casefold() for login in shared}
 
     def pull_of(raw):
-        return raw["number"], Pull(raw, repository, default | set(trunks), shared) if state_of(raw) == "OPEN" else None
+        return number_of(raw), Pull(raw, repository, default | set(trunks), shared) if state_of(raw) == "OPEN" else None
 
     for path in paths:
         pages = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -323,9 +344,10 @@ def read(paths, trunks=(), shared=()):
                 default = {source["defaultBranchRef"]["name"]}
                 listing = source["pullRequests"]
                 found, readable = each(listing["nodes"], pull_of)
-                if not readable:
+                more = listing["pageInfo"]["hasNextPage"]
+                if not readable or type(more) is not bool:
                     partial.add(repository)
-                whole, total = not listing["pageInfo"]["hasNextPage"], listing["totalCount"]
+                whole, total = more is False, listing["totalCount"]
                 for number, pull in found:
                     seen.add(number)
                     if pull:
@@ -339,4 +361,10 @@ def read(paths, trunks=(), shared=()):
         except (KeyError, TypeError, AttributeError, IndexError) as error:
             raise ValueError("not a usable export: a field that every entry needs is missing or refused (%s: %s)" % (
                 type(error).__name__, error)) from error
+    # An open parent can come from a later page. Check only after reading the full export.
+    for pull in pulls.values():
+        missing = sorted(parent for parent in pull.parents if parent not in pulls)
+        if missing:
+            partial.add(pull.repository)
+            pull.gap("dependencies", "open parent missing from the export: " + ", ".join(missing))
     return pulls, partial

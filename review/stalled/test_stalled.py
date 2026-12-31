@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 
 from export import TOPICS, read, when
-from stalled import render, triage
-from synthetic import AS_OF, SAMPLE, at, issue, linked, page, pull, review, run, sample, suite, thread
+from stalled import Graph, render, triage
+from synthetic import AS_OF, SAMPLE, at, issue, linked, listing, page, pull, review, run, sample, suite, thread
 
 HERE = Path(__file__).parent
 
@@ -121,6 +121,33 @@ class ScenarioTests(Case):
 
 
 class CheckTests(Case):
+    def test_app_suite_can_fail_or_start_before_listing_jobs(self):
+        failed = suite(workflow=None, app="lint", conclusion="FAILURE")
+        active = suite(workflow=None, app="build", status="IN_PROGRESS", conclusion=None, created=at(10, 11))
+        with self.subTest("failed"):
+            found = row(pull(1, suites=[failed]))
+            self.expect(found, "actionable", "failing_checks", "operator", '"lint"')
+            self.assertIn("failure", found["reason"])
+        with self.subTest("active"):
+            self.expect(row(pull(1, suites=[active])), "waiting", "pending_checks", "ci", 'finish "build"')
+
+    def test_non_text_conclusions_only_affect_their_own_checks(self):
+        for bad in (suite(dict(run(1), conclusion={})), suite(run(1), conclusion=[])):
+            with self.subTest(suite=bad):
+                rows = by_pull(report(page(pull(1, suites=[bad]), pull(2))))
+                self.expect(rows["demo/app#1"], "unknown", "unknown", "operator")
+                self.assertIn("checks", rows["demo/app#1"]["unknown"])
+                self.assertEqual("awaiting_merge", rows["demo/app#2"]["category"])
+
+    def test_malformed_status_or_contexts_leave_checks_unknown(self):
+        for status in (False, [], {"contexts": {}}, {"contexts": ""}, {"contexts": 0}):
+            with self.subTest(status=status):
+                raw = pull(1)
+                raw["commits"]["nodes"][0]["commit"]["status"] = status
+                found = row(raw, pull(2))
+                self.expect(found, "unknown", "unknown", "operator")
+                self.assertIn("checks", found["unknown"])
+
     def test_retry_in_progress_is_waiting(self):
         found = checks(run(1, conclusion="FAILURE"), run(2, conclusion=None, start=at(10, 11)))
         self.expect(found, "waiting", "pending_checks", "ci")
@@ -280,6 +307,21 @@ class CheckTests(Case):
 
 
 class ReviewTests(Case):
+    def test_requested_changes_without_a_commit_do_not_imply_an_older_head(self):
+        found = row(pull(1, reviews=[review("CHANGES_REQUESTED")]))
+        self.expect(found, "actionable", "unresolved_review", "reviewer")
+        self.assertEqual("changes were requested on an unknown head, and nobody has been asked", found["reason"])
+
+    def test_partial_assignee_list_cannot_prove_an_owner_is_missing(self):
+        shared = ["shared%d" % n for n in range(10)]
+        assignees = listing(*({"login": login} for login in shared), more=True)
+        found = row(pull(1, author=None, assignees=assignees, mergeable="CONFLICTING"), shared=shared)
+        self.assertEqual("unknown", found["owner"])
+        self.assertIn("ownership", found["unknown"])
+        self.assertEqual("conflict", found["category"])
+        query = (HERE / "export.graphql").read_text(encoding="utf-8")
+        self.assertRegex(query, r"assignees\([^)]*\)\s*\{\s*pageInfo\s*\{\s*hasNextPage")
+
     def test_approval_of_an_old_head_that_github_still_accepts(self):
         found = row(pull(1, reviews=[review(commit="old")], reviewDecision="APPROVED"))
         self.expect(found, "actionable", "outdated_approval", "reviewer")
@@ -345,7 +387,7 @@ class ReviewTests(Case):
                     "actionable", "missing_owner", "operator")
 
     def test_an_assignee_can_answer_a_thread(self):
-        raw = pull(1, assignees={"nodes": [{"login": "worker"}]}, threads=[thread("worker")])
+        raw = pull(1, assignees=listing({"login": "worker"}), threads=[thread("worker")])
         self.expect(row(raw), "actionable", "unresolved_review", "reviewer")
 
     def test_one_approval_can_be_too_few(self):
@@ -363,6 +405,29 @@ class ReviewTests(Case):
 
 
 class DependencyTests(Case):
+    def test_a_blocker_without_a_closer_wins_in_either_order(self):
+        closer = pull(2, closes=[issue(9)])
+
+        def blocked(*numbers):
+            return row(pull(1, closes=[issue(8, blocked_by=[linked(n) for n in numbers])]), closer)
+
+        found = blocked(9, 10)
+        self.assertEqual(found, blocked(10, 9))
+        self.expect(found, "actionable", "pending_dependency", "operator", "get demo/app#10 moving")
+        self.assertEqual("land demo/app#2", found["then"][0]["action"])
+
+    def test_missing_open_parent_leaves_counts_and_landing_order_unsettled(self):
+        child = pull(2, base="part", parents=[{"number": 1, "state": "OPEN"}])
+        result = report(page(child))
+        self.assertFalse(result["downstream_is_exact"])
+        self.assertEqual(["demo/app"], result["incomplete_lists"])
+        found = by_pull(result)["demo/app#2"]
+        self.assertIn("demo/app#1", found["unknown"]["dependencies"])
+        self.assertNotEqual("land demo/app#1", found["action"])
+        pulls, _ = read([EXPORT])
+        self.assertNotIn("demo/app#2", Graph(pulls).landable)
+        self.assertTrue(report(page(child, more=True), page(pull(1), total=2))["downstream_is_exact"])
+
     def test_own_work_on_a_stacked_change_is_not_hidden(self):
         child = pull(2, base="part", parents=[{"number": 1, "state": "OPEN"}], mergeable="CONFLICTING")
         found = row(child, pull(1))
@@ -439,6 +504,31 @@ class DependencyTests(Case):
 
 
 class OtherTests(Case):
+    def test_bad_numbers_cannot_replace_a_pull_or_forge_a_parent(self):
+        for number in (1.5, True, "1"):
+            with self.subTest(number=number):
+                result = report(page(pull(1), dict(pull(2), number=number), total=1))
+                self.assertEqual("head-1", by_pull(result)["demo/app#1"]["head"])
+                self.assertEqual(["demo/app"], result["incomplete_lists"])
+                child = pull(2, base="part", parents=[{"number": number, "state": "OPEN"}])
+                self.assertIn("dependencies", row(child, pull(1))["unknown"])
+
+    def test_unknown_merge_enums_are_not_clean(self):
+        for field in ("mergeable", "mergeStateStatus"):
+            for value in (True, "UNRECOGNIZED", {}):
+                with self.subTest(field=field, value=value):
+                    found = row(pull(1, **{field: value}))
+                    self.expect(found, "unknown", "unknown", "operator")
+                    self.assertIn("mergeability", found["unknown"])
+
+    def test_only_boolean_page_flags_prove_completeness(self):
+        for key, flag in (("reviewThreads", "hasNextPage"), ("dismissed", "hasPreviousPage")):
+            with self.subTest(key=key):
+                raw = pull(1)
+                raw[key]["pageInfo"][flag] = 0
+                self.expect(row(raw), "unknown", "unknown", "operator")
+        self.assertEqual(["demo/app"], report(page(pull(1), more=0))["incomplete_lists"])
+
     def test_merge_states(self):
         self.expect(row(pull(1, mergeStateStatus="BEHIND")), "actionable", "behind_base", "owner")
         self.expect(row(pull(1, mergeStateStatus="BLOCKED")), "actionable", "unexplained_block", "operator")
@@ -468,7 +558,7 @@ class OtherTests(Case):
 
     def sweep(self, change, may_be_null=()):
         """Damage each field in turn. The change gains a gap or its list does, and the next one is unharmed."""
-        full = pull(1, assignees={"nodes": [{"login": "worker"}]}, threads=[thread("worker")], requested=at(9, 1),
+        full = pull(1, assignees=listing({"login": "worker"}), threads=[thread("worker")], requested=at(9, 1),
                     base="part", parents=[{"number": 9, "state": "OPEN"}], withdrawn=[("APPROVED", "old")],
                     closes=[issue(8, blocked_by=[linked(7)], blocking=[linked(6)])],
                     moved=[("ReopenedEvent", at(9, 1))],
@@ -477,7 +567,7 @@ class OtherTests(Case):
         for number, status in ((1, "COMPLETED"), (2, "IN_PROGRESS")):
             extra = suite(run(20 + number), workflow=None, app="app-%d" % number, status=status)
             full["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"].append(extra)
-        self.assertEqual({}, row(full)["unknown"])
+        self.assertEqual({}, row(full, pull(9))["unknown"])
 
         def paths(node, prefix=()):
             for key, value in node.items() if isinstance(node, dict) else enumerate(node):
@@ -493,7 +583,7 @@ class OtherTests(Case):
                 node = node[step]
             errors = change(node, path)
             with self.subTest(path=path):
-                result = report(page(raw, pull(2), errors=errors))
+                result = report(page(raw, pull(2), pull(9), errors=errors))
                 self.assertEqual("awaiting_merge", by_pull(result)["demo/app#2"]["category"])
                 found = by_pull(result).get("demo/app#1")
                 if not found:

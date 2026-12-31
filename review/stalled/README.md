@@ -56,7 +56,7 @@ Pass several files to cover several repositories. `--json` prints every entry wi
 
 ## How it decides
 
-An entry is `waiting` while a named party has held the step for less than the patience. It becomes `actionable` after that, or at once if nobody holds it, as with a flaky check or a review nobody was asked for. Drafts always wait, even with no owner. So does a change whose prerequisite has its own entry.
+An entry is `waiting` while a named party has held the step for less than the patience. It becomes `actionable` after that, or at once if nobody holds it, as with a flaky check or a review nobody was asked for. Drafts always wait, even with no owner. A change waits for a prerequisite that has its own entry. Among equally ranked prerequisites, one without its own entry comes first so the operator can follow up on it.
 
 The clock for a check, a failure or an open thread starts when that item did. If there are several, the oldest one counts, so a new job cannot hide a stuck one. A reviewer's clock, and that of a requested merge, starts again at each sign of progress, because their turn comes last.
 
@@ -88,9 +88,9 @@ The next action is the first of these that applies. The others appear under `the
 - A job that waits for someone to approve a deployment looks like a running check.
 - GitHub keeps only the newest report of a commit status, so repeating the same answer there looks like progress. Checks from GitHub Actions and other apps do not have this problem.
 - Two jobs with the same name in one workflow that run one after the other look like a retry.
-- Downstream issues are followed only as far as the exported pull requests link to them.
+- Downstream issues are followed only as far as the exported pull requests link to them. If a stack names an open parent missing from the export, check its status. Downstream counts are then lower bounds.
 - GitHub works out mergeability on demand. If many entries lack it, export again after a minute.
-- One pull request can have at most 20 check suites, 50 runs per suite, 50 review threads and 50 dismissed reviews read. Past that it is reported as a gap.
+- One pull request can have at most 10 assignees, 20 check suites, 50 runs per suite, 50 review threads and 50 dismissed reviews read. Past that it is reported as a gap.
 
 ## Proposed interface extension
 
