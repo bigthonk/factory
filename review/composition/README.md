@@ -186,6 +186,98 @@ and revision pins. Keep all inputs and reports under the same permissions.
 The recursive access checks above also apply to policy. This offline view
 does not run evidence, start another review, update a queue or merge.
 
+## Summarize closure readiness across held cases
+
+After reconciling held cases with [held case reconciliation](../held_case_check/README.md#reconcile-a-referral-after-round-five)
+and assembling [landing checks](../landing_order/README.md), use `closure.py`
+to see why each held case remains open even after blocking findings are
+dismissed or fixed. From the Factory root with Python 3.9+ and no accounts,
+replay the synthetic six-case [export](fixtures/closure.json):
+
+```sh
+(set -eu
+export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$HOME"
+trap 'rmdir "$HOME"' EXIT
+python3 -m review.composition.closure review/composition/fixtures/closure.json
+python3 -m unittest discover -s review/composition
+)
+```
+
+Or pass an existing landing export separately with `--landing`:
+
+```sh
+python3 -m review.composition.closure cases.json --landing landing.json
+```
+
+The synthetic export compares six cases side by side:
+
+| Branch | Readiness | Earliest unmet condition |
+| --- | --- | --- |
+| `grid-missing-check` | `unavailable_evidence` | Authorized dismissal on `h1`, missing required check `lint` |
+| `grid-complete` | `ready_for_independent_consideration` | None (prior dismissals of `empty` and `width` preserved) |
+| `grid-stale-approval` | `blocked` | Cleared disposition on `h3-old`, current branch tip is `h3` |
+| `grid-human-required` | `waiting_on_policy` | Agent candidate refused under `human_only` policy |
+| `grid-advisory-empty` | `waiting_on_policy` | Empty finding list with no explicit disposition |
+| `grid-rejected` | `blocked` | Independent disposition rejected the change (`width` upheld) |
+
+1. Run `review.held_case_check.reconcile` per held case to produce each
+   unmodified reconciliation record, and obtain a fresh pinned export in the
+   `review.landing_order` format (`snapshot`, `current`, `heads`, `reports`).
+2. Bundle one `access_boundary` (`public-synthetic` unredacted or `local`
+   redacted) with `cases` (each giving a unique `branch` and its
+   `reconciliation` object, or `null` if unavailable) and `landing` (embedded
+   or passed via `--landing`, never both). Supplying `landing: null` records
+   missing landing checks without masking earlier reconciliation gaps.
+3. Inspect each case's `readiness`, `unmet_condition` (stage, category,
+   condition, reason and evidence), `tested_revision`, `disposition`,
+   `required_checks`, `outstanding_ids` and `prior_dissent`.
+
+Four readiness states stay strictly separate:
+
+- `ready_for_independent_consideration`: explicit `cleared` disposition on
+  the current branch tip with all landing checks passing and no composition
+  failures or open dependencies. Grants no approval and performs no merge.
+- `waiting_on_policy`: human-only authority gate (`human required`), missing
+  human confirmation or scoped policy, or an advisory-only case with zero
+  outstanding findings awaiting an explicit disposition. An empty finding
+  list never grants automatic clearance.
+- `blocked`: verified negative result or mismatch — stale revision, stale
+  snapshot or checks, export identity or metadata conflict, rejected or repair
+  disposition, unresolved findings awaiting disposition, disputed rating,
+  unacknowledged nit, failed receipt, refused authority/ownership,
+  failed/flaky/pending required check, composition failure or conflict,
+  unmergeable branch or unmet dependency.
+- `unavailable_evidence`: missing or incomplete data that cannot establish a
+  pass or a negative result — missing reconciliation, missing landing checks,
+  missing/absent receipt or proof field, missing policy metadata, missing
+  required check (`null` or omitted) or unrecognized check status. Known
+  failed checks are never masked by a missing sibling check.
+
+Prior dissent stays visible in `prior_dissent` (dismissed, fixed, upheld,
+pending, disputed, unacknowledged and rejected objections with whatever report
+and source IDs the reconciliation export supplies),
+even on `ready_for_independent_consideration` cases. When a case's
+`reconciliation` is `null`, `disposition`, `outstanding_ids` and
+`prior_dissent` are all `null` rather than `[]` or `false`, keeping missing
+evidence distinct from verified empty findings. Exit 0 means the
+read-only summary was produced; exit 2 means invalid, inconsistent, duplicate,
+non-finite or inaccessible input with no partial stdout and no leaked
+identifiers on stderr. The Python API accepts only JSON-compatible containers
+and finite numbers, and nested `authorized` values other than `true`,
+`authenticated` values other than `true` or mixed `access_boundary`
+declarations reject the entire input. Keep inputs and reports inside the
+original access boundary.
+
+**Limitations:** This read-only join trusts the supplied `#461` outputs,
+landing snapshot, check results and access labels. It checks structural
+invariants of each reconciliation record (such as disposition requirements,
+event-ID ordering, alias ownership and partial-field vocabulary) and runs
+`review.landing_order` validation, but cannot authenticate upstream producers,
+replay raw event histories, detect omitted cases, verify check execution or
+run git, tests, approvals or merges. Refresh and rerun whenever a tip, policy,
+disposition or check changes.
+
 ## Isolation and limits
 
 - The tool pins local tips and streams their reachable history into a
@@ -225,6 +317,7 @@ The tests build synthetic repositories, including an isolated local remote.
 They compare source files, index, refs and remote contents before and after
 each invocation. They exercise green changes, the producer/consumer mismatch,
 textual conflicts, bounded diagnosis, missing evidence and timeout cleanup.
-The review tests compare citations with synthetic receipts and replay the
+The review tests compare citations with synthetic receipts, replay the
 fifth round with acknowledged nits, unresolved blockers, disputed ratings,
-regressions, verified fixes and policy-controlled dismissals.
+regressions, verified fixes and policy-controlled dismissals, and join `#461`
+reconciliation outputs with landing checks across multi-case exports.

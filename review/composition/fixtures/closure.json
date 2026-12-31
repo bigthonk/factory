@@ -1,0 +1,452 @@
+{
+  "access_boundary": {
+    "source": "public-synthetic",
+    "target": "public-synthetic",
+    "redacted": false
+  },
+  "cases": [
+    {
+      "branch": "grid-missing-check",
+      "reconciliation": {
+        "issue": "grid-missing-check",
+        "case": "start",
+        "head": "h1",
+        "review": "r5",
+        "candidate_status": "eligible",
+        "disposition": "decision",
+        "findings": {
+          "empty": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "empty"
+              },
+              {
+                "event": "r5",
+                "reported_as": "zero"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "zero",
+              "decision": "dismiss"
+            }
+          },
+          "width": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "width"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "width",
+              "decision": "dismiss"
+            }
+          }
+        },
+        "outstanding_ids": [],
+        "status": "cleared",
+        "reason": null
+      }
+    },
+    {
+      "branch": "grid-complete",
+      "reconciliation": {
+        "issue": "grid-complete",
+        "case": "start",
+        "head": "h2",
+        "review": "r5",
+        "candidate_status": "eligible",
+        "disposition": "decision",
+        "findings": {
+          "empty": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "empty"
+              },
+              {
+                "event": "r5",
+                "reported_as": "zero"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "zero",
+              "decision": "dismiss"
+            }
+          },
+          "width": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "width"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "width",
+              "decision": "dismiss"
+            }
+          }
+        },
+        "outstanding_ids": [],
+        "status": "cleared",
+        "reason": null
+      }
+    },
+    {
+      "branch": "grid-stale-approval",
+      "reconciliation": {
+        "issue": "grid-stale-approval",
+        "case": "start",
+        "head": "h3-old",
+        "review": "r5",
+        "candidate_status": "eligible",
+        "disposition": "decision",
+        "findings": {
+          "empty": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "empty"
+              },
+              {
+                "event": "r5",
+                "reported_as": "zero"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "zero",
+              "decision": "dismiss"
+            }
+          },
+          "width": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "width"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "width",
+              "decision": "dismiss"
+            }
+          }
+        },
+        "outstanding_ids": [],
+        "status": "cleared",
+        "reason": null
+      }
+    },
+    {
+      "branch": "grid-human-required",
+      "reconciliation": {
+        "issue": "grid-human-required",
+        "case": "start",
+        "head": "h4",
+        "review": "r5",
+        "candidate_status": "refused",
+        "disposition": null,
+        "findings": {
+          "empty": {
+            "status": "pending",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "empty"
+              },
+              {
+                "event": "r5",
+                "reported_as": "zero"
+              }
+            ]
+          },
+          "width": {
+            "status": "pending",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "width"
+              }
+            ]
+          }
+        },
+        "outstanding_ids": [
+          "empty",
+          "width"
+        ],
+        "status": "refused",
+        "reason": "human required"
+      }
+    },
+    {
+      "branch": "grid-advisory-empty",
+      "reconciliation": {
+        "issue": "grid-advisory-empty",
+        "case": "start",
+        "head": "h5",
+        "review": "r5",
+        "candidate_status": "eligible",
+        "disposition": null,
+        "findings": {},
+        "outstanding_ids": [],
+        "status": "missing",
+        "reason": "adjudication"
+      }
+    },
+    {
+      "branch": "grid-rejected",
+      "reconciliation": {
+        "issue": "grid-rejected",
+        "case": "start",
+        "head": "h6",
+        "review": "r5",
+        "candidate_status": "eligible",
+        "disposition": "decision",
+        "findings": {
+          "empty": {
+            "status": "dismiss",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "empty"
+              },
+              {
+                "event": "r5",
+                "reported_as": "zero"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "zero",
+              "decision": "dismiss"
+            }
+          },
+          "width": {
+            "status": "uphold",
+            "reports": [
+              {
+                "event": "r1",
+                "reported_as": "width"
+              }
+            ],
+            "source": {
+              "event": "decision",
+              "reported_as": "width",
+              "decision": "uphold"
+            }
+          }
+        },
+        "outstanding_ids": [
+          "width"
+        ],
+        "status": "rejected",
+        "reason": "independent disposition rejects the change"
+      }
+    }
+  ],
+  "landing": {
+    "snapshot": {
+      "repo": "demo",
+      "base": "main",
+      "generation": "gen-1",
+      "revisions": {
+        "main": "m1",
+        "grid-missing-check": "h1",
+        "grid-complete": "h2",
+        "grid-stale-approval": "h3",
+        "grid-human-required": "h4",
+        "grid-advisory-empty": "h5",
+        "grid-rejected": "h6"
+      }
+    },
+    "current": {
+      "repo": "demo",
+      "base": "main",
+      "generation": "gen-1",
+      "revisions": {
+        "main": "m1",
+        "grid-missing-check": "h1",
+        "grid-complete": "h2",
+        "grid-stale-approval": "h3",
+        "grid-human-required": "h4",
+        "grid-advisory-empty": "h5",
+        "grid-rejected": "h6"
+      }
+    },
+    "heads": [
+      {
+        "branch": "grid-missing-check",
+        "mergeable": true,
+        "review": {
+          "revision": "h1",
+          "requirements_met": true
+        },
+        "required_checks": [
+          "integration",
+          "lint"
+        ],
+        "checks": {
+          "base": "m1",
+          "revision": "h1",
+          "results": {
+            "integration": "passed"
+          }
+        },
+        "depends_on": [],
+        "paths": [
+          "grid/missing.py"
+        ]
+      },
+      {
+        "branch": "grid-complete",
+        "mergeable": true,
+        "review": {
+          "revision": "h2",
+          "requirements_met": true
+        },
+        "required_checks": [
+          "integration",
+          "lint"
+        ],
+        "checks": {
+          "base": "m1",
+          "revision": "h2",
+          "results": {
+            "integration": "passed",
+            "lint": "passed"
+          }
+        },
+        "depends_on": [],
+        "paths": [
+          "grid/complete.py"
+        ]
+      },
+      {
+        "branch": "grid-stale-approval",
+        "mergeable": true,
+        "review": {
+          "revision": "h3",
+          "requirements_met": true
+        },
+        "required_checks": [
+          "integration",
+          "lint"
+        ],
+        "checks": {
+          "base": "m1",
+          "revision": "h3",
+          "results": {
+            "integration": "passed",
+            "lint": "passed"
+          }
+        },
+        "depends_on": [],
+        "paths": [
+          "grid/stale.py"
+        ]
+      },
+      {
+        "branch": "grid-human-required",
+        "mergeable": true,
+        "review": {
+          "revision": "h4",
+          "requirements_met": true
+        },
+        "required_checks": [
+          "integration",
+          "lint"
+        ],
+        "checks": {
+          "base": "m1",
+          "revision": "h4",
+          "results": {
+            "integration": "passed",
+            "lint": "passed"
+          }
+        },
+        "depends_on": [],
+        "paths": [
+          "grid/human.py"
+        ]
+      },
+      {
+        "branch": "grid-advisory-empty",
+        "mergeable": true,
+        "review": {
+          "revision": "h5",
+          "requirements_met": true
+        },
+        "required_checks": [
+          "integration",
+          "lint"
+        ],
+        "checks": {
+          "base": "m1",
+          "revision": "h5",
+          "results": {
+            "integration": "passed",
+            "lint": "passed"
+          }
+        },
+        "depends_on": [],
+        "paths": [
+          "grid/empty.py"
+        ]
+      },
+      {
+        "branch": "grid-rejected",
+        "mergeable": true,
+        "review": {
+          "revision": "h6",
+          "requirements_met": true
+        },
+        "required_checks": [
+          "integration",
+          "lint"
+        ],
+        "checks": {
+          "base": "m1",
+          "revision": "h6",
+          "results": {
+            "integration": "passed",
+            "lint": "passed"
+          }
+        },
+        "depends_on": [],
+        "paths": [
+          "grid/rejected.py"
+        ]
+      }
+    ],
+    "reports": [
+      {
+        "base": "main",
+        "branches": [
+          "grid-complete",
+          "grid-missing-check"
+        ],
+        "revisions": {
+          "main": "m1",
+          "grid-complete": "h2",
+          "grid-missing-check": "h1"
+        },
+        "status": "clean",
+        "exit": 0,
+        "subsets": [],
+        "pair": null
+      }
+    ]
+  }
+}
