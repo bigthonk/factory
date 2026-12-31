@@ -341,6 +341,42 @@ class ScenarioTests(unittest.TestCase):
 
 
 class ChronologicalReconciliationTests(unittest.TestCase):
+    def test_reopened_finding_needs_evidence_after_the_verified_fix(self):
+        folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
+        events = mod.load_events(folder / "events.jsonl")
+        context = mod.load_json(folder / "context.json")
+        issue = context["issue"]
+        fid = "lease-renewal-race"
+        context["authorized_rounds"][-1] = {"round": 5, "status": "completed", "event_id": "mv-15"}
+        events.extend([
+            {"id": "mv-15", "minute": 39, "issue": issue, "kind": "review",
+             "reviewer": "reviewer-5", "revision": "r5", "findings": []},
+            {"id": "mv-16", "minute": 40, "issue": issue, "kind": "adjudication",
+             "adjudicator": "independent", "revision": "r5",
+             "decisions": [{"id": fid, "decision": "uphold", "reason": "Needs another check."}]},
+        ])
+        packet = mod.build_packet(events, context)
+        finding, = packet["unresolved_findings"]
+        self.assertFalse(finding["reproduced"])
+        self.assertEqual(finding["evidence_status"], "historical_only")
+        self.assertFalse(finding["reports"][0]["supports_current_rating"])
+        self.assertEqual(finding["reproduction_commands"], [])
+        self.assertEqual(finding["historical_reproduction_commands"][0]["text"], "ops-board --stale-lease")
+        self.assertIn(f"finding:{fid}.evidence", [gap["field"] for gap in packet["missing_data"]])
+        self.assertNotIn("lower-rated", mod.render_markdown(packet))
+
+        # A late report against the old revision is still historical. Fresh evidence can support the reopen.
+        for number, revision in ((6, "r1"), (7, "r5")):
+            report = copy.deepcopy(events[2]["findings"][0])
+            report["evidence"]["command"] = f"verify {revision}"
+            event_id = f"followup-{number}"
+            events.append({"id": event_id, "minute": 40 + number, "issue": issue, "kind": "review",
+                           "reviewer": "reviewer-5", "revision": revision, "findings": [report]})
+            context["authorized_rounds"].append({"round": number, "status": "completed", "event_id": event_id})
+        refreshed, = mod.build_packet(events, context)["unresolved_findings"]
+        self.assertEqual(refreshed["evidence_status"], "recorded")
+        self.assertEqual([cmd["text"] for cmd in refreshed["reproduction_commands"]], ["verify r5"])
+
     def test_b2_missing_round_prevents_post_limit_reviewer_from_clearing_finding(self):
         folder = mod.FIXTURES_DIR / "missing_fifth_verdict"
         events = mod.load_events(folder / "events.jsonl")
@@ -763,6 +799,129 @@ class ChronologicalReconciliationTests(unittest.TestCase):
 
 
 class GuardrailAndEdgeCaseTests(unittest.TestCase):
+    def test_no_rounds_is_missing_review_data(self):
+        events, context, _ = self._base_scenario()
+        context.update(authorized_rounds=[], reviewed_revision="r1", prior_responses=[], finding_criteria={})
+        packet = mod.build_packet(events[:2], context)
+        self.assertEqual(packet["review_rounds"]["completed"], 0)
+        self.assertEqual(packet["review_rounds"]["verdict_completeness"], "missing_data")
+        self.assertIn("authorized_rounds", [gap["field"] for gap in packet["missing_data"]])
+        self.assertEqual(packet["missing_verdicts"], [])
+        self.assertFalse(packet["disposition_needed"]["adjudication_required"])
+
+    def test_fix_rejection_belongs_to_exact_finding_id(self):
+        events, context, _ = self._base_scenario()
+        events = events[:6]
+        short, long = "null-cursor", "null-cursor:extra"
+        events[2]["findings"][0]["id"] = short
+        events[5]["findings"][0]["id"] = long
+        fixed = events[5].pop("fixed")[0]
+        events.append(dict(events[5], id="verify", findings=[], fixed=[dict(fixed, id=f) for f in (short, long)]))
+        rounds = context["authorized_rounds"][:2] + [{"round": 3, "status": "completed", "event_id": "verify"}]
+        context.update(authorized_rounds=rounds, reviewed_revision="r2", prior_responses=[], finding_criteria={})
+        packet = mod.build_packet(events, context)
+        closed, = packet["non_blocking_context"]["closed_findings"]
+        pending, = packet["unresolved_findings"]
+        self.assertEqual(closed["id"], short)
+        self.assertEqual(closed["prior_responses"][0]["action"], "fixed_claim")
+        self.assertEqual(pending["id"], long)
+        self.assertEqual(pending["prior_responses"][0]["action"], "fixed_claim_rejected")
+
+    def test_stale_revision_below_limit_requires_no_dispositions(self):
+        events, context, _ = self._base_scenario()
+        context["limit"] = 6
+        events.append({"id": "jd-17", "minute": 41, "issue": context["issue"], "kind": "revised",
+                       "author": "worker-a", "revision": "r6"})
+        packet = mod.build_packet(events, context)
+        needed = packet["disposition_needed"]
+        self.assertEqual(needed["blocking_prerequisites"], ["limit_not_reached", "stale_packet_revision"])
+        self.assertFalse(needed["adjudication_required"])
+        self.assertEqual(needed["required_finding_ids"], [])
+        self.assertTrue(packet["unresolved_findings"])
+        for finding in packet["unresolved_findings"]:
+            self.assertFalse(finding["disposition_needed"]["required"])
+
+    def test_boundary_failure_skips_packet_construction(self):
+        events, context, decision = self._base_scenario()
+        context["access_boundary"] = "restricted-synthetic"
+        del context["acceptance_criteria"]
+        with mock.patch.object(mod, "_build_packet_with_state", side_effect=AssertionError("built packet")):
+            for artifact in (decision, {}, None):
+                result = mod.validate_and_translate(events, context, artifact)
+                self.assertEqual(result["status"], "rejected")
+                self.assertTrue(result["route_before"]["redacted"])
+                self.assertNotIn("final-write-journal", json.dumps(result))
+
+    def test_output_symlinks_are_preserved_even_when_staging_multiple_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "original"
+            original.write_text("original", encoding="utf-8")
+            link = root / "link"
+            other = root / "other"
+            for destination in (original, root / "absent"):
+                link.symlink_to(destination)
+                with self.subTest(destination=destination), self.assertRaises(ValueError):
+                    mod._validate_output_paths([link], [])
+                with self.subTest(destination=destination), self.assertRaises(ValueError):
+                    mod._atomic_write_many([(link, "replacement"), (other, "more")])
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.readlink(), destination)
+                self.assertFalse(other.exists())
+                self.assertEqual(original.read_text(encoding="utf-8"), "original")
+                link.unlink()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_fifo_rejected_before_backup_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pipe = Path(tmp) / "pipe"
+            os.mkfifo(pipe)
+            with self.subTest(stage="preflight"), self.assertRaises(ValueError):
+                mod._validate_output_paths([pipe], [])
+            with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read FIFO")):
+                with self.assertRaises(ValueError):
+                    mod._atomic_write_many([(pipe, "replacement")])
+            self.assertTrue(pipe.is_fifo())
+            self.assertEqual(list(pipe.parent.iterdir()), [pipe])
+
+    def test_symlink_appearing_during_commit_survives_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            first.write_text("old", encoding="utf-8")
+            replace = os.replace
+
+            def introduce_link(src, dst):
+                replace(src, dst)
+                if dst == first and not second.is_symlink():
+                    second.symlink_to(first)
+
+            with mock.patch.object(mod.os, "replace", side_effect=introduce_link):
+                with self.assertRaises(ValueError):
+                    mod._atomic_write_many([(first, "new"), (second, "second")])
+            self.assertEqual(first.read_text(encoding="utf-8"), "old")
+            self.assertEqual(second.readlink(), first)
+            self.assertEqual(set(first.parent.iterdir()), {first, second})
+
+    def test_rollback_does_not_overwrite_a_symlink_with_a_regular_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            first.write_text("old", encoding="utf-8")
+            replace = os.replace
+
+            def fail_second(src, dst):
+                if dst == second:
+                    first.unlink()
+                    first.symlink_to("unrelated")
+                    raise OSError("second replace failed")
+                replace(src, dst)
+
+            with mock.patch.object(mod.os, "replace", side_effect=fail_second):
+                with self.assertRaises(OSError):
+                    mod._atomic_write_many([(first, "new"), (second, "more")])
+            self.assertTrue(first.is_symlink())
+            self.assertEqual(first.readlink(), Path("unrelated"))
+            self.assertEqual(list(first.parent.iterdir()), [first])
+
     def _base_scenario(self):
         folder = mod.FIXTURES_DIR / "journal_discrepancy"
         return (
@@ -1229,6 +1388,34 @@ class GuardrailAndEdgeCaseTests(unittest.TestCase):
 
 
 class CliIsolationTests(unittest.TestCase):
+    def test_boundary_mismatch_redacts_invalid_context_and_event_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            folder = mod.FIXTURES_DIR / "journal_discrepancy"
+            context = mod.load_json(folder / "context.json")
+            context["access_boundary"] = "restricted-synthetic"
+            del context["acceptance_criteria"]
+            path = home / "context.json"
+            path.write_text(json.dumps(context), encoding="utf-8")
+            bad_events = home / "bad.jsonl"
+            bad_events.write_text('{"private-command":1,"private-command":2}\n', encoding="utf-8")
+            for stream in (folder / "events.jsonl", bad_events):
+                with self.subTest(stream=stream):
+                    result = self._run_cli(["validate", "--events", str(stream), "--context", str(path),
+                                            "--decision", str(folder / "decision_valid.json")], home)
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(_error_codes(json.loads(result.stdout)), {"access_boundary_mismatch"})
+                    self.assertNotIn("final-write-journal", result.stdout)
+                    self.assertNotIn("private-command", result.stdout)
+
+            # A parse failure prevents verifying the boundary at all.
+            path.write_text('{"private-id":1,"private-id":2}', encoding="utf-8")
+            invalid = self._run_cli(["validate", "--events", str(folder / "events.jsonl"),
+                                     "--context", str(path), "--decision", str(folder / "decision_valid.json")], home)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertNotIn("private-id", invalid.stdout + invalid.stderr)
+
     def _run_cli(self, args, home):
         env = {
             "PATH": os.defpath,

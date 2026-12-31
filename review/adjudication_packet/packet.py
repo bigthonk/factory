@@ -10,6 +10,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -406,6 +408,7 @@ def _track_accepted_closures(reconciled_events, issue, limit):
                     "status": f["status"],
                     "by": after_closed["by"],
                     "revision": after_closed["revision"],
+                    "report_count": len(f["reports"]),
                 })
     return closures
 
@@ -764,6 +767,7 @@ def _parse_and_reconcile_rounds(unique_events, context, facts, raw_route_row, is
         "missing_identities": missing_identities,
         "reconciled_events": reconciled_events,
         "reconciled_route_row": reconciled_route_row,
+        "last_fixes": {c["finding_id"]: c for c in accepted_closures if c["status"] == "fixed"},
         "append_only_safe": append_only_safe,
         "unmaterialized_placeholders": unmaterialized_placeholders,
         "historical_independence_errors": historical_independence_errors,
@@ -815,9 +819,8 @@ def _collect_prior_responses(context, facts, route_row, all_findings, code_findi
                 fid = fixed_item["id"]
                 if fid not in by_finding:
                     continue
-                matched_reject = [
-                    r for r in rejected_reasons if r.startswith(f"{fid}:")
-                ]
+                # Change.review appends ": " and a fixed explanation. IDs may contain colons.
+                matched_reject = [r for r in rejected_reasons if r.rpartition(": ")[0] == fid]
                 by_finding[fid].append({
                     "source": "route_event",
                     "event_id": eid,
@@ -905,7 +908,8 @@ def _collect_prior_responses(context, facts, route_row, all_findings, code_findi
     return by_finding
 
 
-def _format_finding(finding, criteria_map, responses_by_finding, head_revision, *, is_unresolved):
+def _format_finding(finding, criteria_map, responses_by_finding, head_revision, *, is_unresolved,
+                    last_fix=None, revision_order=None):
     reports = []
     supporting_commands = []
     historical_commands = []
@@ -915,9 +919,16 @@ def _format_finding(finding, criteria_map, responses_by_finding, head_revision, 
     has_historical_evidence = False
     current_rank = ROUTE.rank(finding)
 
-    for report in finding["reports"]:
+    for index, report in enumerate(finding["reports"]):
         ev = report.get("evidence")
         supports_current = ROUTE.rank(report) >= current_rank
+        # An uphold can clear the router's fixed_on marker. Keep reports from before
+        # the accepted fix (including late evidence on older revisions) historical.
+        if last_fix:
+            if index < last_fix["report_count"]:
+                supports_current = False
+            elif ev and revision_order[ev["revision"]] < revision_order[last_fix["revision"]]:
+                supports_current = False
         if ev is not None:
             inert_ev = _inert_evidence(ev)
             cmd_key = (ev["command"], ev.get("revision"))
@@ -1074,7 +1085,8 @@ def _build_packet_with_state(events, context):
     )
 
     unresolved = [
-        _format_finding(f, criteria_map, responses_by_finding, head_revision, is_unresolved=True)
+        _format_finding(f, criteria_map, responses_by_finding, head_revision, is_unresolved=True,
+                        last_fix=recon["last_fixes"].get(f["id"]), revision_order=facts["rev_intro_idx"])
         for f in route_row["unresolved"]
         if f["id"] not in mv_tracking_ids
     ]
@@ -1139,7 +1151,7 @@ def _build_packet_with_state(events, context):
     open_missing_verdicts = [mv for mv in missing_verdicts if mv["status"] in ("open", "upheld")]
     limit_reached = attempted >= limit
 
-    if missing_verdict_count > 0:
+    if not completed or missing_verdict_count > 0:
         verdict_completeness = "missing_data"
     elif unresolved:
         verdict_completeness = "complete_with_unresolved"
@@ -1168,6 +1180,11 @@ def _build_packet_with_state(events, context):
             "field": "checks",
             "detail": f"No check result recorded on head revision {head_revision!r} (missing data, not a failure).",
         })
+    if not attempted:
+        missing_data.append({
+            "field": "authorized_rounds",
+            "detail": "No authorized review rounds or verdicts were observed.",
+        })
     for mv in missing_verdicts:
         missing_data.append({
             "field": f"authorized_rounds[{mv['round']}].verdict",
@@ -1190,11 +1207,13 @@ def _build_packet_with_state(events, context):
                 "detail": f"Unresolved finding {finding['id']!r} has no recorded reproduction command/observation.",
             })
         elif finding["evidence_status"] == "historical_only":
+            detail = ("no supporting evidence since the last verified fix"
+                      if finding["id"] in recon["last_fixes"] else "only earlier lower-rated evidence exists")
             missing_data.append({
                 "field": f"finding:{finding['id']}.evidence",
                 "detail": (
                     f"Unresolved finding {finding['id']!r} has no evidence supporting its current "
-                    f"{finding['severity']} rating (only earlier lower-rated evidence exists)."
+                    f"{finding['severity']} rating ({detail})."
                 ),
             })
 
@@ -1219,7 +1238,7 @@ def _build_packet_with_state(events, context):
         reasons.append("Landing event already observed; adjudication packet is informational only.")
     elif not revision_matches_head:
         status = "stale_revision"
-        adjudication_required = True
+        adjudication_required = limit_reached
         reasons.append(
             f"Reviewed revision {reviewed_revision!r} does not match stream head {head_revision!r}; refresh packet against head."
         )
@@ -1397,26 +1416,7 @@ def build_packet(events, context):
     return packet
 
 
-BOUNDARY_ERROR_CODES = frozenset({
-    "missing_packet_access_boundary",
-    "missing_access_boundary",
-    "access_boundary_mismatch",
-})
-
-
-def _reject_result(packet, route_before_norm, raw_rec, errors, *, boundary_failed=False):
-    is_boundary_failure = boundary_failed or any(err["code"] in BOUNDARY_ERROR_CODES for err in errors)
-    if is_boundary_failure:
-        redacted = {
-            "recommendation": route_before_norm["recommendation"],
-            "redacted": True,
-            "redacted_reason": "access_boundary_check_failed",
-        }
-        before_out = redacted
-        after_out = redacted
-    else:
-        before_out = route_before_norm
-        after_out = route_before_norm
+def _reject_result(packet, route_before_norm, raw_rec, errors):
     return {
         "status": "rejected",
         "pending": True,
@@ -1430,9 +1430,48 @@ def _reject_result(packet, route_before_norm, raw_rec, errors, *, boundary_faile
         "events": [],
         "reconciled_stream": [],
         "raw_route_before_recommendation": raw_rec,
-        "route_before": before_out,
-        "route_after": after_out,
+        "route_before": route_before_norm,
+        "route_after": route_before_norm,
     }
+
+
+def _boundary_rejection(context, decision_artifact):
+    """Check only the two labels. Even parsing a review stream can expose evidence."""
+    if not isinstance(context, dict):
+        raise ValueError("expected a JSON object for context")
+    boundary = _optional_utf8_text(context, "access_boundary")
+    errors = []
+
+    def add_error(code, message):
+        errors.append({"code": code, "message": message})
+
+    if boundary is None:
+        add_error(
+            "missing_packet_access_boundary",
+            "packet is missing 'access_boundary'; supply an explicit access boundary before validating decisions",
+        )
+    elif not isinstance(decision_artifact, dict):
+        add_error("invalid_artifact", "decision artifact must be a JSON object")
+        add_error("missing_access_boundary", "cannot verify access_boundary on a non-object decision artifact")
+    else:
+        decision_boundary = decision_artifact.get("access_boundary")
+        if not isinstance(decision_boundary, str) or not decision_boundary.strip():
+            add_error("missing_access_boundary", "decision artifact must preserve packet access_boundary")
+        elif decision_boundary != boundary:
+            add_error("access_boundary_mismatch", "decision access_boundary does not match packet access_boundary")
+    if not errors:
+        return None
+
+    # Preserve the label without deriving any other metadata from the inputs.
+    metadata = {
+        "issue": None,
+        "access_boundary": boundary,
+        "access_boundary_status": "present" if boundary is not None else "missing",
+        "packet_digest": None,
+        "review_rounds": {"append_only_safe": False},
+    }
+    redacted = {"recommendation": None, "redacted": True, "redacted_reason": "access_boundary_check_failed"}
+    return _reject_result(metadata, redacted, None, errors)
 
 
 def validate_and_translate(events, context, decision_artifact):
@@ -1443,6 +1482,9 @@ def validate_and_translate(events, context, decision_artifact):
     (with errors, empty events, and pending=True).
     Never approves, modifies branches, invokes review commands, or auto-merges.
     """
+    rejection = _boundary_rejection(context, decision_artifact)
+    if rejection is not None:
+        return rejection
     packet, state = _build_packet_with_state(events, context)
     limit = packet["review_rounds"]["limit"]
     route_before = state["reconciled_route_row"]
@@ -1453,28 +1495,6 @@ def validate_and_translate(events, context, decision_artifact):
 
     def add_error(code, message):
         errors.append({"code": code, "message": message})
-
-    # Establish access-boundary verification BEFORE returning any evidence-bearing diagnostics (R4 B1).
-    packet_boundary = packet["access_boundary"]
-    if packet_boundary is None:
-        add_error(
-            "missing_packet_access_boundary",
-            "packet is missing 'access_boundary'; supply an explicit access boundary before validating decisions",
-        )
-        return _reject_result(packet, route_before_norm, raw_rec, errors, boundary_failed=True)
-
-    if not isinstance(decision_artifact, dict):
-        add_error("invalid_artifact", "decision artifact must be a JSON object")
-        add_error("missing_access_boundary", "cannot verify access_boundary on a non-object decision artifact")
-        return _reject_result(packet, route_before_norm, raw_rec, errors, boundary_failed=True)
-
-    decision_boundary = decision_artifact.get("access_boundary")
-    if not isinstance(decision_boundary, str) or not decision_boundary.strip():
-        add_error("missing_access_boundary", "decision artifact must preserve packet access_boundary")
-        return _reject_result(packet, route_before_norm, raw_rec, errors, boundary_failed=True)
-    if decision_boundary != packet_boundary:
-        add_error("access_boundary_mismatch", "decision access_boundary does not match packet access_boundary")
-        return _reject_result(packet, route_before_norm, raw_rec, errors, boundary_failed=True)
 
     forbidden_present = sorted(FORBIDDEN_DECISION_KEYS & set(decision_artifact.keys()))
     if forbidden_present:
@@ -1883,7 +1903,7 @@ def validate_and_translate(events, context, decision_artifact):
         "adjudicator": adjudicator_norm,
         "revision": head_revision,
         "base_revision": current_base,
-        "access_boundary": packet_boundary,
+        "access_boundary": packet["access_boundary"],
         "packet_digest": packet["packet_digest"],
         "append_only_safe": state["append_only_safe"],
         "errors": [],
@@ -2036,7 +2056,9 @@ def render_markdown(packet):
                 f"- **Seen:** first {_md_code_span(finding['first_seen'])}, last {_md_code_span(finding['last_seen'])}, repeats {finding['repeats']}, evidence {_md_code_span(finding['evidence_status'])}",
             ])
             for rep in finding["reports"]:
-                support_tag = "" if rep.get("supports_current_rating", True) else ", historical/lower-rated"
+                support_tag = ""
+                if not rep["supports_current_rating"]:
+                    support_tag = ", historical/lower-rated" if ROUTE.rank(rep) < ROUTE.rank(finding) else ", historical"
                 _md_append_text_field(
                     lines, "", f"Claim ({rep['severity']}, scope={rep['scope']}{support_tag})", rep["claim"]
                 )
@@ -2323,6 +2345,19 @@ def _same_path_or_file(path_a, path_b):
     return False
 
 
+def _regular_output_exists(target):
+    """Allow only new destinations or regular files, without following links."""
+    try:
+        mode = target.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if stat.S_ISDIR(mode):
+        raise ValueError(f"output destination is a directory: {target}")
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"output destination must be a regular file, not a symlink or special file: {target}")
+    return True
+
+
 def _validate_output_paths(outputs, inputs):
     """Preflight all output paths against inputs (including hard links) and one another."""
     active = [p for p in outputs if p is not None]
@@ -2331,8 +2366,7 @@ def _validate_output_paths(outputs, inputs):
         parent = tpath.parent
         if not parent.exists() or not parent.is_dir():
             raise ValueError(f"output parent is not an existing directory: {parent}")
-        if tpath.exists() and tpath.is_dir():
-            raise ValueError(f"output destination is a directory: {target}")
+        _regular_output_exists(tpath)
         for src in inputs:
             if _same_path_or_file(target, src):
                 raise ValueError(f"refusing to overwrite input file {target}")
@@ -2356,25 +2390,34 @@ def _atomic_write_many(writes):
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
             backup_name = None
-            if target.exists():
+            if _regular_output_exists(target):
                 bfd, backup_name = tempfile.mkstemp(prefix=".adjudication-bak-", dir=str(target.parent))
                 created_temps.append(backup_name)
                 with os.fdopen(bfd, "wb") as bhandle:
-                    bhandle.write(target.read_bytes())
+                    # A destination can change between preflight and open. Never
+                    # wait for a FIFO writer or read from a non-regular descriptor.
+                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                    with os.fdopen(os.open(target, flags), "rb") as source:
+                        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                            raise ValueError(f"output destination is not a regular file: {target}")
+                        shutil.copyfileobj(source, bhandle)
                 backups.append(backup_name)
             staged.append((tmp_name, target, backup_name))
 
         for tmp_name, target, backup_name in staged:
+            _regular_output_exists(target)
             os.replace(tmp_name, target)
             replaced.append((target, backup_name))
     except Exception:
         for prev_target, backup_name in reversed(replaced):
             try:
+                # A link or special file now at this name is not our output.
+                _regular_output_exists(prev_target)
                 if backup_name is not None:
                     os.replace(backup_name, prev_target)
                 else:
                     os.unlink(prev_target)
-            except OSError:
+            except (OSError, ValueError):
                 pass
         for leftover in created_temps:
             try:
@@ -2431,10 +2474,15 @@ def main(argv=None):
         if args.command == "validate":
             inputs = (args.events, args.context, args.decision)
             _validate_output_paths((args.emit_events, args.emit_stream), inputs)
-            events = load_events(args.events)
-            context = load_json(args.context)
-            decision = load_json(args.decision)
-            result = validate_and_translate(events, context, decision)
+            try:
+                context = load_json(args.context)
+                decision = load_json(args.decision)
+            except ValueError:
+                # Duplicate JSON keys can themselves contain restricted data.
+                raise ValueError("cannot verify access boundary: invalid context or decision JSON") from None
+            result = _boundary_rejection(context, decision)
+            if result is None:
+                result = validate_and_translate(load_events(args.events), context, decision)
             if result["status"] == "accepted":
                 if args.emit_events and not result["append_only_safe"]:
                     raise ValueError(
