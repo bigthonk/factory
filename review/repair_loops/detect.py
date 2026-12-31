@@ -267,12 +267,13 @@ class History:
         self.window, self.warnings, self.avoidable = [], [], []
         self.recovered = 0  # attempts in the window up to the last full pass
         self.doubtful = set()  # attempts that may have come before the progress that restarted the window
-        self.base, self.outstanding, self.unexplained = None, set(), False
+        self.base, self.unexplained = None, False
+        self.failure_sets = []  # last settled result and each incomplete result since then
 
     def progress(self, attempt):
         """Start over if the attempt made progress, and return the reason."""
         failing, settled = attempt.failures, attempt.settled()
-        outstanding, unexplained = self.outstanding, self.unexplained
+        outstanding, unexplained = set().union(*self.failure_sets), self.unexplained
         gone = {f for f in outstanding - attempt.unnamed
                 if absent(f, outstanding, failing | attempt.unstable)}
         rebased = attempt.base is not None and self.base not in (None, attempt.base)
@@ -287,7 +288,9 @@ class History:
             before = rivals[0][0] if rivals else len(self.window)
             if attempt.clean() and (gone or unexplained):
                 reasons.append(("the checks passed", before))
-            elif gone and not failing - outstanding:
+            # The remaining failures must have appeared together. Combining incomplete
+            # results with earlier ones can make a swap look like a partial fix.
+            elif gone and any(failing <= previous for previous in self.failure_sets):
                 names = ", ".join(sorted(f.describe()["id"] for f in gone))
                 reasons.append(("fixed without a new failure: " + names, before))
         if attempt.fixed:
@@ -296,10 +299,10 @@ class History:
 
         self.base = attempt.base or self.base
         if settled or rebased:  # an unstable failure is neither fixed nor confirmed
-            self.outstanding = failing | outstanding & attempt.unstable
+            self.failure_sets = [failing | outstanding & attempt.unstable]
             self.unexplained = attempt.unidentified() or unexplained and bool(attempt.unstable)
         else:
-            self.outstanding = outstanding | failing
+            self.failure_sets.append(failing)
             self.unexplained = unexplained or attempt.unidentified()
         if reasons:
             dropped = max(before for _, before in reasons)
@@ -342,7 +345,7 @@ class History:
 
     def warn(self, attempt, signal, hits):
         # Late results still show a loop, but only a warning that was already there could save an attempt.
-        before = [earlier.revision for earlier in self.window
+        before = [earlier.revision for earlier in self.comparable(signal.kind)
                   if earlier.revision not in self.doubtful
                   and signal in earlier.warned and signal in attempt.known[earlier.revision]]
         attempt.warned.add(signal)

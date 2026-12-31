@@ -195,6 +195,18 @@ class LoopTests(unittest.TestCase):
         warning, = stream.row()["warnings"]
         self.assertEqual(warning["repeated"]["error"], "AssertionError: 1 != 2")
 
+    def test_incomplete_result_cannot_turn_a_swap_into_progress(self):
+        a, b, c = failure("A"), failure("B"), failure("C")
+        for complete in (False, None, True):
+            with self.subTest(complete=complete):
+                stream = Stream().push().failed(a, b).push().failed(b, c, complete=complete)
+                row = stream.push().failed(a, c).row()
+                self.assertEqual(row["recommendation"], "targeted repro")
+                self.assertIsNone(row["attempts"][-1]["restart"])
+                repeated = {w["repeated"]["error"]: [item["revision"] for item in w["attempts"]]
+                            for w in row["warnings"] if w["revision"] == "r3"}
+                self.assertEqual(repeated, {"A": ["r1", "r3"], "C": ["r2", "r3"]})
+
     def test_two_repeated_failures_give_two_warnings(self):
         both = failure(), failure("KeyError: 'x'")
         warnings = Stream().push().failed(*both).push().failed(*both).row()["warnings"]
@@ -398,6 +410,19 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(stream.row()["recommendation"], "independent review")
         stream.push().failed(failure()).review("G")
         self.assertEqual([item["kind"] for item in stream.row()["attempts"][2]["undecided"]], ["finding"])
+
+    def test_full_pass_ends_check_warning_escalation(self):
+        stream = Stream()
+        for _ in range(2):
+            stream.push().passed().push().failed(failure()).push().failed(failure())
+        row = stream.row()
+        self.assertEqual(row["recommendation"], "targeted repro")
+        self.assertEqual([w["revision"] for w in row["warnings"]], ["r3", "r6"])
+        self.assertEqual(row["warnings"][-1]["warned_before"], [])
+        self.assertEqual(row["potentially_avoidable"], [])
+        again = stream.push().failed(failure()).row()
+        self.assertEqual(again["warnings"][-1]["warned_before"], ["r6"])
+        self.assertEqual(again["potentially_avoidable"], ["r7"])
 
     def test_findings(self):
         stream = Stream().push().passed().review("F").push().passed().review("F")
