@@ -1,0 +1,76 @@
+{
+  "infra-blip": {
+    "repeats": [],
+    "why": "The runner broke once. The rerun of the same revision passed."
+  },
+  "infra-first": {
+    "repeats": [],
+    "why": "The first result says nothing about the patch, so the second is the first real failure."
+  },
+  "assertion": {
+    "repeats": [
+      "assertion-2",
+      "assertion-3",
+      "assertion-4"
+    ],
+    "why": "One constant is nudged three times and the assertion never changes."
+  },
+  "two-errors": {
+    "repeats": [],
+    "why": "Same suite and test, but the second error is a different problem."
+  },
+  "new-base": {
+    "repeats": [],
+    "why": "The same patch on a new base is a new experiment."
+  },
+  "recovery": {
+    "repeats": [],
+    "why": "The second attempt fixes it. A later regression starts a new history."
+  },
+  "partial-progress": {
+    "repeats": [],
+    "why": "A small edit fixes one of two failures."
+  },
+  "bounce": {
+    "repeats": [
+      "bounce-3"
+    ],
+    "why": "The third attempt goes back to the first patch and gets the first failure again."
+  },
+  "same-finding": {
+    "repeats": [
+      "same-finding-2"
+    ],
+    "why": "Checks pass each time, and a reviewer reports the same finding again."
+  },
+  "new-approach": {
+    "repeats": [],
+    "why": "The failure stays the same but the second patch is a different idea."
+  },
+  "no-patch": {
+    "repeats": [
+      "no-patch-2"
+    ],
+    "why": "A real repeat, but the second patch was not recorded."
+  },
+  "no-details": {
+    "repeats": [
+      "no-details-2"
+    ],
+    "why": "A real repeat, but the second result has no failure details."
+  },
+  "hidden-outage": {
+    "repeats": [],
+    "why": "An outage that the checker did not mark as infrastructure. The patch is not at fault."
+  },
+  "small-idea": {
+    "repeats": [],
+    "why": "One symbol is a real new hypothesis. It is wrong, and the third attempt finds the cause."
+  },
+  "random-value": {
+    "repeats": [
+      "random-value-2"
+    ],
+    "why": "A repeat that is missed because the error contains a new random name each time."
+  }
+}
