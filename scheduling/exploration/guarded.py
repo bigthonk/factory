@@ -291,11 +291,15 @@ def evaluate_proposal(project, proposal, history, *, replication=False, approval
                 disposition = "review"
             return False, "review", disposition, base.reason, identity
 
+    # The guard can accept text subclasses that cannot form a reservation identity.
+    if identity is None:
+        return False, "review", "review", "invalid experiment identity", None
+
     if replication:
         rep = assess(project, proposal, history, replication=True)
         if approval is None:
             return False, "review", "replication_review", rep.reason, identity
-        if identity is None or not approval.matches(proposal, identity.request_id):
+        if not approval.matches(proposal, identity.request_id):
             return (False, "review", "review",
                     "replication approval does not match proposal", identity)
         if _history_contains_request_id(project, history, identity.request_id):

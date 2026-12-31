@@ -280,8 +280,18 @@ class Scheduler:
                 raise ValueError("request ID already used")
             if request_id in self.active:
                 raise ValueError("cannot record external trial for an active reservation")
-            if request_id in self.jobs and self.jobs[request_id].candidate != parsed:
+            job = self.jobs.get(request_id)
+            if job is not None and job.candidate != parsed:
                 raise ValueError("conflicting candidate for existing request ID")
+            # Raw completions may not have been backfilled into project history yet.
+            opposite = {"supported": "refuted", "refuted": "supported"}.get(normalized.outcome)
+            if opposite is not None and owner is not None:
+                if (job is not None and job.outcome == opposite) or any(
+                    past.outcome == opposite
+                    and self._candidate_request_id(past.proposal.candidate) == request_id
+                    for past in entries
+                ):
+                    raise ValueError("conflicting outcome for existing request ID")
             if owner is None:
                 self._request_owners[request_id] = (project, "external")
             entries.append(normalized)

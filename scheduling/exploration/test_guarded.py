@@ -127,6 +127,60 @@ class GuardedExploration(unittest.TestCase):
             self.assertFalse(trial.active)
             self.assertFalse(trial.reservations)
 
+    def test_unusable_identity_never_reserves_capacity(self):
+        class Key(str):
+            pass
+
+        revisions = {Key(ref): rev for ref, rev in BASE.evidence_revisions.items()}
+        for proposal, history in (
+            (replace(BASE, evidence_revisions=revisions), []),
+            (make_proposal("changed", model_version=Key("model-2")), [Trial(BASE, "refuted")]),
+        ):
+            with self.subTest(model=proposal.model_version):
+                trial = self.ready(history={PROJECT: history})
+                for _ in range(2):
+                    decision = trial.plan(297, *ROUTE, proposal)
+                    self.assertEqual(decision.status, "review")
+                    self.assertFalse(decision.reserved)
+                    self.assertIsNone(decision.identity)
+                self.assertFalse(trial.jobs)
+                self.assertFalse(trial.active)
+                self.assertFalse(trial.active_reservations)
+                self.assertEqual(trial.project_history(PROJECT), tuple(history))
+                self.assertEqual(trial.ledger.summary()["grants"]["plan"]["committed"], 0)
+
+    def test_record_trial_preserves_completed_measurement(self):
+        trial = self.ready()
+        for minute in (297, 298):
+            self.assertTrue(trial.plan(minute, *ROUTE, BASE).reserved)
+            observe(trial, minute + 1)
+        history = trial.project_history(PROJECT)
+        self.assertEqual(history[-1].outcome, "refuted")
+        with self.assertRaisesRegex(ValueError, "conflicting outcome"):
+            trial.record_trial(PROJECT, Trial(BASE, "supported"))
+        self.assertEqual(trial.project_history(PROJECT), history)
+        same = trial.plan(299, *ROUTE, BASE)
+        self.assertEqual((same.status, same.prior_outcome), ("completed", "refuted"))
+        fresh = trial.plan(299, *ROUTE, make_proposal("fresh-equivalent"))
+        self.assertEqual(fresh.status, "equivalent")
+        self.assertIn("refuted", fresh.reason)
+        self.assertEqual(trial.ledger.summary()["grants"]["plan"]["committed"], 3)
+
+    def test_record_trial_checks_raw_and_external_outcomes_by_request_id(self):
+        trial = self.ready()
+        for minute in (297, 298):
+            self.assertEqual(trial.claim(minute, *ROUTE, BASE.candidate), "started")
+            observe(trial, minute + 1)
+        with self.subTest(source="raw"), self.assertRaisesRegex(ValueError, "conflicting outcome"):
+            trial.record_trial(PROJECT, Trial(BASE, "supported"))
+        trial.record_trial(PROJECT, Trial(BASE, "refuted"))
+
+        external = make_proposal("independent")
+        trial.record_trial(PROJECT, Trial(external, "supported"))
+        trial.record_trial(PROJECT, Trial(external, "supported"))
+        with self.assertRaisesRegex(ValueError, "conflicting outcome"):
+            trial.record_trial(PROJECT, Trial(external, "refuted"))
+
     def test_opposite_orders_and_control_starvation(self):
         prop_a = make_proposal("prop-a", question="Does retry leave two copies?")
         prop_b = make_proposal("prop-b", question="Could a retried save duplicate?")
