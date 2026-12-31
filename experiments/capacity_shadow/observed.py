@@ -560,7 +560,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
     per_question_meta = {}
 
     for key, question in questions.items():
-        if not clock_unknown and priority_slot is not None and minute == priority_slot:
+        if minute == priority_slot:
             minute += 1
         # Never move the established lower bound on simulation time backwards.
         start = minute * 60
@@ -596,28 +596,26 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
             continue
 
         matched = obs_buckets.get(key, ())
-        if len(matched) > 1:
-            # Ambiguous duplicate observations stay withheld without disclosing contents.
-            continue
-        if len(matched) == 1:
-            if isinstance(matched[0], WithheldObservation) or matched[0].question != question:
-                continue
-
-        # Omitted retained observation for an admitted lookup propagates unknown counts & costs.
-        if not matched:
-            status[key] = "missing"
+        # Admission already happened. Only a unique, bound observation can settle its cost.
+        if (len(matched) != 1 or isinstance(matched[0], WithheldObservation)
+                or matched[0].question != question):
+            if matched:
+                # Withhold all payload details and credit no requests to this question.
+                _add_reasons(unknown_reasons, ["withheld_observation"])
+            else:
+                status[key] = "missing"
+                _add_reasons(unknown_reasons, ["missing_observation"])
+                per_question_meta[key] = dict(
+                    observed_tokens=None, observed_seconds=None,
+                    requests=None, failed_requests=None, repeated_requests=None,
+                    requests_by_kind={}, unknown_reasons=["missing_observation"],
+                    incomparable_units={},
+                )
             tokens_unknown = True
             clock_unknown = True
             requests_unknown = True
             failed_unknown = True
             minute += 1
-            _add_reasons(unknown_reasons, ["missing_observation"])
-            per_question_meta[key] = dict(
-                observed_tokens=None, observed_seconds=None,
-                requests=None, failed_requests=None, repeated_requests=None,
-                requests_by_kind={}, unknown_reasons=["missing_observation"],
-                incomparable_units={},
-            )
             if arrival is not None and not priority_resolved:
                 if start < (priority_slot + 1) * 60:
                     wait = None
@@ -711,7 +709,7 @@ def _observed_reads(questions, approvals, predicted_reads, observed_reads, arriv
         if arrival is not None and start <= arrival < end:
             if tokens_unknown:
                 wait = None
-                priority_minute_protected = None
+                priority_minute_protected = 0 if end >= (priority_slot + 1) * 60 else None
             elif allowance - tokens_spent < reserve:
                 wait = None
                 priority_minute_protected = 0

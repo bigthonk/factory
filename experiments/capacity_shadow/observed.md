@@ -105,10 +105,11 @@ rankings unknown rather than inventing zero cost or a fake conversion.
    scheduler or immediate trial baselines. Admission requires a unique
    matching declared prediction in `predicted_reads` (missing predictions
    stay `unknown predicted cost` and duplicate/mismatched predictions stay
-   `withheld`). Omitted observations for admitted reads advance the
-   minimum scheduling clock and propagate unknown request counts, tokens
-   and seconds (`null`), whereas explicitly confirmed `unattempted=True`
-   records report confirmed zero costs. Once capacity or timing is already
+   `withheld`). For an admitted read, an omitted observation (`missing`)
+   or a duplicate or mismatched observation (`withheld`) advances the
+   minimum scheduling clock and leaves path totals for request counts,
+   tokens and seconds unknown (`null`). An explicit `unattempted=True`
+   confirms zero costs. Once capacity or timing is already
    unknown, subsequent authorized lookups stop immediately as
    `unknown cost` without inspecting observation bindings or altering
    settled counts.
@@ -125,7 +126,9 @@ rankings unknown rather than inventing zero cost or a fake conversion.
      comparable request-duration lower bound still establishes
      `overran_window=True`, `remaining_window_seconds=0`, or
      `priority_minute_protected_seconds=0` whenever provably exceeded,
-     while exact total duration and priority wait remain `null`. Repeated
+     while exact total duration and priority wait remain `null`. A known
+     read duration covering the entire priority minute also proves zero
+     protected seconds even if tokens and exact wait are unknown. Repeated
      requests are identified only by an explicit `repeated=True` flag, a
      repeated `(kind, target)` with a non-empty target, or a repeated
      targetless administrative check (`status`, `permission`,
@@ -152,10 +155,13 @@ rankings unknown rather than inventing zero cost or a fake conversion.
   `compare`. When duration becomes unknown (including omitted observations),
   authorization checks advance the established simulation-time lower bound
   by at least one scheduling minute and by any known comparable request
-  durations, and never move backwards. Missing grants, `share=False`,
+  durations. This lower bound skips the reserved priority minute even
+  when exact completion time is unknown. Missing grants, `share=False`,
   expired or withdrawn grants, mismatched recipient/scope/envelope/source
   bindings and duplicate observation records all produce `withheld` with
-  zero requests credited and zero private strings exported. Exceptions use
+  zero requests credited to the question and zero private strings exported.
+  A grant denial before admission incurs no read cost. Withholding an
+  admitted observation leaves the path expenditure unknown. Exceptions use
   static messages without echoing untrusted values. If access is lost
   before completion — or completion time is unknown so completion
   authorization cannot be verified — settled numerical accounting is

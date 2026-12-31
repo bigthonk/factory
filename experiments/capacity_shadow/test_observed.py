@@ -340,6 +340,57 @@ class ObservedReplayTests(unittest.TestCase):
             self.assertEqual(cap_lb["priority_minute_protected_seconds"], 0)
             self.assertEqual(cap_lb["priority_tokens_protected"], 1)
 
+    def test_withheld_admitted_read_stops_replay_with_unknown_totals(self):
+        records = json.loads(synthetic_exercises()["direct_receipt"])["observations"]
+        records[0]["requests"][0]["target"] = "private-target"
+        direct = import_observations(records, PORTFOLIO, grants=GRANTS)
+        rebound = dict(records[0], recipient="other-reader")
+        mismatched = replace(direct[0], question=replace(PORTFOLIO[0], recipient="other-reader"))
+        for case, observations in (
+            ("imported mismatch", import_observations([rebound] + records[1:], PORTFOLIO, grants=GRANTS)),
+            ("imported duplicate", import_observations(records + [rebound], PORTFOLIO, grants=GRANTS)),
+            ("direct mismatch", (mismatched,) + direct[1:]),
+            ("direct duplicate", direct + (direct[0],)),
+        ):
+            with self.subTest(case=case):
+                report = compare(PORTFOLIO, GRANTS, PREDICTED, observations, arrival=75)
+                for name in ("read", "read_then_shared", "read_then_separate"):
+                    path = report["observed"]["paths"][name]
+                    for field in ("tokens", "seconds", "requests", "failed_requests",
+                                  "repeated_requests", "priority_wait_seconds"):
+                        self.assertIsNone(path[field], field)
+                    self.assertEqual(path["questions"],
+                                     dict(edit="withheld", review="unknown cost", audit="unknown cost"))
+                    self.assertEqual(path["attempts"], [])
+                    self.assertEqual(path["requests_by_kind"], {})
+                self.assertEqual(report["comparison"]["ranking"]["status"], "unknown")
+                self.assertIsNone(report["comparison"]["ranking"]["observed_recommended"])
+                dumped = json.dumps(report)
+                self.assertNotIn("other-reader", dumped)
+                self.assertNotIn("private-target", dumped)
+
+    def test_unknown_clock_skips_reserved_minute_before_grant_check(self):
+        direct = import_observations(synthetic_exercises()["direct_receipt"], PORTFOLIO, grants=GRANTS)
+        grants = GRANTS[:2] + (replace(GRANTS[2], expires=3),)
+        report = compare(PORTFOLIO, grants, PREDICTED, (direct[0], direct[2]), arrival=75)
+        self.assertEqual(report["observed"]["paths"]["read"]["questions"],
+                         dict(edit="refuted", review="missing", audit="withheld"))
+        self.assertEqual(report["comparison"]["per_question"]["audit"]["requests"], 0)
+
+    def test_known_duration_can_exhaust_priority_minute_with_unknown_tokens(self):
+        for seconds, protected in ((179, None), (180, 0)):
+            with self.subTest(seconds=seconds):
+                edit = make_obs(0, [RequestLog("receipt", True, tokens=None, seconds=seconds)])
+                report = compare(PORTFOLIO, GRANTS, PREDICTED, (edit,), arrival=75)
+                for name in ("read", "read_then_shared", "read_then_separate"):
+                    path = report["observed"]["paths"][name]
+                    self.assertIsNone(path["tokens"])
+                    self.assertIsNone(path["priority_wait_seconds"])
+                    self.assertEqual(path["seconds"], seconds)
+                    cap = report["comparison"]["per_path"][name]["priority_capacity"]
+                    self.assertEqual(cap["priority_minute_protected_seconds"], protected)
+                    self.assertIsNone(cap["priority_tokens_protected"])
+
     def test_omitted_observations_propagate_unknown_counts_vs_confirmed_unattempted(self):
         # S2 & S3: Omitted observation for admitted edit propagates unknown counts & costs;
         # subsequent stopped lookups remain unknown cost without fabricating counts.
@@ -606,8 +657,9 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertEqual(len(imp_dup), 3)
         self.assertEqual(imp_dup[0], WithheldObservation(PORTFOLIO[0]))
         res_dup_imp = compare(PORTFOLIO, GRANTS, PREDICTED, imp_dup, arrival=75)
-        self.assertEqual(res_dup_imp["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
-        self.assertEqual(res_dup_imp["observed"]["paths"]["read"]["covered"], ["review", "audit"])
+        self.assertEqual(res_dup_imp["observed"]["paths"]["read"]["questions"],
+                         dict(edit="withheld", review="unknown cost", audit="unknown cost"))
+        self.assertEqual(res_dup_imp["observed"]["paths"]["read"]["covered"], [])
 
         # Round 3 S4: Unanimous observed answers conflicting with predicted/trial answers cannot
         # claim preserved reuse savings.
@@ -662,8 +714,9 @@ class ObservedReplayTests(unittest.TestCase):
         res_reworded = compare(
             reworded_portfolio, reworded_grants, reworded_predicted, imp_reworded, arrival=75,
         )
-        self.assertEqual(res_reworded["observed"]["paths"]["read"]["questions"]["edit"], "withheld")
-        self.assertEqual(res_reworded["observed"]["paths"]["read"]["covered"], ["review", "audit"])
+        self.assertEqual(res_reworded["observed"]["paths"]["read"]["questions"],
+                         dict(edit="withheld", review="unknown cost", audit="unknown cost"))
+        self.assertEqual(res_reworded["observed"]["paths"]["read"]["covered"], [])
 
         no_sources = json.dumps([dict(
             question="edit", recipient="editor", scope=asdict(portfolio.SET),
@@ -695,7 +748,7 @@ class ObservedReplayTests(unittest.TestCase):
         self.assertTrue(all(isinstance(item, WithheldObservation) for item in r1_imported))
         res = compare(r2_portfolio, r2_grants, r2_predicted, r1_imported, arrival=75)
         self.assertEqual(res["observed"]["paths"]["read"]["questions"],
-                         dict.fromkeys(KEYS, "withheld"))
+                         dict(edit="withheld", review="unknown cost", audit="unknown cost"))
         self.assertEqual(res["observed"]["paths"]["read"]["covered"], [])
 
     def test_import_from_isolated_guarded_reader_exercise_without_inventing_failures(self):
