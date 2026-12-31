@@ -16,7 +16,8 @@ ROUTE = ("blue", "codex")
 
 
 def fixture(home, mode="spare-only", *, workers=2, cap=3, grant=24,
-            allocations=None, paid=False, maximum=3, credit=False, separate=False):
+            allocations=None, paid=False, maximum=3, credit=False, separate=False,
+            history=None):
     # The extra grant is a fixed operator ceiling over the simulation.
     budget = {
         "version": 1,
@@ -42,7 +43,7 @@ def fixture(home, mode="spare-only", *, workers=2, cap=3, grant=24,
         budget["grants"]["second"] = dict(budget["grants"]["plan"], routes=["gemini"])
         budget["routes"]["gemini"]["funding"] = {"second": maximum}
     return Scheduler(Path(home) / "trial.sqlite", json.dumps(budget), pools, routes,
-                     {"blue": 2, "red": 2}, Policy(cap=cap), allocations)
+                     {"blue": 2, "red": 2}, Policy(cap=cap), allocations, history=history)
 
 
 def observe(scheduler, minute, short=12, weekly=30, *, priority=False, held=0,

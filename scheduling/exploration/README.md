@@ -12,6 +12,7 @@ It never starts a provider, opens a connection or changes deployment settings.
   python3 -m unittest discover -s examples/replay
   python3 -m unittest discover -s scheduling/exploration
   python3 -m scheduling.exploration
+  python3 -m scheduling.exploration.guarded
 )
 ```
 
@@ -109,6 +110,97 @@ required for a step.
 The ledger checks subscription access,
 grant eligibility, expiry, amount and attempt maximum on reserve and start.
 There is no metered fallback.
+
+## Repeat-guarded planning entry point
+
+Use `Scheduler.plan(minute, project, provider, proposal, *, replication=False,
+approval=None)` (with [guarded.py](guarded.py)) to apply the
+[repeat guard](../../experiments/repeat_guard) before checking or reserving
+spare or earmarked capacity. Exploration remains off by default when
+`allocations` is omitted or empty, and `plan` never launches jobs.
+
+1. Construct a `Proposal` from `experiments.repeat_guard.guard` carrying the
+   authorized `project`, unchanged v1 candidate JSON, explicit
+   `hypothesis_id`, `model_version`, `fixture_revision` and complete
+   `evidence_revisions`. Pass optional prior per-project history via
+   `Scheduler(..., history={project: [...]})` (use `[]` only for known empty
+   history and `None` for unavailable history; when an explicit `history`
+   mapping is provided, omitted projects fail closed as unavailable). Record
+   external missing observations (such as `"outage"` or `None`) with
+   `record_trial(project, trial)`.
+2. For a new commission, `plan` runs `assess` under the scheduler lock before
+   touching quota, pressure, host slots, allocation ceilings or the budget
+   ledger. `PlanDecision` and `Reservation` carry the explicit
+   `ExperimentIdentity` (`project`, `request_id`, `hypothesis_id`,
+   `model_version`, `fixture_revision`, immutable `evidence_revisions`) and
+   separate dispositions:
+   - `new`: first trial for `(project, hypothesis_id)`.
+   - `changed_condition`: one follow-up after a measured baseline when
+     `model_version`, `fixture_revision` or `evidence_revisions` changes.
+   - `independent_replication`: `replication=True` paired with a scoped
+     `ReplicationApproval` bound to the exact project, request ID, hypothesis,
+     model/fixture versions, evidence revisions and canonical candidate
+     (including resource estimates, `max_attempts` and stop conditions) over
+     prior measured inputs with a fresh request ID.
+   - `replication_review`: `replication=True` when no approval is supplied
+     (`approval=None`) and proposal/history integrity checks pass (including
+     against an empty history); held for human review with zero capacity
+     reserved.
+   - `equivalent`: duplicate of already-measured inputs; rejected before
+     reserving capacity so eligible replications or other projects are not
+     starved.
+   - `missing_evidence`: unavailable history (`None`), incomplete evidence
+     revisions, or a prior trial without a measurement (`pending`,
+     `checkpoint`, `outage`, `None`) when no matching measurement exists for
+     the same material inputs; held for review and never treated as a negative
+     result (`refuted`). Consistent with `experiments/repeat_guard`, if a
+     matching measurement (`refuted` or `supported`) already exists for the
+     same inputs alongside an unmeasured trial, the matching measurement takes
+     precedence and returns `equivalent`.
+   - `review`: other guard holds, including a supplied `ReplicationApproval`
+     (`approval` is not `None`) that does not match project, metadata or
+     canonical candidate, or a supplied matching `ReplicationApproval` with no
+     prior measured inputs or a non-fresh request ID; malformed imported
+     history; project mismatch; repeat limit exceeded; conflicting
+     measurements without replication approval; reused request ID across
+     hypotheses; changed scope; or inconsistent history.
+   - `off`: route disabled (default).
+3. On reservation and resume, `active_reservations` and settled `reservations`
+   (as well as guarded rows in `history`) retain the full identity,
+   `evidence_revisions`, original `commission_disposition`, per-slice
+   `disposition` (`new`/`changed_condition`/`independent_replication` on first
+   slice, `resume` on checkpoint continuation) and `outcome`. Re-offering a
+   checkpointed request resumes only when project, route, canonical candidate,
+   identity, evidence revisions, replication flag and approval match and no
+   external outage or conflicting completion was recorded. Priority arrivals
+   and `priority=True` continue to block admission before capacity reservation.
+4. Keep raw `claim` and guarded `plan` separate per request ID; mixing them on
+   the same ID returns `request changed`. Raw `claim` calls do not populate
+   guard history because they lack hypothesis and revision metadata: before
+   switching an experiment or project from raw `claim` to guarded `plan`,
+   backfill prior raw `history` rows with their trusted `Proposal` metadata via
+   `Scheduler(..., history={...})` or `record_trial(project, Trial(proposal,
+   row["outcome"]))` so measured work is not recommissioned under a new ID.
+   Request IDs remain globally unique across local reservations, imported
+   history and recorded trials within one `Scheduler` instance (raw `claim`
+   also refuses request IDs registered via imported history or `record_trial`,
+   as well as local raw checkpoints superseded by an externally recorded
+   completion or outage). Imported history filters valid foreign-project
+   entries, quarantines malformed or nested-invalid entries without retaining
+   them, and returns `None` from `project_history` when a project's imported
+   history was corrupt so re-importing an exported snapshot continues to fail
+   closed rather than appearing empty. `record_trial` rejects malformed
+   entries and enforces project boundaries without leaking foreign metadata or
+   active-reservation state.
+
+Limitations of the guarded composition match both components: it is an offline
+single-process simulation that neither launches jobs nor persists checkpoints
+across process restarts. Starting a fresh `Scheduler` with an external
+`checkpoint` trial (and no matching prior measurement for the same inputs)
+refuses to re-run from scratch (`missing_evidence`) rather than risking a
+duplicate debit. Upstream trusted workflows still own access control, operator
+approval issuance, alias detection, revision authenticity and durable history
+storage across runs.
 
 This is a single-process simulation for concurrent worker threads. Only
 the dispatcher advances time. The lock spans all admissions and reconciliation.
