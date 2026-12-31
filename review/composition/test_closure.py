@@ -314,6 +314,82 @@ class ClosureReadinessTests(unittest.TestCase):
                 summarize(bad_bundle)
             self.invoke(bad_bundle, code=2)
 
+    def test_extra_review_preserves_held_diagnostic_and_complete_case(self):
+        sixth = dict(self.base_history[-1], id="r6", minute=7)
+        held = self.make_reconciliation("grid-extra", "h6",
+                                        history=self.base_history + [sixth], follow_up=[])
+        data = self.bundle(
+            [{"branch": "grid-complete", "reconciliation": self.make_reconciliation("grid-complete", "h2")},
+             {"branch": "grid-extra", "reconciliation": held}],
+            [self.head_row("grid-complete", "h2"), self.head_row("grid-extra", "h6")],
+        )
+        report = summarize(data)
+        self.assertEqual(self.invoke(data), report)
+        complete, extra = report["cases"]
+        self.assertEqual(complete["readiness"], "ready_for_independent_consideration")
+        self.assertEqual(extra["readiness"], "unavailable_evidence")
+        self.assertEqual(extra["unmet_condition"]["reason"], "expected exactly five review events")
+        reports = extra["prior_dissent"]["findings"]["empty"]["reports"]
+        self.assertEqual([r["event"] for r in reports], ["r1", "r5", "r6"])
+
+    def test_binding_refusals_are_missing_validation(self):
+        for field, reason in (("id", "different disposition ID"), ("case", "different issue or case")):
+            with self.subTest(field=field):
+                decision = dict(self.base_decision, **{field: "other"})
+                record = self.make_reconciliation("grid", "h1", follow_up=[decision])
+                data = self.bundle([{"branch": "grid", "reconciliation": record}],
+                                   [self.head_row("grid", "h1")])
+                row = summarize(data)["cases"][0]
+                self.assertEqual(row["readiness"], "blocked")
+                self.assertEqual(row["unmet_condition"]["reason"], reason)
+                self.assertEqual(row["unmet_condition"]["category"], "missing_validation")
+
+    def test_incomplete_current_pin_preserves_known_revision_mismatches(self):
+        data = read_object(FIXTURES / "closure.json")
+        del data["landing"]["current"]["generation"]
+        report = summarize(data)
+        self.assertEqual(report["landing_status"], "unknown_snapshot")
+        rows = {r["branch"]: r for r in report["cases"]}
+        self.assertEqual(rows["grid-complete"]["readiness"], "unavailable_evidence")
+        stale = rows["grid-stale-approval"]
+        self.assertEqual(stale["readiness"], "blocked")
+        self.assertEqual(stale["unmet_condition"]["condition"], "stale_reconciled_revision")
+        for evidence in (stale["tested_revision"], stale["unmet_condition"]["evidence"]):
+            self.assertEqual(evidence["reconciled_head"], "h3-old")
+            self.assertEqual(evidence["current_head"], "h3")
+
+    def test_incomplete_current_pin_preserves_stale_reviews_and_checks(self):
+        for section, field, condition in (
+            ("review", "revision", "stale_review_status"),
+            ("checks", "revision", "stale_checks"),
+            ("checks", "base", "stale_checks"),
+        ):
+            with self.subTest(section=section, field=field):
+                data = read_object(FIXTURES / "closure.json")
+                del data["landing"]["current"]["generation"]
+                data["landing"]["heads"][1][section][field] = "old"
+                row = summarize(data)["cases"][1]
+                self.assertEqual(row["readiness"], "blocked")
+                self.assertEqual(row["unmet_condition"]["condition"], condition)
+                if section == "checks":
+                    self.assertEqual(row["required_checks"]["status"], "stale")
+
+    def test_incomplete_current_pin_uses_only_known_in_scope_tips(self):
+        data = read_object(FIXTURES / "closure.json")
+        current = data["landing"]["current"]
+        del current["revisions"]["main"]
+        rows = {r["branch"]: r for r in summarize(data)["cases"]}
+        self.assertEqual(rows["grid-stale-approval"]["unmet_condition"]["condition"],
+                         "stale_reconciled_revision")
+        self.assertEqual(rows["grid-complete"]["readiness"], "unavailable_evidence")
+        self.assertIsNone(rows["grid-complete"]["tested_revision"]["checks_match_base"])
+
+        current["repo"] = "other"
+        rows = {r["branch"]: r for r in summarize(data)["cases"]}
+        self.assertEqual(rows["grid-stale-approval"]["unmet_condition"]["condition"],
+                         "landing_scope_mismatch")
+        self.assertIsNone(rows["grid-stale-approval"]["tested_revision"]["current_head"])
+
     def test_missing_data_is_distinct_from_negative_results(self):
         cleared = self.make_reconciliation("grid", "h1")
         for label, results, expected_readiness, expected_cond in (

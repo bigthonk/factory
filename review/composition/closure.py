@@ -57,10 +57,8 @@ OBJECTION_REFUSALS = frozenset({
     "unknown decision",
     "conflicting findings or decisions",
     "multiple dispositions",
-    "different disposition ID",
     "decision ID already used",
     "unknown disposition",
-    "different issue or case",
     "outside held disposition workflow",
     "expected a held change before repair or landing",
     "extra review",
@@ -240,7 +238,8 @@ def validate_reconciliation(record):
         events_seq = [rep["event"] for rep in row["reports"]]
         for ev in events_seq:
             indegree.setdefault(ev, 0)
-        if review_id is not None and review_id in events_seq[:-1]:
+        # Diagnostic exports can retain reports from a refused extra round.
+        if status in ("cleared", "rejected", "repair", "partial") and review_id in events_seq[:-1]:
             raise ValueError("finding report cannot follow fifth review")
         for left, right in zip(events_seq, events_seq[1:]):
             if right not in order_edges[left]:
@@ -591,7 +590,7 @@ def evaluate_landing_branch(branch, head_row, held_row, landing, current_head, c
     checks_rev = checks.get("revision") if planner.label(checks.get("revision")) else None
     missing_pins = [name for name, val in (("base", checks_base), ("revision", checks_rev))
                     if val is None]
-    if ((checks_base is not None and checks_base != current_base)
+    if ((checks_base is not None and current_base is not None and checks_base != current_base)
             or (checks_rev is not None and checks_rev != current_head)):
         ev = dict(
             checks_base=checks_base,
@@ -608,7 +607,7 @@ def evaluate_landing_branch(branch, head_row, held_row, landing, current_head, c
             reason="stale/checks",
             evidence=ev,
         )
-    if missing_pins:
+    if missing_pins or current_base is None:
         return "unavailable_evidence", dict(
             stage="required_checks",
             category="missing_validation",
@@ -746,19 +745,16 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch,
 
     current_pin = landing.get("current") if isinstance(landing, dict) else None
     snapshot_pin = landing.get("snapshot") if isinstance(landing, dict) else None
-    current_valid = (
-        landing_plan is not None
-        and not scope_mismatch
-        and planner.complete_pin(current_pin)
-    )
-    current_tips = current_pin["revisions"] if current_valid else {}
-    current_base_name = current_pin["base"] if current_valid else None
-    current_base = current_tips[current_base_name] if current_valid else None
-    current_head = (
-        current_tips.get(branch)
-        if current_valid and branch != current_base_name
-        else None
-    )
+    # planner.plan validates supplied tips even when a missing generation or
+    # base revision prevents a complete plan. Known tips can still prove drift.
+    current_tips = {}
+    current_base_name = None
+    if (not scope_mismatch and current_pin is not None
+            and current_pin.get("repo") and current_pin.get("base")):
+        current_tips = current_pin.get("revisions") or {}
+        current_base_name = current_pin["base"]
+    current_base = current_tips.get(current_base_name)
+    current_head = current_tips.get(branch) if branch != current_base_name else None
     head_row = heads_by_branch.get(branch)
     held_row = held_by_branch.get(branch)
 
@@ -786,7 +782,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch,
             reason="missing held case reconciliation",
             evidence=dict(branch=branch, issue=issue, case=case_id),
         )
-    elif current_valid and current_head is not None and record["head"] != current_head:
+    elif current_head is not None and record["head"] != current_head:
         readiness = "blocked"
         unmet = dict(
             stage="revision",
@@ -884,7 +880,7 @@ def evaluate_case(entry, landing, landing_plan, heads_by_branch, held_by_branch,
                 reason=reason,
                 evidence=dict(report=held_row["report"], trial=held_row["trial"]),
             )
-        elif scope_verified and current_valid and current_head is not None and head_row is not None:
+        elif scope_verified and current_head is not None and head_row is not None:
             head_readiness, head_unmet = evaluate_landing_branch(
                 branch, head_row, held_row, landing, current_head, current_base
             )
