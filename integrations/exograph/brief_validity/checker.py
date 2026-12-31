@@ -1,5 +1,6 @@
 """Bounded support and replacement verification for reviewed briefing entries."""
 from dataclasses import dataclass
+from itertools import chain
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from integrations.exograph.client.model import (
@@ -13,6 +14,7 @@ from .models import (
     EvidenceState, LinkPolicy, MAX_LINE, NoteRef, PinnedNote, REAPPROVAL_REASONS,
     Scope, SupportCapture, SupportEdge, TraversalLimits, valid_checksum,
     valid_line_id, valid_note_path, valid_seconds, valid_vault,
+    _validate_replacement_checksums,
 )
 
 Span = Optional[Tuple[int, int]]
@@ -389,6 +391,9 @@ class _EntryEvaluator:
         self.outgoing_replacements: Set[Tuple[Location, Location]] = set()
         self._docs: Dict[Tuple[str, str], Document] = {}
         self._links: Dict[Tuple[str, str], Tuple[Link, ...]] = {}
+        self._incoming: Dict[Tuple[Location, Location], Tuple[Link, Optional[int]]] = {}
+        self._outgoing: Set[Tuple[Location, Location]] = set()
+        self._recovered: Dict[Tuple[str, str], List[Link]] = {}
         self._resolved_line_ids: Dict[Tuple[str, str, str], Optional[int]] = {}
         self._verified_pin_notes: Set[Tuple[str, str]] = set()
         self._memo: Dict[Tuple[_Node, bool, Optional[str]], _Memo] = {}
@@ -784,7 +789,7 @@ class _EntryEvaluator:
                     replacements.append((sup_node, rep_loc))
 
         # 2. Check incident depth-1 links.
-        for link in links:
+        for link in chain(links, self._recovered.get(cur.note_key(), ())):
             role = _classify_link(link, self._policy)
             if role == "conflict":
                 return [], [], [], False, set(), self._record_indeterminate(
@@ -849,24 +854,28 @@ class _EntryEvaluator:
                             EvidenceState.PARTIAL, "partial_evidence", depth)
                     outgoing_reps.add((link.target, link.source))
             elif role == "dependency":
-                same_note, malformed = _location_on_note(link.source, cur, line_count)
-                if malformed:
+                outgoing = (link.source.vault, link.source.note) == cur.note_key()
+                local = link.source if outgoing else link.target
+                if local.checksum is not None and local.checksum != actual_checksum:
                     return [], [], [], False, set(), self._record_indeterminate(
                         EvidenceState.PARTIAL, "partial_evidence", depth)
-                if same_note:
-                    if link.source.checksum is not None and link.source.checksum != actual_checksum:
-                        return [], [], [], False, set(), self._record_indeterminate(
-                            EvidenceState.PARTIAL, "partial_evidence", depth)
-                    raw_src = _Node(
-                        link.source.vault, link.source.note,
-                        span=link.source.lines, line_id=link.source.line_id,
-                    )
-                    src_node, err = self._normalize_on_doc(
-                        raw_src, doc, line_count, depth, mismatch_is_partial=True)
-                    if err is not None or src_node is None:
-                        return [], [], [], False, set(), err
-                    if _nodes_overlap(cur, src_node):
-                        dependencies.append((src_node, link.target))
+                endpoint, err = self._normalize_on_doc(
+                    _Node(local.vault, local.note, local.lines, local.line_id),
+                    doc, line_count, depth, mismatch_is_partial=True)
+                if err is not None or endpoint is None:
+                    return [], [], [], False, set(), err
+                pair = (link.source, link.target)
+                overlaps = _nodes_overlap(cur, endpoint)
+                if outgoing:
+                    self._outgoing.add(pair)
+                    if overlaps:
+                        dependencies.append((endpoint, link.target))
+                elif overlaps:
+                    self._incoming[pair] = (link, depth + 1)
+                else:
+                    # A visited source may cite another line of this note.
+                    # A disjoint line alone does not introduce a new source.
+                    self._incoming.setdefault(pair, (link, None))
 
         dependencies.sort(key=lambda pair: (_sort_key_node(pair[0]), _sort_key_location(pair[1])))
         replacements.sort(key=lambda pair: (_sort_key_node(pair[0]), _sort_key_location(pair[1])))
@@ -1186,7 +1195,7 @@ class _EntryEvaluator:
                                 self._record_indeterminate(
                                     EvidenceState.PARTIAL, "partial_evidence", depth + 1)
                                 continue
-                            if dep_node.line_id is not None:
+                            if dep_node.line_id is not None or dep_node.span is not None:
                                 norm_dep, norm_err = self._normalize_on_doc(
                                     dep_node, anc_doc, len(anc_doc.text.split("\n")),
                                     depth + 1, mismatch_is_partial=True,
@@ -1272,6 +1281,55 @@ class _EntryEvaluator:
             local_used_accepted, local_edges, local_scopes, local_outgoing_reps,
         )
 
+    def _traverse(self, target: _Node, checksum: Optional[str] = None) -> Optional[_Outcome]:
+        """Reconcile destination-only citations in their original direction.
+
+        A source can already be memoized by the time its destination discloses
+        the edge. Replay affected traversal from the roots using cached evidence
+        and the same budgets, so depth, cycles and superseded lines still apply.
+        """
+        roots = {target: 0}
+        pending = roots.copy()
+        while pending:
+            for node, depth in pending.items():
+                if depth:
+                    if depth > self._limits.max_depth:
+                        return self._record_indeterminate(EvidenceState.PARTIAL, "depth_limit", depth)
+                    error = self._consume_edge_visit(depth)
+                    if error is not None:
+                        return error
+                outcome, *_ = self._visit(node, depth, [], expected_checksum=checksum if not depth else None)
+                if outcome is not None or self._indeterminate is not None:
+                    return outcome or self._indeterminate
+
+            pending = {}
+            replay = False
+            for pair, (link, depth) in self._incoming.items():
+                if pair in self._outgoing:
+                    continue  # Ordinary mirror or already recovered.
+                key = (link.source.vault, link.source.note)
+                if key in self._links:
+                    self._recovered.setdefault(key, []).append(link)
+                    replay = True
+                    continue
+                if depth is None:
+                    continue
+                # A previously unread incident source also needs its own
+                # access, retraction, pin and transitive dependency checks.
+                source, bad = _location_to_node(link.source)
+                if bad is not None or source is None:
+                    if (link.source.repo is not None and self._scope.repositories is not None
+                            and link.source.repo not in self._scope.repositories):
+                        return self._fail_invalidated("out_of_scope", depth)
+                    return self._record_indeterminate(EvidenceState.PARTIAL, "partial_evidence", depth)
+                self._recovered.setdefault(key, []).append(link)
+                pending[source] = depth
+            roots.update(pending)
+            if replay:
+                self._memo.clear()
+                pending = roots.copy()
+        return None
+
     def _check_asymmetric_replacements(self, target_key: Tuple[str, str]) -> Optional[_Outcome]:
         """Ensure replacement links disclosed on a replacer's page cannot be
         silently ignored when the superseded note's own page omitted them."""
@@ -1315,15 +1373,11 @@ class _EntryEvaluator:
             if rep_bad is not None or rep_node is None:
                 return self._record_indeterminate(
                     EvidenceState.PARTIAL, "partial_evidence", 1)
-            rep_doc = self._docs.get(rep_node.note_key())
-            norm_rep = rep_node
-            if rep_doc is not None and rep_node.line_id is not None:
-                norm_rep, rep_err = self._normalize_on_doc(
-                    rep_node, rep_doc, len(rep_doc.text.split("\n")), 1,
-                    mismatch_is_partial=True,
-                )
-                if rep_err is not None or norm_rep is None:
-                    return rep_err
+            norm_rep, rep_err = self._normalize_remote_node(
+                rep_node, 1, mismatch_is_partial=True, expected_loc_checksum=rep_loc.checksum,
+            )
+            if rep_err is not None or norm_rep is None:
+                return rep_err
 
             # If the superseded note's own page already reported and verified this
             # exact replacement relationship, there is no asymmetry.
@@ -1386,12 +1440,9 @@ class _EntryEvaluator:
             return pre
 
         target_node = _node_from_ref(entry.target.as_ref())
-        outcome, _, _, _, _, _ = self._visit(
-            target_node, 0, [], expected_checksum=entry.target.checksum)
+        outcome = self._traverse(target_node, entry.target.checksum)
         if outcome is not None:
             return self._result(entry.entry_id, outcome)
-        if self._indeterminate is not None:
-            return self._result(entry.entry_id, self._indeterminate)
 
         # Reconcile any outgoing replacement edges disclosed on other visited pages.
         asym_err = self._check_asymmetric_replacements(entry.target.note_key())
@@ -1422,8 +1473,7 @@ class _EntryEvaluator:
 
     def run_capture(self, target: NoteRef) -> SupportCapture:
         target_node = _node_from_ref(target)
-        outcome, _, _, _, _, _ = self._visit(target_node, 0, [])
-        final = outcome or self._indeterminate
+        final = self._traverse(target_node)
         if final is None:
             final = self._check_asymmetric_replacements(target.note_key())
         if final is None and len(self.used_accepted) != len(self._accepted):
@@ -1662,6 +1712,7 @@ def capture_support(
             or any(not isinstance(acc, AcceptedReplacement)
                    for acc in accepted_replacements)):
         raise ValueError("accepted_replacements must be a tuple of AcceptedReplacement")
+    _validate_replacement_checksums(accepted_replacements)
     _validate_common(scope, limits, link_policy, None, True)
     authorized_vaults, status_error = _resolve_status(evidence, scope)
     if status_error is not None or authorized_vaults is None:

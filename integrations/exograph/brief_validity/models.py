@@ -267,6 +267,14 @@ class AcceptedReplacement(Quiet):
             raise ValueError("replacement cannot point to the same note scope")
 
 
+def _validate_replacement_checksums(accepted: Tuple[AcceptedReplacement, ...]) -> None:
+    checksums = {}
+    for acc in accepted:
+        pin = acc.replacement
+        if checksums.setdefault(pin.note_key(), pin.checksum) != pin.checksum:
+            raise ValueError("conflicting checksums for the same replacement note")
+
+
 @quiet
 class ApprovedEntry(Quiet):
     """One operator-reviewed briefing entry to validate before release.
@@ -309,8 +317,7 @@ class ApprovedEntry(Quiet):
                 raise ValueError("conflicting support pins for the same note")
             seen_pins[key] = pin.checksum
 
-        seen_repl = {}
-        seen_rep_checksum = {}
+        _validate_replacement_checksums(self.accepted_replacements)
         seen_exact = set()
         for acc in self.accepted_replacements:
             rep_key = acc.replacement.note_key()
@@ -318,17 +325,10 @@ class ApprovedEntry(Quiet):
                 raise ValueError("accepted replacement conflicts with support pin")
             if rep_key == self.target.note_key() and acc.replacement.checksum != self.target.checksum:
                 raise ValueError("accepted replacement conflicts with target checksum")
-            if rep_key in seen_rep_checksum and seen_rep_checksum[rep_key] != acc.replacement.checksum:
-                raise ValueError("conflicting checksums for the same replacement note")
-            seen_rep_checksum[rep_key] = acc.replacement.checksum
             exact = (acc.superseded, acc.replacement.as_ref())
             if exact in seen_exact:
                 raise ValueError("duplicate accepted replacement")
             seen_exact.add(exact)
-            key = (acc.superseded, rep_key)
-            if key in seen_repl and seen_repl[key] != acc.replacement.checksum:
-                raise ValueError("conflicting accepted replacement checksums")
-            seen_repl[key] = acc.replacement.checksum
 
 
 @quiet

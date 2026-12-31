@@ -167,6 +167,130 @@ class CoreInvalidationTests(unittest.TestCase):
             support_edges=cap_ind.support_edges,
         )
 
+    def test_destination_only_dependencies_recover_directed_edges(self):
+        top, a, b = "briefs/top.md", "notes/parent.md", "notes/other.md"
+        ab = make_link(VAULT, a, VAULT, b, "depends_on")
+        links = {
+            (VAULT, top): tuple(make_link(VAULT, top, VAULT, n, "cites") for n in (a, b)),
+            (VAULT, b): (ab,),  # A was already visited when B disclosed this edge.
+        }
+        target = self.entry_top_unpinned.target.as_ref()
+        store = TrackingEvidence(self.docs, links)
+        snapshot = capture_support(target, store, self.scope)
+        self.assertTrue(snapshot.ok)
+        self.assertIn(SupportEdge(NoteRef(VAULT, a), NoteRef(VAULT, b)), snapshot.support_edges)
+        self.assertEqual(snapshot.max_depth_reached, 2)
+        self.assertEqual(len(store.calls), 6)
+        pinned = ApprovedEntry("incident", snapshot.target, support_pins=snapshot.support_pins,
+                               support_edges=snapshot.support_edges)
+        # Both incident pages can report one directed citation without forming a cycle.
+        links[(VAULT, a)] = (ab,)
+        self.assertTrue(check_entry(pinned, InMemoryEvidence(self.docs, links), self.scope).eligible)
+
+    def test_cycle_disclosed_only_on_destination_pages(self):
+        top, a, b = "briefs/top.md", "notes/parent.md", "notes/other.md"
+        links = {
+            (VAULT, top): tuple(make_link(VAULT, top, VAULT, n, "cites") for n in (a, b)),
+            (VAULT, a): (make_link(VAULT, b, VAULT, a, "cites"),),
+            (VAULT, b): (make_link(VAULT, a, VAULT, b, "depends_on"),),
+        }
+        target = self.entry_top_unpinned.target.as_ref()
+        cyclic = InMemoryEvidence(self.docs, links)
+        result = check_entry(self.entry_top_unpinned, cyclic, self.scope)
+        self.assertEqual((result.status, result.reason), (Eligibility.INVALIDATED, "support_cyclic"))
+        self.assertEqual(capture_support(target, cyclic, self.scope).reason, "support_cyclic")
+
+    def test_destination_only_citation_can_reach_another_line_of_a_visited_note(self):
+        top, a, b = "briefs/top.md", "notes/parent.md", "notes/other.md"
+        docs = dict(self.docs)
+        docs[(VAULT, b)] = make_doc(VAULT, b, "Live.\nRetracted.", superseded=(Superseded(2, ()),))
+        links = {
+            (VAULT, top): (
+                make_link(VAULT, top, VAULT, a, "cites"),
+                make_link(VAULT, top, VAULT, b, "cites", dst_lines=(1, 1)),
+            ),
+            (VAULT, b): (make_link(VAULT, a, VAULT, b, "depends_on", dst_lines=(2, 2)),),
+        }
+        result = check_entry(self.entry_top_unpinned, InMemoryEvidence(docs, links), self.scope)
+        self.assertEqual((result.status, result.reason), (Eligibility.INVALIDATED, "support_superseded"))
+
+    def test_incoming_only_support_is_checked_within_scope(self):
+        top, source = "briefs/top.md", "notes/other.md"
+        links = {(VAULT, top): (make_link(VAULT, source, VAULT, top, "cites"),)}
+        docs = dict(self.docs)
+        docs[(VAULT, source)] = replace(self.other, superseded=(Superseded(1, ()),))
+        store = TrackingEvidence(docs, links)
+        entry = self.entry_top_unpinned
+        scoped = replace(self.scope, note_prefixes=("briefs",))
+        with self.subTest("scope"):
+            self.assertEqual(check_entry(entry, store, scoped).reason, "out_of_scope")
+            self.assertNotIn(("read", VAULT, source), store.calls)
+        with self.subTest("depth"):
+            result = check_entry(entry, store, self.scope, limits=TraversalLimits(max_depth=0))
+            self.assertEqual(result.reason, "depth_limit")
+            self.assertNotIn(("read", VAULT, source), store.calls)
+        with self.subTest("retraction"):
+            self.assertEqual(check_entry(entry, store, self.scope).reason, "support_superseded")
+        with self.subTest("pin"):
+            capture = capture_support(entry.target.as_ref(), InMemoryEvidence(self.docs, links), self.scope)
+            self.assertTrue(capture.ok)
+            edge = SupportEdge(NoteRef(VAULT, source), entry.target.as_ref())
+            self.assertEqual(capture.support_edges, (edge,))
+            pin = PinnedNote(VAULT, source, self.other.location.checksum)
+            self.assertEqual(capture.support_pins, (pin,))
+            pinned = replace(entry, support_edges=capture.support_edges, support_pins=capture.support_pins)
+            self.assertEqual(check_entry(pinned, store, self.scope).reason, "support_superseded")
+
+    def test_asymmetric_replacement_span_cannot_hide_behind_whole_note(self):
+        g, c = "notes/grandparent.md", "notes/correction.md"
+        docs = dict(self.docs)
+        docs[(VAULT, c)] = self.correction
+        links = dict(self.links)
+        links[(VAULT, g)] = (make_link(VAULT, c, VAULT, g, "supersedes"),)
+        accepted = AcceptedReplacement(NoteRef(VAULT, g),
+                                       PinnedNote(VAULT, c, self.correction.location.checksum))
+        entry = replace(self.entry_top_unpinned, accepted_replacements=(accepted,))
+        for line in (1, 99):
+            with self.subTest(line=line):
+                links[(VAULT, c)] = (make_link(VAULT, c, VAULT, g, "supersedes",
+                                               src_lines=(line, line)),)
+                result = check_entry(entry, InMemoryEvidence(docs, links), self.scope)
+                if line == 1:
+                    self.assertTrue(result.eligible)
+                else:
+                    self.assertEqual((result.status, result.reason, result.reapproval_required),
+                                     (Eligibility.INDETERMINATE, "partial_evidence", False))
+
+    def test_capture_rejects_conflicting_replacement_checksums_in_either_order(self):
+        g, c = "notes/grandparent.md", "notes/correction.md"
+        docs = dict(self.docs)
+        docs[(VAULT, c)] = self.correction
+        links = dict(self.links)
+        links[(VAULT, g)] = (make_link(VAULT, c, VAULT, g, "supersedes"),)
+        good = AcceptedReplacement(NoteRef(VAULT, g),
+                                   PinnedNote(VAULT, c, self.correction.location.checksum))
+        bad = AcceptedReplacement(NoteRef(VAULT, g), PinnedNote(VAULT, c, "sha256:wrong"))
+        scoped_bad = replace(bad, superseded=NoteRef(VAULT, g, line=1))
+        for index, approvals in enumerate(((bad, good), (good, bad), (good, scoped_bad))):
+            with self.subTest(order=index):
+                store = TrackingEvidence(docs, links)
+                with self.assertRaisesRegex(ValueError, "conflicting checksums"):
+                    capture_support(self.entry_top_unpinned.target.as_ref(), store, self.scope,
+                                    accepted_replacements=approvals)
+                self.assertEqual(store.calls, [])
+
+    def test_out_of_bounds_numeric_back_edges_are_partial_before_cycle_detection(self):
+        top, parent = "briefs/top.md", "notes/parent.md"
+        entry = ApprovedEntry("numeric", replace(self.entry_top_unpinned.target, line=1))
+        for source in (top, parent):
+            with self.subTest(source=source):
+                links = dict(self.links)
+                links[(VAULT, source)] = (make_link(VAULT, source, VAULT, top, "cites",
+                                                    src_lines=(1, 1), dst_lines=(1, 99)),)
+                result = check_entry(entry, InMemoryEvidence(self.docs, links), self.scope)
+                self.assertEqual((result.status, result.evidence, result.reason, result.reapproval_required),
+                                 (Eligibility.INDETERMINATE, EvidenceState.PARTIAL, "partial_evidence", False))
+
     def test_baseline_eligible(self):
         report = check_entries((self.entry_top_pinned, self.entry_ind), self.store, self.scope)
         self.assertEqual(report.eligible_ids, ("brief-top", "brief-ind"))
