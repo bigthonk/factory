@@ -10,6 +10,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from integrations.exograph.client.fixture_server import FixtureServer, VAULT, WORKERS
+from providers.memory.settings import MAX_SECRET_SECONDS
 from workers.outage_drill import AFTER, BEFORE, NOTE, TTL
 
 from examples.reader_rotation import RECOVERED, RotationRehearsal
@@ -179,11 +180,42 @@ class RotationTests(unittest.TestCase):
 
         # At 400 (age=5 < TTL=10, but authorization ended at 400): warm cache MUST NOT be served.
         self.launcher.now = 400
+        receipts = self.launcher._snapshot()["receipts"]
         expired_auth = self.launcher.dispatch("past-auth")
         self.assertEqual((expired_auth["cache"], expired_auth["reason"], expired_auth["brief"],
                           expired_auth["citation"], expired_auth["launches"], expired_auth["build"]),
                          ("auth_expired", "denied", False, None, 1, "pass"))
         self.assertIsNone(self.launcher.receipt)
+        self.assertEqual(self.launcher._snapshot()["receipts"], receipts)
+        self.assertEqual(self.launcher.monitor()["readers"][0]["reason"], "expiry")
+
+    def test_lifetime_boundary_with_skew_is_uncertain_without_refusal(self):
+        self.launcher.skew = 1
+        self.launcher.now = 395
+        self.assertEqual(self.launcher.dispatch("prime")["reason"], "ok")
+        receipts = self.launcher._snapshot()["receipts"]
+        self.launcher.now = 400
+        row = self.launcher.dispatch("at-boundary")
+        self.assertEqual((row["requests"], row["brief"], row["launches"]), (0, False, 1))
+        self.assertEqual(self.launcher._snapshot()["receipts"], receipts)
+        report = self.launcher.monitor()
+        self.assertEqual((report["state"], report["readers"][0]["reason"]),
+                         ("unknown", "skew_uncertain"))
+
+    def test_excess_lifetime_preserves_future_window_without_refusal(self):
+        with FixtureServer() as server:
+            server.memory.notes[NOTE] = [BEFORE]
+            launcher = RotationRehearsal(server, self.root, now=400, starts=400,
+                                         expires=401 + MAX_SECRET_SECONDS)
+            self.addCleanup(launcher.close)
+            receipts = launcher._snapshot()["receipts"]
+            row = launcher.dispatch("too-early")
+            self.assertEqual((row["requests"], row["brief"], row["launches"]), (0, False, 1))
+            self.assertEqual(launcher._snapshot()["receipts"], receipts)
+            reader = launcher.monitor()["readers"][0]
+            self.assertEqual((reader["reason"], reader["start"]), ("expiry", 401))
+            launcher.now = 401
+            self.assertEqual(launcher.dispatch("eligible")["reason"], "ok")
 
     def test_zero_ttl_reads_the_note_on_each_assignment(self):
         self.launcher.ttl = 0

@@ -293,12 +293,9 @@ class RotationRehearsal:
             self._record_receipt(grant.id, "refused", None)
             return None
         remaining = grant.expires - self.now
-        if remaining <= MIN_SECRET_SECONDS:
-            self._record_receipt(grant.id, "refused", None)
-            return Secret(holder.reveal(), time.time() + MIN_SECRET_SECONDS - 5)
-        if remaining > MAX_SECRET_SECONDS:
-            self._record_receipt(grant.id, "refused", None)
-            return Secret(holder.reveal(), time.time() + MAX_SECRET_SECONDS + 5)
+        if not MIN_SECRET_SECONDS < remaining <= MAX_SECRET_SECONDS:
+            # Local lifetime checks provide no new evidence of issuance or refusal.
+            return None
         self._record_receipt(grant.id, "issued", grant.expires)
         return Secret(holder.reveal(), time.time() + remaining)
 
