@@ -191,18 +191,19 @@ def remembered(before, memory, seen, clock):
     return memos, earlier
 
 
-def summarize(export, report, probe, now, before, after, memory, seen, stamp):
+def summarize(export, report, probe, now, before, after, memory, seen, stamp, saved=0):
     """Return the freshness section and the sidecar to save. The observer state is untouched.
 
     `seen` is the modification time of the claims file that was read, or None,
-    and `stamp` the one its replacement will carry.
+    and `stamp` the one its replacement will carry. `saved` is the latest
+    observation minute stored independently on the claims file.
     """
     watermark = report["heartbeat_watermarks"]
     if memory is not None:
         validate(memory)
     # An observation processed late is stamped with the latest minute already
     # seen, so it cannot date a release before a sighting it did not know of.
-    clock = max(now, memory["minute"]) if memory else now
+    clock = max(now, saved, memory["minute"] if memory else 0)
     memos, earlier = remembered(before, memory, seen, clock)
     sample = probe_sample(probe, watermark, now)
     kept = statements(memory["statements"] if memory else {}, sample,
@@ -211,7 +212,8 @@ def summarize(export, report, probe, now, before, after, memory, seen, stamp):
     if outage is not None:
         outcome = "unreachable" if outage["restored"] is None else "reachable"
     else:
-        reached = any(row["reachable"] is not None for row in kept.values())
+        reached = any(row["reachable"] is not None for producer, row in kept.items()
+                      if watermark is None or producer == watermark["producer"])
         outcome = "reachable" if reached else None
     published = report["heartbeat_problem"] is None
     projects = {}
@@ -220,6 +222,10 @@ def summarize(export, report, probe, now, before, after, memory, seen, stamp):
         source = export["projects"][repo]
         memo = memos[repo] = guard(memos.get(repo) or dict(
             reconciled=None, claims=None, floor=None, released={}), prior, row, source, clock)
+        # A later observation may already have expired a loss that applied
+        # at this minute. Keep the inventory as history only in that case.
+        if now < clock:
+            row = dict(row, ownership="unknown")
         held = set(row["held"])
         # The observer withholds its upper estimate exactly when the queue is unusable.
         queue = source["queue"] if row["ready"]["upper"] is not None else None

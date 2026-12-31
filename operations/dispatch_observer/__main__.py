@@ -1,5 +1,6 @@
 """Observe dispatch once from authorized local JSON files. Print a JSON report."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -14,21 +15,26 @@ from .freshness import MEMORY, summarize
 from .observer import observe
 from .roster import refresh
 
+MINUTE_ATTR = "user.factory.freshness.minute"
+
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
 
 
-def replace(directory, path, data, stamp=None):
+@contextmanager
+def staged(directory, data, memory=None):
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8",
                                      delete=False) as out:
         try:
             json.dump(data, out, sort_keys=True)
             out.flush()
-            if stamp is not None:
+            if memory is not None:
+                os.setxattr(out.fileno(), MINUTE_ATTR, str(memory["minute"]).encode("ascii"))
+                stamp = memory["stamp"]
                 os.utime(out.fileno(), ns=(stamp, stamp))
             os.fsync(out.fileno())
-            os.replace(out.name, path)
+            yield out.name
         finally:
             Path(out.name).unlink(missing_ok=True)
 
@@ -61,25 +67,35 @@ def run(args):
         check = getattr(args, "probe", None)
         try:
             memory = read_private(directory / MEMORY)
+            if memory is None:
+                raise ValueError("null freshness memory")
         except FileNotFoundError:
             memory = None
         wanted = bool(check) or getattr(args, "freshness", False)
-        stamp = None
         if wanted or memory is not None:
+            # A restored sidecar can predate even a sighting that changed no
+            # claims. Keep the latest minute on the claims inode as well.
+            if not hasattr(os, "setxattr"):
+                raise ValueError("freshness requires extended attributes")
+            saved = 0
+            if seen is not None and MINUTE_ATTR in os.listxattr(path, follow_symlinks=False):
+                saved = int(os.getxattr(path, MINUTE_ATTR, follow_symlinks=False))
             # Once a sidecar exists every observation keeps it current, so no
             # sighting is missed. Validate it and the probe before either write.
             # The stamp is a whole second later than the file it replaces, so it
             # survives coarse file times and differs for every observation.
             stamp = max(time.time_ns() // 10**9, (seen or 0) // 10**9 + 1) * 10**9
             section, memory = summarize(export, report, read(check) if check else None,
-                                        args.minute, before, state, memory, seen, stamp)
+                                        args.minute, before, state, memory, seen, stamp, saved)
             if wanted:
                 report["freshness"] = section
-            # Sidecar first, naming the stamp the claims file is about to carry.
-            # If the next write fails, the two no longer pair and the following
-            # run confirms nothing until newer evidence arrives.
-            replace(directory, directory / MEMORY, memory)
-        replace(directory, path, state, stamp)
+        # Prepare the claims metadata before publishing either file. Replace
+        # the sidecar first so a failed second rename leaves a detectable gap.
+        with staged(directory, state, memory) as claims:
+            if memory is not None:
+                with staged(directory, memory) as sidecar:
+                    os.replace(sidecar, directory / MEMORY)
+            os.replace(claims, path)
         os.fsync(lock)
         return report
     finally:

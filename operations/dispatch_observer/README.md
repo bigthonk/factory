@@ -107,8 +107,9 @@ like a dispatcher that confirmed nothing is claimed. Add `--freshness` to
 the observation above to keep the two apart, with the same export,
 heartbeat, minute and state directory. It adds one `freshness` section
 to the report, with or without a roster. The other report fields and
-`claims.json` stay byte for byte the same. Individual assignment
-diagnosis (#122) stays elsewhere. Run from the repository root.
+`claims.json` stay byte for byte the same. Freshness mode requires
+Python and a filesystem supporting user extended attributes. Individual
+assignment diagnosis (#122) stays elsewhere. Run from the repository root.
 
 ```sh
 (
@@ -179,7 +180,9 @@ changes the condition to `delayed_publication`. It does not end the
 outage. In a tie the loss wins. With several outages the report shows
 one that is not restored first, then the latest. Without an outage, a
 `reachable` statement only turns late claim evidence into
-`delayed_publication`.
+`delayed_publication`. Once a heartbeat pins the producer, only that
+producer's reachable statement can do this. An accepted heartbeat can
+itself explain a delay on the run that receives it.
 
 ### Read the freshness section
 
@@ -262,10 +265,14 @@ at minute 61 is confirmed by an inventory dated 62 or later. A new
 sighting that the observer holds removes the entry.
 
 The stamp of an observation is its minute. Observations are expected in
-minute order. The sidecar keeps the latest minute it has processed, and
-an observation that arrives with an earlier minute is stamped with that
-latest one instead. It can therefore never date a release before a
-sighting that was processed ahead of it.
+minute order. The latest observation minute is saved in the sidecar and
+in the `user.factory.freshness.minute` extended attribute of `claims.json`.
+An observation that arrives late uses the latest of these minutes for
+release guards, even if the sidecar was rolled back. It cannot establish
+current ownership because a later run may have expired probe evidence
+that applied at the earlier minute. Its inventory can still update
+`last_known`. An otherwise reconciled late inventory with no outage
+is reported as `unreconciled_evidence`.
 
 An observation whose export carries no claim list, because a source was
 missing or the exporter withheld it, may hide a claim that another
@@ -294,11 +301,11 @@ alone is restored or deleted, or if anything else rewrites or touches
 floor at the current stamp, also when the claims content is unchanged.
 A first request in a directory that already has history does the same,
 and so does a project that `claims.json` knows and the sidecar lacks.
-A sidecar with unknown fields, a wrong checksum or loose permissions
-exits 2 and changes nothing, for every observation in that directory.
-Delete it to start again from a floor, for example after a mistyped
-future minute. A run that fails before saving anything is not an
-observation. Run it again.
+If the sidecar contains JSON null or unknown fields, has a wrong checksum
+or has loose permissions, every observation exits 2 and changes nothing.
+Deleting it and running with `--freshness` starts again from a floor
+that still covers the minute saved on the claims file. A run that fails
+before saving anything is not an observation. Run it again.
 
 ### Limits
 

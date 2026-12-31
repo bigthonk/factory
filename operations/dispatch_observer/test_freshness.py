@@ -369,6 +369,25 @@ class FreshnessTest(unittest.TestCase):
             self.assertEqual(fresh["outage"] is None, now == 15)
         self.assertEqual(json.loads(self.memory.read_text())["statements"], {})
 
+    def test_late_observation_cannot_confirm_after_a_loss_expires(self):
+        initial = snapshot(8)
+        initial["projects"][BERRY] = snapshot(8)["projects"][APPLE]
+        self.fresh(8, initial, pulse(8))
+        self.assertEqual(self.apple(10, silent(10), check=probe(10))["condition"],
+                         "lost_connectivity")
+        self.assertEqual(self.fresh(14, silent(14))["statements"], {})
+        # Apple's queue watermark already blocks a replay. Berry was omitted
+        # during the silence, so the observer can still reconcile it.
+        late = snapshot(10)
+        late["projects"][BERRY] = snapshot(10)["projects"][APPLE]
+        report = self.invoke(11, late, pulse(10))
+        self.assertEqual(report["projects"][BERRY]["ownership"], "reconciled")
+        for row in report["freshness"]["projects"].values():
+            self.assertNotEqual(row["condition"], "healthy_empty")
+            self.assertEqual(row["current"], dict(ownership="unknown", claims=None))
+            self.assertIsNone(row["unclaimed"]["confirmed"])
+        self.assertEqual(self.apple(15, snapshot(15), pulse(15))["condition"], "healthy_empty")
+
     def test_probe_must_be_fresh_pinned_and_not_overtaken(self):
         self.invoke(10, snapshot(10, "work-00"), pulse(10))
         cases = [
@@ -554,6 +573,16 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(self.apple(4, snapshot(4, "work-00"), pulse(4))["pending"],
                          NOTHING_PENDING)
 
+    def test_null_sidecar_is_refused_even_on_plain_runs(self):
+        self.fresh(10, silent(10), check=probe(10))
+        saved = self.state.read_bytes(), self.state.stat().st_mtime_ns
+        self.memory.write_text("null")
+        for flag in (False, False, True):
+            result = self.run_observer(11, snapshot(11), pulse(11), flag=flag)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertEqual((self.state.read_bytes(), self.state.stat().st_mtime_ns), saved)
+            self.assertEqual(self.memory.read_text(), "null")
+
     def test_restored_state_file_delays_confirmation(self):
         self.fresh(10, snapshot(10, "work-00"), pulse(10))
         old = self.state.read_bytes()
@@ -603,6 +632,11 @@ class FreshnessTest(unittest.TestCase):
                                   state_dir=self.directory, roster_source=None,
                                   freshness=True, probe=None)
 
+    def test_cannot_enable_freshness_without_saving_the_minute(self):
+        with patch("os.setxattr", side_effect=OSError("unsupported")), self.assertRaises(OSError):
+            run(self.arguments(10, pages(10), pulse(10)))
+        self.assertEqual(list(self.directory.iterdir()), [])
+
     def test_failed_second_write_cannot_lose_a_sighting(self):
         self.fresh(10, pages(10), pulse(10))
         claims = self.state.read_bytes()
@@ -651,6 +685,29 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(row["condition"], "unconfirmed_empty")
         self.assertEqual(row["pending"], dict(floor=13, released={}))
         self.assertEqual(row["unclaimed"]["confirmed"], [])
+
+    def test_late_observation_after_restore_keeps_the_sighting_minute(self):
+        for exported, queue in ((13, 13), (12, 10)):
+            with self.subTest(exported=exported, queue=queue):
+                for path in (self.state, self.memory):
+                    path.unlink(missing_ok=True)
+                self.fresh(10, pages(10), pulse(10))
+                old = self.memory.read_bytes()
+                # At 13 the exporter withholds the stale page. At 12 it still
+                # shows the lease, but the observer discards it on arrival at 13.
+                data = pages(exported, ["work-00"], queue=queue, dispatcher=9)
+                seen = self.apple(13, data, pulse(9))
+                if exported == 13:
+                    self.assertEqual(seen["pending"]["floor"], 13)
+                else:
+                    self.assertEqual(seen["pending"]["released"], {"work-00": 13})
+                self.memory.write_bytes(old)
+                late = self.apple(11, pages(11), pulse(11))
+                self.assertEqual(late["pending"]["floor"], 13)
+                for minute in (12, 13, 14):
+                    row = self.apple(14, pages(14, assignments=minute), pulse(minute))
+                    self.assertEqual(row["current"]["ownership"], "reconciled")
+                    self.assertEqual("work-00" in row["unclaimed"]["confirmed"], minute > 13)
 
     def test_probes_arriving_out_of_order_keep_the_latest_statement(self):
         self.fresh(8, snapshot(8), pulse(8))
@@ -711,6 +768,17 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(both["statements"], {
             "stream-a": dict(unreachable=10, reachable=11),
             "stream-b": dict(unreachable=12, reachable=11)})
+
+    def test_only_the_pinned_producer_can_signal_reachability(self):
+        self.fresh(10, silent(10), check=probe(10, "reachable", "stream-b"))
+        # The accepted pulse itself explains a delay on the pinning run.
+        pinned = self.apple(11, silent(11), pulse(11, producer="stream-a"))
+        self.assertEqual(pinned["condition"], "delayed_publication")
+        self.assertEqual(self.apple(12, snapshot(12), pulse(12))["condition"], "healthy_empty")
+        # With no new pulse, the still fresh statement from B proves nothing about A.
+        fresh = self.fresh(13, silent(13))
+        self.assertEqual(fresh["statements"]["stream-b"]["reachable"], 10)
+        self.assertEqual(fresh["projects"][APPLE]["condition"], "stale_cache")
 
     def test_another_producers_heartbeat_cannot_end_a_remembered_loss(self):
         self.fresh(10, silent(10), check=probe(10))
