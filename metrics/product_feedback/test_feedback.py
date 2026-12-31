@@ -299,6 +299,37 @@ class Causes(unittest.TestCase):
             group = build(project, self.log.labels, digest="p1")["ranking"][0]
             self.assertEqual(group["failures"][0]["references"][0]["cause"], cause)
 
+    def test_case_does_not_make_a_worker_or_event_external(self):
+        self.log.memory[0]["worker"] = "Worker-B"
+        self.log.memory[6]["worker"] = "another"
+        self.log.events[0]["id"] = "EvEnT-One"
+        plain = dict(events=self.log.events, memory=self.log.memory, audit=[])
+        for label, reason in ((dict(by="worker-b"), "self_assessed"),
+                              (dict(evidence=["worker-b"]), "symptoms_only"),
+                              (dict(evidence=["event-ONE"]), "symptoms_only")):
+            with self.subTest(label):
+                self.log.labels = self.log.labels[:1]
+                self.log.cause("a", **label)
+                for bundle, project in ((plain, None), (digest(plain), "p1")):
+                    report = build(bundle, self.log.labels, digest=project)
+                    ref = report["ranking"][0]["failures"][0]["references"][0]
+                    self.assertEqual((ref["cause"], ref["reason"]), ("unknown", reason))
+
+    def test_unverifiable_digest_comparisons_cannot_support_a_cause(self):
+        self.log.memory[0]["worker"] = "LongMixedCaseWorker"
+        self.log.events[0]["id"] = "LongMixedCaseEvent"
+        project = digest(dict(events=self.log.events, memory=self.log.memory, audit=[]))
+        for digested in (False, True):
+            with self.subTest(digested=digested):
+                self.log.labels = self.log.labels[:1]
+                worker, event = "longmixedcaseworker", "longmixedcaseevent"
+                self.log.cause("a", by=opaque("p1", worker) if digested else worker)
+                self.log.cause("b", evidence=[opaque("p1", event) if digested else event])
+                group = build(project, self.log.labels, digest="p1")["ranking"][0]
+                self.assertEqual(group["evidence"], "recurring_open")
+                self.assertEqual([r["reason"] for r in group["failures"][0]["references"]],
+                                 ["name_unverified", "name_unverified"])
+
     def test_a_worker_named_like_a_lookup_failure_gets_no_exception(self):
         for row in self.log.memory:
             if row.get("worker") == "worker-a":
@@ -364,6 +395,20 @@ class Causes(unittest.TestCase):
         self.log.cause("a")
         self.log.cause("a", "setup", by="second")
         self.assertEqual(self.reasons()[1][0], ("unknown", "contested"))
+        rows = self.log.find()["failures"][0]["references"][0]["rows"]
+        self.assertEqual(rows, {"memory": [3, 6], "set_aside_labels": [2, 3]})
+
+    def test_cause_references_survive_five_set_aside_assessments(self):
+        for _ in range(4):
+            self.log.cause("a", evidence=["a-2"])
+        self.log.cause("a", by="worker-a")
+        self.log.cause("a", evidence=["repro-1"])
+        report = self.log.report()
+        ref = report["ranking"][0]["failures"][0]["references"][0]
+        self.assertEqual((ref["cause"], ref["basis"]), ("product", ["reproduced"]))
+        self.assertEqual(ref["rows"], {"memory": [3, 6], "cause_labels": [7],
+                                       "set_aside_labels": [2, 3, 4, 5, 6]})
+        self.assertIn("cause labels 7; set aside labels 2, 3, 4, 5, 6", to_markdown(report))
 
     def test_product_evidence_needs_two_issues(self):
         self.log.cause("a")
@@ -385,6 +430,17 @@ class Causes(unittest.TestCase):
 
 
 class Outage(unittest.TestCase):
+    def test_product_assessments_do_not_promote_the_outage(self):
+        log = Log()
+        log.simple("a", "b", status="unavailable")
+        log.simple("c", status="timeout")
+        for issue in "ab":
+            log.cause(issue, failure="lookup-outage")
+        group = log.find("lookup", "search")
+        failure = group["failures"][0]
+        self.assertEqual(failure["causes"]["product"], 2)
+        self.assertEqual((group["evidence"], failure["evidence"]), ("recurring_other", "recurring_other"))
+
     def test_an_outage_is_not_product_friction(self):
         log = Log()
         log.simple("a", "b", status="unavailable")
@@ -533,8 +589,31 @@ class Missing(unittest.TestCase):
         for event in self.log.events:
             if event.get("attempt") == "b-2":
                 event["captured"] = 50
-        self.assertEqual(list(self.log.find(as_of=49)["issues"].values()), [1, 0, 1, 0])
+        self.assertEqual(list(self.log.find(as_of=49)["issues"].values()), [2, 0, 0, 0])
         self.assertEqual(self.counts(), [2, 0, 0, 0])
+        self.log.memory[-1]["captured"] = 50
+        self.assertEqual(list(self.log.find(as_of=49)["issues"].values()), [1, 0, 1, 0])
+
+    def test_unmatched_failure_rows_count_on_known_issues_without_proving_a_cause(self):
+        self.log.simple("b")
+        self.log.add("memory", "failures", "b", attempt="b-2", failures=["lost", "lost"])
+        self.log.add("memory", "failures", "absent", attempt="c-1", failures=["lost"])
+        self.log.cause("b")
+        report = self.log.report()
+        self.assertEqual(report["gaps"]["memory_rows_without_an_attempt"], 2)
+        self.assertEqual(report["closed"]["with_a_named_failure"], 2)
+        failure = report["ranking"][0]["failures"][0]
+        self.assertEqual((failure["evidence"], failure["issues"]["affected"]), ("recurring_open", 2))
+        ref = failure["references"][1]
+        self.assertEqual((ref["issue"], ref["rows"]["memory"], ref["reason"]), ("issue-2", [7], "worker_unknown"))
+
+    def test_lookup_failures_also_count_when_the_attempt_is_missing(self):
+        self.log.simple("b")
+        self.log.add("memory", "lookup", "a", attempt="a-2", status="timeout", ms=None, tokens=None, evidence=[])
+        self.log.add("audit", "outcome", "b", attempt="b-2", connected=False)
+        failure = self.log.find("lookup", "search")["failures"][0]
+        self.assertEqual((failure["issues"]["affected"], failure["during_outage"]), (2, 2))
+        self.assertEqual([r["rows"] for r in failure["references"]], [{"memory": [7]}, {"audit": [1]}])
 
     def test_a_label_about_something_missing_is_not_clear(self):
         self.log.simple("b")

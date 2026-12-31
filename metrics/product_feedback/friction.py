@@ -70,12 +70,6 @@ class Issue:
         """The issue used the capability, kept complete records and met none of these failures."""
         return failures.isdisjoint(self.seen) and group in self.used and self.complete()
 
-    def assessed_by_outsider(self, by, names):
-        """True, False, or None if the records leave out someone who did the work."""
-        if names.overlap([by], self.authors.union(self.assigned.values())):
-            return False
-        return True if self.workers_known() else None
-
     def in_outage(self, failure):
         """Every sighting came from an attempt that also met an outage."""
         seen = self.seen[failure]
@@ -106,20 +100,33 @@ def outcome(issue, name, events, delivered):
 
 
 def settle(rows, issue, names, known_names):
-    """Return the cause that outside evidence supports, or unknown with the reason."""
-    if not rows:
-        return dict(cause="unknown", reason="not_assessed", basis=[], rows=[])
-    numbers = [n for n, _ in rows]
-    outside = [(r, issue.assessed_by_outsider(r["by"], names)) for _, r in rows]
-    independent = [r for r, known in outside if known]
-    supported = [r for r in independent if any(names.forms([v]).isdisjoint(known_names) for v in r["evidence"])]
-    causes = {r["cause"] for r in supported}
+    """Keep only the assessments supporting an uncontested cause in cause_labels."""
+    workers = names.forms(issue.authors.union(issue.assigned.values()))
+    supported, reasons = {}, set()
+    for number, row in rows:
+        outside = names.outside(row["by"], workers)
+        if outside is False:
+            reasons.add("self_assessed")
+        elif not issue.workers_known():
+            reasons.add("worker_unknown")
+        elif outside is None:
+            reasons.add("name_unverified")
+        else:
+            evidence = [names.outside(v, known_names) for v in row["evidence"]]
+            if any(evidence):
+                supported[number] = row
+            else:
+                reasons.add("name_unverified" if None in evidence else "symptoms_only")
+    causes = {r["cause"] for r in supported.values()}
     if len(causes) == 1:
-        basis = sorted({r["basis"] for r in supported})
-        return dict(cause=causes.pop(), reason=None, basis=basis, rows=numbers)
-    reason = ("contested" if causes else "symptoms_only" if independent
-              else "worker_unknown" if any(known is None for _, known in outside) else "self_assessed")
-    return dict(cause="unknown", reason=reason, basis=[], rows=numbers)
+        cause, reason = causes.pop(), None
+    else:
+        priority = ("name_unverified", "symptoms_only", "worker_unknown", "self_assessed")
+        cause = "unknown"
+        reason = "contested" if causes else next((r for r in priority if r in reasons), "not_assessed")
+        supported.clear()
+    return dict(cause=cause, reason=reason, basis=sorted({r["basis"] for r in supported.values()}),
+                rows=dict(cause_labels=list(supported), set_aside_labels=[n for n, _ in rows if n not in supported]))
 
 
 def split(issues, failures, group):
@@ -152,11 +159,11 @@ def describe(failure, label, issues, group, causes):
     settled = {i: causes(i, failure) for i in affected}
     product = [i for i in affected if settled[i]["cause"] == "product"]
     during = [i for i in affected if i.in_outage(failure)]
-    # The outage itself is an unavailable service. Any other failure during one stays unexplained.
-    unexplained = [i for i in affected if settled[i]["cause"] == "unknown" and failure != OUTAGE]
-    if len(product) > 1:
+    # Only the outage itself stays in the third tier when it recurs, regardless of cause.
+    unexplained = [i for i in affected if settled[i]["cause"] == "unknown"]
+    if failure != OUTAGE and len(product) > 1:
         tier, strength = 0, len(product)
-    elif len(product + unexplained) > 1:
+    elif failure != OUTAGE and len(product + unexplained) > 1:
         tier, strength = 1, len(product + unexplained)
     else:
         tier, strength = (2 if len(affected) > 1 else 3), len(affected)
@@ -175,9 +182,7 @@ def describe(failure, label, issues, group, causes):
         references=[dict(
             issue=i.label, outcome=i.outcome, cause=settled[i]["cause"], reason=settled[i]["reason"],
             basis=settled[i]["basis"],
-            rows={s: sorted(set(r)) for s, r in {
-                **i.seen[failure]["rows"],
-                "labels": i.seen[failure]["rows"].get("labels", []) + settled[i]["rows"]}.items() if r})
+            rows={s: sorted(set(r)) for s, r in {**i.seen[failure]["rows"], **settled[i]["rows"]}.items() if r})
             for i in affected])
 
 
@@ -212,16 +217,16 @@ def read_worker_export(project, as_of, names):
         issues[name].models[attempt] = row["model"]
         if row["memory"] == "off":
             issues[name].memory_off.add(attempt)
-    # An explicit failure counts even if the attempt has no assignment record.
+    # A missing job or assignment leaves a gap, but the issue still met any explicit failure.
     for number, e in logged:
-        if key(e) not in ran:
+        if e["issue"] not in issues:
             continue
         issue, attempt = issues[e["issue"]], e["attempt"]
         if e["kind"] == "failures":
             issue.reported.add(attempt)
             for failure in dict.fromkeys(e["failures"]):
                 issue.saw(failure, "memory", number, attempt)
-        elif e["kind"] == "lookup":
+        elif e["kind"] == "lookup" and (key(e) in ran or e["status"] in LOOKUPS):
             issue.looked_up.add(attempt)
             issue.used.add(LOOKUP_GROUP)
             if e["status"] in LOOKUPS:
@@ -229,13 +234,15 @@ def read_worker_export(project, as_of, names):
                 if LOOKUPS[e["status"]] == OUTAGE:
                     issue.outages.add(attempt)
     for (name, attempt), (number, e) in sources.outcomes(audit).items():
-        if (name, attempt) not in ran:
+        if name not in issues:
             continue
         issue = issues[name]
-        issue.rework[attempt] = e.get("review_rework")
         if e.get("connected") is False:
             issue.saw(OUTAGE, "audit", number, attempt)
             issue.outages.add(attempt)
+        if (name, attempt) not in ran:
+            continue
+        issue.rework[attempt] = e.get("review_rework")
         issue.unnamed |= e.get("failed") is True and not any(
             attempt in s["attempts"] for f, s in issue.seen.items() if f not in RESERVED)
     gaps = dict(memory_rows_without_an_attempt=sum(key(e) not in ran for _, e in logged),

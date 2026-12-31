@@ -13,6 +13,7 @@ REASONS = {
     "symptoms_only": "only symptoms cited",
     "self_assessed": "assessed by its own worker",
     "worker_unknown": "a worker is not recorded",
+    "name_unverified": "a name could not be checked across case",
 }
 GAPS = {
     "memory_rows_without_an_attempt": "Memory rows with no matching attempt",
@@ -55,7 +56,7 @@ def reference(row):
         cause += f" ({REASONS[row['reason']]})"
     elif row["basis"]:
         cause += f" ({', '.join(row['basis'])})"
-    where = "; ".join(f"{s} {some(n)}" for s, n in row["rows"].items())
+    where = "; ".join(f"{s.replace('_', ' ')} {some(n)}" for s, n in row["rows"].items())
     return [row["issue"], row["outcome"], cause, where]
 
 

@@ -17,7 +17,7 @@ python3 -m unittest discover -s metrics/product_feedback
 python3 -m unittest discover -s examples/replay
 ```
 
-The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 70 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
+The first command prints the [sample report](fixtures/report.md), byte for byte. Expect 76 and 4 tests, both `OK`. Invalid input exits with status 2 and prints no report. Errors never repeat a value. They give a row or line number where they can. If the review events break a router rule, run the router on them locally for the details.
 
 ## What the sample shows
 
@@ -92,6 +92,8 @@ This is a local proposal. No shared file or export changes. Each line is a JSON 
 | Incomplete | Used the capability, but falls short of clear |
 | Use unknown | Has no record of using the capability |
 
+An explicit failure on a known issue still counts as affected when its attempt is missing from the job log. The report cites the row and counts the gap. That issue cannot be clear or have a confirmed cause. A row with no matching issue contributes only to the gap count.
+
 Clear is deliberately strict. Every attempt needs a start, a stop, an assignment, a failure list and, unless it ran without memory, a lookup. Every review in the job log needs one at the same minute in the review export. A failed check, a requested revision or a reopen rules it out, because none of them says which failure was behind it. So does an unlabelled finding, a failed attempt with no named failure, a review author with no assignment, or a row or label about something the exports lack.
 
 An issue may be clear of one failure and still have met another that is named, such as an outage. A retry, an intervention or a repeated question does not rule clear out by itself, since none of them says that anything failed. Audit outcomes are optional, so a missing one does not rule clear out either. Supply them where you have them, because they may show a failed attempt or a requested revision.
@@ -102,20 +104,21 @@ An issue may be clear of one failure and still have met another that is named, s
 
 **Groups are ranked by their strongest single failure**, so unrelated failures never add up to a pattern:
 
-1. Recurring, with product evidence cited on at least two issues.
-2. Recurring with the cause open, where at least two issues are unexplained or product.
-3. Recurring for other or mixed causes, or a lookup outage. Other failures during an outage keep their own place, with the overlap shown.
+1. Recurring failure other than a lookup outage, with product evidence cited on at least two issues.
+2. Recurring failure other than a lookup outage, where at least two issues are unexplained or product.
+3. Recurring for other or mixed causes, or a recurring lookup outage regardless of its assessments. Other failures during an outage keep their own place, with the overlap shown.
 4. Not recurring. No single failure was seen on two issues, even if the group covers several.
 
 Within a tier, more supporting issues rank first, then more affected issues. Fixed names break ties. The order says what to look at first. It is not a measure of severity, impact or value.
 
 **Rework** covers everything on the affected issues, whatever the reason. It is not the cost of the failure. An issue in two groups appears in both, so never add the groups up. Failed checks and reviews are counts of what was recorded, so zero is a lower bound. If the two exports disagree on failed checks or reviews, the larger count is used, because they may describe the same events.
 
-**References** such as `issue-3` number the issues by first event in the export. Rows are positions in your local files, starting at 1. In JSON Lines files, blank lines are not counted.
+**References** such as `issue-3` number the issues by first event in the export. Rows are positions in your local files, starting at 1. In JSON Lines files, blank lines are not counted. In the label file, `labels` identifies findings, `cause_labels` supports the reported cause and `set_aside_labels` lists rejected or disputed assessments. Markdown shortens each list separately.
 
 ## Limits
 
-- The tool cannot check that cited evidence exists, that a label is right or that an assessor is independent. It compares names, ignoring case, so give each person and worker one name everywhere and cite evidence by its plain name.
+- The tool cannot check that cited evidence exists, that a label is right or that an assessor is independent. Give each person and worker one name everywhere. Use plain names for assessors and evidence. The report ignores case when checking whether they come from outside the inputs.
+- With `--digest`, the exporter preserves case in each digest. To bound the work of checking all spellings, only names shorter than 64 characters with at most 10 letters can establish independence or outside evidence. An unmatched longer name or digest cannot support a cause (`name_unverified`). Use a plain authorized bundle to check longer names.
 - Each issue is assessed separately. If one reproduction is cited on two issues it supports both, so cite what was observed on each.
 - The loss and staleness classes of the [handoff audit](../handoff_audit/README.md) are not repeated here. Run it on the same bundle.
 - A failure that nobody named is invisible, apart from the counts under **What is missing**. A worker's empty failure list is taken at its word.

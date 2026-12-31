@@ -1,5 +1,6 @@
 """Read the worker export, the review export and the local labels. Errors never repeat a value."""
 from collections import Counter
+from itertools import product
 
 from integrations.exograph.audit_export import opaque
 from metrics.handoff_audit.inputs import RowError, fields, require
@@ -65,6 +66,19 @@ class Names:
 
     def overlap(self, one, other):
         return not self.forms(one).isdisjoint(self.forms(other))
+
+    def outside(self, value, known):
+        """Can a plain assessor or citation be distinguished from every known name?"""
+        if not self.forms([value]).isdisjoint(known):
+            return False
+        if not self.digest:
+            return True
+        # The exporter preserves case. Compare the supplied ASCII label in every
+        # spelling, or abstain for opaque or long labels. Bound work per label.
+        if len(value) >= 64 or sum(c.isalpha() for c in value) > 10:
+            return None
+        spellings = product(*(c.lower() + c.upper() if c.isalpha() else c for c in value))
+        return all(self.bundle("".join(s)) not in known for s in spellings)
 
     def check_memory(self, row):
         memory.validate(row)

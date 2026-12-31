@@ -26,8 +26,8 @@ Counterexamples, clear of this failure: issue-4, issue-5.
 
 | Issue | Outcome | Cause | Local rows |
 | --- | --- | --- | --- |
-| issue-1 | accepted | product (reproduced) | memory 9, 13; labels 13 |
-| issue-2 | accepted | product (compared) | memory 12; labels 14 |
+| issue-1 | accepted | product (reproduced) | memory 9, 13; cause labels 13 |
+| issue-2 | accepted | product (compared) | memory 12; cause labels 14 |
 | issue-3 | accepted | unknown (nobody assessed it) | reviews 3; labels 6 |
 
 Open issues with a failure in this group: 1.
@@ -42,8 +42,8 @@ Counterexamples, clear of this failure: issue-4, issue-5.
 
 | Issue | Outcome | Cause | Local rows |
 | --- | --- | --- | --- |
-| issue-9 | accepted | unknown (only symptoms cited) | memory 34; labels 17 |
-| issue-10 | accepted | unknown (assessed by its own worker) | memory 38; labels 18 |
+| issue-9 | accepted | unknown (only symptoms cited) | memory 34; set aside labels 17 |
+| issue-10 | accepted | unknown (assessed by its own worker) | memory 38; set aside labels 18 |
 
 ## 3. lookup / search
 
@@ -71,8 +71,8 @@ Rework on these issues, whatever the reason: retries 0 (2 recorded), revisions r
 
 | Issue | Outcome | Cause | Local rows |
 | --- | --- | --- | --- |
-| issue-6 | accepted | setup (fixed) | memory 23; labels 15 |
-| issue-7 | accepted | setup (fixed) | memory 24; labels 16 |
+| issue-6 | accepted | setup (fixed) | memory 23; cause labels 15 |
+| issue-7 | accepted | setup (fixed) | memory 24; cause labels 16 |
 
 ## 5. work / other
 
