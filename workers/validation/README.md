@@ -59,6 +59,8 @@ python3 FACTORY/workers/validation/coalesce.py \
 
 1. Choose one state directory per trust boundary, outside every checked root.
    It is created with mode 0700, and one that others can open is not used.
+   Each lock and result must be a regular file owned by the caller with one
+   link and no group or other permissions.
 2. Give each project its own `--scope`. Only equal scopes ever share. Include
    the access level if workers on one project may see different things.
 3. Name every tool the check depends on with a `--tool` command that prints
@@ -72,9 +74,11 @@ python3 FACTORY/workers/validation/coalesce.py \
 5. Pass each needed variable with `--env NAME`. The check gets those and
    `PATH`, and no others.
 
-Keep what the check reads inside the root. An argument or variable (except
-`PATH`) that names a path outside it makes the request unshared, even if the
-path leads back. The wrapper errs on that side, but it cannot recognize every
+Keep what the check reads inside the root. Use relative paths in check
+arguments, variables (except `PATH`) and symbolic links. Absolute paths can
+be redirected by moving a parent directory, even when they name this root.
+They make the request unshared, as do paths that leave the root, even if
+they lead back or do not exist. The wrapper cannot recognize every
 way to write a path, or see what a script inside the root reads. If a check
 reads an outside file without naming it, add a tool command that prints the
 content, such as `--tool 'cat /shared/config'`.
@@ -93,11 +97,15 @@ standard error is a JSON status after `coalesce:`.
 | `exit_code` | The check's own code, also used by the wrapper. Null without a verdict. The wrapper then exits with 125, or 128 plus the signal if cancelled. A check may use these codes too, so read `verdict`. |
 | `source` | `ran` here, `joined` a run that was in progress or `reused` a finished pass. Absent if cancelled. |
 | `reason` | Why a result was not offered to others, or why there is none. |
+| `checkpoint_eligible` | True only for a completed check with verified inputs and no reason to withhold its result. |
 | `waited_seconds`, `check_seconds` | Time spent waiting for another caller, and the duration of the run that produced the result. |
 | `evidence` | Always `local`. |
 
-When recording a [checkpoint](../checkpoints/README.md), map `passed` to `pass`
-and `failed` to `fail`. Leave the check absent for `none`.
+When recording a [checkpoint](../checkpoints/README.md), first require
+`checkpoint_eligible: true`. Then map `passed` to `pass` and `failed` to `fail`.
+Leave the check absent for `none` or a missing or false eligibility flag.
+If inputs changed, a zero exit code still describes the original run.
+Rerun on stable inputs before recording a pass for the current tree.
 
 **A local result satisfies no required remote check.** The wrapper contacts no
 service and posts no status. Do not put it inside a required CI job, where its
@@ -108,16 +116,18 @@ exit code would stand in for that job's own run.
 The key is a SHA-256 over the scope, user and groups, host, platform and kernel,
 command and flags, declared environment, tool commands with their programs and
 output, exclusions, and every file, link and folder in the root with its owner
-and mode. That covers uncommitted, untracked and ignored files. Branch names and
+and mode. It records which paths are hard links to the same file or symbolic
+link. That covers uncommitted, untracked and ignored files. Branch names and
 commits play no part.
 
 These run separately and are never stored:
 
 - no declared tool, or one that is missing, fails, prints nothing or takes
   over a minute
-- an undeclared `.git`, an unreadable or special file, or a link that leaves
-  the checked content
-- an argument or variable found to name a path outside the root
+- an undeclared `.git`, an unlistable root or subdirectory, an unreadable or
+  special file, or a symbolic link that is absolute or leaves the checked content
+- a check argument or variable found to name an absolute path or a path
+  outside the root
 - a state directory that is unusable or open to others
 
 Inputs are read again after the run. If anything changed, even if it was undone,

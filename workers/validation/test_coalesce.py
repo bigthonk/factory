@@ -50,6 +50,7 @@ class ProcessTests(unittest.TestCase):
         self.assertGreater(joined["waited_seconds"], 0)
         self.assertEqual(ran["check_seconds"], joined["check_seconds"])
         self.assertEqual({ran["evidence"], joined["evidence"]}, {"local"})
+        self.assertTrue(ran["checkpoint_eligible"] and joined["checkpoint_eligible"])
 
     def test_a_waiter_keeps_the_run_it_joined_when_a_later_one_ends_first(self):
         # A flaky check. Its outcome depends on something no caller declared.
@@ -85,6 +86,7 @@ class ProcessTests(unittest.TestCase):
         result = self.lab.finish(self.lab.ask(self.lab.worktree("one")))
         self.assertIn("home home False", result["output"])
         self.assertFalse(self.lab.home.exists())
+        self.assertFalse((self.lab.base / "one" / "home").exists())
 
     def test_a_failure_reaches_a_waiter_as_the_same_failure_and_is_never_reused(self):
         first, second = self.pair(exit_code=3)
@@ -92,6 +94,7 @@ class ProcessTests(unittest.TestCase):
         for process in (first, second):
             result = self.lab.finish(process)
             self.assertEqual((result["verdict"], result["code"]), ("failed", 3))
+            self.assertTrue(result["checkpoint_eligible"])
         self.assertEqual(self.executed(), 1)
         later = self.lab.finish(self.lab.ask(
             self.lab.base / "two", options=["--reuse-seconds", "600"]))
@@ -187,6 +190,7 @@ class ProcessTests(unittest.TestCase):
         first.terminate()
         result = self.lab.finish(first)
         self.assertEqual((result["verdict"], result["code"]), ("none", 128 + signal.SIGTERM))
+        self.assertFalse(result["checkpoint_eligible"])
         self.lab.until_started(2)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.lab.lines("start")[0]), 0)
@@ -236,7 +240,10 @@ class ProcessTests(unittest.TestCase):
                 if undo:
                     (root / "value.txt").write_text("1")
                 self.lab.open_gate()
-                self.assertIn("inputs changed", self.lab.finish(first)["reason"])
+                owner = self.lab.finish(first)
+                self.assertIn("inputs changed", owner["reason"])
+                self.assertEqual((owner["verdict"], owner["exit_code"]), ("passed", 0))
+                self.assertFalse(owner["checkpoint_eligible"])
                 result = self.lab.finish(second)
                 self.assertEqual(result["source"], "ran")
                 self.assertIn("value 1", result["output"])
@@ -312,7 +319,7 @@ class LocalTests(unittest.TestCase):
         values = dict(
             root=self.root, scope="demo", tools=[["/bin/echo", "compiler 1"]],
             command=["/bin/sh", "check.sh"],
-            env={"PATH": os.defpath, "HOME": str(self.base / "home")})
+            env={"PATH": os.defpath, "HOME": "home"})
         return Check(**{**values, **changes})
 
     def count(self):
@@ -384,7 +391,8 @@ class LocalTests(unittest.TestCase):
         outside, inside = self.base / "outside", self.root / "input"
         outside.write_text("1")
         command = self.check().command
-        for text in (str(outside), "../outside", f"--config={outside}", f"-I{outside}",
+        for text in (str(outside), str(inside), "/nowhere", os.devnull, "../outside",
+                     f"--config={outside}", f"-I{outside}",
                      "-I../outside", "-isystem../outside", "-O2 -I../outside", "@../outside",
                      "cat <../outside 2>/dev/null", "x=$(cat '../outside')", "~/settings",
                      "../outside::case", "../missing", str(self.base), f"{self.root}/../outside",
@@ -392,16 +400,27 @@ class LocalTests(unittest.TestCase):
                      "../root/input", "../missing/../root/input", f"{self.root}/../root/input"):
             with self.subTest(text=text):
                 self.assert_unshared(self.check(command=[*command, text]), "names a path outside")
-        for text in (str(outside), f"{inside}:{outside}", "-O2 -I../outside"):
+        for text in (str(outside), str(inside), str(self.base / "missing"),
+                     f"{inside}:{outside}", "-O2 -I../outside"):
             report = self.assert_unshared(
                 self.check(env={"PATH": os.defpath, "SETTINGS": text}), "variable 'SETTINGS'")
             self.assertNotIn(str(outside), report.reason)
         (self.root / "folder").mkdir()
-        for text in ("input", ".", str(inside), "--config=input", "-Iinput", "folder/../input",
-                     "missing", "/nowhere", "https://a.example", "cat <input 2>/dev/null"):
+        for text in ("input", ".", "--config=input", "-Iinput", "folder/../input",
+                     "missing", "https://a.example", "cat <input 2>/dev/null"):
             with self.subTest(text=text):
                 check = self.check(command=[*command, text])
                 self.assertIsNone(run(check, self.state).reason)
+
+    def test_a_missing_absolute_path_cannot_reuse_a_pass_from_its_former_root(self):
+        command = ["/bin/cat", str(self.root / "input")]
+        one = self.check(command=command)
+        self.assertEqual(run(one, self.state, reuse_seconds=600).verdict, "passed")
+        self.root.rename(self.base / "two")
+        two = Check(self.base / "two", command, one.scope, one.tools, env=one.env)
+        result = run(two, self.state, reuse_seconds=600)
+        self.assertEqual((result.source, result.verdict), ("ran", "failed"))
+        self.assertIn("names a path outside", result.reason)
 
     def test_a_link_may_not_leave_the_content_even_to_return(self):
         (self.base / "aside").symlink_to(self.base)
@@ -411,16 +430,62 @@ class LocalTests(unittest.TestCase):
         (self.root / "loop").unlink()
         link = self.root / "link"
         for target in ("../root/input", "../aside/root/input", self.base / "aside/root/input",
-                       "skipped/../input", "skipped"):
+                       self.root / "input", "skipped/../input", "skipped"):
             link.symlink_to(target)
             with self.subTest(target=target):
                 self.assert_unshared(self.check(exclude=["skipped"]), "links outside")
             link.unlink()
-        for target in ("input", self.root / "input", ".", "missing", "skipped/../input"):
+        for target in ("input", ".", "missing", "skipped/../input"):
             link.symlink_to(target)
             with self.subTest(target=target):
                 self.assertIsNone(run(self.check(), self.state).reason)
             link.unlink()
+
+    def test_an_absolute_link_cannot_publish_a_pass_from_a_swapped_parent(self):
+        current, away = self.base / "current", self.base / "away"
+        root = current / "tree"
+        root.mkdir(parents=True)
+        (root / "input").write_text("original")
+        (root / "alias").symlink_to(root / "input")
+        check = self.check(root=root, command=["/bin/cat", "alias"])
+        execute = coalesce._run
+
+        def swapped(*arguments):
+            current.rename(away)
+            root.mkdir(parents=True)
+            (root / "input").write_text("replacement")
+            try:
+                return execute(*arguments)
+            finally:
+                current.rename(self.base / "other")
+                away.rename(current)
+
+        with patch.object(coalesce, "_run", swapped):
+            self.assertEqual(run(check, self.state).stdout, b"replacement")
+        self.assert_nothing_stored()
+        self.assertEqual(run(check, self.state, reuse_seconds=600).stdout, b"original")
+
+    def test_relative_path_lookup_uses_the_opened_root_during_a_parent_swap(self):
+        current, away = self.base / "current", self.base / "away"
+        root = current / "tree"
+        (root / "bin").mkdir(parents=True)
+        local = root / "bin" / "true"
+        local.write_text("#!/bin/sh\nexit 3\n")
+        local.chmod(0o755)
+        check = self.check(root=root, command=["true"], env={"PATH": f"bin:{os.defpath}"})
+        execute = coalesce._run
+
+        def swapped(*arguments):
+            current.rename(away)
+            try:
+                return execute(*arguments)
+            finally:
+                away.rename(current)
+
+        with patch.object(coalesce, "_run", swapped):
+            report = run(check, self.state)
+        self.assertEqual((report.exit_code, report.reason), (3, None))
+        self.assertEqual(run(check, self.state, reuse_seconds=600).exit_code, 3)
 
     def test_the_check_runs_in_the_root_that_was_read(self):
         # Swap the folder above the root while the check starts, then put it back.
@@ -498,6 +563,27 @@ class LocalTests(unittest.TestCase):
         self.root.chmod(0o555)
         self.addCleanup(self.root.chmod, 0o755)
         self.assertEqual(run(self.check(), self.state, reuse_seconds=600).source, "ran")
+
+    def test_hard_linked_symlinks_are_distinct_from_independent_symlinks(self):
+        a, b = self.root / "a", self.root / "b"
+        a.symlink_to("input")
+        os.link(a, b, follow_symlinks=False)
+        check = self.check('test "$(stat -c %i a)" = "$(stat -c %i b)"')
+        self.assertEqual(run(check, self.state).verdict, "passed")
+        self.assertEqual(run(check, self.state, reuse_seconds=600).source, "reused")
+        b.unlink()
+        b.symlink_to("input")
+        result = run(check, self.state, reuse_seconds=600)
+        self.assertEqual((result.source, result.verdict), ("ran", "failed"))
+
+    @unittest.skipUnless(os.geteuid(), "root can list an execute-only directory")
+    def test_an_execute_only_root_runs_uncached(self):
+        check = self.check("cat input")
+        self.root.chmod(0o111)
+        self.addCleanup(self.root.chmod, 0o755)
+        result = self.assert_unshared(check, "could not list")
+        self.assertEqual((result.verdict, result.stdout), ("passed", b"content"))
+        self.assert_nothing_stored()
 
     def test_a_cancelled_request_runs_nothing_and_takes_no_result(self):
         run(self.check(), self.state)
@@ -679,6 +765,35 @@ class LocalTests(unittest.TestCase):
         path.unlink()
         os.mkfifo(path)
         self.assert_unshared(self.check(), "not a regular file")
+
+    def test_each_state_entry_must_be_private_owned_and_singly_linked(self):
+        check = self.check()
+        run(check, self.state)
+        fstat = os.fstat
+        for entry in self.state.iterdir():
+            with self.subTest(entry=entry.suffix, problem="mode"):
+                entry.chmod(0o660)
+                try:
+                    self.assert_unshared(check, "not private")
+                finally:
+                    entry.chmod(0o600)
+            with self.subTest(entry=entry.suffix, problem="link"):
+                outside = self.base / "outside"
+                os.link(entry, outside)
+                try:
+                    self.assert_unshared(check, "not private")
+                finally:
+                    outside.unlink()
+            with self.subTest(entry=entry.suffix, problem="owner"):
+                # Simulate another owner without requiring privileges.
+                def foreign(handle):
+                    info = fstat(handle)
+                    if os.path.samestat(info, entry.stat()):
+                        return os.stat_result((*info[:4], info.st_uid + 1, *info[5:]))
+                    return info
+
+                with patch.object(os, "fstat", foreign):
+                    self.assert_unshared(check, "not private")
 
     @unittest.skipUnless(os.geteuid(), "root can write to a read-only folder")
     def test_a_state_directory_that_became_read_only_is_not_used(self):

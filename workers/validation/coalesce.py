@@ -23,7 +23,7 @@ from subprocess import DEVNULL, Popen, TimeoutExpired
 from threading import Event
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
-FORMAT = 1
+FORMAT = 2  # Earlier records may describe a different tree or executable.
 POLL_SECONDS = 0.1
 STOP_SECONDS = 5
 TOOL_SECONDS = 60
@@ -68,6 +68,7 @@ class Report:
         return {
             "evidence": "local", "verdict": self.verdict, "exit_code": self.exit_code,
             "source": self.source, "reason": self.reason,
+            "checkpoint_eligible": self.verdict != "none" and self.reason is None,
             "waited_seconds": round(self.waited_seconds, 2),
             "check_seconds": round(self.check_seconds, 2),
         }
@@ -150,7 +151,8 @@ def _validated(check, state, *seconds):
         raise ValueError("expected a directory as the root")
     if root in (state.resolve(), *state.resolve().parents):
         raise ValueError("keep the state directory outside the checked root")
-    handle = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    # Entering a directory need not require permission to list it. Try listing at snapshot time.
+    handle = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     return _Bound(root, tuple(check.command), check.scope, tuple(map(tuple, check.tools)),
                   tuple(check.exclude), dict(check.env or {}), handle)
 
@@ -197,8 +199,15 @@ def _find(name, check) -> Optional[str]:
     """Resolve a command as the check itself will, from the root and with its PATH."""
     search = "" if "/" in name else check.env.get("PATH")
     for folder in [] if search is None else search.split(":"):
-        path = os.path.join(check.root, folder, name)
-        if os.path.isfile(path) and os.access(path, os.X_OK):
+        # Keep a slash even for an empty PATH entry so Popen won't search PATH again.
+        path = os.path.join(".", folder, name)
+        if path.startswith(str(check.root) + "/"):
+            path = "." + path[len(str(check.root)):]
+        try:
+            info = os.stat(path, dir_fd=check.handle)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and os.access(path, os.X_OK, dir_fd=check.handle):
             return path
     return None
 
@@ -206,8 +215,6 @@ def _find(name, check) -> Optional[str]:
 def _execute(command, program, check, cancel, seconds=None, lock=None) -> _Finished:
     _heed(cancel)
     env = {name: value for name, value in check.env.items() if value is not None}
-    if _below(program, check) is not None:  # Found from the working directory, as opened.
-        program = "." + _below(program, check)
     began = time.monotonic()
     # Files instead of pipes, so a background process that outlives the check cannot block us.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -282,6 +289,10 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
         if done.code or not (done.stdout + done.stderr).strip():
             raise Unknown(f"toolchain command {tool[0]!r} gave no answer")
         programs.append([program, _sha(done.stdout), _sha(done.stderr)])
+    try:
+        tree = _tree(check, stamps, cancel)
+    except OSError as exc:
+        raise Unknown(f"could not list a directory: {exc.strerror}")
     facts = {
         "format": FORMAT,
         "scope": check.scope,
@@ -293,13 +304,13 @@ def _snapshot(check, cancel) -> Tuple[str, dict]:
         "programs": programs,
         "env": check.env,
         "exclude": sorted(set(check.exclude)),
-        "tree": _tree(check, stamps, cancel),
+        "tree": tree,
     }
     return _sha(json.dumps(facts, sort_keys=True).encode()), stamps
 
 
 def _require_known_paths(check):
-    """Refuse arguments and variables that visibly name something outside the root.
+    """Refuse absolute paths and paths that visibly leave the root.
 
     PATH is exempt. The programs we resolve with it are read, and the caller names others.
     """
@@ -307,22 +318,17 @@ def _require_known_paths(check):
     named += [(f"variable {name!r}", text) for name, text in check.env.items()
               if text and name != "PATH"]
     for label, text in named:
-        words = {text, *re.split(r"""[\s=:,;|&<>(){}'"`]""", text)}
+        # Keep URL separators and discarded shell output out of the input tokens.
+        split = re.sub(r"\bhttps?://(?=[^/])", "url/", text)
+        split = re.sub(r">/dev/null(?=$|[\s;|&])", ">", split)
+        words = {text, *re.split(r"""[\s=:,;|&<>(){}'"`]""", split)}
         for word in list(words):
             if word[:1] in ("-", "@"):  # Such as -I../folder. The path may start anywhere.
                 words.update(word[start:] for start in range(1, word.find("/") + 1))
-        for word in words - {"", os.devnull}:
-            inner = _below(word, check) if word[0] == "/" else word
-            # An absolute path means the same to every caller, including that it is missing.
-            if word[0] == "~" or (os.path.lexists(word) if inner is None
-                                  else not _stays_inside(inner, check)):
-                raise Unknown(f"{label} names a path outside the root")
-
-
-def _below(path, check) -> Optional[str]:
-    """Return what follows the root in an absolute path that literally starts with it."""
-    root = str(check.root)
-    return path[len(root):] if path == root or path.startswith(root + "/") else None
+        for word in words - {""}:
+            # Even a path naming this root can be redirected by moving its parent.
+            if word[0] in "/~" or not _stays_inside(word, check):
+                raise Unknown(f"{label} names a path outside the root or an absolute path")
 
 
 def _stays_inside(path, check, content_only=False) -> bool:
@@ -343,16 +349,13 @@ def _stays_inside(path, check, content_only=False) -> bool:
             if content_only and _excluded("/".join(here), check):
                 return False
             try:
-                target = os.readlink(os.path.join(check.root, *here))
+                target = os.readlink("/".join(here), dir_fd=check.handle)
             except OSError:
                 continue  # Not a link.
             links += 1
-            if target.startswith("/"):
-                here, target = [], _below(target, check)
-            else:
-                here.pop()
-            if target is None or links > MAX_LINKS:
+            if target.startswith("/") or links > MAX_LINKS:
                 return False
+            here.pop()
             rest += target.split("/")[::-1]
     return True
 
@@ -365,7 +368,8 @@ def _change(check, key, stamps, cancel) -> Optional[str]:
         return str(exc)
     for path in sorted({*stamps, *later}):
         if stamps.get(path) != later.get(path):
-            return repr(os.path.relpath(path, check.root))
+            return repr(os.path.relpath(path, check.root) if os.path.isabs(path)
+                        else os.path.normpath(path))
     return None if again == key else "the answer of a tool"
 
 
@@ -374,24 +378,26 @@ def _program(name, check, stamps):
         path = _find(name, check)
         if path is None:
             raise Unknown(f"command {name!r} not found")
-        real = _resolve(path, stamps)
+        real = _resolve(path, stamps, check.handle)
     except OSError as exc:
         raise Unknown(f"could not resolve command {name!r}: {exc.strerror}")
     # Relative paths let worktrees share a script that is part of the checked content.
-    return [_inside(path, check.root) or path, _inside(real, check.root) or real,
-            _file(real, name, stamps)]
+    return [path, real, _file(real, name, stamps, check.handle)]
 
 
-def _resolve(path, stamps) -> str:
+def _resolve(path, stamps, handle) -> str:
     """Follow links as the kernel does and stamp each, so that a redirect shows."""
-    done, rest, links = "/", path.split("/")[::-1], 0
+    absolute = os.path.isabs(path)
+    done, rest, links = "/" if absolute else ".", path.split("/")[::-1], 0
     while rest:
         part = rest.pop()
         if part == "..":
+            if done == ".":
+                raise Unknown("program path leaves the root")
             done = os.path.dirname(done)
         elif part not in ("", "."):
             step = os.path.join(done, part)
-            info = os.lstat(step)
+            info = os.lstat(step, dir_fd=handle)
             if not stat.S_ISLNK(info.st_mode):
                 done = step
                 continue
@@ -399,9 +405,11 @@ def _resolve(path, stamps) -> str:
             if links > MAX_LINKS:
                 raise OSError(errno.ELOOP, "too many links")
             stamps[step] = _stamp(info)
-            target = os.readlink(step)
+            target = os.readlink(step, dir_fd=handle)
             rest += target.split("/")[::-1]
             if target.startswith("/"):
+                if not absolute:
+                    raise Unknown("program path uses an absolute link")
                 done = "/"
     return done
 
@@ -410,49 +418,42 @@ def _tree(check, stamps, cancel) -> list:
     def fail(exc):
         raise Unknown(f"could not list a directory: {exc.strerror}")
 
+    if not os.path.samestat(os.lstat(check.root), os.fstat(check.handle)):
+        raise Unknown("the root was replaced")
     entries, names_of = [], {}
-    for folder, folders, files in os.walk(check.root, onerror=fail):
+    for folder, folders, files, handle in os.fwalk(dir_fd=check.handle, onerror=fail):
         names = sorted(folders + files)
-        try:
-            info = os.lstat(folder)
-        except OSError as exc:
-            fail(exc)
-        relative = _inside(folder, check.root) or "."
-        if relative == "." and not os.path.samestat(info, os.fstat(check.handle)):
-            raise Unknown("the root was replaced")
+        info = os.fstat(handle)
+        relative = os.path.normpath(folder)
         entries.append(["folder", relative, *_access(info)])
         stamps[folder] = _stamp(info)
         folders[:] = [name for name in folders
-                      if not _excluded(_inside(os.path.join(folder, name), check.root), check)]
+                      if not _excluded(os.path.normpath(os.path.join(folder, name)), check)]
         for name in names:
             _heed(cancel)
             path = os.path.join(folder, name)
-            relative = _inside(path, check.root)
+            relative = os.path.normpath(path)
             if _excluded(relative, check):
                 continue
             if name == ".git":
                 raise Unknown(f"undeclared Git metadata at {relative!r}")
             try:
-                info = os.lstat(path)
+                info = os.lstat(name, dir_fd=handle)
                 if stat.S_ISLNK(info.st_mode):
                     entries.append(["link", relative, *_access(info),
-                                    _link(path, relative, check)])
+                                    _link(relative, check)])
                     stamps[path] = _stamp(info)
                 elif stat.S_ISREG(info.st_mode):
-                    entries.append(["file", relative, *_file(path, relative, stamps)])
-                    names_of.setdefault(stamps[path][:2], []).append(relative)
-                elif not stat.S_ISDIR(info.st_mode):  # The walk visits folders itself.
+                    entries.append(["file", relative, *_file(path, relative, stamps, check.handle)])
+                elif stat.S_ISDIR(info.st_mode):  # The walk visits folders itself.
+                    continue
+                else:
                     raise Unknown(f"{relative!r} is not a regular file")
+                names_of.setdefault(stamps[path][:2], []).append(relative)
             except OSError as exc:
                 raise Unknown(f"could not read {relative!r}: {exc.strerror}")
     entries += [["same file", *sorted(names)] for names in names_of.values() if len(names) > 1]
     return sorted(entries)
-
-
-def _inside(path, root) -> Optional[str]:
-    """Return the path relative to the root, or None outside it."""
-    relative = os.path.relpath(path, root)
-    return None if relative.split("/")[0] in (".", "..") else relative
 
 
 def _excluded(relative, check) -> bool:
@@ -468,17 +469,18 @@ def _excluded(relative, check) -> bool:
     return False
 
 
-def _link(path, relative, check) -> str:
+def _link(relative, check) -> str:
     """Return a link's text if following it never leaves the checked content."""
     if not _stays_inside(relative, check, content_only=True):
         raise Unknown(f"{relative!r} links outside the checked content")
-    return os.readlink(path)
+    return os.readlink(relative, dir_fd=check.handle)
 
 
-def _file(path, label, stamps) -> list:
+def _file(path, label, stamps, root_fd) -> list:
     try:
         # Do not follow a link or block on a pipe that replaced the file just now.
-        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=root_fd)
         with open(handle, "rb") as file:
             info = os.fstat(handle)
             if not stat.S_ISREG(info.st_mode):
@@ -560,9 +562,13 @@ def _open(folder, name, flags) -> int:
     # Do not block on a pipe that somehow got here.
     handle = os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
                      dir_fd=folder)
-    if not stat.S_ISREG(os.fstat(handle).st_mode):
+    info = os.fstat(handle)
+    if not stat.S_ISREG(info.st_mode):
         os.close(handle)
         raise OSError(errno.EINVAL, "an entry is not a regular file")
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+        os.close(handle)
+        raise OSError(errno.EACCES, "a state entry is not private to this user")
     return handle
 
 
@@ -720,7 +726,8 @@ def main(arguments=None) -> int:
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     except Cancelled:
-        say({"evidence": "local", "verdict": "none", "exit_code": None, "reason": "cancelled"})
+        say({"evidence": "local", "verdict": "none", "exit_code": None, "reason": "cancelled",
+             "checkpoint_eligible": False})
         return 128 + received[0]
     sys.stdout.buffer.write(report.stdout)
     sys.stdout.buffer.flush()

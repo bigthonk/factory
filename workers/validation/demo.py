@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-COALESCE = Path(__file__).with_name("coalesce.py")
+COALESCE = Path(__file__).resolve().with_name("coalesce.py")
 LAUNCH = []  # Interpreter arguments before the script.
 PATIENCE = 60
 WORK_SECONDS = 1
@@ -47,8 +47,7 @@ class Lab:
 
     def __init__(self, base: Path):
         self.base = base
-        # Nothing creates this folder. A program that wrote to its home would reveal itself,
-        # because a variable that names an existing outside path makes a request unshared.
+        # The library probe uses an isolated home outside the repository.
         self.home = base / "home"
         self.log = base / "log"
         self.log.touch()
@@ -75,7 +74,8 @@ class Lab:
 
     def ask(self, root, *flags, scope="demo", options=(), feature=None, command=None):
         """Start one caller in its own process, as a separate worker would."""
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
+        # Each caller and check sees a private, root-relative home.
+        env = {"PATH": os.environ["PATH"], "HOME": "home"}
         if feature is not None:
             env["FEATURE"] = feature
         errors = self.base / f"{len(self.requests)}.err"
@@ -85,7 +85,7 @@ class Lab:
                  "--scope", scope, "--root", str(root), "--tool", str(self.toolchain),
                  "--env", "FEATURE",
                  "--env", "HOME", *options, "--", *(command or self.command(*flags))],
-                env=env, stdout=subprocess.PIPE, stderr=file)
+                cwd=root, env=env, stdout=subprocess.PIPE, stderr=file)
         process.errors = errors
         self.requests.append(process)
         return process
