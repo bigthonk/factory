@@ -20,13 +20,13 @@ from integrations.exograph.client.model import ProtocolError, document, status
 from integrations.exograph.preflight import Claim, Query
 from integrations.exograph.preflight.capabilities import Build, Report
 from integrations.exograph.runtime_status import Target, capture
-from integrations.exograph.runtime_status.continuity import WITHHELD, Observation, compare_use
+from integrations.exograph.runtime_status.continuity import WITHHELD, Observation
 from integrations.exograph.runtime_status.evidence import Approval, Inventory, Revision
 from integrations.exograph.runtime_status.readers import Assignment, Reader
 from integrations.exograph.worker_read.snapshot import Snapshot, note_path
 from providers.contract import Budget, Request
 from workers.assignment_evidence import Review, prepare, serialize
-from workers.memory.reuse import Briefing, Receipt, Serving, consume
+from workers.memory.reuse import Briefing, Receipt, Serving, compare_delivery, consume
 
 COMMAND = "reconcile-append"
 WORKER = "worker-b"
@@ -223,8 +223,8 @@ class Bench:
     def hand_off(self, receipt, before, action, reader, *, now, image=True):
         """With access confirmed, compare the two samples and ask whether the saved
         references may be used."""
-        comparison = compare_use(before, action, receipt=receipt.delivery, now=now,
-                                 max_age=MAX_AGE)
+        comparison = compare_delivery(before, action, delivery=receipt.delivery, now=now,
+                                      max_age=MAX_AGE)
         serving = Serving(True, reader.process, reader.connection,
                           reader.image if image else None)
         return consume(self.saved, original=self.original, receipt=receipt,

@@ -203,6 +203,15 @@ class DisposableTests(Case):
         decision = bench.hand_off(self.receipt, before, action, reader, now=105)
         self.held_back(decision, Use.REJECTED, "approval_changed", (), REJECTED)
 
+    def test_a_refresh_cannot_confirm_a_stale_first_capture(self):
+        bench, reader = self.live, self.reader
+        bench.brief(reader, 96, 110)
+        receipt = bench.deliver(reader, 111)
+        before, action = bench.sample(reader, 112), bench.sample(reader, 113)
+        decision = bench.hand_off(receipt, before, action, reader, now=113)
+        self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",), INCOMPLETE)
+        self.assertEqual(self.shown(decision)[1], {NOTICE: INCOMPLETE})
+
     def test_a_reapproval_is_not_forgotten_by_a_later_capture(self):
         bench, first = self.live, self.reader
         first.stop()
@@ -705,6 +714,76 @@ class RuleTests(Case):
             decision = self.decide(receipt=self.brief(
                 delivery=replace(self.receipt.delivery, **labels)))
             self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",), INCOMPLETE)
+
+    def test_equal_unreadable_bindings_leave_both_samples_incomplete(self):
+        for names, reads in ((dict(local_executable=7), ("briefing",) + SAMPLE),
+                             (dict(enabled="yes"), READS)):
+            with self.subTest(names=names):
+                before, action = retarget(self.before, **names), retarget(self.action, **names)
+                receipt = self.brief(sample=before)
+                # Even a kept confirmation cannot supply the missing binding.
+                for comparison in (self.comparison, self.compared(action, before=before)):
+                    decision = self.decide(receipt=receipt, action=action, comparison=comparison)
+                    self.held_back(decision, Use.REFRESH, "receipt_missing", reads, INCOMPLETE)
+
+    def test_an_unreadable_name_in_either_sample_is_not_a_change(self):
+        action = retarget(self.action, local_executable=7)
+        comparison = self.compared(action)
+        self.assertEqual(comparison["reason"], "binding_changed")
+        decision = self.decide(action=action, comparison=comparison)
+        self.held_back(decision, Use.REFRESH, "unbound_sample", SAMPLE, INCOMPLETE)
+        before = retarget(self.before, local_executable=7)
+        decision = self.decide(receipt=self.brief(sample=before),
+                               comparison=self.compared(self.action, before=before))
+        self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",), INCOMPLETE)
+
+    def test_a_stale_revision_needs_an_identifiable_reader(self):
+        stale = ((7, "superseded"),)
+        blind = replace(self.action, reader=replace(self.action.reader, image=None),
+                        served=stale)
+        decision = self.decide(action=blind, serving=replace(serving(self.reader), image=None),
+                               comparison=self.compared(blind))
+        self.held_back(decision, Use.REFRESH, "image_unknown", ("image",), INCOMPLETE)
+        self.assertEqual(self.shown(decision)[1], {NOTICE: INCOMPLETE})
+
+    def test_an_unnamed_briefing_reader_cannot_report_a_stale_revision(self):
+        blind = replace(self.before.reader, image=None)
+        for missing in (dict(process=None, connection=None), dict(process=None),
+                        dict(connection=None), dict(reader=blind)):
+            with self.subTest(missing=missing):
+                before = replace(self.before, served=((7, "superseded"),), **missing)
+                decision = self.decide(receipt=self.brief(sample=before))
+                self.held_back(decision, Use.REFRESH, "receipt_missing", ("briefing",),
+                               INCOMPLETE)
+                self.assertEqual(self.shown(decision)[1], {NOTICE: INCOMPLETE})
+
+    def test_comparison_cannot_attribute_an_unnamed_preflight_revision(self):
+        before = replace(self.before, served=((7, "superseded"),), process=None)
+        decision = self.decide(receipt=self.brief(sample=before),
+                               comparison=self.compared(self.action, before=before))
+        self.held_back(decision, Use.REFRESH, "receipt_missing",
+                       ("briefing", "session", "revision"), INCOMPLETE)
+
+    def test_a_missing_capture_cannot_hide_withdrawn_briefing_support(self):
+        inventory = replace(self.before.inventory, revisions=(
+            Revision(7, "measured", "withdrawn"),))
+        receipt = self.brief(delivery=None, sample=replace(self.before, inventory=inventory))
+        self.held_back(self.decide(receipt=receipt), Use.REJECTED, "support_stale", (),
+                       REJECTED)
+
+    def test_unhashable_record_ids_are_gaps_in_either_capture(self):
+        malformed = self.captured(records=([7],))
+        for receipt, reason, reads in (
+                (malformed, "receipt_unconfirmed", CAPTURE),
+                (self.brief(delivery=malformed.delivery), "receipt_missing", ("briefing",))):
+            with self.subTest(reason=reason):
+                self.held_back(self.decide(receipt=receipt), Use.REFRESH, reason, reads,
+                               INCOMPLETE)
+
+    def test_launcher_handles_a_capture_with_a_numeric_version(self):
+        decision = self.live.hand_off(self.captured(version=2), self.before, self.action,
+                                      self.reader, now=100)
+        self.held_back(decision, Use.REFRESH, "receipt_unconfirmed", CAPTURE, INCOMPLETE)
 
     def test_the_briefing_must_itself_be_a_confirmed_observation(self):
         delivery, briefed = self.receipt.delivery, self.receipt.briefing.sample

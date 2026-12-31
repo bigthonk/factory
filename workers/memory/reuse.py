@@ -29,8 +29,9 @@ from typing import Optional
 from integrations.exograph.preflight import Status
 from integrations.exograph.preflight.capabilities import Build
 from integrations.exograph.runtime_status import Target, report
-from integrations.exograph.runtime_status.continuity import WITHHELD, Observation
-from integrations.exograph.runtime_status.readers import Assignment, Reader, compare_readers
+from integrations.exograph.runtime_status.continuity import WITHHELD, Observation, compare_use
+from integrations.exograph.runtime_status.readers import (
+    Assignment, Reader, _valid_build, compare_readers)
 from integrations.exograph.worker_read.snapshot import note_path
 from providers.contract import Request, strict_json
 from workers.assignment_evidence import serialize
@@ -200,10 +201,14 @@ def _moved(seen, pinned):
     return any(_differs(seen[name], pinned[name], _READ.get(name, _name)) for name in seen)
 
 
-def _blank(binding, other):
-    """Whether a binding lacks a readable value where it is not equal to the other one."""
-    return any(not _READ.get(name, _name)(value)
-               for name, value in binding.items() if value != other[name])
+def _blank(binding):
+    """Each binding must be readable even when the two samples agree."""
+    return any(not _READ.get(name, _name)(value) for name, value in binding.items())
+
+
+def _identified(sample):
+    return (_name(sample.process) and _name(sample.connection)
+            and _valid_build(sample.reader.image))
 
 
 def _lookup(delivery):
@@ -226,9 +231,15 @@ def _wellformed(delivery):
                                    and all(map(_name, scope))))
             and (lookup is None or isinstance(lookup, Status))
             and type(delivered) is bool and (checksum is None or _name(checksum))
-            and type(records) is tuple and len(set(records)) == len(records)
-            and all(_seconds(item) and item for item in records)
+            and type(records) is tuple and all(_seconds(item) and item for item in records)
+            and len(set(records)) == len(records)
             and (not delivered or (lookup is Status.OK and _name(checksum) and bool(records))))
+
+
+def compare_delivery(before, action, *, delivery, now, max_age):
+    """Compare after access is confirmed. Keep malformed captures out of the diagnostic."""
+    return compare_use(before, action, receipt=delivery if _wellformed(delivery) else None,
+                       now=now, max_age=max_age)
 
 
 def _own(sample):
@@ -303,10 +314,7 @@ def _pins(found, receipt):
     pins = _Pins(digest, first, first_at, sample, checksum, approvals)
     # The preflight sample names what it is bound to and follows the delivery it belongs to.
     if (None in (digest, first_at, sample, checksum, approvals) or not _seconds(pins.sampled)
-            or first_at > pins.sampled or not _name(sample.process)
-            or not _name(sample.connection)
-            or not all(_name(value) for name, value in _binding(sample).items()
-                       if name not in ("enabled", "local_executable"))):
+            or first_at > pins.sampled or not _identified(sample) or _blank(_binding(sample))):
         found.need("receipt_missing", "briefing")
     return pins
 
@@ -437,16 +445,19 @@ def _confirmed(found, target, delivery, max_age):
         found.need("receipt_unconfirmed", *_CAPTURE)
 
 
-def _briefed(found, saved, pins, targets, now):
+def _briefed(found, saved, pins, targets, now, max_age):
     """What the briefing shows by itself, whatever is captured or sampled later."""
     first, sample = pins.first, pins.sample
     if sample is not None and _differs(sample.assignment.target.attempt, saved.id):
         found.fail("binding_changed")
     if any(target.enabled is False for target in targets):
         found.fail("memory_disabled")
-    if sample is not None:
+    identified = sample is not None and _identified(sample)
+    if identified:
         _reading(found, sample, pins.approvals)
+    inventory = _own(sample) if sample is not None else None
     if pins.approvals is not None:
+        _support(found, pins, inventory)
         if any(now >= expires for _, _, expires in pins.approvals.values()):
             found.fail("support_stale")
         if pins.first_at is not None and any(start > pins.first_at
@@ -462,23 +473,22 @@ def _briefed(found, saved, pins, targets, now):
     if (sample is None or pins.first_at is None or not _seconds(pins.sampled)
             or pins.first_at > pins.sampled):
         return
-    if not _wellformed(first):
+    if pins.sampled - pins.first_at > max_age or not _wellformed(first):
         found.need("receipt_missing", "briefing")
         return
     # The briefing was a confirmed observation only if the existing checks pass for the
     # first capture and the preflight sample, judged for the second of that sample. This
     # also rejects an inventory or a reader of another target and an unconfirmed delivery.
-    inventory = _own(sample)
     try:
         row = compare_readers(
             [sample.assignment], [sample.reader], [first],
             inventories=[] if inventory is None else [inventory], now=pins.sampled,
-            max_age=pins.sampled - pins.first_at)["assignments"][0]
+            max_age=max_age)["assignments"][0]
     except (AttributeError, TypeError, ValueError):
         row = {}
     row = {name: row.get(name, "unknown") for name in _CHECKS}
     row["served"] = "unknown" if pins.approvals is None else _served(sample, pins.approvals)
-    _checks(found, row, record=True)
+    _checks(found, row, reader=identified, record=True)
 
 
 def _captured(found, saved, pins, targets, receipt, serving, now, max_age):
@@ -535,12 +545,8 @@ def _observed(found, saved, pins, sample, now, max_age):
     pinned = _binding(pins.sample) if pins.sample is not None else seen
     if _differs(target.attempt, saved.id) or _moved(seen, pinned):
         found.fail("binding_changed")  # Another job, scope, identity or command.
-    else:
-        # A name that is missing on one side is not a change. Ask the side that lacks it.
-        if _blank(seen, pinned):
-            found.need("unbound_sample", *_SAMPLE)
-        if _blank(pinned, seen):
-            found.need("receipt_missing", "briefing")
+    elif _blank(seen):
+        found.need("unbound_sample", *_SAMPLE)
     # The inventory counts if it is fresh itself and is for this target or the briefed one.
     inventory = sample.inventory
     wanted = [target] + ([pins.sample.assignment.target] if pins.sample is not None else [])
@@ -553,6 +559,11 @@ def _observed(found, saved, pins, sample, now, max_age):
     if ((None not in (checksum, pins.checksum) and checksum != pins.checksum)
             or (None not in (approvals, pins.approvals) and approvals != pins.approvals)):
         found.fail("approval_changed")
+    _support(found, pins, inventory)
+
+
+def _support(found, pins, inventory):
+    """A readable withdrawal or replacement stands even without a delivery capture."""
     heads = getattr(inventory, "revisions", None)
     for record, pin in (pins.approvals or {}).items() if type(heads) is tuple else ():
         head = [item for item in heads if getattr(item, "record_id", None) == record]
@@ -571,6 +582,8 @@ def _attached(found, sample, serving):
           != (serving.process, serving.connection, serving.image)):
         # A clearance belongs to one process and connection. A matching version proves nothing.
         found.need("comparison_unbound", *_SAMPLE)
+    elif not _identified(sample):
+        found.need("image_unknown", "image")
     else:
         return True
     return False
@@ -652,13 +665,17 @@ def _checks(found, row, *, reader=True, joined=True, record=False):
             need("image_unknown", "image")
 
 
-def _compared(found, judged, joined):
+def _compared(found, judged, joined, pins, sample):
     """Sort every check of the comparison. Failures are kept apart from gaps. `joined` says
     whether the capture it was computed with is a fresh one of the serving connection. What
     it derived from any other capture is not about the reader that answers now."""
     if "reason" in judged:
         if judged["reason"] == "binding_changed":
-            found.fail("binding_changed")
+            # compare_use compares whole targets, including unreadable values. Any
+            # independently readable difference was already checked by _observed.
+            if all(not _blank(_binding(item)) for item in (pins.sample, sample)
+                   if item is not None):
+                found.fail("binding_changed")
         elif judged["reason"] in _UNJOINED:
             found.need(judged["reason"], *_SAMPLE)
         else:
@@ -676,9 +693,11 @@ def _compared(found, judged, joined):
     if any(value not in ("same", "changed") for value in session[2:]):
         found.need("image_unknown", "image")
     _checks(found, after, joined=joined)
-    # After a switch the earlier sample describes another reader, so only its data counts.
-    _checks(found, before, reader=not switched, joined=joined)
-    if changes["revision"] == "changed" and not switched:
+    # The earlier reader must be identified as the same one to attribute its answers.
+    same = not switched and all(changes[key] == "same"
+                                for key in ("process", "connection", "image"))
+    _checks(found, before, reader=same, joined=joined)
+    if changes["revision"] == "changed" and same:
         found.fail("revision_changed")
     if any(changes[name] not in ("same", "changed") for name in ("revision", "approvals")):
         found.need("revision_unknown", "revision")
@@ -732,12 +751,12 @@ def consume(saved: Request, *, original: Request, receipt: Optional[Receipt], co
     _packet(found, saved, original, pins.digest, targets, now)
     if sample is not None:
         _observed(found, saved, pins, sample, now, max_age)
-    _briefed(found, saved, pins, targets, now)
     delivery, joined = _captured(found, saved, pins, targets, receipt, serving, now, max_age)
+    _briefed(found, saved, pins, targets, now, max_age)
     if attached:
         _answered(found, pins, delivery, sample, now, max_age)
         if _judged(comparison):
-            _compared(found, comparison, joined)
+            _compared(found, comparison, joined, pins, sample)
         else:
             found.need("comparison_missing", *_SAMPLE)
 

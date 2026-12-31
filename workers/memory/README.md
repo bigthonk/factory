@@ -155,7 +155,7 @@ python3 -m workers.memory.reuse_demo
 python3 -m unittest -v workers.memory.test_reuse
 ```
 
-The 33 tests and the demo launch throwaway reader and recipient scripts in temporary homes.
+The 42 tests and the demo launch throwaway reader and recipient scripts in temporary homes.
 A reader stays alive on its own pipe and answers every status, note and command request
 itself, from the records in its home. Every reader advertises 0.2.0 and its image is the hash
 of the bytes that ran. The packet comes from `prepare`. It is delivered and captured at second
@@ -198,8 +198,8 @@ followed. At each handoff ask for access first. Only with access take the action
 compare, and pass everything on.
 
 ```python
-from integrations.exograph.runtime_status.continuity import WITHHELD, compare_use
-from workers.memory.reuse import Briefing, Receipt, Serving, consume
+from integrations.exograph.runtime_status.continuity import WITHHELD
+from workers.memory.reuse import Briefing, Receipt, Serving, compare_delivery, consume
 
 # Once, at the briefing. No later read replaces any of it.
 briefing = Briefing(recipient_digest, first_delivery, preflight)
@@ -212,12 +212,16 @@ else:
     # Until a refresh the latest capture is the first one. A refresh replaces the last three.
     receipt = Receipt(briefing, delivery, launch_id, connection_id)
     action = sample_now()
-    comparison = compare_use(before, action, receipt=delivery, now=now, max_age=60)
+    comparison = compare_delivery(before, action, delivery=delivery, now=now, max_age=60)
 decision = consume(saved, original=original, receipt=receipt, comparison=comparison,
                    action=action, serving=serving, now=now, max_age=60)
 request = decision.request      # Give the task this, never `saved`.
 log(decision.summary())         # state, reason and refresh hold no private text.
 ```
+
+`compare_delivery` calls `compare_use` with a missing capture if the delivery is malformed.
+For example, a numeric `version` would otherwise raise an exception during comparison.
+Keep the original capture in `Receipt` so `consume` can still check its readable fields.
 
 | You supply | Contract |
 | --- | --- |
@@ -268,9 +272,10 @@ compare again and call `consume` again. It is empty in every other state.
 3. **The briefing is fixed.** The delivered bytes, the first capture, and the job, target,
    command, note checksum and approvals of its sample are never renewed. The briefing must
    itself have been a confirmed observation: the existing checks are run once more for the
-   first capture and the preflight sample, for the second of that sample, and no approval
-   may be issued after the first capture. A sample, reader or inventory of another target
-   or second, or a first capture that does not say what it delivered, leaves a gap in that
+   first capture and the preflight sample, for the second of that sample. The capture must
+   be at most `max_age` seconds old then, and no approval may be issued after the first
+   capture. A sample, reader or inventory of another target or second, or a first capture
+   that does not say what it delivered, leaves a gap in that
    record. A later capture renews the evidence for identity and scope and nothing else, so
    a reapproval, an edited packet, another vault, job or command are rejected on the old
    and on a new connection, even when the new samples agree with each other.
@@ -283,9 +288,11 @@ compare again and call `consume` again. It is empty in every other state.
    capture on another connection only says whose delivery it is. A capture on the serving
    connection keeps what it shows of that reader's identity, vault and release at any age,
    because a running process keeps them. Its lookup, delivery and note checksum are read
-   only if it was taken since the briefing and within `max_age`. What the comparison derived from a capture that is not a fresh one of
-   the serving connection, its runtime and data checks, is not read either, and after a
-   switch neither is what the earlier reader served.
+   only if it was taken since the briefing and within `max_age`. The comparison's runtime
+   and data checks require a fresh capture of the serving connection. The earlier sample's
+   served revisions count in the comparison only when its process, connection and image
+   match the serving reader. The briefing itself also needs all three identifiers before
+   its reader's answers can count.
 5. **Every input that counts is checked on its own.** A failure it shows outranks every
    gap, so a `rejected` packet never asks for reads and a missing input never hides a
    failure that another input shows. A value that is missing or cannot be read is a gap and
