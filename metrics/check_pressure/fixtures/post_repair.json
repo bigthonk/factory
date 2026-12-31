@@ -1,0 +1,32 @@
+{
+  "repository": "sample/widget",
+  "repair": {
+    "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "path": "tests/status/search_check.test.ts",
+    "line": 357,
+    "column": 5,
+    "normalized_failure": "expect(region).toBeEmptyDOMElement()",
+    "prior_blob": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+    "fixed_blob": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+  },
+  "main_checks": [
+    {"event": "push", "ref": "refs/heads/main", "run_id": 900, "run_attempt": 1, "job_id": 91, "tested_revision": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "checkRun": {"name": "web", "conclusion": "SUCCESS", "completedAt": "2025-03-01T00:30:00Z"}}
+  ],
+  "parents": {
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"],
+    "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"],
+    "1111111111111111111111111111111111111111": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"],
+    "2222222222222222222222222222222222222222": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"],
+    "3333333333333333333333333333333333333333": ["a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"],
+    "4444444444444444444444444444444444444444": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"],
+    "6060606060606060606060606060606060606060": ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"],
+    "6666666666666666666666666666666666666666": ["a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"]
+  },
+  "tested_blobs": {
+    "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+    "2222222222222222222222222222222222222222": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+    "3333333333333333333333333333333333333333": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+    "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+    "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+  }
+}
