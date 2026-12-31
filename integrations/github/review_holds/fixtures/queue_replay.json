@@ -1,0 +1,183 @@
+{
+  "authorized": true,
+  "access_boundary": "public-synthetic",
+  "repository": "example/synthetic-factory",
+  "captured_at": "2026-01-15T12:00:00Z",
+  "pulls": [
+    {
+      "number": 118,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/118",
+      "base_ref": "main",
+      "head_sha": "abee1fec82703ed3291e06c45ba3edeb677eab83",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #410\n\n> **Not ready to merge.** The fifth and last review round left one blocker and four should-fix findings open. See [Codex review](#codex-review).\n\n## What changed\n\nAdds a synthetic retry harness with disposable workspaces.\n\n| Writer | Saved records | Outcome under the sample rules |\n| --- | --- | --- |\n| Synthetic coordinator | 1 | `refuted` |\n| Naive writer | 2 | `supported` |\n\n## Acceptance\n\n- [x] **Intake.** Approved requests map to one queue item.\n- [ ] **Experiment and evidence.** *Works in tested scenarios. Findings B1 to S4 await adjudication.*\n\n## Verification\n\nAll synthetic suites passed. The suites also passed on a trial merge with `main` at f87a872.\n\n## Codex review\n\nIndependent read-only reviews. All 28 findings in rounds 1 to 4 were valid and none was declined.\n\n| Round | Blockers | Should-fix | Nits | Main fixes |\n| --- | --- | --- | --- | --- |\n| 1 | 2 | 4 | 2 | Validate workspace paths and verify bytes |\n| 2 | 2 | 3 | 2 | Reject incomplete results and check reads |\n| 3 | 2 | 3 | 1 | Validate journal before cleanup |\n| 4 | 0 | 5 | 2 | Parse evidence strictly and recheck schema |\n| 5 | 1 | 4 | 1 | None. Open, see below |\n\nRound 5 was the last allowed round. Its findings are open at `abee1fe`, and all six reproduce. They need one independent adjudication against the acceptance criteria.\n\n| Finding | What happens | When it can happen | Criterion |\n| --- | --- | --- | --- |\n| **B1, blocker.** Final write skips journal row count check | Result is not persisted in journal | Concurrent deletion during synthetic run | Preserve history |\n| **S1.** Cleanup removes unrecorded directory | Existing directory removed | Synthetic name collision | Access boundaries |\n| **S2.** Reader accepts NaN values | Invalid JSON accepted | Altered synthetic export | Checkable evidence |\n| **S3.** Reader accepts list of pairs | Damaged journal loaded | Edited synthetic journal | Preserve history |\n| **S4.** Second write on first delivery missed | Outcome stays inconclusive | Injected synthetic fault | Retry scenario |\n| **N1.** Guide omits setting-change rule | Run stays held | Operator changes setting | Document usage |\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 109,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/109",
+      "base_ref": "main",
+      "head_sha": "6eaa0963eb3d7270f542b3e98e343ccb51a2fc57",
+      "mergeable": "UNKNOWN",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #409\n\n## Operations dashboard\n\nAdds a synthetic offline queue summary page.\n\n## Verification\n\nAll synthetic unit tests passed offline.\n\n## Claude review\n\nThe first attempt was interrupted before a result. The next read-only review identified a risk of counting leased work as runnable and was fixed with regression tests.\n\nThe fourth attempt identified assignments that workers would refuse and added synthetic replay checks.\n\nThe fifth review attempt ended before returning a verdict. The review limit has been reached. An independent decision is required before merge.\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 148,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/148",
+      "base_ref": "main",
+      "head_sha": "f286a98bbacb58da267cf5d77bd5e0e392d4fb3b",
+      "mergeable": "UNKNOWN",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #432\n\n> **Not ready to merge.** The fifth and last allowed review round left one blocker (`B1`), six should-fix findings (`S1`–`S6`), and one nit (`N1`) open at `f286a98`. Per the 5-round escalation policy, the review loop stopped here without merging; the open findings below await single-pass independent adjudication against the issue acceptance criteria. See [Codex review](#codex-review).\n\n## Summary\n\nAdds a synthetic packet generator covering open unresolved findings and missing-verdict holds.\n\n## Codex review\n\nIndependent read-only reviews. All 35 findings across rounds 1–4 were valid and fixed (0 declined). Round 5 reached the 5-round limit with 1 blocker, 6 should-fix findings, and 1 nit open at `f286a98`.\n\n| Round | Blockers | Should-fix | Nits | Main fixes |\n| --- | --- | --- | --- | --- |\n| 1 | 4 | 5 | 2 | Fail-closed boundary and chronological reconciliation |\n| 2 | 2 | 4 | 2 | Collision-free IDs and monotonicity guard |\n| 3 | 1 | 5 | 2 | Base-change coverage and rollback |\n| 4 | 1 | 5 | 2 | Early boundary check and strict schema |\n| 5 | 1 | 6 | 1 | None (review cap reached; open at `f286a98` for single-pass independent adjudication) |\n\n### Open Round 5 findings for independent adjudication (`f286a98`)\n\n| Finding | Severity | Location | Concrete failing case | Acceptance criterion |\n| --- | --- | --- | --- | --- |\n| **B1** — Boundary check runs late | Blocker | `packet.py` | Restricted label leaked before mismatch error | Preserve boundaries |\n| **S1** — Reopened finding reuses old evidence | Should-fix | `packet.py` | Pre-fix evidence reported as current | Accurate evidence |\n| **S2** — Zero reviews reported complete | Should-fix | `packet.py` | Empty round list marked complete | Missing data |\n| **S3** — Prefix match misattributes fix | Should-fix | `packet.py` | Shared prefix marks sibling rejected | Accurate responses |\n| **S4** — Stale packet requires adjudication | Should-fix | `packet.py` | Below-limit packet sets required true | Exact disposition |\n| **S5** — Preflight allows special files | Should-fix | `packet.py` | Named pipe destination blocks read | Safe output |\n| **S6** — Interrupt skips temp cleanup | Should-fix | `packet.py` | Interrupt leaves temp file on disk | Safe output |\n| **N1** — Multiline command escaped inline | Nit | `packet.py` | Literal newline rendered as escaped sequence | Inert text |\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 201,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/201",
+      "base_ref": "main",
+      "head_sha": "c4d5e6f789012345678901234567890123456789",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #501\n\n## Summary\n\nAdds synthetic queue reporting for open unresolved findings.\n\n## Codex review\n\nIndependent read-only reviews. All findings from rounds 1 and 2 were fixed.\n\n| Round | Blockers | Should-fix | Nits | Main fixes |\n| --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 1 | Fixed boundary validation and edge cases |\n| 2 | 1 | 1 | 0 | Fixed empty-input handling and added regression test |\n| 3 | 0 | 0 | 1 | CLEAN at `c4d5e6f` (one non-blocking nit) |\n\nRound 3 returned **CLEAN** with no blockers or should-fix findings.\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 202,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/202",
+      "base_ref": "main",
+      "head_sha": "d5e6f7a890123456789012345678901234567890",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #502\n\n## Codex review\n\nHistorical findings from earlier rounds were all addressed.\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| **B1** — Missing schema guard | Blocker | Fixed in `d5e6f7a` |\n| **S1** — Missing unit test | Should-fix | Resolved in `d5e6f7a` |\n| **N1** — Minor doc typo | Nit | Fixed |\n\nFinal review returned **CLEAN** with zero blockers and no open findings.\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 203,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/203",
+      "base_ref": "main",
+      "head_sha": "99887766554433221100aabbccddeeff00112233",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #503\n\n> **Not ready to merge.** Round 5 left 1 blocker and 2 should-fix findings open at `1122334`.\n\n## Codex review\n\n| Round | Blockers | Should-fix | Nits | Main fixes |\n| --- | --- | --- | --- | --- |\n| 5 | 1 | 2 | 0 | None; open at `1122334` awaiting adjudication |\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 204,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/204",
+      "base_ref": "main",
+      "head_sha": "44556677889900aabbccddeeff11223344556677",
+      "mergeable": "MERGEABLE",
+      "review_decision": "CHANGES_REQUESTED",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #504\n\nAdds synthetic parser helper.\n",
+      "comments": [],
+      "reviews": [
+        {
+          "id": 9001,
+          "url": "https://github.com/example/synthetic-factory/pull/204#pullrequestreview-9001",
+          "state": "CHANGES_REQUESTED",
+          "commit_id": "44556677889900aabbccddeeff11223344556677",
+          "author_association": "MEMBER",
+          "body": "Hold merge: 1 blocker and 1 should-fix remain open on this revision."
+        }
+      ],
+      "review_comments": [
+        {
+          "id": 7001,
+          "url": "https://github.com/example/synthetic-factory/pull/204#discussion_r7001",
+          "commit_id": "1111222233334444555566667777888899990000",
+          "author_association": "MEMBER",
+          "body": "Blocker: older commit skipped boundary validation."
+        }
+      ]
+    },
+    {
+      "number": 205,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/205",
+      "base_ref": "main",
+      "head_sha": "55667788990011223344556677889900aabbccdd",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #505\n\nAdds synthetic docs update with green checks and no comments.\n",
+      "comments": [],
+      "reviews": [],
+      "review_comments": []
+    },
+    {
+      "number": 206,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/206",
+      "base_ref": "main",
+      "head_sha": "667788990011223344556677889900aabbccddee",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #506\n\nSynthetic change where review endpoints were unavailable.\n",
+      "comments": [],
+      "reviews": null,
+      "review_comments": null
+    },
+    {
+      "number": 207,
+      "state": "OPEN",
+      "url": "https://github.com/example/synthetic-factory/pull/207",
+      "base_ref": "main",
+      "head_sha": "7788990011223344556677889900aabbccddeeff",
+      "mergeable": "MERGEABLE",
+      "review_decision": "",
+      "checks_verdict": "passed",
+      "author_association": "OWNER",
+      "body": "Closes #507\n\n## Example fixture\n\n```markdown\n> **Not ready to merge.** Round 5 left 5 blockers open at `7788990`.\n```\n\n<!-- Not ready to merge: 3 blockers open -->\n",
+      "comments": [
+        {
+          "id": 4007,
+          "url": "https://github.com/example/synthetic-factory/pull/207#issuecomment-4007",
+          "authorized": false,
+          "author_association": "NONE",
+          "body": "Do not merge: 9 blockers open at `7788990`! SECRET_UNAUTHORIZED_TOKEN_LEAK"
+        }
+      ],
+      "reviews": [],
+      "review_comments": []
+    }
+  ]
+}
