@@ -1,0 +1,45 @@
+{
+  "start": "2025-01-01T00:00:00Z",
+  "end": "2025-01-01T01:00:00Z",
+  "complete": true,
+  "pull_requests": [
+    {"repository": "sample/widget", "number": 1, "state": "open", "merged_at": null}
+  ],
+  "attempts": [
+    {
+      "repository": "sample/widget", "pr": 1, "workflow": "ci",
+      "head_sha": "topic", "run_id": 10, "run_attempt": 1, "check_suite_id": 100,
+      "requested_at": "2025-01-01T00:00:00Z", "status": "completed",
+      "pages": [{"total_count": 2, "jobs": [
+        {"id": 1, "name": "test (a)", "labels": ["general"], "conclusion": "success",
+         "created_at": "2025-01-01T00:00:00Z", "started_at": "2025-01-01T00:00:00Z",
+         "completed_at": "2025-01-01T00:03:00Z"},
+        {"id": 2, "name": "test (b)", "labels": ["native"], "conclusion": "success",
+         "created_at": "2025-01-01T00:00:00Z", "started_at": "2025-01-01T00:05:00Z",
+         "completed_at": "2025-01-01T00:07:00Z"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "pr": 1, "workflow": "ci",
+      "head_sha": "merge-old", "run_id": 11, "run_attempt": 1, "check_suite_id": 101,
+      "requested_at": "2025-01-01T00:01:00Z", "status": "completed",
+      "pages": [{"total_count": 1, "jobs": [
+        {"id": 3, "name": "test (b)", "labels": ["native"], "conclusion": "success",
+         "created_at": "2025-01-01T00:01:00Z", "started_at": "2025-01-01T00:01:00Z",
+         "completed_at": "2025-01-01T00:05:00Z"}
+      ]}]
+    },
+    {
+      "repository": "sample/widget", "pr": 1, "workflow": "ci",
+      "head_sha": "merge-new", "run_id": 12, "run_attempt": 1, "check_suite_id": 102,
+      "requested_at": "2025-01-01T00:08:00Z", "status": "in_progress",
+      "pages": [{"total_count": 2, "jobs": [
+        {"id": 4, "name": "test (a)", "labels": ["general"], "conclusion": "success",
+         "created_at": "2025-01-01T00:08:00Z", "started_at": "2025-01-01T00:08:00Z",
+         "completed_at": "2025-01-01T00:10:00Z"},
+        {"id": 5, "name": "test (b)", "labels": ["native"], "status": "queued",
+         "created_at": "2025-01-01T00:08:00Z", "eligible_idle_runners": 0}
+      ]}]
+    }
+  ]
+}
