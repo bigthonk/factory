@@ -104,6 +104,18 @@ class WaitTests(unittest.TestCase):
         self.run["status"] = "completed"
         self.assertEqual(self.check()["state"], "unknown")
 
+    def test_completed_suite_conflicts_with_unfinished_job_without_run_status(self):
+        del self.run["status"]
+        self.head["suites"][2]["status"] = "completed"
+        for status in ("queued", "in_progress"):
+            with self.subTest(status=status):
+                self.job["status"] = status
+                row = self.check()
+                self.assertEqual(row["state"], "unknown")
+                self.assertEqual(row["reason"], "conflicting job lifecycle evidence")
+                self.assertTrue(row["next_check"])
+        self.assertEqual(self.check("test (a)")["state"], "completed")
+
     def test_completed_run_with_a_hold_is_inconsistent(self):
         self.run.update(status="completed", pages=[dict(total_count=0, jobs=[])])
         self.assertEqual(self.check()["state"], "absent")
@@ -133,6 +145,28 @@ class WaitTests(unittest.TestCase):
         self.head["required"] = []
         self.assertEqual(self.rows()[0]["state"], "none_required")
         self.assertTrue(all(r["reason"] and r["next_check"] for r in self.rows()))
+
+    def test_missing_linked_suite_affects_every_workflow_on_only_that_revision(self):
+        self.head["suites"].pop(2)
+        for filters in (self.head["path_filtered"], []):
+            with self.subTest(filters=filters):
+                self.head["path_filtered"] = filters
+                self.assertEqual(self.check("links")["state"], "unknown")
+                self.assertEqual(self.check("links")["reason"], "incomplete check suite coverage")
+        self.assertEqual(self.check()["state"], "unavailable_runner")
+        for row in self.rows():
+            if row["ref"] in ("head", "merge"):
+                self.assertEqual(row["suites_complete"], row["ref"] == "head")
+
+    def test_missing_optional_suite_also_invalidates_required_checks(self):
+        other = dict(self.run, run_id=20, workflow="optional", check_suite_id=200,
+                     pages=[dict(total_count=0, jobs=[])])
+        self.actions["attempts"].append(other)
+        self.assertEqual(self.check("links")["state"], "unknown")
+        self.assertFalse(self.check()["suites_complete"])
+        self.head["suites"].append(dict(id=200, workflow="optional", head_sha="merge-new"))
+        self.assertEqual(self.check("links")["state"], "absent")
+        self.assertTrue(self.check()["suites_complete"])
 
     def test_no_merge_sha_never_falls_back(self):
         del self.head["merge_sha"]

@@ -147,7 +147,7 @@ def waiting(item, job=False):
                      "Check dependencies, approvals, concurrency and eligible runner capacity.")
 
 
-def job_result(job, run):
+def job_result(job, completed):
     conclusion = job.get("conclusion")
     status = job.get("status")
     finished = isinstance(conclusion, str) and bool(conclusion.strip())
@@ -155,9 +155,9 @@ def job_result(job, run):
     held = job.get("approval_required") or job.get("concurrency_blocked")
     if ((finished and status in PENDING) or (started and status in PENDING - {"in_progress"})
             or (held and (started or finished))
-            or (run["status"] == "completed" and (status in PENDING or (started and not finished)))):
+            or (completed and (status in PENDING or (started and not finished)))):
         return diagnosis("unknown", "conflicting job lifecycle evidence",
-                         "Verify the job and run status on the same attempt.")
+                         "Verify the job, run and linked suite status on the same attempt.")
     if finished:
         return diagnosis("completed", "job has a conclusion",
                          "Inspect the job conclusion and any annotations.", conclusion=conclusion)
@@ -234,8 +234,11 @@ def explain(name, attempts, suites, filtered, actions_complete, suites_complete,
             return diagnosis("unknown", "another run or retry may produce this job",
                              "Refresh job pages after pending attempts finish.", **evidence)
         labels = job.get("labels")
-        return dict(job_result(job, latest_runs[run]), run_id=run, run_attempt=latest, job_id=job["id"],
-                    suite_ids=sorted(s["id"] for s in suites if s.get("run_id") == run),
+        linked = [s for s in suites if s["run_id"] == run]
+        completed = (latest_runs[run]["status"] == "completed"
+                     or any(s.get("status") == "completed" for s in linked))
+        return dict(job_result(job, completed), run_id=run, run_attempt=latest, job_id=job["id"],
+                    suite_ids=sorted(s["id"] for s in linked),
                     labels=sorted(set(map(label, array(labels)))) if labels is not None else [])
 
     if not suites_complete:
@@ -263,6 +266,13 @@ def explain(name, attempts, suites, filtered, actions_complete, suites_complete,
 def collect(actions, snapshot, checks=None):
     runs, identities, links = inventory(actions)
     heads, suites, filtered = policy(snapshot, identities, links)
+    # Suite pages cover the whole revision, including optional workflows.
+    linked_suites = defaultdict(set)
+    for (repo, pr, sha, _), attempts in runs.items():
+        for attempt in attempts:
+            suite_id = links.get((repo, "run", attempt["run_id"]))
+            if suite_id is not None:
+                linked_suites[repo, pr, sha].add(suite_id)
     result = []
     for head in snapshot["heads"]:
         repo, pr = head["repository"], head["pr"]
@@ -289,14 +299,12 @@ def collect(actions, snapshot, checks=None):
                 result.append(dict(row, **diagnosis(
                     "none_required", "policy lists no required checks",
                     "No required checks to inspect for this revision.")))
+            observed = {s["id"] for s in head.get("suites") or [] if s["head_sha"] == revision}
+            covered = (head.get("suites_complete") is True and head.get("suites") is not None
+                       and linked_suites[repo, pr, revision] <= observed)
             for workflow, name in sorted(required):
                 key = repo, pr, revision, workflow
                 complete = actions.get("complete") is True
-                covered = head.get("suites_complete") is True and head.get("suites") is not None
-                observed = {s["id"] for s in suites[key]}
-                if any(links.get((repo, "run", a["run_id"])) not in observed | {None}
-                       for a in runs[key]):
-                    covered = False
                 detail = explain(name, runs[key], suites[key], key in filtered, complete, covered,
                                  runs[repo, None, revision, workflow])
                 result.append(dict(row, workflow=workflow, name=name, suites_complete=covered, **detail))
