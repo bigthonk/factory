@@ -75,7 +75,7 @@ def capture_composition_input(repo, base_branch, branches, *, name="composition-
             revisions = {base_branch: ctx.resolve_local_branch(base_branch)}
             for branch in branches:
                 revisions[branch] = ctx.resolve_local_branch(branch)
-            # Revalidate stability so moving branch refs cannot synthesize a phantom tuple.
+            # Sequential rereads detect changed tips but cannot provide an atomic snapshot.
             for name_check, expected_oid in revisions.items():
                 if ctx.resolve_local_branch(name_check) != expected_oid:
                     raise GitUnavailable(
@@ -218,8 +218,8 @@ def _strip_occurrence(rev_id):
     return rev_id.split("#occ=", 1)[0]
 
 
-def _extract_all_event_boundaries(ev):
-    """Return (boundaries_set, is_projected_rb_event) inspecting EVERY boundary representation."""
+def _event_provenance(ev):
+    """Check all boundary representations and decode the source of a projected review."""
     if not isinstance(ev, dict):
         raise ValueError("each prior_events entry must be a JSON object")
     found = set()
@@ -238,36 +238,36 @@ def _extract_all_event_boundaries(ev):
         found.add(unquote(encoded))
 
     eid = ev.get("id")
-    is_rb = isinstance(eid, str) and eid.startswith(
-        ("rb-start:", "rb-revise:", "rb-check:", "rb-review:")
-    )
-    if is_rb:
-        parts = eid.split(":")
-        if len(parts) < 3 or not parts[1].startswith("bnd=") or not parts[1][4:]:
-            raise ValueError(f"malformed projected event id in prior_events: {eid!r}")
-        found.add(unquote(parts[1][4:]))
-    return found, is_rb
+    if not isinstance(eid, str) or not eid.startswith("rb-"):
+        return found, None
 
-
-def _review_event_source_id(event_id, issue, access_boundary):
-    """Extract source review artifact ID from an unambiguously percent-encoded rb-review event ID."""
-    if not isinstance(event_id, str):
-        return None
-    parts = event_id.split(":")
-    if len(parts) != 5 or parts[0] != "rb-review" or not parts[1].startswith("bnd="):
-        return None
-    if unquote(parts[1][4:]) != access_boundary or unquote(parts[2]) != issue:
-        return None
-    review_id = unquote(parts[4])
-    return review_id or None
+    # The revision contains its own encoded boundary. Compare the complete encoded
+    # coordinates before trusting the source ID for dismissal processing.
+    parts = eid.split(":")
+    kind = ev.get("kind")
+    if (not isinstance(rev, str) or not rev.startswith("bnd=") or ":" not in rev
+            or parts[1:4] != [rev.split(":", 1)[0], quote(ev["issue"], safe=""), quote(rev, safe="")]):
+        raise ValueError(f"inconsistent projected event coordinates in prior_events: {eid!r}")
+    if (parts[0], kind) in (("rb-start", "started"), ("rb-revise", "revised")) and len(parts) == 4:
+        return found, None
+    if (parts[0] == "rb-check" and len(parts) == 6 and parts[4].isdigit()
+            and parts[5] == kind and kind in ("passed", "failed")):
+        return found, None
+    if parts[0] == "rb-review" and kind == "review" and len(parts) == 5:
+        source = unquote(parts[4], errors="strict")
+        if source.strip() and quote(source, safe="") == parts[4]:
+            return found, source
+    raise ValueError(f"malformed projected event id in prior_events: {eid!r}")
 
 
 def _review_payload_signature(event):
     return (
         event.get("reviewer"),
         event.get("revision"),
+        event.get("verdict"),
         event.get("findings") or [],
         event.get("fixed") or [],
+        event.get("unmatched_fixed") or [],
     )
 
 
@@ -285,7 +285,7 @@ def evaluate_for_route(
     - Requires an independently established target access_boundary and validates all boundary
       representations in prior_events for consistency (rejecting foreign-issue events, mixed
       boundaries, and unattributed legacy history unless ``legacy_history_boundary`` matches).
-    - Revokes 'fixed' clearances from dismissed reviews even when Git is temporarily unavailable.
+    - Persists dismissals and revokes 'fixed' clearances even when Git is temporarily unavailable.
     - Detects conflicting reuse of immutable review artifact IDs during replay.
     - Handles unknown 'fixed' finding references gracefully as incomplete history.
     - Distinguishes missing/pending checks from a stale prior failure on the same revision
@@ -299,6 +299,8 @@ def evaluate_for_route(
     target = verification_report["target"]
     access_boundary = target.get("access_boundary")
     if not isinstance(access_boundary, str) or not access_boundary.strip():
+        if prior_events:
+            raise ValueError("cannot attribute prior_events without a target access_boundary")
         return {
             "issue": issue,
             "bound_revision_id": None,
@@ -308,12 +310,16 @@ def evaluate_for_route(
             "binding_override_reason": "missing target access_boundary",
             "revoked_clearance_reviews": [],
             "unknown_fixed_findings": [],
-            "events": [dict(ev) for ev in prior_events],
+            "events": [],
             "raw_route_output": None,
             "raw_route_output_overridden": True,
         }
 
-    # Validate every prior event belongs to this exact issue and consistent access_boundary.
+    dismissed_ids = set(verification_report.get("dismissed_review_ids") or ()) | {
+        rev["id"] for rev in verification_report["reviews"] if rev.get("status") == "dismissed"
+    }
+    # Validate the entire history before applying any dismissal, including on Git outages.
+    history = []
     for raw_ev in prior_events:
         if not isinstance(raw_ev, dict):
             raise ValueError("each prior_events entry must be a JSON object")
@@ -321,11 +327,11 @@ def evaluate_for_route(
             raise ValueError(
                 f"prior_events contains foreign issue {raw_ev.get('issue')!r}; expected {issue!r}"
             )
-        boundaries, is_rb = _extract_all_event_boundaries(raw_ev)
+        boundaries, source = _event_provenance(raw_ev)
         if len(boundaries) > 1:
             raise ValueError("prior_events contains inconsistent access_boundary representations")
         if not boundaries:
-            if is_rb or legacy_history_boundary != access_boundary:
+            if legacy_history_boundary != access_boundary:
                 raise ValueError(
                     "legacy prior_events lack access_boundary attribution; "
                     "pass legacy_history_boundary matching target access_boundary"
@@ -338,20 +344,32 @@ def evaluate_for_route(
                     f"expected {access_boundary!r}"
                 )
 
-    dismissed_ids = set(verification_report.get("dismissed_review_ids") or ()) | {
-        rev["id"] for rev in verification_report["reviews"] if rev.get("status") == "dismissed"
-    }
+        if raw_ev.get("kind") == "started" and "rb_dismissed_review_ids" in raw_ev:
+            recorded = raw_ev["rb_dismissed_review_ids"]
+            if not isinstance(recorded, list) or any(
+                not isinstance(item, str) or not item.strip() for item in recorded
+            ):
+                raise ValueError("invalid rb_dismissed_review_ids in prior_events")
+            dismissed_ids.update(recorded)
+        if source is not None and raw_ev.get("dismissed") is True:
+            dismissed_ids.add(source)
+        history.append((raw_ev, source))
 
+    # An approval can be dismissed before its first projection. Keep those
+    # tombstones on the issue start without manufacturing a review round.
+    unseen_dismissals = sorted(dismissed_ids.difference(source for _, source in history))
     # Process independently established dismissals BEFORE checking Git availability so
     # persisted events never retain a revoked 'fixed' clearance across a Git outage.
     events = []
     revoked_clearance_reviews = []
-    for raw_ev in prior_events:
+    for raw_ev, src_review_id in history:
         ev = dict(raw_ev)
-        src_review_id = _review_event_source_id(ev.get("id"), issue, access_boundary)
-        if src_review_id in dismissed_ids and ev.get("kind") == "review" and ev.get("fixed"):
-            ev.pop("fixed", None)
-            if src_review_id not in revoked_clearance_reviews:
+        if ev.get("kind") == "started" and unseen_dismissals:
+            ev["rb_dismissed_review_ids"] = unseen_dismissals
+        if src_review_id in dismissed_ids:
+            # Retain the round and any findings, but never count the approval again.
+            ev["dismissed"] = True
+            if ev.pop("fixed", None) and src_review_id not in revoked_clearance_reviews:
                 revoked_clearance_reviews.append(src_review_id)
         events.append(ev)
 
@@ -395,6 +413,8 @@ def evaluate_for_route(
                 "author": author,
                 "revision": active_rev_id,
             }
+            if unseen_dismissals:
+                start_ev["rb_dismissed_review_ids"] = unseen_dismissals
             events.append(start_ev)
             events_by_id[start_id] = start_ev
             seen_ids.add(start_id)
@@ -456,57 +476,65 @@ def evaluate_for_route(
                 if isinstance(item, dict) and isinstance(item.get("id"), str):
                     known_finding_ids.add(item["id"])
 
-    unknown_fixed_findings = []
+    unknown_fixed_findings = set()
     allow_positive_reviews = verification_report["review_status"] in ("current", "negative")
+    has_active_approval = False
     for rev in verification_report["reviews"]:
+        if rev["id"] in dismissed_ids:
+            continue
+        negative = rev["status"] == "current_negative"
+        if not negative and not (rev["status"] == "current_positive" and allow_positive_reviews):
+            continue
         ev_id = f"rb-review:{bnd_part}:{issue_enc}:{rev_enc}:{quote(rev['id'], safe='')}"
-        candidate = None
-        if rev["status"] == "current_positive" and allow_positive_reviews:
-            candidate = {
-                "id": ev_id,
-                "minute": minute + 1,
-                "issue": issue,
-                "kind": "review",
-                "reviewer": rev["reviewer"],
-                "revision": active_rev_id,
-                "findings": list(rev["findings"]) if rev.get("findings") else [],
-            }
-            if rev.get("fixed"):
-                candidate["fixed"] = list(rev["fixed"])
-        elif rev["status"] == "current_negative":
-            findings = list(rev["findings"]) if rev.get("findings") else [{
-                "id": f"review-{rev['id']}-changes-requested",
+        findings = list(rev.get("findings") or ())
+        fixed = list(rev.get("fixed") or ())
+        if negative and not rev["blocking_finding_ids"]:
+            # route.py only blocks on in-scope non-nits. Preserve the verdict as well.
+            blocker_id = f"review-{rev['id']}-changes-requested"
+            occupied = {item["id"] for item in findings + fixed}
+            while blocker_id in occupied:
+                blocker_id += "-verdict"
+            findings.append({
+                "id": blocker_id,
                 "severity": "blocker",
                 "scope": "in",
                 "claim": "Current bound review requested changes",
-            }]
-            candidate = {
-                "id": ev_id,
-                "minute": minute + 1,
-                "issue": issue,
-                "kind": "review",
-                "reviewer": rev["reviewer"],
-                "revision": active_rev_id,
-                "findings": findings,
-            }
-            if rev.get("fixed"):
-                candidate["fixed"] = list(rev["fixed"])
+            })
+        candidate = {
+            "id": ev_id,
+            "minute": minute + 1,
+            "issue": issue,
+            "kind": "review",
+            "reviewer": rev["reviewer"],
+            "revision": active_rev_id,
+            "verdict": rev["verdict"],
+            "findings": findings,
+        }
 
-        if candidate is None:
-            continue
+        # Missing context invalidates this clearance only. Never drop a negative
+        # review or pass unknown finding IDs to route.py, even on a mixed review.
+        # Replay a clearance against the context at its original position, even
+        # when a later event has since introduced the missing finding.
+        previous = events_by_id.get(ev_id, {})
+        unavailable = {item["id"] for item in previous.get("unmatched_fixed", ())}
+        unavailable.update(item["id"] for item in fixed if item["id"] not in known_finding_ids)
+        unmatched = [item for item in fixed if item["id"] in unavailable]
+        if unmatched:
+            unknown_fixed_findings.update(item["id"] for item in unmatched)
+            candidate["unmatched_fixed"] = unmatched
+            fixed = [item for item in fixed if item["id"] not in unavailable]
+        if fixed:
+            candidate["fixed"] = fixed
+        if not negative and not unmatched:
+            has_active_approval = True
 
-        if ev_id in events_by_id:
-            if _review_payload_signature(events_by_id[ev_id]) != _review_payload_signature(candidate):
+        if previous:
+            if _review_payload_signature(previous) != _review_payload_signature(candidate):
                 raise ValueError(
                     f"conflicting review artifact content for id {rev['id']!r} on revision {active_rev_id}"
                 )
             continue
-
-        for fixed_item in candidate.get("fixed") or ():
-            if fixed_item["id"] not in known_finding_ids:
-                unknown_fixed_findings.append(fixed_item["id"])
-
-        if unknown_fixed_findings:
+        if unmatched and not negative:
             continue
 
         minute += 1
@@ -517,8 +545,8 @@ def evaluate_for_route(
         for item in candidate.get("findings") or ():
             known_finding_ids.add(item["id"])
 
-    if unknown_fixed_findings:
-        missing_list = sorted(set(unknown_fixed_findings))
+    missing_list = sorted(unknown_fixed_findings)
+    if missing_list and verification_report["overall_status"] != "negative":
         reason = (
             "review clearance references finding IDs absent from prior_events: "
             + ", ".join(missing_list)
@@ -554,6 +582,12 @@ def evaluate_for_route(
             "prior route.py events on the same revision cannot override binding status"
         )
         reason = binding_override_reason
+    elif recommendation == "operator decision" and not has_active_approval:
+        # route.py counts historical rounds, including dismissed approvals. A cached
+        # report can still label a revoked approval current if it lacks the dismissal.
+        recommendation = "review"
+        binding_override_reason = "no current approval remains after recorded dismissals"
+        reason = binding_override_reason
     elif (
         recommendation == "fix"
         and issue_summary["checks"] == "failed"
@@ -579,7 +613,7 @@ def evaluate_for_route(
         "route_reason": reason,
         "binding_override_reason": binding_override_reason,
         "revoked_clearance_reviews": revoked_clearance_reviews,
-        "unknown_fixed_findings": [],
+        "unknown_fixed_findings": missing_list,
         "events": events,
         "raw_route_output": raw_routed,
         "raw_route_output_overridden": binding_override_reason is not None,

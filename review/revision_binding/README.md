@@ -183,8 +183,9 @@ against unbound [route.py](../route.py), and a rebase onto a moved base.
    issue's existing `route.py` event stream (retaining unresolved findings,
    review rounds, and adjudication limits), uses stable provenance event IDs for
    idempotent replay, assigns occurrence suffixes when returning to an earlier
-   revision coordinate (`A -> B -> A`), revokes `fixed` clearances from any
-   previously projected review that has since been dismissed, and exposes a
+   revision coordinate (`A -> B -> A`), marks dismissed reviews in the returned
+   history and revokes their `fixed` clearances. Pass that history back on replay
+   so cached approvals stay dismissed. The bridge exposes a
    single authoritative `route_recommendation` alongside diagnostic
    `raw_route_output` and `raw_route_output_overridden`.
 
@@ -251,7 +252,8 @@ independent stale/changed/missing reasons are preserved in the report).
   entries raise an error rather than silently disabling independence checks. An
   author's positive or commenting review is classified `boundary_rejected`
   (`non_independent_reviewer`), while a current negative review with blocking
-  findings is never suppressed into a passing status.
+  findings is never suppressed into a passing status. Co-author findings remain
+  visible, but their `fixed` entries cannot clear a finding.
 - **Contained input hashing:** `hash_generated_inputs()` traverses every
   component of `inputs_root` and each relative path via `dir_fd` with
   `O_NOFOLLOW`, rejects `.git` components anywhere in `inputs_root` or relative
@@ -305,12 +307,14 @@ No shared schema files are modified. To carry exact revision bindings in future
 - **Submodules and Git LFS:** Candidate tree comparison tracks superproject
   gitlink OIDs and LFS pointer blobs, not nested submodule working trees or
   external LFS object contents.
-- **Point-in-time ref stability:** `capture_target()` and
-  `capture_composition_input()` revalidate resolved refs after computation and
-  reject moving refs as `missing_data` (`moving_refs`) so concurrent ref updates
-  cannot synthesize a `(base, head)` pair that was never simultaneously current.
-  Verification remains a point-in-time observation: refs can still move after
-  the command exits, so pin full commit OIDs at enforcement time.
+- **Point-in-time ref observations.** `capture_target()` and
+  `capture_composition_input()` reread refs sequentially. A changed tip on
+  reread causes `moving_refs` in target capture or an error in composition
+  capture. These reads are not atomic. A **torn read** can escape detection
+  if both passes read the base at `(B0, H0)` and the head at `(B1, H1)`.
+  The resulting `(B0, H1)` may never have existed together. The tree describes
+  the captured OIDs, and refs can move again after verification. Pin full
+  commit OIDs from a consistent observation at enforcement time.
 - **No enforcement:** This tool reports verification state only. Enforcing
   approvals, required checks, or branch protection remains the operator's
   responsibility outside this module.

@@ -437,8 +437,7 @@ class ReadOnlyGitContext:
             if merge_status == "ok" and candidate_tree is not None
             else None
         )
-        # Revalidate base and head refs after computation so concurrent ref updates cannot
-        # synthesize a (base, head) pair that was never simultaneously current.
+        # Sequential rereads detect changed tips but cannot provide an atomic snapshot.
         if self.resolve_commit(base_ref) != base_oid or self.resolve_commit(head_ref) != head_oid:
             raise GitUnavailable(
                 "moving_refs",

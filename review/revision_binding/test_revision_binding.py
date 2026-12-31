@@ -1139,6 +1139,141 @@ class RevisionBindingTests(unittest.TestCase):
                 access_boundary=self.boundary,
             )
 
+    def route_report(self, target, reviews, *, dismissals=(), authors=("worker-a",), outcome="passed"):
+        return verify_binding(
+            self.repo, "main", "feature", access_boundary=self.boundary, authors=authors,
+            reviews=reviews, dismissals=dismissals,
+            deterministic_evidence=[self.make_check(target, outcome=outcome)],
+        )
+
+    def project(self, report, history=()):
+        return evaluate_for_route("issue-128", "worker-a", report, prior_events=history)
+
+    def test_route_unknown_clearance_cannot_hide_negative_evidence(self):
+        target = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        fixed = [{"id": "no-such", "evidence": {"command": "check", "observed": "passed"}}]
+        clearance = self.make_review(target, art_id="clearance", fixed=fixed)
+        negative = self.make_review(
+            target, art_id="negative", verdict="changes_requested",
+            findings=[{"id": "real-bug", "severity": "blocker", "scope": "in", "claim": "Data loss"}],
+        )
+        clean = self.route_report(target, [self.make_review(target, art_id="fresh")])
+        for reviews in ([clearance, negative], [negative, clearance], [dict(negative, fixed=fixed)]):
+            with self.subTest(ids=[r["id"] for r in reviews]):
+                report = self.route_report(target, reviews)
+                routed = self.project(report)
+                self.assertEqual(routed["unknown_fixed_findings"], ["no-such"])
+                self.assertEqual(routed["route_recommendation"], "fix")
+                self.assertEqual(self.project(report, routed["events"])["events"], routed["events"])
+                replay = self.project(clean, routed["events"])
+                self.assertEqual(replay["route_recommendation"], "fix")
+                unresolved = replay["raw_route_output"]["issues"]["issue-128"]["unresolved"]
+                self.assertEqual([f["id"] for f in unresolved], ["real-bug"])
+        failed = self.route_report(target, [clearance], outcome="failed")
+        self.assertEqual(self.project(failed)["route_recommendation"], "fix")
+
+        # A later report of the missing finding must not rewrite an earlier
+        # review's clearance or turn an identical replay into a conflict.
+        later = self.make_review(target, art_id="later",
+                                 findings=[dict(negative["findings"][0], id="no-such")])
+        mixed = self.route_report(target, [dict(negative, fixed=fixed), later])
+        history = self.project(mixed)["events"]
+        self.assertEqual(self.project(mixed, history)["events"], history)
+        changed = self.route_report(target, [dict(clearance, id="fresh")])
+        with self.assertRaisesRegex(ValueError, "conflicting review artifact"):
+            self.project(changed, self.project(clean)["events"])
+
+    def test_route_dismissed_approval_cannot_be_replayed_from_cache(self):
+        target = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        approval = self.make_review(target, art_id="team::clean")
+        cached = self.route_report(target, [approval])
+        original = self.project(cached)
+        self.assertEqual(original["route_recommendation"], "operator decision")
+        dismissal = {"review_id": approval["id"], "access_boundary": self.boundary}
+        # The first observation can already carry a dismissal. Do not invent a
+        # review round just to retain the revocation.
+        first = self.project(self.route_report(target, [dict(approval, dismissed=True)]))
+        self.assertEqual(self.project(cached, first["events"])["route_recommendation"], "review")
+        self.assertFalse(any(ev["kind"] == "review" for ev in first["events"]))
+        for report in (
+            self.route_report(target, [dict(approval, dismissed=True)]),
+            verify_binding(self.repo, "main", "absent", access_boundary=self.boundary,
+                           dismissals=[dismissal], authors=["worker-a"]),
+        ):
+            with self.subTest(git_status=report["git_status"]):
+                revoked = self.project(report, original["events"])
+                replay = self.project(cached, json.loads(json.dumps(revoked["events"])))
+                self.assertEqual(replay["route_recommendation"], "review")
+                self.assertEqual(replay["events"], revoked["events"])
+                fresh = self.route_report(target, [approval, self.make_review(target, art_id="fresh")])
+                self.assertEqual(self.project(fresh, replay["events"])["route_recommendation"],
+                                 "operator decision")
+
+    def test_route_validates_projected_issue_revision_and_review_source(self):
+        target = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        approval = self.make_review(target, art_id="team::clean")
+        history = self.project(self.route_report(target, [approval]))["events"]
+        dismissed = self.route_report(target, [dict(approval, dismissed=True)])
+        for index, event in enumerate(history):
+            parts = event["id"].split(":")
+            for field, replacement in ((2, "wrong-issue"), (3, parts[3] + "%23occ%3D2"),
+                                       (3, parts[3].replace("synthetic", "foreign"))):
+                with self.subTest(kind=event["kind"], field=field, value=replacement):
+                    changed = parts.copy()
+                    changed[field] = replacement
+                    bad = history.copy()
+                    bad[index] = dict(event, id=":".join(changed))
+                    with self.assertRaises(ValueError):
+                        self.project(dismissed, bad)
+        for suffix in ("", "team::clean", "%FF"):
+            event = history[-1]
+            malformed = dict(event, id=event["id"].rsplit(":", 1)[0] + ":" + suffix)
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                self.project(dismissed, history[:-1] + [malformed])
+
+    def test_route_missing_target_boundary_never_echoes_unverified_history(self):
+        report = verify_binding(self.repo, "main", "feature")
+        self.assertEqual(self.project(report)["route_recommendation"], "supply missing data")
+        for fields in ({"issue": "foreign"}, {"issue": "issue-128", "access_boundary": "foreign"},
+                       {"issue": "issue-128"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.project(report, [dict(fields, kind="started", id="prior", minute=0)])
+
+    def test_route_change_request_blocks_with_only_nonblocking_findings(self):
+        target = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        fresh = self.route_report(target, [self.make_review(target, art_id="fresh")])
+        for severity, scope in (("nit", "in"), ("blocker", "out"), ("blocker", "in")):
+            with self.subTest(severity=severity, scope=scope):
+                finding = {"id": "item", "severity": severity, "scope": scope, "claim": "Check this"}
+                request = self.make_review(target, verdict="changes_requested", findings=[finding])
+                routed = self.project(self.route_report(target, [request]))
+                self.assertIn(finding, routed["events"][-1]["findings"])
+                self.assertEqual(self.project(fresh, routed["events"])["route_recommendation"], "fix")
+                changed = self.route_report(target, [dict(request, verdict="approved")])
+                with self.assertRaisesRegex(ValueError, "conflicting review artifact"):
+                    self.project(changed, routed["events"])
+
+    def test_route_coauthor_can_report_but_cannot_clear_a_finding(self):
+        first = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        blocker = {"id": "lost-update", "severity": "blocker", "scope": "in", "claim": "Data loss"}
+        prior = self.project(self.route_report(first, [self.make_review(first, findings=[blocker])]))
+        self.commit({"repair.txt": "attempt\n"}, "Repair")
+        target = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        coauthor = self.make_review(
+            target, art_id="coauthor", reviewer=" Worker-B ", verdict="changes_requested",
+            findings=[dict(blocker, id="another")],
+            fixed=[{"id": "lost-update", "evidence": {"command": "check", "observed": "passed"}}],
+        )
+        report = self.route_report(target, [coauthor], authors=["worker-a", "worker-b"])
+        self.assertEqual(report["reviews"][0]["status"], "current_negative")
+        routed = self.project(report, prior["events"])
+        fresh = self.route_report(target, [self.make_review(target, art_id="fresh")])
+        replay = self.project(fresh, routed["events"])
+        unresolved = replay["raw_route_output"]["issues"]["issue-128"]["unresolved"]
+        self.assertEqual({f["id"] for f in unresolved}, {"lost-update", "another"})
+        self.assertFalse(routed["events"][-1].get("fixed"))
+        self.assertFalse(report["reviews"][0]["fixed"])
+
     def test_route_projection_revokes_dismissed_clearance_is_idempotent_and_handles_a_b_a(self):
         t1 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
         rev_a_id = f"{t1['base']}:{t1['head']}:{t1['candidate_tree']}"
@@ -1574,6 +1709,24 @@ class RevisionBindingTests(unittest.TestCase):
         self.assertEqual(rep["overall_status"], "missing_data")
         self.assertEqual(rep["target"]["reason"], "moving_refs")
         self.assertFalse(rep["reviews"][0]["counts_as_current"])
+
+    def test_sequential_ref_revalidation_documents_residual_torn_read(self):
+        self.commit({"new.txt": "patch\n"}, "Feature H1")
+        h1 = self.rev_parse("feature")
+        self.git("checkout", "main")
+        self.commit({"base.txt": "base\n"}, "Base B1")
+        states = [(self.base_v1, self.head_v1), (self.rev_parse("main"), h1)]
+        observations = iter(states * 2)
+
+        def resolve(rev):
+            return next(observations)[("main", "feature").index(rev)]
+
+        with mock.patch.object(ReadOnlyGitContext, "resolve_commit", side_effect=resolve):
+            target = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)
+        self.assertEqual(target["git_status"], "ok")
+        self.assertNotIn((target["base"], target["head"]), states)
+        guide = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        self.assertIn("torn read", guide.split("## Limitations")[-1].lower())
 
     def test_superseding_refreshed_check_clears_refresh_list(self):
         t1 = capture_target(self.repo, "main", "feature", access_boundary=self.boundary)

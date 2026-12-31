@@ -528,6 +528,9 @@ def _evaluate_review(ctx, artifact, target, dismissal_map, author_ids, independe
             neg_reasons.append("blocking_findings_present")
         if _identity(artifact["reviewer"]) in author_ids:
             neg_reasons.append("non_independent_reviewer")
+            # The router sees only one author per revision. A co-author may
+            # report findings, but cannot independently verify a repair.
+            base_entry["fixed"] = []
         base_entry["invalidation_reasons"] = neg_reasons
         return base_entry
 
