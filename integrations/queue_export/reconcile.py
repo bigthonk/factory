@@ -389,10 +389,14 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         choose_fn=_choose_earliest_spec,
     )
     spec_scopes_by_key = defaultdict(lambda: (set(), set()))
-    for row, reads, writes, _replaces in r_data["specs"]:
+    referenced_predecessors = set()
+    for row, reads, writes, replaces in r_data["specs"]:
         key = (row.issue, row.attempt)
         spec_scopes_by_key[key][0].update(reads)
         spec_scopes_by_key[key][1].update(writes)
+        # Even an invalid or conflicting spec can identify work that needs a hold.
+        if replaces is not None:
+            referenced_predecessors.add((row.issue, replaces))
     launches_by_key, launch_ambiguous = _group_unique(
         r_data["launches"],
         key_fn=lambda row: (row.issue, row.attempt),
@@ -448,10 +452,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         | set(specs_by_key)
         | set(launches_by_key)
         | set(entries_by_key)
-        | set(trusted_explicit_replacements)
+        | referenced_predecessors
     )
     expired_cutoffs = {}
-    omitted_expired = False
     assign_obs = observed.get("assignments")
     for key, rows in expired_assignments.items():
         if assign_obs is not None and not problems.get("assignments"):
@@ -467,9 +470,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                 for feed in ("specs", "launches", "entries")
             )
         )
-        if verified_empty:
-            omitted_expired = True
-        else:
+        if not verified_empty:
             attempt_keys.add(key)
 
     attempts_by_issue = defaultdict(list)
@@ -539,9 +540,9 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     attempt_rows = []
     preserved_witnesses = defaultdict(list)
     issue_attempts = defaultdict(list)
-    used_feeds_for_hold_removal = set()
-    if omitted_expired:
-        used_feeds_for_hold_removal.update(("launches", "entries"))
+    missing_scope = False
+    # Each of these feeds can independently establish a hold.
+    inventory_sources = {"dispatcher", "assignments", "prs", "specs", "launches", "entries"}
 
     for issue, attempt in sorted(attempt_keys):
         key = (issue, attempt)
@@ -587,7 +588,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
             launch_id = entry_row.launch_id
 
         launch_collision = any(
-            lid in colliding_launches for lid in all_launch_ids_by_key.get(key, ())
+            (repo, lid) in colliding_launches for lid in all_launch_ids_by_key.get(key, ())
         )
         if launch_collision:
             reasons.append("launch_identity_collision")
@@ -600,7 +601,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         # Preserve the spec anchor whenever a spec record exists OR the attempt was
         # discovered via an explicit replacement edge in specs, so unanchored negative
         # assertions are rejected.
-        spec_anchor = "specs" if (key in specs_by_key or key in explicit_replaced_keys) else None
+        spec_anchor = "specs" if (key in specs_by_key or key in referenced_predecessors) else None
         expired_untrusted = key in expired_assignments and bool(problems.get("assignments"))
         cutoff = expired_cutoffs.get(key)
         specs_covers_cutoff = (
@@ -761,10 +762,8 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         would_hold_without_release = not safe_replaced_handoff
         needs_receipt_hold = not released and would_hold_without_release
         active_in_queue = key in active_assignments
-        if safe_replaced_handoff and not active_in_queue:
-            used_feeds_for_hold_removal.update(("launches", "entries"))
         if released and would_hold_without_release and not active_in_queue:
-            used_feeds_for_hold_removal.add("releases")
+            inventory_sources.add("releases")
         hold_preserved = active_in_queue or needs_receipt_hold
 
         if hold_preserved:
@@ -780,7 +779,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
                     writes.update(tasks_by_issue[issue]["writes"])
                 # Unrelated claims (such as an open PR) cannot establish this attempt's scope.
                 if not reads and not writes:
-                    problems.setdefault("specs", set()).add("missing_scope")
+                    missing_scope = True
                 preserved_witnesses[issue].append(dict(
                     id=attempt, issue=issue, reads=sorted(reads), writes=sorted(writes),
                     source="receipt_hold", classification=classification,
@@ -806,6 +805,10 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
         )
         attempt_rows.append(attempt_record)
         issue_attempts[issue].append(attempt_record)
+
+    # An unscoped hold blocks inventory without changing other attempts' feed checks.
+    if missing_scope:
+        problems.setdefault("specs", set()).add("missing_scope")
 
     # Fold preserved holds into claims (each issue reserved once with union of scopes).
     merged_evidence = {issue: list(rows) for issue, rows in evidence.items()}
@@ -876,12 +879,8 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
     )
 
     # Build scheduling.refill project input.
-    # Inventory depends on queue, dispatcher, assignments, prs, specs, and any auxiliary
-    # feed (releases, launches, entries) relied upon to omit or hand off a hold.
-    inventory_blocking = {"dispatcher", "assignments", "prs", "specs"}
-    has_inventory_problem = any(problems.get(key) for key in inventory_blocking)
-    time_keys = ["dispatcher", "assignments", "prs", "specs", *sorted(used_feeds_for_hold_removal)]
-    times = [observed[key] for key in time_keys]
+    has_inventory_problem = any(problems.get(key) for key in inventory_sources)
+    times = [observed[key] for key in inventory_sources]
     oldest = min(times) if None not in times else None
     refill_snapshot = None
     if not has_inventory_problem and snapshot is not None:
@@ -927,7 +926,7 @@ def _reconcile_repo(repo, project, project_receipts, now, max_age, colliding_lau
 
 
 def _find_launch_collisions(receipts, now):
-    """Detect launch_ids claimed by more than one (repository, issue, attempt), ignoring future feeds."""
+    """Detect multiple owners of a repository-local launch ID, ignoring future feeds."""
     owners = defaultdict(set)
     for repo, project_receipts in receipts.items():
         if not isinstance(project_receipts, dict):
@@ -941,8 +940,8 @@ def _find_launch_collisions(receipts, now):
                 continue
             for row in feed["data"]:
                 if isinstance(row, (LaunchRecord, EntryRecord)) and row.launch_id is not None:
-                    owners[row.launch_id].add((repo, row.issue, row.attempt))
-    return {lid for lid, keys in owners.items() if len(keys) > 1}
+                    owners[(repo, row.launch_id)].add((row.issue, row.attempt))
+    return {key for key, attempts in owners.items() if len(attempts) > 1}
 
 
 def reconcile(bundle, receipts, now, *, max_age=20):

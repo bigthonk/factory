@@ -164,6 +164,11 @@ refill_input, refill_report, audit = reconcile(
 starts workers. It folds every preserved hold into `refill_input` once per
 issue (taking the union of active and preserved scopes) and calls
 `scheduling.refill.report.preview(refill_input, now)` unchanged.
+Launch IDs are local to a repository. Two attempts claiming the same ID
+within one repository conflict, while independent repositories can reuse
+that ID. Every `replaces` reference identifies a predecessor to check.
+An invalid or ambiguous successor spec cannot authorize a handoff, and
+releasing that successor leaves the predecessor's hold intact.
 
 ### Attempt classifications
 
@@ -198,15 +203,15 @@ issue (taking the union of active and preserved scopes) and calls
   `assignments.observed` and the lease `expires` minute; that same cutoff
   also applies before an explicitly replaced expired lease can hand off its
   hold.
-- **Inventory gating and exported freshness:** Missing, partial, stale or
-  future `specs` marks that repository `unknown` in `scheduling.refill`
-  because an unobserved spec could hold otherwise-ready work. Unavailable
-  `entries`, `launches` or `releases` keep all observed holds intact and
-  still let `scheduling.refill` compute ready counts while listing source
-  gaps in `problems`. Whenever `releases`, `launches` or `entries` are used
-  to remove or hand off a hold, their observation minutes are included in
-  `observed.dispatcher` of `refill_input` so replaying `scheduling.refill`
-  at a later minute reflects their staleness too. An unscoped receipt hold
+- **Inventory gating and exported freshness:** A missing, partial, stale or
+  future `specs`, `launches` or `entries` feed makes that repository's
+  inventory `unknown`. Each feed can be the only evidence of a hold.
+  The audit retains observed claims and lists source gaps in `problems`.
+  An unavailable `releases` feed leaves holds in place and still permits
+  ready counts. The oldest minute in `refill_input`'s `observed.dispatcher`
+  calculation includes all three hold sources, even when empty, and
+  `releases` whenever a release removes a hold. This lets replay detect
+  when those observations become stale. An unscoped receipt hold
   fails closed with `missing_scope` even if an unrelated claim or open PR
   exists for the issue; a hold on a completed issue fails closed with
   `claimed_and_completed`. PR-only and dispatcher-only claims are included
