@@ -349,7 +349,35 @@ class PartialTests(SnapshotCase):
         expected, _ = self.clean()
         snapshot = self.read(names=[WIDGETS, "example/absent", GADGETS])
         self.assertEqual(self.status(snapshot)["example/absent", "issues"], ("missing", "not_found"))
+        self.assertEqual(self.status(snapshot)["example/absent", "pulls"], ("missing", "not_found"))
+        # Keep every observation from the other repositories, but no claim of absence.
+        for issue in expected["issues"]:
+            issue["unknown"] = ["links"]
+            if issue["work"] == "no_pull_seen":
+                issue.update(work="unknown", work_reason="some pull request closing references were not read")
         self.assertEqual(snapshot["issues"], expected["issues"])
+
+    def test_an_unseen_cross_repository_keyword_can_be_the_only_link(self):
+        def withhold(body):
+            body["data"]["repository"]["items"]["nodes"][0] = None
+
+        pull = self.row("pulls", GADGETS, 4)
+        for status in ("missing", "partial", "stale"):
+            with self.subTest(status=status):
+                self.state = self.state.with_name(status)
+                if status == "stale":
+                    pull.update(body="Closes #3", updated_at="2026-01-17T00:00:00Z")
+                    self.read()
+                    self.now += 901
+                pull.update(body="Closes example/widgets#7", updated_at="2026-01-20T12:00:00Z")
+                fault = withhold if status == "partial" else Interrupted("lost")
+                snapshot = self.read(Replay(self.data, page_size=100, part_size=100, faults={2: fault}))
+                self.assertEqual(self.status(snapshot)[GADGETS, "pulls"][0], status)
+                for source in ("issues", "pulls"):
+                    self.assertEqual(self.status(snapshot)[WIDGETS, source], ("complete", None))
+                seven = self.find(snapshot, "example/widgets#7")
+                self.assertEqual((seven["links"], seven["work"], seven["unknown"]), ([], "unknown", ["links"]))
+                self.assertEqual(self.find(self.read(), "example/widgets#7")["work"], "pull_open")
 
     def test_missing_pull_requests_hide_no_absence(self):
         for number, fault in enumerate((Interrupted("lost"), Response(502, {}, None))):
@@ -460,11 +488,14 @@ class PartialTests(SnapshotCase):
         self.assertEqual(self.find(snapshot, "example/gadgets#5")["work"], "unknown")
         self.assertEqual(self.find(self.read(), "example/gadgets#5")["work"], "pull_open")
         merged.update(state="MERGED", merged_at="2026-01-10T00:00:00Z")
-        # GitHub itself answers for a merge into the default branch, so that one is no gap.
+        # GitHub settles this default-branch mention, but another pull could still close the issue.
         merged.update(base="main", body="")
         self.state = self.state.with_name("default")
         snapshot = self.read(Replay(self.data, faults={4: Interrupted("lost")}, **whole))
-        self.assertEqual(self.find(snapshot, "example/gadgets#5")["work"], "no_pull_seen")
+        five = self.find(snapshot, "example/gadgets#5")
+        self.assertEqual([(link["relation"], link["certain"]) for link in five["links"]], [("mentions", True)])
+        self.assertEqual((five["work"], five["unknown"]), ("unknown", ["links"]))
+        self.assertEqual(self.find(self.read(), "example/gadgets#5")["work"], "no_pull_seen")
 
 
 class StaleTests(SnapshotCase):
@@ -551,6 +582,17 @@ class StaleTests(SnapshotCase):
         four = self.find(self.read(lost, names=[WIDGETS]), "example/widgets#4")
         self.assertEqual((four["work"], four["links"][0]["relation"], four["links"][0]["certain"]), ("unknown", "mentions", False))
         self.assertEqual(self.find(self.read(names=[WIDGETS]), "example/widgets#4")["work"], "no_pull_seen")
+
+    def test_another_issue_can_show_that_a_description_changed(self):
+        self.read(names=[WIDGETS])
+        # Only issue 4 shows a newer summary. The cached description says nothing about issue 7.
+        self.row("pulls", WIDGETS, 14).update(body="Closes #7", updated_at="2026-01-19T00:00:00Z")
+        lost = Replay(self.data, page_size=100, part_size=100, faults={2: Interrupted("lost")})
+        snapshot = self.read(lost, names=[WIDGETS])
+        self.assertEqual(self.status(snapshot)[WIDGETS, "pulls"], ("complete", "interrupted"))
+        seven = self.find(snapshot, "example/widgets#7")
+        self.assertEqual((seven["links"], seven["work"], seven["unknown"]), ([], "unknown", ["links"]))
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), seven["id"])["work"], "merged_issue_open")
 
     def test_an_unfinished_read_corrects_the_last_whole_one(self):
         for updated, link, work in (
@@ -861,6 +903,30 @@ class CommandTests(SnapshotCase):
         self.assertEqual({status for status, _ in self.status(snapshot).values()}, {"complete"})
         part, _ = self.idle(snapshot, _7="docs")
         self.assertEqual((part["observed"]["prs"], self.first(part)), (None, (None, "refresh")))
+
+    def test_an_unread_merged_keyword_can_be_the_only_link(self):
+        def hide(body):
+            nodes = body["data"]["repository"]["items"]["nodes"]
+            index = next(i for i, row in enumerate(nodes) if row["number"] == 14)
+            nodes[index]["body"] = None
+            body["errors"] = [{"type": "FORBIDDEN", "path": ["repository", "items", "nodes", index, "body"]}]
+
+        self.row("pulls", WIDGETS, 14)["body"] = "Closes #7"
+        snapshot = self.read(Replay(self.data, page_size=100, part_size=100, faults={2: hide}), names=[WIDGETS])
+        self.assertEqual(set(self.status(snapshot).values()), {("complete", None)})
+        self.assertEqual(self.find(snapshot, "example/widgets#14", "pulls")["unknown"], ["closes"])
+        seven = self.find(snapshot, "example/widgets#7")
+        self.assertEqual((seven["links"], seven["work"], seven["unknown"]), ([], "unknown", ["links"]))
+        part, manual = self.idle(snapshot, _7="docs")
+        self.assertIn(seven["id"], manual)
+        self.assertEqual((part["queue"], part["observed"]["prs"], self.first(part)), ([], None, (None, "refresh")))
+        self.assertEqual(self.find(self.read(names=[WIDGETS]), seven["id"])["work"], "merged_issue_open")
+
+    def test_planner_checks_merged_closing_evidence_even_without_issue_rows(self):
+        snapshot, _ = self.clean()
+        snapshot["issues"] = []
+        self.find(snapshot, "example/widgets#14", "pulls")["unknown"] = ["closes"]
+        self.assertIsNone(self.idle(snapshot)[0]["observed"]["prs"])
 
 
 if __name__ == "__main__":

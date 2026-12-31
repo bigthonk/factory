@@ -48,6 +48,8 @@ The snapshot is printed even when it has gaps. The exit code is 0 if every sourc
 
 **`no_pull_seen` does not mean that nobody is working on it.** A worker may not have pushed yet. `worker` is `unknown` in every row, because GitHub does not show workers.
 
+A closing keyword in another repository can be the only link to an issue. If any named repository's `pulls` source is missing, partial or stale, or a current closing reference could not be read, every issue lists `links` in `unknown`. The snapshot keeps the links it saw and reports `unknown` wherever it would otherwise report `no_pull_seen`.
+
 **Links.** `relation` is `closes` or `mentions`, and `basis` says why.
 
 | `basis` | Evidence |
@@ -90,7 +92,7 @@ Each repository has two sources, `issues` and `pulls`, each with its own row. On
 | --- | --- |
 | `queue[].issue` | Open issues with `no_pull_seen`. `labels` can help you choose a priority |
 | `prs[].issue` | Every issue that an open pull request closes, with no paths, so that nobody starts it again. Then every open pull request under its own ID, with its paths. The planner looks for paths in the repository of the ID, and a pull request can close an issue of another one |
-| `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if GitHub withheld a link, or if an open pull request in a repository you named was not read in full, because an active change could be missing |
+| `observed.queue`, `observed.prs` | The oldest `observed_at` of all sources in whole minutes, or null if any is not `complete`. `prs` is also null if links or closing references are incomplete (including on merged pull requests), or an open pull request in a named repository is uncertain or missing from the list |
 | `reads`, `writes`, `requires`, `priority`, `providers`, `approved`, `turns` | You. Never take them from issue text |
 | `completed` | You, after verifying the work. `last_close` is only a hint. The planner dates it with `observed.queue` |
 | `claims`, `slots`, `pressure`, `permitted`, `pools`, `history` | Other sources. GitHub shows none of them |
@@ -109,7 +111,7 @@ def idle_input(snapshot, operator):
     if all(row["status"] == "complete" for row in snapshot["coverage"]):
         first = min(row["observed_at"] for row in snapshot["coverage"])
         observed = int(datetime.fromisoformat(first.replace("Z", "+00:00")).timestamp()) // 60
-    hidden = any(pull["state"] == "open" and "closes" in pull["unknown"] for pull in snapshot["pulls"])
+    hidden = any("closes" in pull["unknown"] for pull in snapshot["pulls"])
     hidden |= any("links" in row["unknown"] for row in snapshot["issues"])
     changes = sorted(pull["id"] for pull in snapshot["pulls"] if pull["state"] == "open")
     named = {row["repository"] for row in snapshot["coverage"]}

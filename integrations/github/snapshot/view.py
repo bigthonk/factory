@@ -146,7 +146,7 @@ def _links(identity, item, pulls, closers, settled):
     return result
 
 
-def _work(item, links, started, reads):
+def _work(item, links, started, reads, closing_complete):
     """Say what GitHub shows about work on an issue, and why. It never speaks about a worker."""
     if item["state"] != "open":
         return "closed", None
@@ -171,19 +171,24 @@ def _work(item, links, started, reads):
         return "unknown", "a pull request that mentions this issue was not read in full"
     if any(link["state"] == "open" for link in links):
         return "mentioned_by_open_pull", None
+    if not closing_complete:
+        return "unknown", "some pull request closing references were not read"
     return "no_pull_seen", None
 
 
 def build(reports, now, max_age, origin):
     coverage, issues, pulls, closers = [], [], {}, {}
     rows = {(name, source): _items(held) for name, report in reports for source, held in report.items()}
-    # Every number known to be a pull request, listed or at the other end of a link.
-    known = {"%s#%s" % (name, number) for (name, source), held in rows.items() if source == "pulls"
-             for number, _, _ in held}
+    # A link on any issue can show that a pull request changed after its description was read.
+    latest = {"%s#%s" % (name, number): item["updated_at"]
+              for (name, source), held in rows.items() if source == "pulls" for number, item, _ in held}
     for (_, source), held in rows.items():
         for _, item, _ in held if source == "issues" else ():
-            known.update(item["parts"]["links"]["rows"], item["parts"]["references"]["rows"],
-                         (item["last_close"] or {"pulls": ()})["pulls"])
+            for summaries in (item["parts"]["links"]["rows"], item["parts"]["references"]["rows"],
+                              (item["last_close"] or {"pulls": {}})["pulls"]):
+                for pull, summary in summaries.items():
+                    latest[pull] = max(latest.get(pull, ""), summary["updated_at"])
+    known = set(latest)
     for name, report in reports:
         coverage += [_coverage(name, source, held, now, max_age) for source, held in report.items()]
         entry = report["pulls"]["entry"]
@@ -196,12 +201,16 @@ def build(reports, now, max_age, origin):
     # When each description was last known to have been read, so a later change to it is not missed.
     settled = {identity: row["updated_at"] for identity, row in pulls.items()
                if identity.split("#")[0] in whole and "closes" not in row["unknown"]}
+    # A keyword in any named repository may be the only link to an issue in another one.
+    closing_complete = len(whole) == len(reports) and all(
+        settled.get(pull, "") >= updated for pull, updated in latest.items() if pull.split("#")[0] in whole)
+    missing = set() if closing_complete else {"links"}
     for name, report in reports:
         reads = {row["source"]: row["status"] for row in coverage if row["repository"] == name}
         for number, item, started in rows[name, "issues"]:
             identity = "%s#%s" % (name, number)
             links = _links(identity, item, pulls, closers, settled)
-            work, reason = _work(item, links, started, reads)
+            work, reason = _work(item, links, started, reads, closing_complete)
             closed = item["last_close"]
             issues.append({
                 "id": identity, "state": item["state"], "state_reason": item["state_reason"],
@@ -210,8 +219,7 @@ def build(reports, now, max_age, origin):
                 "last_close": closed and dict(closed, pulls=sorted(closed["pulls"], key=_order)),
                 "reopens": item["reopens"], "reopened_at": item["reopened_at"],
                 "links": links, "work": work, "work_reason": reason, "worker": "unknown",
-                # Pull requests that were not read may hold more links.
-                "unknown": sorted({*_unknown(item), *(["links"] if reads["pulls"] != "complete" else [])}),
+                "unknown": sorted(missing.union(_unknown(item))),
             })
     for row in coverage:
         items = issues if row["source"] == "issues" else pulls.values()
